@@ -54,7 +54,7 @@ let a = [3]int[1, 2, 3]            // the count must match exactly
 let z = [64]int(fill = 0)          // every element set to the value
 let g: [3]int = [4, 5, 6]          // an untyped list is a [3]int when [3]int is expected
 let mut grid = [4][4]u8(fill = [0, 0, 0, 0])
-set grid[2][1] = 7                 // needs let mut; bounds-checked in debug builds
+set grid[2][1] = 7                 // needs let mut; bounds-checked, also in --release, like Array
 for x in a { }                     // for i, x in a; for mut p in a gives *mut T
 len(a)                             // a constant
 ```

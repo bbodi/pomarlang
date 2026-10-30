@@ -487,7 +487,7 @@ static tyg_addr gen_place(u32 n) {
 			/* inline elements: the base address plus index * size, checked against the constant length */
 			tyg_val idx = gen_value(NB(n)).v;
 			if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
-			if (!gen_release) bounds(idx, ic(types.v[bt].b), NT(n));
+			bounds(idx, ic(types.v[bt].b), NT(n));
 			u32 es = tsize(node_type[n]);
 			return tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, h), es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es))), 0);
 		}

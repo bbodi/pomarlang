@@ -1,0 +1,30 @@
+// Leaving a pool::free loop early would leak the own elements still in the pool.
+import "std/pool"
+own struct Conn { id: int }
+fn close(own c: Conn) { #unsafe forget(own c) }
+
+fn early_break(own p: pool::Pool(Conn)) {
+    for c in pool::free(own p) {
+        close(own c)
+        break // error: break would leave the remaining own values unconsumed
+    }
+}
+
+fn early_return(own p: pool::Pool(Conn)) {
+    for c in pool::free(own p) {
+        close(own c)
+        return // error: return would leave the remaining own values unconsumed
+    }
+}
+
+fn labelled() {
+    outer: for i in 0..1 {
+        let p = pool::make[Conn](2)
+        for c in pool::free(own p) {
+            close(own c)
+            break outer // error: break would leave the remaining own values unconsumed
+        }
+    }
+}
+
+fn main() {}
