@@ -74,7 +74,7 @@ enum {
 	N_ANONLIT,   /* a,b = named args */
 	N_LIST,      /* a,b = items (module top level) */
 	N_SIZEOF,    /* a=type */
-	N_RAWVIEW,   /* #str(p, n) or #array(p, n): aux 0 str, 1 array; a=ptr, b=len */
+	N_RAWVIEW,   /* #array(p, n), until it is removed: a=ptr, b=len */
 	N_FIXEDLIT,  /* [N]T(fill = x) or [N]T[a, b, c]: a=N_TY_FIXED node, b=extra[kind 0 fill/1 list, n, items...] */
 	N_COUNT
 };

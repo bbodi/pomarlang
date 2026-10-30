@@ -1,4 +1,4 @@
-// The Str builtins and Str loops applied to expressions rather than variables: #str(p, n),
+// The Str builtins and Str loops applied to expressions rather than variables: Str.from_ptr(p, n),
 // calls, fmt, a slice, an if, a field, a nested call. Their arguments contain calls of their
 // own, which must not disturb the outer call's arguments.
 struct Doc { text: Str, parts: Array(Str) }
@@ -9,7 +9,7 @@ fn raw(src: Str) -> Array(u8) {
     return b
 }
 
-fn view(b: *Array(u8)) -> Str { return #str(b.ptr, len(b)) }
+fn view(b: *Array(u8)) -> Str { return #unsafe Str.from_ptr(b.ptr, len(b)) }
 fn pick(c: bool, a: Str, b: Str) -> Str { return if c then a else b }
 fn two(a: Str, b: Str) -> String { return fmt("{}{}", a, b) }
 
@@ -24,15 +24,15 @@ fn main() {
     let p = b.ptr
     let n = len(b)
 
-    // split over #str(...) directly, with calls inside its arguments
-    for w in split(#str(b.ptr, len(b)), c',') { println("a [{}]", w) }
-    for w in split(#str(p, n), c',') { println("b [{}]", w) }
-    for w in split(#str(p, n - 2), c',') { println("c [{}]", w) }
-    for w in split(#str(p, min(n, 5)), c',') { println("d [{}]", w) }
-    for w in split(#str(p, max(len(b), 0)), c',') { println("e [{}]", w) }
-    for w in split(#str(p, len(raw("xyz"))), c',') { println("f [{}]", w) }
-    for w in split(#str(p, 0), c',') { println("g [{}]", w) }
-    println("h {}", count(#str(p, n), c','))
+    // split over #unsafe Str.from_ptr(...) directly, with calls inside its arguments
+    for w in split(#unsafe Str.from_ptr(b.ptr, len(b)), c',') { println("a [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, n), c',') { println("b [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, n - 2), c',') { println("c [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, min(n, 5)), c',') { println("d [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, max(len(b), 0)), c',') { println("e [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, len(raw("xyz"))), c',') { println("f [{}]", w) }
+    for w in split(#unsafe Str.from_ptr(p, 0), c',') { println("g [{}]", w) }
+    println("h {}", count(#unsafe Str.from_ptr(p, n), c','))
 
     // split over other expressions
     for w in split(fmt("{}-{}-{}", 1, 22, 333), c'-') { println("i [{}]", w) }
@@ -40,43 +40,43 @@ fn main() {
     for w in split(view(&b), c',') { println("k [{}]", w) }
     for w in split(pick(n > 3, "p,q", "r,s"), c',') { println("l [{}]", w) }
     for w in split(if n > 100 then "no" else "u;v;w", c';') { println("m [{}]", w) }
-    for w in split(copy(#str(p, n)), c'c') { println("n [{}]", w) }
+    for w in split(copy(#unsafe Str.from_ptr(p, n)), c'c') { println("n [{}]", w) }
     let d = Doc(text = "f g h", parts = Array(Str, cap = 1))
     for w in split(d.text, c' ') { println("o [{}]", w) }
     for w in split(trim(" pad,ded "), c',') { println("q [{}]", w) }
     for w in split(fmt("{}", len(two("a", "b"))), c'2') { println("r [{}]", w) }
     // the separator is an expression too
     for w in split("a.b.c", u8(46 + (n - n))) { println("s [{}]", w) }
-    for w in split(#str(p, n), #cast(u8, (44 + len(b)) - len(b))) { println("t [{}]", w) }
-    // nested loops over splits of #str
-    for line in split(#str(p, n), c',') {
+    for w in split(#unsafe Str.from_ptr(p, n), #cast(u8, (44 + len(b)) - len(b))) { println("t [{}]", w) }
+    // nested loops over splits of Str.from_ptr
+    for line in split(#unsafe Str.from_ptr(p, n), c',') {
         for ch in split(line, c'd') { println("u [{}]", ch) }
     }
     // inside a function called in a loop
     for i in 0..2 {
-        println("v {} {}", i, count(#str(b.ptr, len(b) - i), c','))
+        println("v {} {}", i, count(#unsafe Str.from_ptr(b.ptr, len(b) - i), c','))
     }
 
-    // chars and bytes over #str
-    for ch in chars(#str(p, 3)) { print("{} ", ch) }
+    // chars and bytes over Str.from_ptr
+    for ch in chars(#unsafe Str.from_ptr(p, 3)) { print("{} ", ch) }
     println("")
-    for by in #str(p, 2) { print("{} ", by) }
+    for by in #unsafe Str.from_ptr(p, 2) { print("{} ", by) }
     println("")
 
-    // the other Str builtins on #str(...) and on calls
-    let a = #str(p, 2)
-    println("w {} {} {}", a.eq("ab"), #str(p, 2).eq("ab"), #str(b.ptr, len(b)).starts_with("ab,"))
-    println("x {} {}", #str(p, n).ends_with("e"), #str(p, n).find("d") orelse -1)
-    println("y [{}] [{}]", trim(#str(p, 2)), trim(view(&b)))
+    // the other Str builtins on #unsafe Str.from_ptr(...) and on calls
+    let a = #unsafe Str.from_ptr(p, 2)
+    println("w {} {} {}", a.eq("ab"), (#unsafe Str.from_ptr(p, 2)).eq("ab"), (#unsafe Str.from_ptr(b.ptr, len(b))).starts_with("ab,"))
+    println("x {} {}", (#unsafe Str.from_ptr(p, n)).ends_with("e"), (#unsafe Str.from_ptr(p, n)).find("d") orelse -1)
+    println("y [{}] [{}]", trim(#unsafe Str.from_ptr(p, 2)), trim(view(&b)))
     let num = raw(" 123")
     let num2 = raw("123")
     let b2 = raw("cd")
     let b3 = raw("e")
-    println("z {} {}", parse_int(trim(#str(num.ptr, len(num)))) orelse -1, parse_int(#str(num2.ptr, 3)) orelse -1)
+    println("z {} {}", parse_int(trim(#unsafe Str.from_ptr(num.ptr, len(num)))) orelse -1, parse_int(#unsafe Str.from_ptr(num2.ptr, 3)) orelse -1)
     let fl = raw("2.5")
-    println("A {.2}", parse_float(#str(fl.ptr, len(fl))) orelse -1.0)
-    println("B {} {}", len(#str(p, n)), len(fmt("{}{}", 1, 2)))
-    println("C {} {}", two(#str(p, 2), #str(b2.ptr, len(b2))), view(&b))
-    println("D {}", fmt("{} {}", #str(p, 2), fmt("<{}>", #str(b3.ptr, len(b3)))))
-    println("E {}", pick(#str(p, 1).eq("a"), #str(p, 2), "no"))
+    println("A {.2}", parse_float(#unsafe Str.from_ptr(fl.ptr, len(fl))) orelse -1.0)
+    println("B {} {}", len(#unsafe Str.from_ptr(p, n)), len(fmt("{}{}", 1, 2)))
+    println("C {} {}", two(#unsafe Str.from_ptr(p, 2), #unsafe Str.from_ptr(b2.ptr, len(b2))), view(&b))
+    println("D {}", fmt("{} {}", #unsafe Str.from_ptr(p, 2), fmt("<{}>", #unsafe Str.from_ptr(b3.ptr, len(b3)))))
+    println("E {}", pick((#unsafe Str.from_ptr(p, 1)).eq("a"), #unsafe Str.from_ptr(p, 2), "no"))
 }

@@ -156,7 +156,7 @@ fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
         #unsafe get_shader_info_log(s, 4096, &mut len, mut log.ptr)
-        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #str(log.ptr, #cast(int, len)))))
+        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #unsafe Str.from_ptr(log.ptr, #cast(int, len)))))
     }
     return ok(s)
 }
@@ -177,7 +177,7 @@ pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
         #unsafe get_program_info_log(p, 4096, &mut len, mut log.ptr)
-        return err(ShaderFailed(log = fmt("link: {}", #str(log.ptr, #cast(int, len)))))
+        return err(ShaderFailed(log = fmt("link: {}", #unsafe Str.from_ptr(log.ptr, #cast(int, len)))))
     }
     return ok(p)
 }

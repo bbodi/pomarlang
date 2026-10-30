@@ -417,13 +417,17 @@ static u32 parse_primary(void) {
 			expect(T_RPAREN, ")");
 			return mkf(N_CAST, t, ty, e, 0, d[1] == 'b');
 		}
-		if (!strcmp(d, "#str") || !strcmp(d, "#array")) {
+		if (!strcmp(d, "#str")) {
+			error_at(t, "#str is gone: use #unsafe Str.from_ptr(p, n), Str.from_bytes(b) or Str.from_cstr(p, maxlen)");
+			return mk(N_BOOL, t, 0, 0);
+		}
+		if (!strcmp(d, "#array")) {
 			expect(T_LPAREN, "(");
 			u32 ptr = parse_expr();
 			expect(T_COMMA, ",");
 			u32 len = parse_expr();
 			expect(T_RPAREN, ")");
-			return mkf(N_RAWVIEW, t, ptr, len, 0, d[1] == 'a');
+			return mkf(N_RAWVIEW, t, ptr, len, 0, 1);
 		}
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
