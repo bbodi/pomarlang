@@ -34,14 +34,14 @@ static TypeId intern_type(int kind, u32 a, u32 b) {
 		if (t->kind == kind && t->a == a && t->b == b) return ttab[h];
 		h = (h + 1) & (ttab_cap - 1);
 	}
-	Type t = {0}; t.kind = (u8)kind; t.a = a; t.b = b; t.decl = NONE; t.name = NONE; t.tag = NONE;
+	Type t = {0}; t.kind = (u8)kind; t.a = a; t.b = b; t.decl = NONE; t.name = NONE; t.tag = NONE; t.targs = NONE;
 	vpush(types, t);
 	ttab[h] = types.n - 1; ttab_n++;
 	return types.n - 1;
 }
 
 TypeId type_new(int kind, StrId name) {
-	Type t = {0}; t.kind = (u8)kind; t.name = name; t.decl = NONE; t.tag = NONE; t.a = t.b = NONE;
+	Type t = {0}; t.kind = (u8)kind; t.name = name; t.decl = NONE; t.tag = NONE; t.a = t.b = NONE; t.targs = NONE;
 	vpush(types, t);
 	return types.n - 1;
 }
@@ -51,6 +51,7 @@ TypeId type_array(TypeId elem) { return intern_type(TY_ARRAY, elem, 0); }
 TypeId type_map(TypeId k, TypeId v) { return intern_type(TY_MAP, k, v); }
 TypeId type_pool(TypeId elem) { return intern_type(TY_POOL, elem, 0); }
 TypeId type_handle(TypeId elem) { return intern_type(TY_HANDLE, elem, 0); }
+TypeId type_tparam(u32 index) { return intern_type(TY_TPARAM, index, 0); }
 TypeId type_opt(TypeId t) { return intern_type(TY_OPT, t, 0); }
 TypeId type_result(TypeId ok, TypeId err) { return intern_type(TY_RESULT, ok, err); }
 
@@ -255,10 +256,19 @@ const char *type_str(TypeId id) {
 	case TY_OPT: snprintf(b, 256, "?%s", type_str(t->a)); return b;  /* Maybe(T) prints as ?T */
 	case TY_RESULT: snprintf(b, 256, "%s or %s", type_str(t->a), type_str(t->b)); return b;  /* the short form of Result(T, E) */
 	case TY_BLOCK: return "#block";
+	case TY_TPARAM: snprintf(b, 256, "T%u", t->a); return b;
 	case TY_STRUCT:
 		if (t->flags & TF_VARIANT) { snprintf(b, 256, "%s.%s", type_str(t->a), str_of(t->name)); return b; }
 		/* fallthrough */
 	default:
+		if (t->targs != NONE) {
+			/* an instance: its name and its type arguments */
+			int l = snprintf(b, 256, "%s(", str_of(t->name));
+			u32 n = extra.v[t->targs];
+			for (u32 i = 0; i < n && l < 240; i++) l += snprintf(b + l, 256 - (size_t)l, "%s%s", i ? ", " : "", type_str(extra.v[t->targs + 1 + i]));
+			snprintf(b + l, 256 - (size_t)l, ")");
+			return b;
+		}
 		if (t->name != NONE) return str_of(t->name);
 		return "struct {...}";
 	}

@@ -17,6 +17,7 @@ the call site, no implicit anything.
 | structs.md     | every field named, no defaults, no embedding, no tuples       |
 | blocks.md      | `#block` inline functions, `for` sugar, control flow in blocks |
 | grammar.md     | tokens, newline rule, the whole grammar, why it is context free |
+| generics.md    | `[T]` on functions, structs, unions; inference; per-instance checking |
 | ffi.md         | `extern`, `#unsafe`, the full list of unchecked operations    |
 
 ## Decisions in one place
@@ -26,8 +27,8 @@ the call site, no implicit anything.
 - Marks: `set` on writes, `&mut x` / `mut p` / `own x` at call sites,
   `let mut` on writable bindings, `own` on every own declaration, `#` on
   every compile-time or unchecked thing.
-- No generics yet. `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are
-  intrinsics with the notation generics will use later.
+- Generics with `[T]`, inferred at each use, checked per instance (generics.md).
+  `Array(T)`, `Map(K, V)`, `Pool(T)`, `?T`, `Result(T, E)` are builtin.
 - No overloading, no methods, no closures, no precedence, no implicit
   conversions except: own-type variant to its union, error to its superset,
   lossless numeric widening, `T` to `?T`.
@@ -36,7 +37,5 @@ the call site, no implicit anything.
 
 - `Pool(T)` with slot reuse.
 - Code point literal and type.
-- Generics: user-declared type parameters, `where own T` / `where plain T`
-  made available to user code.
 - Globals and the call-site invariant.
 - `if mut p as …` for writable narrowing: open in unions.md.

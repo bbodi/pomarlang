@@ -1,0 +1,85 @@
+// Generics: [T] on functions, structs and unions, inferred at each use, checked per instance.
+struct Pair[A, B] { first: A, second: B }
+
+struct Stack[T] { items: Array(T) }
+
+union Tree[T] {
+    Leaf: T
+    Node { left: *Tree(T), right: *Tree(T) }
+}
+
+own struct File { fd: int }
+fn close(own f: File) { #unsafe forget(own f) }
+
+fn max[T](a: T, b: T) -> T {
+    return if a > b then a else b
+}
+
+fn swap[A, B](p: Pair(A, B)) -> Pair(B, A) {
+    return Pair(first = p.second, second = p.first)
+}
+
+fn stack[T](cap: int, first: T) -> Stack(T) {
+    let mut s = Stack(items = Array(T, cap = cap))
+    push(&mut s.items, first)
+    return s
+}
+
+fn push_all[T](s: *mut Stack(T), xs: *Array(T)) {
+    for x in xs { push(&mut s.items, x) }
+}
+
+fn top[T](s: *Stack(T)) -> ?T { return s.items.last() }
+
+fn count_leaves[T](t: *Tree(T)) -> int {
+    return if t as Tree.{
+        Leaf then 1
+        Node then count_leaves(t.left) + count_leaves(t.right)
+    }
+}
+
+fn each_pair[T](xs: *Array(T), body: #block(a: T, b: T)) {
+    for i in 1..xs.len() { body(xs[i - 1], xs[i]) }
+}
+
+fn take_all[T](own xs: Array(T), done: #block(own x: T)) {
+    for x in free(own xs) { done(own x) }
+}
+
+fn sum_f(xs: *Array(f64)) -> f64 {
+    let mut s = 0.0
+    for x in xs { set s += x }
+    return s
+}
+
+fn main() {
+    println("{} {} {}", max(3, 7), max(2.5, 1.5), max(c'a', c'z'))
+    let p = Pair(first = 1, second = "one")
+    let q = swap(p)
+    println("{} {}", q.first, q.second)
+    let mut s = stack(8, 10)
+    push_all(&mut s, &[20, 30])
+    println("top {} len {}", top(&s) orelse 0, s.items.len())
+    let mut names = stack(4, "ann")
+    push(&mut names.items, "bob")
+    println("names top {}", top(&names) orelse "")
+    let l1: Tree(int) = Tree.Leaf(1)
+    let l2: Tree(int) = Tree.Leaf(2)
+    let l3: Tree(int) = Tree.Leaf(3)
+    let inner: Tree(int) = Tree.Node(left = &l2, right = &l3)
+    let root: Tree(int) = Tree.Node(left = &l1, right = &inner)
+    println("leaves {}", count_leaves(&root))
+    let xs = [1.0, 4.0, 9.0]
+    let mut diffs = Array(f64, cap = 4)
+    for a, b in each_pair(&xs) { push(&mut diffs, b - a) }
+    println("diffs {} {} sum {}", diffs[0], diffs[1], sum_f(&xs))
+    let mut files = Array(File, cap = 2)
+    push(&mut files, File(fd = 3))
+    push(&mut files, File(fd = 4))
+    let mut closed = 0
+    for f in take_all(own files) {
+        set closed += f.fd
+        close(own f)
+    }
+    println("closed {}", closed)
+}

@@ -2379,8 +2379,10 @@ static void *gen_worker(void *arg) {
 		char mn[256];
 		snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
 		for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
+		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) continue;   /* only its instances exist */
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
-			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
+			if (dd->flags & DF_INSTANCE) snprintf(name, sizeof name, "p_%s_%s_%u", mn, str_of(dd->name), d);
+			else snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
 			/* defined here, or by another worker's object */
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
 		} else if (dd->kind == D_EXTERN) {

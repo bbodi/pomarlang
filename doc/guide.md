@@ -116,6 +116,23 @@ let maybe: ?int = none
 let v: ?int = some(3)
 ```
 
+## Generics
+
+```
+struct Pair[A, B] { first: A, second: B }
+fn max[T](a: T, b: T) -> T { return if a > b then a else b }
+fn top[T](s: *Stack(T)) -> ?T { return s.items.last() }
+
+max(3, 7)                          // T = int, inferred from the arguments
+let p = Pair(first = 1, second = "x")   // Pair(int, Str)
+let t: Tree(int) = Tree.Leaf(5)    // a written type decides too
+```
+
+Each use makes an instance that is checked as if the types were written in;
+an error inside one says which (`in get[File], instantiated here`). There are
+no constraints: a body that copies `T` works for `int` and is an error for an
+own `T`.
+
 ## Ownership
 
 `own struct`, `own union` and `own error` declare types that must be consumed

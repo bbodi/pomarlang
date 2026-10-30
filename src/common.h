@@ -85,6 +85,7 @@ int lex_module(u32 mod);
 
 /* ---- diagnostics ---- */
 extern int n_errors;
+extern void (*error_hook)(void);   /* called after each error, for context notes */
 void error_at(u32 tok, const char *fmt, ...);
 void note_at(u32 tok, const char *fmt, ...);
 void fatal(const char *fmt, ...);

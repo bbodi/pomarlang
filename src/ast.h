@@ -90,6 +90,10 @@ extern VecNode nodes;
 extern VecU32 extra;
 
 u32 parse_module(u32 mod);
+/* generic declarations: their type parameters, and where their tokens start, so an
+   instantiation can parse them again into fresh nodes */
+int generic_params(u32 decl_node, u32 *rec, u32 *first_tok);
+u32 reparse_decl(u32 first_tok);
 
 #define NK(n) (nodes.v[n].kind)
 #define NA(n) (nodes.v[n].a)

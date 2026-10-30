@@ -1,0 +1,71 @@
+# Generics
+
+Functions, structs and unions take type parameters in brackets after their
+name. Each use with concrete types makes an instance, and every instance is
+checked and compiled as ordinary code.
+
+```
+struct Pair[A, B] { first: A, second: B }
+union Tree[T] { Leaf: T, Node { left: *Tree(T), right: *Tree(T) } }
+
+fn max[T](a: T, b: T) -> T { return if a > b then a else b }
+fn swap[A, B](p: Pair(A, B)) -> Pair(B, A) { return Pair(first = p.second, second = p.first) }
+```
+
+## 1. Names
+
+A type parameter is a type name: CamelCase or a single capital (`T`, `Elem`).
+It is visible in the declaration's signature and body. It takes no type
+arguments and has no nested types.
+
+## 2. Using a generic type
+
+A generic type is written with its type arguments in parentheses, like the
+builtin ones: `Pair(int, Str)`, `Tree(f64)`, `Array(Pair(int, int))`.
+
+A constructor infers them from its fields: `Pair(first = 1, second = "x")` is
+a `Pair(int, Str)`, `Tree.Leaf(5)` a `Tree(int)`. Where a type is expected,
+it decides them instead: `let t: Tree(int) = Tree.Leaf(5)`. A match names the
+generic without arguments, `if t as Tree.{ ... }`; the value's type supplies
+them.
+
+## 3. Calling a generic function
+
+The type arguments are inferred from the arguments: each parameter's type is
+matched against its argument's, through pointers, arrays, maps, optionals,
+results and generic types. `*T` also matches a `T` passed by address, and
+`?T` a plain `T`. A literal is `int` or `f64`. There is no explicit form yet;
+a type parameter that no argument determines is the error `cannot infer T
+for f: no argument says what it is`.
+
+Inline functions can be generic: `fn each_pair[T](xs: *Array(T), body:
+#block(a: T, b: T))` works with `for a, b in each_pair(&xs)`.
+
+## 4. Checking
+
+There are no constraints on type parameters. An instance is checked as if the
+type arguments had been written in place of the parameters, so whatever the
+body does must make sense for those types. Using `T` in a way one instance
+does not support is an error in that instance, with a note naming it:
+
+```
+error: cannot move this own value out, use replace or pop
+note: in get[File], instantiated here
+```
+
+This is how own-ness works across generics: `fn get[T](xs: *Array(T), i: int)
+-> T` copies an element, which is fine for `get[int]` and an error for
+`get[File]`. Separate functions cover the two cases where it matters (`free`
+and a version that hands out own elements).
+
+## 5. Compilation
+
+Generic declarations are not checked or compiled by themselves. An instance
+is made once per declaration and list of type arguments: the declaration is
+parsed again from its tokens into fresh nodes, its signature is resolved
+with the parameters bound, and its body is checked after the code that
+needed it. Instances that make further instances are handled the same way.
+Each function instance is compiled once, as its own symbol.
+
+A generic that instantiates itself with ever larger types is stopped after
+20000 instances.

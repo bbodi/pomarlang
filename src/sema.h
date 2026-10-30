@@ -11,6 +11,7 @@ enum {
 	TY_NONE_LIT,  /* `none` before the context gives it a type */
 	TY_STR, TY_STRING, TY_PTR, TY_ARRAY, TY_MAP, TY_OPT, TY_RESULT,
 	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK, TY_POOL, TY_HANDLE,
+	TY_TPARAM,    /* a type parameter's placeholder while inferring: a = its index */
 };
 
 enum {
@@ -30,7 +31,8 @@ typedef struct {
 	StrId name;
 	u32 tag;          /* global tag of an error struct */
 	u32 payload_off;  /* unions, optionals, results, error sets */
-	const void *tg;   /* tinygen type, built lazily by the code generator */
+	const void *tg;   /* unused */
+	u32 targs;        /* an instance of a generic type: extra[n, TypeId...] */
 } Type;
 
 typedef struct { StrId name; TypeId type; u32 offset; u32 tok; } TField;
@@ -52,6 +54,7 @@ TypeId type_array(TypeId elem);
 TypeId type_map(TypeId k, TypeId v);
 TypeId type_pool(TypeId elem);
 TypeId type_handle(TypeId elem);
+TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
 TypeId type_new(int kind, StrId name);
@@ -74,7 +77,7 @@ TypeId tfield_type(TypeId st, StrId name, u32 *offset, int *index);
 enum { D_FN, D_EXTERN, D_TYPE, D_STATIC, D_IMPORT, D_LOCAL, D_PARAM, D_BLOCKPARAM };
 enum {
 	DF_PUB = 1, DF_MUT = 2, DF_RO = 4, DF_INLINE = 8, DF_BORROW = 16, DF_OWNPARAM = 32,
-	DF_CHECKED = 64, DF_BUSY = 128,
+	DF_CHECKED = 64, DF_BUSY = 128, DF_GENERIC = 256, DF_INSTANCE = 512,
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;

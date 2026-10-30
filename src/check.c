@@ -95,6 +95,71 @@ static int visible(u32 d, u32 tok) {
 
 static TypeId resolve_type(u32 n);
 
+/* ======================================================================
+ * Generics: type parameters resolve through an environment; generic types
+ * and functions are instantiated per list of type arguments, each once.
+ * ====================================================================== */
+typedef struct { StrId names[16]; TypeId types[16]; u32 n; } TEnv;
+static TEnv tenv;
+static TypeId generic_hint = NONE;   /* an instance a bare generic name may stand for */
+
+/* binds the type parameters of record prec ([n, StrId...]) to args */
+static void tenv_set(u32 prec, const TypeId *args) {
+	tenv.n = extra.v[prec] > 16 ? 16 : extra.v[prec];
+	for (u32 i = 0; i < tenv.n; i++) { tenv.names[i] = extra.v[prec + 1 + i]; tenv.types[i] = args[i]; }
+}
+static u32 decl_tparams(u32 d, u32 *first_tok) {
+	u32 rec, ft;
+	if (!generic_params(decls.v[d].node, &rec, &ft)) return NONE;
+	if (first_tok) *first_tok = ft;
+	return rec;
+}
+
+typedef struct { u32 decl; u32 n; TypeId args[16]; u32 result; u32 tok; } Inst;
+static VEC(Inst) type_insts;
+static VEC(Inst) fn_insts;
+static VecU32 pending_insts;
+static Inst *inst_ctx;   /* the function instance being checked, for error notes */
+
+static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
+	VEC(Inst) *v = vv;
+	for (u32 i = 0; i < v->n; i++) {
+		Inst *x = &v->v[i];
+		if (x->decl != d || x->n != n) continue;
+		int same = 1;
+		for (u32 k = 0; k < n && same; k++) same = x->args[k] == args[k];
+		if (same) return x;
+	}
+	return NULL;
+}
+
+static void fill_type(u32 d, TypeId t);
+
+static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
+	Inst *have = inst_find(&type_insts, d, args, n);
+	if (have) return have->result;
+	if (type_insts.n > 20000) { error_at(tok, "too many instances of generic types: a type that instantiates itself with growing arguments?"); return T_BAD_ID; }
+	u32 node = decls.v[d].node;
+	int tk = NK(node) == N_UNION ? TY_UNION : TY_STRUCT;
+	TypeId t = type_new(tk, decls.v[d].name);
+	types.v[t].decl = d;
+	if (NF(node) & F_OWN) types.v[t].flags |= TF_DECLOWN;
+	if (NF(node) & F_PACKED) types.v[t].flags |= TF_PACKED;
+	types.v[t].targs = extra.n;
+	vpush(extra, n);
+	for (u32 k = 0; k < n; k++) vpush(extra, args[k]);
+	Inst in; memset(&in, 0, sizeof in);
+	in.decl = d; in.n = n; in.result = t; in.tok = tok;
+	for (u32 k = 0; k < n && k < 16; k++) in.args[k] = args[k];
+	vpush(type_insts, in);   /* before the fields: a field may name this same instance */
+	TEnv save = tenv; TypeId save_hint = generic_hint;
+	tenv_set(decl_tparams(d, NULL), args);
+	generic_hint = NONE;
+	fill_type(d, t);
+	tenv = save; generic_hint = save_hint;
+	return t;
+}
+
 /* Camel path, maybe qualified: a type, or a variant of a union. */
 static TypeId resolve_type_name(u32 n, int allow_variant) {
 	u32 rec = NB(n);
@@ -106,12 +171,35 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 	u32 tok = NT(n);
 	TypeId t = NONE;
 	u32 mod = cur_mod;
+	if (NA(n) == NONE) for (u32 k = 0; k < tenv.n; k++) if (tenv.names[k] == first) {
+		/* a type parameter */
+		if (na) error_at(tok, "%s is a type parameter and takes no type arguments", str_of(first));
+		if (nn > 1) error_at(tok, "%s is a type parameter, it has no nested types", str_of(first));
+		return tenv.types[k];
+	}
 	if (NA(n) != NONE) {
 		mod = lookup_import(cur_mod, NA(n), tok);
 		if (mod == NONE) return T_BAD_ID;
 	}
 	int d = module_lookup(mod, first);
-	if (d >= 0 && decls.v[d].kind == D_TYPE) {
+	if (d >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_GENERIC)) {
+		if (mod != cur_mod) visible((u32)d, tok);
+		u32 prec = decl_tparams((u32)d, NULL);
+		u32 np = extra.v[prec];
+		TypeId hint = generic_hint;
+		if (hint != NONE && (types.v[hint].flags & TF_VARIANT)) hint = types.v[hint].a;
+		if (na == 0) {
+			if (hint != NONE && types.v[hint].decl == (u32)d && types.v[hint].targs != NONE) t = hint;
+			else { error_at(tok, "%s needs its type arguments: %s(...)", str_of(first), str_of(first)); return T_BAD_ID; }
+		} else if (na != np) { error_at(tok, "%s takes %u type argument%s", str_of(first), np, np == 1 ? "" : "s"); return T_BAD_ID; }
+		else {
+			TypeId targ[16];
+			for (u32 k = 0; k < na && k < 16; k++) targ[k] = resolve_type(args[k]);
+			u32 save_mod = cur_mod; cur_mod = decls.v[d].mod;
+			t = instantiate_type((u32)d, targ, na, tok);
+			cur_mod = save_mod;
+		}
+	} else if (d >= 0 && decls.v[d].kind == D_TYPE) {
 		if (mod != cur_mod) visible((u32)d, tok);
 		t = decls.v[d].type;
 		if (na) error_at(tok, "%s takes no type arguments", str_of(first));
@@ -257,6 +345,12 @@ static void collect_module(u32 mi) {
 		if (kind == D_STATIC && !(NF(n) & F_MUT)) decls.v[d].flags |= DF_RO;
 		mtab_put(mi, name, d);
 		node_ref[n] = d;
+		u32 grec, gft;
+		if ((kind == D_TYPE || kind == D_FN) && generic_params(n, &grec, &gft)) {
+			/* generic: nothing to resolve until it is instantiated */
+			decls.v[d].flags |= DF_GENERIC;
+			continue;
+		}
 		if (kind == D_TYPE) {
 			int tk = NK(n) == N_STRUCT || NK(n) == N_ERROR ? TY_STRUCT : NK(n) == N_UNION ? TY_UNION : TY_ERRSET;
 			TypeId t = type_new(tk, name);
@@ -285,8 +379,14 @@ static void flatten_errset(TypeId set, TypeId member, u32 tok, VecU32 *out) {
 static void resolve_errset(u32 d);
 
 static void resolve_type_decl(u32 d) {
+	cur_mod = decls.v[d].mod;
+	fill_type(d, decls.v[d].type);
+}
+
+/* the fields or variants of declaration d, into type t (the declared type, or an instance) */
+static void fill_type(u32 d, TypeId t) {
 	u32 n = decls.v[d].node;
-	TypeId t = decls.v[d].type;
+	u32 save_mod = cur_mod;
 	cur_mod = decls.v[d].mod;
 	switch (NK(n)) {
 	case N_STRUCT: case N_ERROR: fill_fields(t, NA(n), NB(n)); break;
@@ -314,6 +414,7 @@ static void resolve_type_decl(u32 d) {
 	}
 	case N_ERRSET: resolve_errset(d); break;
 	}
+	cur_mod = save_mod;
 }
 
 static void resolve_errset(u32 d) {
@@ -363,6 +464,54 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 	if (s.is_inline) decls.v[d].flags |= DF_INLINE;
 }
 
+static int scan_block_calls(u32 n, StrId name, int depth);
+
+/* a generic function for these type arguments: its declaration parsed again into fresh
+   nodes, its signature resolved with the parameters bound; the body is checked later */
+static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
+	Inst *have = inst_find(&fn_insts, d, args, n);
+	if (have) return have->result;
+	if (fn_insts.n > 20000) { error_at(tok, "too many instances of generic functions: one that calls itself with growing type arguments?"); return NONE; }
+	u32 ft, prec = decl_tparams(d, &ft);
+	u32 node = reparse_decl(ft);
+	sema_tables_grow();
+	u32 d2 = new_decl(D_FN, decls.v[d].mod, decls.v[d].name, node, NT(node));
+	decls.v[d2].flags = (u16)((decls.v[d].flags & DF_PUB) | DF_INSTANCE);
+	node_ref[node] = d2;
+	Inst in; memset(&in, 0, sizeof in);
+	in.decl = d; in.n = n; in.result = d2; in.tok = tok;
+	for (u32 k = 0; k < n && k < 16; k++) in.args[k] = args[k];
+	vpush(fn_insts, in);
+	TEnv save = tenv; u32 save_mod = cur_mod; TypeId save_hint = generic_hint;
+	cur_mod = decls.v[d].mod; generic_hint = NONE;
+	tenv_set(prec, args);
+	u32 rec = NA(node);
+	sig_from(d2, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 0);
+	tenv = save; cur_mod = save_mod; generic_hint = save_hint;
+	Sig *s = &sigs.v[decls.v[d2].aux];
+	if (s->is_inline) {
+		u32 body = extra.v[rec + 3];
+		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
+			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
+	}
+	vpush(pending_insts, d2);
+	return d2;
+}
+
+static const char *inst_name(u32 d, const TypeId *args, u32 n) {
+	static __thread char b[512];
+	int l = snprintf(b, sizeof b, "%s[", str_of(decls.v[d].name));
+	for (u32 i = 0; i < n && l < 480; i++) l += snprintf(b + l, sizeof b - (size_t)l, "%s%s", i ? ", " : "", type_str(args[i]));
+	snprintf(b + l, sizeof b - (size_t)l, "]");
+	return b;
+}
+
+/* after an error inside an instance: which one, and where it was made */
+static void inst_error_note(void) {
+	if (!inst_ctx) return;
+	note_at(inst_ctx->tok, "in %s, instantiated here", inst_name(inst_ctx->decl, inst_ctx->args, inst_ctx->n));
+}
+
 /* ffi: only scalars and pointers to them cross */
 static int ffi_ok(TypeId t) {
 	Type *ty = &types.v[t];
@@ -379,6 +528,12 @@ static void resolve_sigs(void) {
 		Decl *dd = &decls.v[d];
 		cur_mod = dd->mod;
 		u32 n = dd->node;
+		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) {
+			/* instances get signatures; here only whether it is inline */
+			u32 rec = NA(n);
+			for (u32 i = 0; i < extra.v[rec + 1]; i++) if (NK(NA(extra.v[extra.v[rec] + i])) == N_TY_BLOCK) decls.v[d].flags |= DF_INLINE;
+			continue;
+		}
 		if (dd->kind == D_FN) {
 			u32 rec = NA(n);
 			if (extra.v[rec + 4]) error_at(extra.v[rec + 5], "where clauses are only for builtin generics; user generics do not exist yet");
@@ -515,7 +670,7 @@ static void list_consumers(TypeId t, u32 tok) {
 	buf[0] = 0;
 	for (u32 s = 0; s < sigs.n; s++) {
 		Sig *sg = &sigs.v[s];
-		if (sg->decl == NONE || decls.v[sg->decl].kind != D_FN) continue;
+		if (sg->decl == NONE || decls.v[sg->decl].kind != D_FN || (decls.v[sg->decl].flags & DF_INSTANCE)) continue;
 		for (u32 i = 0; i < sg->np; i++) {
 			SigParam *sp = &sparams.v[sg->pstart + i];
 			if (sp->type != t || !sp->own) continue;
@@ -1160,7 +1315,152 @@ static TypeId recv_type_peek(u32 r) {
 /* calls between inline functions, to reject cycles: they would expand forever */
 static VecU32 inline_edges;   /* pairs: caller decl, callee decl */
 
+/* ---- inference of type arguments ---- */
+
+/* the type an argument will have, without consuming anything yet */
+static TypeId peek_arg(u32 a) {
+	switch (NK(a)) {
+	case N_NAMED: return peek_arg(NA(a));
+	case N_MARK: return peek_arg(NA(a));
+	case N_ADDR: { TypeId in = peek_arg(NA(a)); return in == NONE ? NONE : type_ptr(in, (NF(a) & F_MUT) != 0); }
+	case N_INT: return T_INT_ID;
+	case N_FLOAT: return T_F64_ID;
+	case N_BLOCKEXPR: return NONE;
+	}
+	if (is_lit(a)) return NK(NA(a)) == N_FLOAT ? T_F64_ID : T_INT_ID;
+	int sup = suppress_use; suppress_use = 1;
+	TypeId t = check_expr(a, NONE);
+	suppress_use = sup;
+	return t;
+}
+
+/* binds type parameters in pattern p so that p matches the actual type a */
+static void unify(TypeId p, TypeId a, TypeId *bound) {
+	if (p == NONE || a == NONE || types.v[a].kind == TY_BAD || types.v[a].kind == TY_NEVER) return;
+	Type *pt = &types.v[p], *at = &types.v[a];
+	switch (pt->kind) {
+	case TY_TPARAM:
+		if (bound[pt->a] == NONE && at->kind != TY_NONE_LIT) bound[pt->a] = decay(a);
+		return;
+	case TY_PTR: unify(pt->a, at->kind == TY_PTR ? at->a : a, bound); return;   /* *T also takes a T place */
+	case TY_OPT: unify(pt->a, at->kind == TY_OPT ? at->a : a, bound); return;   /* a T lifts into ?T */
+	case TY_ARRAY: case TY_POOL: case TY_HANDLE: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
+	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
+	case TY_STRUCT: case TY_UNION: {
+		if (pt->targs == NONE) return;
+		TypeId ai = (at->flags & TF_VARIANT) ? at->a : a;
+		Type *it = &types.v[ai];
+		if (it->decl != pt->decl || it->targs == NONE) return;
+		u32 k = extra.v[pt->targs];
+		for (u32 i = 0; i < k; i++) unify(extra.v[pt->targs + 1 + i], extra.v[it->targs + 1 + i], bound);
+		return;
+	}
+	}
+}
+
+/* placeholders T0, T1, ... for a generic declaration's parameters */
+static u32 placeholders(u32 d, TypeId *out) {
+	u32 prec = decl_tparams(d, NULL);
+	u32 np = extra.v[prec] > 16 ? 16 : extra.v[prec];
+	for (u32 i = 0; i < np; i++) out[i] = type_tparam(i);
+	return np;
+}
+
+static int all_bound(u32 d, const TypeId *bound, u32 np, u32 tok, const char *what) {
+	u32 prec = decl_tparams(d, NULL);
+	for (u32 i = 0; i < np; i++) if (bound[i] == NONE) {
+		error_at(tok, "cannot infer %s for %s: no argument says what it is", str_of(extra.v[prec + 1 + i]), what);
+		return 0;
+	}
+	return 1;
+}
+
+/* the instance a call of generic function d needs, from its arguments */
+static u32 infer_call(u32 n, u32 d) {
+	u32 node = decls.v[d].node, rec = NA(node);
+	u32 ps = extra.v[rec], np = extra.v[rec + 1];
+	TypeId ph[16]; u32 ntp = placeholders(d, ph);
+	TEnv save = tenv; u32 save_mod = cur_mod;
+	cur_mod = decls.v[d].mod;
+	tenv_set(decl_tparams(d, NULL), ph);
+	TypeId pat[64];
+	for (u32 i = 0; i < np && i < 64; i++) pat[i] = resolve_type(NA(extra.v[ps + i]));
+	tenv = save; cur_mod = save_mod;
+	/* match arguments to parameters as check_args does: positional first, then named */
+	u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
+	u32 pos = 0;
+	for (u32 i = 0; i < call_nargs; i++) {
+		u32 a = call_args[i];
+		if (NK(a) == N_NAMED) {
+			for (u32 j = 0; j < np && j < 64; j++) if (TOKSTR(NT(extra.v[ps + j])) == TOKSTR(NT(a))) res[j] = NA(a);
+		} else if (pos < np && pos < 64) res[pos++] = a;
+	}
+	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = NONE;
+	/* the u32 *call_args buffer is shared: peek_arg may check nested calls, so copy first */
+	u32 args[64]; for (u32 j = 0; j < np && j < 64; j++) args[j] = res[j];
+	for (u32 j = 0; j < np && j < 64; j++) if (args[j] != NONE && types.v[pat[j]].kind != TY_BLOCK) unify(pat[j], peek_arg(args[j]), bound);
+	if (!all_bound(d, bound, ntp, NT(n), str_of(decls.v[d].name))) return NONE;
+	return instantiate_fn(d, bound, ntp, NT(n));
+}
+
+/* a constructor of a generic struct, or of a variant of a generic union, without type
+   arguments: Pair(a = 1, b = "x"), Tree.Leaf(5). The arguments decide the instance. */
+static TypeId infer_constructor(u32 tyname, u32 d, u32 *cargs, u32 nargs, TypeId exp) {
+	TypeId hint = exp;
+	if (hint != NONE && types.v[hint].kind == TY_OPT) hint = types.v[hint].a;
+	if (hint != NONE && (types.v[hint].flags & TF_VARIANT)) hint = types.v[hint].a;
+	if (hint != NONE && types.v[hint].decl == d && types.v[hint].targs != NONE) {
+		TypeId save = generic_hint; generic_hint = hint;
+		TypeId t = resolve_type_name(tyname, 1);
+		generic_hint = save;
+		return t;
+	}
+	TypeId ph[16]; u32 ntp = placeholders(d, ph);
+	u32 save_mod = cur_mod; cur_mod = decls.v[d].mod;
+	TypeId pinst = instantiate_type(d, ph, ntp, NT(tyname));
+	cur_mod = save_mod;
+	/* the pattern of the constructed type: the instance, or its variant */
+	TypeId pt = pinst;
+	u32 rec = NB(tyname), nn = extra.v[rec];
+	if (nn > 1) { pt = tfield_type(pinst, extra.v[rec + 2], NULL, NULL); if (pt == NONE) { error_at(NT(tyname), "%s has no variant %s", str_of(decls.v[d].name), str_of(extra.v[rec + 2])); return T_BAD_ID; } }
+	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = NONE;
+	u32 args[64]; u32 na = nargs > 64 ? 64 : nargs;
+	for (u32 i = 0; i < na; i++) args[i] = cargs[i];
+	type_layout(pt, NONE);
+	for (u32 i = 0; i < na; i++) {
+		u32 a = args[i];
+		TypeId ft = NONE;
+		if (NK(a) == N_NAMED) ft = tfield_type(pt, TOKSTR(NT(a)), NULL, NULL);
+		else if (types.v[pt].count == 1 && i == 0) ft = tfields.v[types.v[pt].fields].type;
+		if (ft != NONE) unify(ft, peek_arg(a), bound);
+	}
+	if (!all_bound(d, bound, ntp, NT(tyname), str_of(decls.v[d].name))) return T_BAD_ID;
+	save_mod = cur_mod; cur_mod = decls.v[d].mod;
+	TypeId inst = instantiate_type(d, bound, ntp, NT(tyname));
+	cur_mod = save_mod;
+	TypeId save = generic_hint; generic_hint = inst;
+	TypeId t = resolve_type_name(tyname, 1);
+	generic_hint = save;
+	return t;
+}
+
+/* the declaration a type name's first segment names, if it is generic */
+static u32 generic_type_decl(u32 tyname) {
+	u32 rec = NB(tyname);
+	if (extra.v[rec + 1 + extra.v[rec]] != 0) return NONE;   /* has type arguments */
+	u32 mod = cur_mod;
+	if (NA(tyname) != NONE) { int m = module_lookup(cur_mod, NA(tyname)); if (m < 0 || decls.v[m].kind != D_IMPORT) return NONE; mod = decls.v[m].aux; }
+	int d = module_lookup(mod, extra.v[rec + 1]);
+	if (d >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_GENERIC)) return (u32)d;
+	return NONE;
+}
+
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	if (decls.v[d].flags & DF_GENERIC) {
+		u32 d2 = infer_call(n, d);
+		if (d2 == NONE) { for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE); in_unsafe = 0; return set_type(n, T_BAD_ID); }
+		d = d2;
+	}
 	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
 	(void)exp;
 	Sig *s = &sigs.v[decls.v[d].aux];
@@ -1253,8 +1553,8 @@ static TypeId check_call(u32 n, TypeId exp) {
 }
 
 static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
-	(void)exp;
-	TypeId t = resolve_type_name(NA(tyref), 1);
+	u32 gd = generic_type_decl(NA(tyref));
+	TypeId t = gd != NONE ? infer_constructor(NA(tyref), gd, call_args, call_nargs, exp) : resolve_type_name(NA(tyref), 1);
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE); return set_type(n, T_BAD_ID); }
@@ -1825,7 +2125,9 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	TypeId u; int via_ptr, ptr_mut;
 	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
 	ptr_mut = mut_narrowing(n, via_ptr, ptr_mut);
+	TypeId save_hint = generic_hint; generic_hint = u;
 	TypeId named = resolve_type_name(extra.v[rec], 0);
+	generic_hint = save_hint;
 	if (types.v[u].kind != TY_BAD && named != u && types.v[named].kind != TY_BAD) error_at(NT(extra.v[rec]), "the match names %s but the value is %s", type_str(named), type_str(u));
 	if (types.v[u].kind == TY_BAD) u = named;
 	if (types.v[u].kind != TY_UNION && types.v[u].kind != TY_ERRSET) { set_type(n, T_BAD_ID); return T_BAD_ID; }
@@ -1887,7 +2189,9 @@ static void check_ifas(u32 n) {
 	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
 	ptr_mut = mut_narrowing(n, via_ptr, ptr_mut);
 	u32 tn = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
+	TypeId save_hint = generic_hint; generic_hint = u;
 	TypeId vt = resolve_type_name(tn, 1);
+	generic_hint = save_hint;
 	int idx = -1;
 	if (types.v[u].kind == TY_UNION) {
 		if ((types.v[vt].flags & TF_VARIANT) && types.v[vt].a == u) idx = (int)types.v[vt].b;
@@ -2247,7 +2551,10 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_BIN: t = check_bin(n, exp); break;
 	case N_CALL: case N_DOTCALL: t = check_call(n, exp); break;
 	case N_TYPEREF: {
+		TypeId save_hint = generic_hint;
+		if (exp != NONE) generic_hint = types.v[exp].kind == TY_OPT ? types.v[exp].a : exp;
 		TypeId ty = resolve_type_name(NA(n), 1);
+		generic_hint = save_hint;
 		Type *tt = &types.v[ty];
 		if (tt->kind == TY_STRUCT) type_layout(ty, NT(n));
 		if (tt->kind == TY_BAD) t = T_BAD_ID;
@@ -2854,9 +3161,9 @@ void check_program(void) {
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
 	for (u32 m = 0; m < mods.n; m++) collect_module(m);
 	u32 nd = decls.n;
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC)) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
 	resolve_sigs();
 	/* defaults, checked once in an empty function */
 	for (u32 s = 0; s < sigs.n; s++) for (u32 i = 0; i < sigs.v[s].np; i++) {
@@ -2867,16 +3174,31 @@ void check_program(void) {
 		check_value(sp->def, sp->type, MV_BORROW);
 	}
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_STATIC) { reset_fn_state(); static_type(d); }
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE)) {
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE) && !(decls.v[d].flags & DF_GENERIC)) {
 		Sig *s = &sigs.v[decls.v[d].aux];
 		u32 body = extra.v[NA(decls.v[d].node) + 3];
 		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
 			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
 	}
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN) {
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & DF_GENERIC)) {
 		check_fn(d);
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
 	}
+	/* the instances the program uses, including ones those instances make */
+	error_hook = inst_error_note;
+	for (u32 i = 0; i < pending_insts.n; i++) {
+		u32 d2 = pending_insts.v[i];
+		Inst *fi = NULL;
+		for (u32 k = 0; k < fn_insts.n; k++) if (fn_insts.v[k].result == d2) { fi = &fn_insts.v[k]; break; }
+		u32 idx = (u32)(fi - fn_insts.v);
+		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
+		inst_ctx = &fn_insts.v[idx];
+		check_fn(d2);
+		inst_ctx = NULL;
+		tenv.n = 0;
+		if (!(decls.v[d2].flags & DF_INLINE)) vpush(fn_order, d2);
+	}
+	error_hook = NULL;
 	/* inline functions may not reach themselves */
 	for (u32 d = 0; d < nd; d++) {
 		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_INLINE)) continue;

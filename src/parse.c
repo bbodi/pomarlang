@@ -598,7 +598,33 @@ static u32 parse_stmt(void) {
 
 /* ---- declarations ---- */
 
+/* (decl node, type parameter record [n, StrId...], first token) for each generic declaration */
+static VecU32 generics;
+
+int generic_params(u32 decl_node, u32 *rec, u32 *first_tok) {
+	for (u32 i = 0; i + 2 < generics.n; i += 3) if (generics.v[i] == decl_node) { *rec = generics.v[i + 1]; *first_tok = generics.v[i + 2]; return 1; }
+	return 0;
+}
+
+/* [T, U] after a declaration's name; NONE when there is none */
+static u32 parse_tparams(void) {
+	if (!at(T_LBRACK)) return NONE;
+	adv();
+	u32 names[16]; u32 n = 0;
+	while (!at(T_RBRACK) && !at(T_EOF)) {
+		u32 t = expect(T_TIDENT, "a type parameter, like T");
+		for (u32 k = 0; k < n; k++) if (names[k] == TOKSTR(t)) error_at(t, "type parameter %s given twice", str_of(TOKSTR(t)));
+		if (n < 16) names[n++] = TOKSTR(t);
+		if (!accept(T_COMMA)) break;
+	}
+	expect(T_RBRACK, "]");
+	if (!n) error_at(P, "[] needs at least one type parameter");
+	u32 rec = extra.n; xput(n); for (u32 k = 0; k < n; k++) xput(names[k]);
+	return rec;
+}
+
 static u32 parse_decl(void) {
+	u32 decl_first = P;
 	int fl = 0;
 	u32 link = NONE;
 	int packed = 0;
@@ -640,6 +666,7 @@ static u32 parse_decl(void) {
 	case T_FN: {
 		adv();
 		u32 name = expect(T_IDENT, "function name");
+		u32 tp = parse_tparams();
 		u32 np; u32 ps = parse_params(&np, 1);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
@@ -647,17 +674,23 @@ static u32 parse_decl(void) {
 		if (accept(T_WHERE)) { wk = accept(T_OWN) ? 1 : (expect(T_PLAIN, "own or plain"), 2); wt = expect(T_TIDENT, "type parameter"); }
 		u32 body = parse_block();
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body); xput(wk); xput(wt);
-		return mkf(N_FN, name, rec, 0, fl, 0);
+		u32 fnode = mkf(N_FN, name, rec, 0, fl, 0);
+		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
+		return fnode;
 	}
 	case T_STRUCT: {
 		adv();
 		u32 name = expect(T_TIDENT, "struct name");
+		u32 tp = parse_tparams();
 		u32 s, c; parse_fields(&s, &c);
-		return mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), 0);
+		u32 node = mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), 0);
+		if (tp != NONE) { vpush(generics, node); vpush(generics, tp); vpush(generics, decl_first); }
+		return node;
 	}
 	case T_UNION: {
 		adv();
 		u32 name = expect(T_TIDENT, "union name");
+		u32 utp = parse_tparams();
 		expect(T_LBRACE, "{");
 		u32 mark = list_begin();
 		skip_nl();
@@ -673,7 +706,9 @@ static u32 parse_decl(void) {
 		}
 		expect(T_RBRACE, "}");
 		u32 c; u32 s = list_end(mark, &c);
-		return mkf(N_UNION, name, s, c, fl, 0);
+		u32 node = mkf(N_UNION, name, s, c, fl, 0);
+		if (utp != NONE) { vpush(generics, node); vpush(generics, utp); vpush(generics, decl_first); }
+		return node;
 	}
 	case T_ERROR: {
 		adv();
@@ -723,6 +758,16 @@ static u32 parse_decl(void) {
 	error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	while (!at(T_NL) && !at(T_EOF)) adv();
 	return NONE;
+}
+
+/* parses one declaration again from its first token, for an instantiation */
+u32 reparse_decl(u32 first_tok) {
+	u32 save_p = P, save_mod = mod_id;
+	P = first_tok;
+	mod_id = toks.v[first_tok].mod;
+	u32 n = parse_decl();
+	P = save_p; mod_id = save_mod;
+	return n;
 }
 
 u32 parse_module(u32 mi) {
