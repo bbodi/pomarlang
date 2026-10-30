@@ -128,7 +128,8 @@ static int fixed_count_at(u32 p) { return (K(p) == T_INT || is_caps_tok(p)) && K
 static int fixed_type_in_expr(void) {
 	if (!at(T_LBRACK) || !fixed_count_at(P + 1)) return 0;
 	int k = K(P + 3);
-	return is_numeric_kw(k) || k == T_TIDENT || k == T_LBRACK || k == T_STAR || k == T_QUESTION;
+	return is_numeric_kw(k) || k == T_TIDENT || k == T_LBRACK || k == T_STAR || k == T_QUESTION ||
+		(k == T_IDENT && K(P + 4) == T_COLONCOLON);   /* [N]mod::T */
 }
 static int no_fill_args;   /* parsing the element type of [N]T(fill = x): the ( is not type arguments */
 
