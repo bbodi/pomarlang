@@ -2036,7 +2036,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	in_unsafe = 0;
 	u32 *A;
 	u32 cn = call_nargs;
-	u32 local[16]; for (u32 i = 0; i < cn && i < 16; i++) local[i] = call_args[i];
+	if (cn > 16) { error_at(NT(n), "more than 16 arguments to %s, a format string included, is not supported", nm); return set_type(n, T_BAD_ID); }
+	u32 local[16]; for (u32 i = 0; i < cn; i++) local[i] = call_args[i];
 	A = local; call_args = local;
 	TypeId r = T_NOTHING_ID;
 	switch (bi) {

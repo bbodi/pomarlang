@@ -88,7 +88,17 @@ static void parse_fields(u32 *start, u32 *count) {
 	*start = list_end(mark, count);
 }
 
-static u32 parse_params(u32 *count, int allow_default) {
+/* fixed limits the compiler keeps small buffers for; past them is an error, never a silent cut */
+#define MAX_PARAMS 64
+#define MAX_BLOCK_PARAMS 16
+#define MAX_FOR_VARS 8
+#define MAX_TYPE_ARGS 16
+static void over_limit(u32 tok, u32 n, u32 max, const char *what) {
+	if (n == max + 1) error_at(tok, "more than %u %s is not supported", max, what);
+}
+
+/* max: MAX_PARAMS for functions, MAX_BLOCK_PARAMS for a #block type */
+static u32 parse_params(u32 *count, int allow_default, u32 max) {
 	expect(T_LPAREN, "(");
 	u32 mark = list_begin();
 	while (!at(T_RPAREN) && !at(T_EOF)) {
@@ -99,6 +109,7 @@ static u32 parse_params(u32 *count, int allow_default) {
 		u32 def = NONE;
 		if (allow_default && accept(T_EQ)) def = parse_expr();
 		vpush(scratch, mkf(N_PARAM, name, ty, def, fl, 0));
+		over_limit(name, scratch.n - mark, max, max == MAX_PARAMS ? "parameters" : "#block parameters");
 		if (!accept(T_COMMA)) break;
 	}
 	expect(T_RPAREN, ")");
@@ -134,8 +145,9 @@ static u32 parse_type_name(u32 qual, int with_args) {
 	if (with_args && at(T_LPAREN) && !(no_fill_args && K(P + 1) == T_IDENT && K(P + 2) == T_EQ && !strcmp(str_of(TOKSTR(P + 1)), "fill"))) {
 		adv();
 		while (!at(T_RPAREN) && !at(T_EOF)) {
+			u32 tk = P;
 			u32 t = parse_type();
-			if (nargs < 16) args[nargs++] = t;
+			if (nargs < MAX_TYPE_ARGS) args[nargs++] = t; else { nargs++; over_limit(tk, nargs, MAX_TYPE_ARGS, "type arguments"); nargs = MAX_TYPE_ARGS; }
 			if (!accept(T_COMMA)) break;
 		}
 		expect(T_RPAREN, ")");
@@ -174,7 +186,7 @@ static u32 parse_type_one(void) {
 	}
 	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c); return mk(N_TY_ANON, t, s, c); }
 	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
-		adv(); u32 c; u32 s = parse_params(&c, 0);
+		adv(); u32 c; u32 s = parse_params(&c, 0, MAX_BLOCK_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
 		u32 rec = extra.n; xput(s); xput(c); xput(ret);
@@ -239,7 +251,7 @@ static u32 parse_block_expr(void) {
 	if (K(q) == T_FATARROW) { P = q + 1; has_params = 0; }
 	if (has_params) {
 		P = q;
-		while (!at(T_FATARROW)) { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 nt = expect(T_IDENT, "block parameter"); if (np < 16) ptoks[np++] = nt | m; if (!accept(T_COMMA)) break; }
+		while (!at(T_FATARROW)) { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 nt = expect(T_IDENT, "block parameter"); if (np < MAX_BLOCK_PARAMS) ptoks[np++] = nt | m; else error_at(nt, "more than %u block parameters is not supported", MAX_BLOCK_PARAMS); if (!accept(T_COMMA)) break; }
 		expect(T_FATARROW, "=>");
 	}
 	u32 mark = list_begin();
@@ -624,7 +636,7 @@ static u32 parse_loopish(StrId label) {
 	if (accept(T_WHILE)) { u32 c = parse_expr(); u32 b = parse_block(); u32 rec = extra.n; xput(b); xput(label); return mk(N_WHILE, t, c, rec); }
 	if (accept(T_FOR)) {
 		u32 vars[8]; u32 nv = 0;
-		do { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 v = expect(T_IDENT, "loop variable"); if (nv < 8) vars[nv++] = v | m; } while (accept(T_COMMA));
+		do { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 v = expect(T_IDENT, "loop variable"); if (nv < MAX_FOR_VARS) vars[nv++] = v | m; else error_at(v, "more than %u loop variables is not supported", MAX_FOR_VARS); } while (accept(T_COMMA));
 		expect(T_IN, "in");
 		u32 it = parse_expr();
 		u32 b = parse_block();
@@ -701,7 +713,7 @@ static u32 parse_tparams(void) {
 	while (!at(T_RBRACK) && !at(T_EOF)) {
 		u32 t = expect(T_TIDENT, "a type parameter, like T");
 		for (u32 k = 0; k < n; k++) if (names[k] == TOKSTR(t)) error_at(t, "type parameter %s given twice", str_of(TOKSTR(t)));
-		if (n < 16) names[n++] = TOKSTR(t);
+		if (n < MAX_TYPE_ARGS) names[n++] = TOKSTR(t); else error_at(t, "more than %u type parameters is not supported", MAX_TYPE_ARGS);
 		if (!accept(T_COMMA)) break;
 	}
 	expect(T_RBRACK, "]");
@@ -754,7 +766,7 @@ static u32 parse_decl(void) {
 		adv();
 		u32 name = expect(T_IDENT, "function name");
 		u32 tp = parse_tparams();
-		u32 np; u32 ps = parse_params(&np, 1);
+		u32 np; u32 ps = parse_params(&np, 1, MAX_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
 		u32 body = parse_block();
@@ -825,7 +837,7 @@ static u32 parse_decl(void) {
 		adv();
 		expect(T_FN, "fn");
 		u32 name = expect(T_IDENT, "function name");
-		u32 np; u32 ps = parse_params(&np, 0);
+		u32 np; u32 ps = parse_params(&np, 0, MAX_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(link);

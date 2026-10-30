@@ -306,3 +306,16 @@ linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.
 
 Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`.
+
+## Limits
+
+The compiler keeps small fixed buffers, so these counts are capped. Going past
+one is the error `more than N ... is not supported`.
+
+| What | At most |
+|---|---|
+| Parameters of a function | 64 |
+| Arguments of a builtin like `println` or `fmt`, the format string included | 16 |
+| Parameters of a `#block` | 16 |
+| Variables of a `for` | 8 |
+| Type parameters, type arguments | 16 |
