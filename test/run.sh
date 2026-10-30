@@ -26,6 +26,12 @@ for f in test/err/*.pmr; do
 	done < "$tmp/want.txt"
 	if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
 done
+# a project directory: pomar build dir finds the one file with fn main
+if $POMAR build test/project --quiet -o "$tmp/project" 2> "$tmp/project.err" && "$tmp/project" | cmp -s - test/project/expected.out; then
+	pass=$((pass+1))
+else
+	echo "FAIL test/project"; cat "$tmp/project.err"; fail=$((fail+1))
+fi
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

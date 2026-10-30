@@ -4,6 +4,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <dirent.h>
+#include <limits.h>
 
 VecModule mods;
 VecU32 module_init_order;
@@ -147,11 +149,54 @@ static int collect_libraries(Toolchain *tc, int wasm, char *libs, size_t cap) {
 	return 0;
 }
 
+/* does the file declare fn main? a text scan, before anything is parsed */
+static int declares_main(const char *path) {
+	u32 n; char *s = read_file(path, &n);
+	if (!s) return 0;
+	int found = 0;
+	for (char *line = s; line && *line && !found; ) {
+		char *p = line;
+		while (*p == ' ' || *p == '\t') p++;
+		if (!strncmp(p, "pub ", 4)) p += 4;
+		if (!strncmp(p, "fn main(", 8) || !strncmp(p, "fn main (", 9)) found = 1;
+		line = strchr(line, '\n');
+		if (line) line++;
+	}
+	free(s);
+	return found;
+}
+
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* pomar build dir: the project is the directory; its one file with fn main is the program */
+static char *find_main(const char *dir) {
+	char path[PATH_MAX];
+	snprintf(path, sizeof path, "%s/main.pmr", dir);
+	if (declares_main(path)) return xstrdup(path);
+	DIR *d = opendir(dir);
+	if (!d) { fprintf(stderr, "pomar: cannot open directory %s\n", dir); exit(1); }
+	char *found[64]; int n = 0;
+	struct dirent *e;
+	while ((e = readdir(d))) {
+		size_t l = strlen(e->d_name);
+		if (l < 5 || strcmp(e->d_name + l - 4, ".pmr")) continue;
+		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+		if (declares_main(path) && n < 64) found[n++] = xstrdup(path);
+	}
+	closedir(d);
+	if (n == 1) return found[0];
+	if (n == 0) { fprintf(stderr, "pomar: no file in %s declares fn main\n", dir); exit(1); }
+	qsort(found, (size_t)n, sizeof found[0], cmp_str);
+	fprintf(stderr, "pomar: %d files in %s declare fn main, build one of them by name:\n", n, dir);
+	for (int i = 0; i < n; i++) fprintf(stderr, "  %s\n", found[i]);
+	exit(1);
+}
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr [-o out] [--release] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
@@ -170,6 +215,16 @@ int main(int argc, char **argv) {
 	if (argc < 3) usage();
 	const char *cmd = argv[1];
 	const char *file = argv[2];
+	char project_name[PATH_MAX] = "";
+	struct stat sb;
+	if (stat(file, &sb) == 0 && S_ISDIR(sb.st_mode)) {
+		/* a directory: the output is named after it, like go build */
+		char real[PATH_MAX];
+		if (!realpath(file, real)) snprintf(real, sizeof real, "%s", file);
+		const char *b = strrchr(real, '/');
+		snprintf(project_name, sizeof project_name, "%s", b && b[1] ? b + 1 : "main");
+		file = find_main(file);
+	}
 	const char *out = NULL;
 	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0;
 	const char *cc_name = getenv("CC");
@@ -208,7 +263,10 @@ int main(int argc, char **argv) {
 
 	char exe[4096], obj[4096];
 	if (out) snprintf(exe, sizeof exe, "%s", out);
-	else {
+	else if (project_name[0]) {
+		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%s%s", (int)getpid(), project_name, wasm ? ".wasm" : "");
+		else snprintf(exe, sizeof exe, "%s%s", project_name, wasm ? ".wasm" : "");
+	} else {
 		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
 		const char *dot = strrchr(base, '.');
 		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");

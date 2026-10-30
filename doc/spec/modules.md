@@ -16,6 +16,16 @@ The module is referred to by its last path segment, or the `as` name.
 Imports are not transitive, and cycles are an error:
 `net/pool imports net/conn imports net/pool`.
 
+## 1a. Projects
+
+A project is a folder. `pomar build dir` builds the folder's `main.pmr`, or
+else its one file that declares `fn main`; two such files is an error that
+lists them. Imports resolve from that folder. The output is named after the
+folder, in the current directory, as with `go build`. There is no build file:
+what a module needs from the system it declares itself, with `#library`
+(ffi chapter); choices about one build (`--release`, `--target`, `-o`) stay on
+the command line.
+
 ## 2. Qualified names
 
 Every use of an imported name is qualified with `::`. Nothing is ever

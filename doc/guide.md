@@ -5,7 +5,9 @@ chapters in `doc/spec/` give the reasons; this page gives the forms.
 
 ```
 make                                  # builds build/pomar and build/rt.o
-./build/pomar run file.pmr -- args    # build and run
+./build/pomar build .                 # a project: the folder's one file with fn main; output named after the folder
+./build/pomar run . -- args           # build and run a project
+./build/pomar run file.pmr -- args    # build and run one file
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
                                       # every command prints phase timings on stderr; --quiet hides them
@@ -171,8 +173,11 @@ find_first(&xs, { x => x > 8 })                // or to your own #block function
 
 ## Modules
 
-One file is one module. `import "lib/geom"` (relative to the main file's
-folder) or `import "std/os"`. Use names as `geom::length(v)`; declarations are
+One file is one module. `import "lib/geom"` (relative to the project folder,
+the main file's folder) or `import "std/os"`. A project needs no build file:
+`pomar build dir` takes the folder's `main.pmr`, or else its one file that
+declares `fn main`, and names the output after the folder. Libraries a module
+needs are declared in it with `#library`. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 

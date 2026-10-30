@@ -26,6 +26,7 @@ TINYGEN=/path/to/tinygen make
 ## Use
 
 ```
+build/pomar build .                             # a project folder, no build file: like go build
 build/pomar run file.pmr -- args
 build/pomar build file.pmr -o prog
 build/pomar check file.pmr
