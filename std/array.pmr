@@ -1,0 +1,19 @@
+// Array, the growable buffer. This module is part of the prelude, like std/str.pmr: it is in every
+// program with no import. Every Array(X) is the compiler's builtin array type of X, whose layout this
+// struct states; push, pop, len, cap, slicing, sort, indexing and the constructors are builtins.
+// The fields are private, so only this module can open an Array or build one by field.
+
+pub struct Array[T] { ptr: *mut T, len: int, cap: int }
+
+// The address of the first element: a.ptr() reads it, (&mut a).ptr_mut() may write through it.
+pub fn ptr[T](a: *Array(T)) -> *T {
+    return a.ptr
+}
+pub fn ptr_mut[T](a: *mut Array(T)) -> *mut T {
+    return a.ptr
+}
+
+// An Array over n elements at p, len and cap both n. Nothing is copied or checked: p must stay valid.
+pub #unsafe fn from_ptr[T](p: *T, n: int) -> Array(T) {
+    return Array(ptr = #cast(*mut T, p), len = n, cap = n)
+}

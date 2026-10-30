@@ -55,6 +55,8 @@ TypeId type_ptr(TypeId to, int mut);
 TypeId type_array(TypeId elem);
 TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
+void type_seed_fields(TypeId t);   /* the private fields of an Array or Map type, from the prelude declaration */
+extern u32 array_decl, map_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
@@ -125,7 +127,6 @@ enum {
 	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL,
 	/* iteration */
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
-	BI_ARRAY_FROM_PTR,   /* #unsafe Array(T).from_ptr(p, n), reached only through check_type_call */
 	BI_COUNT
 };
 extern const char *bi_names[];
@@ -158,6 +159,7 @@ void sema_tables_grow(void);
 /* the program */
 extern u32 main_decl;
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
+extern u32 prelude_array_mod, prelude_map_mod;   /* std/array.pmr and std/map.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

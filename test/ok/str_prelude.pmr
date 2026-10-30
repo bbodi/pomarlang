@@ -43,9 +43,9 @@ fn main() {
     // from_ptr: any bytes, no copy
     let mut b = Array(u8, len = 5)
     for i in 0..5 { set b[i] = #cast(u8, 97 + i) }
-    let a = #unsafe Str.from_ptr(b.ptr, 3)
+    let a = #unsafe Str.from_ptr(b.ptr(), 3)
     println("{} {}", a, a.len())
-    println("{}", (#unsafe Str.from_ptr(b.ptr, 0)).len())
+    println("{}", (#unsafe Str.from_ptr(b.ptr(), 0)).len())
 
     // from_bytes: all of an array, or a slice of it
     println("{} {}", Str.from_bytes(b), Str.from_bytes(slice(b, 1, 4)))
@@ -54,24 +54,24 @@ fn main() {
     // from_cstr: stops at the nul, or at maxlen
     let mut c = Array(u8, len = 6)
     for i in 0..4 { set c[i] = #cast(u8, 65 + i) }   // ABCD, then zeros
-    println("[{}]", Str.from_cstr(c.ptr, 6))
-    println("[{}]", Str.from_cstr(c.ptr, 2))
-    println("[{}]", Str.from_cstr(c.ptr, 0))
-    println("[{}]", Str.from_cstr(c.ptr, 4))
-    println("[{}]", Str.from_cstr(c.ptr, -3))
+    println("[{}]", Str.from_cstr(c.ptr(), 6))
+    println("[{}]", Str.from_cstr(c.ptr(), 2))
+    println("[{}]", Str.from_cstr(c.ptr(), 0))
+    println("[{}]", Str.from_cstr(c.ptr(), 4))
+    println("[{}]", Str.from_cstr(c.ptr(), -3))
     let mut z = Array(u8, len = 3)
-    println("[{}]", Str.from_cstr(z.ptr, 3))              // nul first: empty
+    println("[{}]", Str.from_cstr(z.ptr(), 3))              // nul first: empty
     set z[0] = c'x'; set z[1] = c'y'; set z[2] = c'z'
-    println("[{}]", Str.from_cstr(z.ptr, 3))              // no nul inside maxlen: all three, never past
+    println("[{}]", Str.from_cstr(z.ptr(), 3))              // no nul inside maxlen: all three, never past
     println("[{}]", Str.from_cstr(#cast(*u8, 0), 8))     // null: empty
     println("[{}]", Str.from_cstr("lit".ptr(), 10))        // a literal is nul terminated
 
     // Array(T).from_ptr: a view with len = cap = n
     let mut ints = Array(int, len = 4)
     set ints[2] = 7
-    let v = #unsafe Array(int).from_ptr(&mut ints[0], 3)
+    let v = #unsafe Array(int).from_ptr(&ints[0], 3)
     println("{} {} {}", len(v), cap(v), v[2])
-    let bytes = #unsafe Array(u8).from_ptr(b.ptr, 2)
+    let bytes = #unsafe Array(u8).from_ptr(b.ptr(), 2)
     println("{} {}", len(bytes), Str.from_bytes(bytes))
     let w = #unsafe Array(int).from_ptr(&ints[0], 0)
     println("{}", len(w))

@@ -2,15 +2,15 @@
 // and each takes the arguments its signature says.
 fn main() {
     let mut b = Array(u8, len = 4)
-    let a = Str.from_ptr(b.ptr, 2) // error: from_ptr is unsafe, write #unsafe from_ptr(...)
-    let c = Array(u8).from_ptr(b.ptr, 2) // error: Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)
-    let d = #unsafe Str.from_cstr(b.ptr, 2) // error: #unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out
+    let a = Str.from_ptr(b.ptr(), 2) // error: from_ptr is unsafe, write #unsafe from_ptr(...)
+    let c = Array(u8).from_ptr(b.ptr(), 2) // error: from_ptr is unsafe, write #unsafe from_ptr(...)
+    let d = #unsafe Str.from_cstr(b.ptr(), 2) // error: #unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out
     let e = Str.from_cstr("abc", 2) // error: expected *u8 or a u8, found Str
-    let f = Str.from_cstr(b.ptr) // error: missing argument maxlen to from_cstr
+    let f = Str.from_cstr(b.ptr()) // error: missing argument maxlen to from_cstr
     let g = Str.from_bytes("abc") // error: expected Array(u8), found Str
-    let h = #unsafe Array(int).from_ptr(b.ptr, 2) // error: Array(int).from_ptr takes a *int or *mut int, not *mut u8
-    let i = #unsafe Array(u8).from_ptr(b.ptr) // error: Array.from_ptr takes 2 arguments
-    let j = #unsafe Array(u8).make(b.ptr, 2) // error: Array has no function make; the only one is #unsafe Array(T).from_ptr(p, n)
-    let k = #unsafe Array(u8).from_ptr(3, 2) // error: Array(u8).from_ptr takes a *u8 or *mut u8, not int
-    let l = Str(ptr = b.ptr) // error: Str has private fields (ptr, len), build it with a function from its module
+    let h = #unsafe Array(int).from_ptr(b.ptr(), 2) // error: expected *int, found *u8
+    let i = #unsafe Array(u8).from_ptr(b.ptr()) // error: missing argument n to from_ptr
+    let j = #unsafe Array(u8).make(b.ptr(), 2) // error: Array has no function make in std_array
+    let k = #unsafe Array(u8).from_ptr(3, 2) // error: expected *u8 or a u8, found int
+    let l = Str(ptr = b.ptr()) // error: Str has private fields (ptr, len), build it with a function from its module
 }

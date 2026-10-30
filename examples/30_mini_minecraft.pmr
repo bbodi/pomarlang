@@ -998,7 +998,7 @@ fn rebuild_chunk(cx: int, cz: int) {
             #unsafe gl::bind_vertex_array(meshes[i].vao)
             set meshes[i].vertices = gl::gen_buffer()
             #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, meshes[i].vertices)
-            upload_bytes(gl::ARRAY_BUFFER, #cast(*u8, vertices.ptr), vertices.len() * #sizeof(Vertex), gl::STATIC_DRAW)
+            upload_bytes(gl::ARRAY_BUFFER, #cast(*u8, vertices.ptr()), vertices.len() * #sizeof(Vertex), gl::STATIC_DRAW)
             vertex_layout()
             set meshes[i].indices = gl::gen_buffer()
             #unsafe gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, meshes[i].indices)
@@ -1817,7 +1817,7 @@ fn run(win: *mut sdl::Window, frames: int) {
             set gpu_mut.hud_capacity = hud_bytes * 2
             upload_bytes(gl::ARRAY_BUFFER, null_ptr(), gpu_mut.hud_capacity, gl::STREAM_DRAW)
         }
-        #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, hud_bytes), #cast(*u8, hud_vertices.ptr))
+        #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, hud_bytes), #cast(*u8, hud_vertices.ptr()))
 
         let ahead = forward()
         let right = vec::normalize(vec::cross(ahead, vec::f3(0.0, 1.0, 0.0)))
@@ -1826,7 +1826,7 @@ fn run(win: *mut sdl::Window, frames: int) {
         if fragment_count > 0 {
             #unsafe gl::bind_vertex_array(gpu.debris_vao)
             #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, gpu.debris_buffer)
-            #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, fragment_count * #sizeof(Vertex)), #cast(*u8, fragments.ptr))
+            #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, fragment_count * #sizeof(Vertex)), #cast(*u8, fragments.ptr()))
         }
         let aspect = fl(pw) / fl(ph)
         let view = vec::look_at(eye(), vec::add(eye(), ahead), vec::f3(0.0, 1.0, 0.0))
@@ -1876,7 +1876,7 @@ fn run(win: *mut sdl::Window, frames: int) {
         #unsafe gl::uniform_matrix4fv(gpu.w_view_proj, 1, 0, #cast(*f32, &view_proj))
         set4(gpu.w_eye, vec::f4(camera.x, camera.y, camera.z, elapsed))
         set4(gpu.w_target, aimed)
-        #unsafe uniform4fv(gpu.w_lights, 16, #cast(*f32, lamps.ptr))
+        #unsafe uniform4fv(gpu.w_lights, 16, #cast(*f32, lamps.ptr()))
         set4(gpu.w_haze, haze)
         set4(gpu.w_sun, sun)
         for i in 0..len(meshes) {

@@ -5,7 +5,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
-u32 prelude_mod = NONE;
+u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE;
 VecU32 fn_order;
 VecU32 static_order;
 
@@ -31,7 +31,6 @@ const char *bi_names[] = {
 	"asin", "acos", "atan", "fmod", "sort",
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
-	"Array.from_ptr",   /* not an identifier: no call by that name reaches it */
 };
 static StrId bi_ids[BI_COUNT];
 static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
@@ -139,6 +138,12 @@ static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 static void fill_type(u32 d, TypeId t);
 
 static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
+	if (d == array_decl || d == map_decl) {
+		/* inside the prelude Array(T) and Map(K, V) are the builtin types, whose declaration is this struct */
+		TypeId bt = d == array_decl ? type_array(args[0]) : type_map(args[0], args[1]);
+		type_seed_fields(bt);
+		return bt;
+	}
 	Inst *have = inst_find(&type_insts, d, args, n);
 	if (have) return have->result;
 	if (type_insts.n > 20000) { error_at(tok, "too many instances of generic types: a type that instantiates itself with growing arguments?"); return T_BAD_ID; }
@@ -295,7 +300,7 @@ static TypeId resolve_type(u32 n) {
 	case N_TY_ANON: {
 		TypeId t = type_new(TY_STRUCT, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
-		for (u32 i = 0; i < NB(n); i++) { TField f = {TOKSTR(NT(extra.v[NA(n) + i])), T_BAD_ID, 0, NT(extra.v[NA(n) + i])}; vpush(tfields, f); }
+		for (u32 i = 0; i < NB(n); i++) { TField f = {TOKSTR(NT(extra.v[NA(n) + i])), T_BAD_ID, 0, NT(extra.v[NA(n) + i]), 0}; vpush(tfields, f); }
 		for (u32 i = 0; i < NB(n); i++) { TypeId fty = resolve_type(NA(extra.v[NA(n) + i])); tfields.v[types.v[t].fields + i].type = fty; }   /* resolve_type may grow tfields */
 		/* identical anonymous structs are one type */
 		for (TypeId o = T_FIXED_COUNT; o < t; o++) {
@@ -314,7 +319,7 @@ static TypeId resolve_type(u32 n) {
 		u32 ps = extra.v[rec], np = extra.v[rec + 1], ret = extra.v[rec + 2];
 		TypeId t = type_new(TY_BLOCK, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = np;
-		for (u32 i = 0; i < np; i++) { u32 p = extra.v[ps + i]; TField f = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1u : 0u, NT(p)}; vpush(tfields, f); }
+		for (u32 i = 0; i < np; i++) { u32 p = extra.v[ps + i]; TField f = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1u : 0u, NT(p), 0}; vpush(tfields, f); }
 		for (u32 i = 0; i < np; i++) { TypeId pty = resolve_type(NA(extra.v[ps + i])); tfields.v[types.v[t].fields + i].type = pty; }
 		TypeId rty = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
 		types.v[t].b = rty;
@@ -338,6 +343,24 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 }
 
 /* ---- collection ---- */
+
+/* std/array.pmr and std/map.pmr declare the generic structs every Array(T) and Map(K, V) stands for,
+   as std/str.pmr does for Str. Only the shape is checked: both are private-field structs. */
+static void bind_prelude_generic(u32 d, u32 n, int is_array) {
+	static const char *want_array[3] = {"ptr", "len", "cap"};
+	u32 grec, gft;
+	int same = NK(n) == N_STRUCT && NB(n) == (is_array ? 3u : 1u) && generic_params(n, &grec, &gft);
+	for (u32 i = 0; same && i < NB(n); i++) {
+		u32 f = extra.v[NA(n) + i];
+		same = TOKSTR(NT(f)) == intern_c(is_array ? want_array[i] : "handle") && !(NF(f) & F_PUB);
+	}
+	if (!same) error_at(NT(n), is_array ? "Array in the prelude is declared as struct Array[T] { ptr: *mut T, len: int, cap: int }, all private"
+	                                    : "Map in the prelude is declared as struct Map[K, V] { handle: *mut u8 }, private");
+	if (is_array) array_decl = d; else map_decl = d;
+	/* types made before the declaration was known */
+	for (u32 t = 0; t < types.n; t++) if (types.v[t].kind == (is_array ? TY_ARRAY : TY_MAP) && types.v[t].decl == NONE) types.v[t].decl = d;
+}
+
 static void collect_module(u32 mi) {
 	cur_mod = mi;
 	u32 root = mods.v[mi].root;
@@ -365,13 +388,16 @@ static void collect_module(u32 mi) {
 		}
 		if (module_lookup(mi, name) >= 0) { error_at(NT(n), "%s already declared", str_of(name)); continue; }
 		int is_prelude_str = mi == prelude_mod && kind == D_TYPE && name == S_Str;
-		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str) error_at(NT(n), "%s is a builtin type", str_of(name));
+		int is_prelude_array = mi == prelude_array_mod && kind == D_TYPE && name == S_Array;
+		int is_prelude_map = mi == prelude_map_mod && kind == D_TYPE && name == S_Map;
+		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str && !is_prelude_array && !is_prelude_map) error_at(NT(n), "%s is a builtin type", str_of(name));
 		u32 d = new_decl(kind, mi, name, n, NT(n));
 		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
 		if (kind == D_STATIC && (NF(n) & F_MUT)) decls.v[d].flags |= DF_MUT;
 		if (kind == D_STATIC && !(NF(n) & F_MUT)) decls.v[d].flags |= DF_RO;
 		mtab_put(mi, name, d);
 		node_ref[n] = d;
+		if (is_prelude_array || is_prelude_map) bind_prelude_generic(d, n, is_prelude_array);
 		u32 grec, gft;
 		if ((kind == D_TYPE || kind == D_FN) && generic_params(n, &grec, &gft)) {
 			/* generic: nothing to resolve until it is instantiated */
@@ -440,7 +466,7 @@ static void fill_type(u32 d, TypeId t) {
 		for (u32 i = 0; i < NB(n); i++) {
 			u32 v = extra.v[NA(n) + i];
 			for (u32 j = 0; j < i; j++) if (tfields.v[types.v[t].fields + j].name == TOKSTR(NT(v))) error_at(NT(v), "variant %s declared twice", str_of(TOKSTR(NT(v))));
-			TField tf = {TOKSTR(NT(v)), T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
+			TField tf = {TOKSTR(NT(v)), T_BAD_ID, 0, NT(v), 0}; vpush(tfields, tf);
 		}
 		for (u32 i = 0; i < NB(n); i++) {
 			u32 v = extra.v[NA(n) + i];
@@ -450,7 +476,7 @@ static void fill_type(u32 d, TypeId t) {
 			if (NF(v) & F_HASFIELDS) fill_fields(vt, NB(v), NX(v), 0);
 			else if (NA(v) != NONE) {
 				types.v[vt].fields = tfields.n; types.v[vt].count = 1;
-				TField tf = {S_value, T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
+				TField tf = {S_value, T_BAD_ID, 0, NT(v), 0}; vpush(tfields, tf);
 				TypeId pty = resolve_type(NA(v));   /* may grow tfields: store after */
 				tfields.v[types.v[vt].fields].type = pty;
 			}
@@ -479,7 +505,7 @@ static void resolve_errset(u32 d) {
 	cur_mod = save;
 	types.v[t].flags &= ~TF_BUSY;
 	types.v[t].fields = tfields.n; types.v[t].count = members.n;
-	for (u32 i = 0; i < members.n; i++) { TField tf = {types.v[members.v[i]].name, members.v[i], 0, NT(n)}; vpush(tfields, tf); }
+	for (u32 i = 0; i < members.n; i++) { TField tf = {types.v[members.v[i]].name, members.v[i], 0, NT(n), 0}; vpush(tfields, tf); }
 	free(members.v);
 }
 
@@ -1369,8 +1395,9 @@ static TypeId check_field(u32 n) {
 	StrId f = TOKSTR(NT(n));
 	u32 off = 0;
 	TypeId ft = NONE;
+	if (types.v[bt].kind == TY_ARRAY || types.v[bt].kind == TY_MAP) type_seed_fields(bt);   /* the prelude's private fields */
 	Type *b = &types.v[bt];
-	if (b->kind == TY_STRUCT || b->kind == TY_STR) {
+	if (b->kind == TY_STRUCT || b->kind == TY_STR || b->kind == TY_ARRAY || b->kind == TY_MAP) {
 		int idx = -1;
 		ft = tfield_type(bt, f, &off, &idx);
 		if (ft != NONE && !field_visible(bt, idx, NT(n))) return set_type(n, T_BAD_ID);
@@ -1975,12 +2002,11 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_ARRAY || ty->kind == TY_MAP) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
    The type arguments written before the dot bind those of the function's result. */
-static TypeId array_ctor_elem;   /* T of the Array(T) in Array(T).from_ptr, for check_builtin */
 static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	u32 recv = NA(n), tyname = NA(recv);
 	StrId fname = TOKSTR(NT(n));
@@ -1997,21 +2023,10 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	int td = module_lookup(mod, first);
-	if (td < 0 && first == S_Array && NA(tyname) == NONE) {
-		/* Array(T).from_ptr(p, n): the one constructor of the builtin Array */
-		if (fname != intern_c("from_ptr")) {
-			error_at(NT(n), "Array has no function %s; the only one is #unsafe Array(T).from_ptr(p, n)", str_of(fname));
-			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
-		}
-		TypeId at = resolve_type_name(tyname, 0);
-		if (types.v[at].kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
-		set_type(recv, at);
-		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_ARRAY_FROM_PTR;
-		in_unsafe = mark;
-		array_ctor_elem = types.v[at].a;
-		return check_builtin(n, BI_ARRAY_FROM_PTR, exp);
-	}
-	if (td < 0 && first == S_Str && NA(tyname) == NONE && prelude_mod != NONE) { td = module_lookup(prelude_mod, S_Str); mod = prelude_mod; }   /* Str is in every module */
+	/* Str, Array and Map are in every module: their declarations are in the prelude */
+	if (td < 0 && first == S_Str && NA(tyname) == NONE && prelude_mod != NONE) { td = module_lookup(prelude_mod, S_Str); mod = prelude_mod; }
+	if (td < 0 && first == S_Array && NA(tyname) == NONE && array_decl != NONE) { td = (int)array_decl; mod = prelude_array_mod; }
+	if (td < 0 && first == S_Map && NA(tyname) == NONE && map_decl != NONE) { td = (int)map_decl; mod = prelude_map_mod; }
 	if (td < 0 || decls.v[td].kind != D_TYPE) {
 		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
 		else error_at(NT(tyname), "unknown type %s", str_of(first));
@@ -2143,7 +2158,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
-	if (ty->kind != TY_STRUCT && ty->kind != TY_STR) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
+	if (ty->kind != TY_STRUCT && ty->kind != TY_STR && ty->kind != TY_ARRAY && ty->kind != TY_MAP) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
 	if (types.v[t].decl != NONE && decls.v[types.v[t].decl].mod != cur_mod) {
@@ -2518,19 +2533,6 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
 	}
-	case BI_ARRAY_FROM_PTR: {
-		/* an Array(T) over n elements at p, len = cap = n, nothing copied or checked */
-		if (!unsafe_here) error_at(NT(n), "Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)");
-		if (!argc_is(n, 2, "Array.from_ptr")) return set_type(n, T_BAD_ID);
-		TypeId et = array_ctor_elem;
-		TypeId pt = check_value(A[0], NONE, MV_BORROW);
-		if (types.v[pt].kind != TY_PTR || types.v[pt].a != et) {
-			if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "Array(%s).from_ptr takes a *%s or *mut %s, not %s", type_str(et), type_str(et), type_str(et), type_str(pt));
-		}
-		check_value(A[1], T_INT_ID, MV_BORROW);
-		r = type_array(et);
-		break;
-	}
 	case BI_MOVE_OUT: {
 		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
 		if (!unsafe_here) error_at(NT(n), "mem::move_out moves a value out without checks, write #unsafe mem::move_out(p)");
@@ -2592,7 +2594,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (NK(blk) != N_BLOCKEXPR) { error_at(NT(blk), "sort takes a block: { a, b => a < b }"); check_expr(blk, NONE); break; }
 		TypeId bt = type_new(TY_BLOCK, NONE);
 		types.v[bt].fields = tfields.n; types.v[bt].count = 2;
-		TField f1 = {intern_c("a"), et, 0, NT(blk)}, f2 = {intern_c("b"), et, 0, NT(blk)};
+		TField f1 = {intern_c("a"), et, 0, NT(blk), 0}, f2 = {intern_c("b"), et, 0, NT(blk), 0};
 		vpush(tfields, f1); vpush(tfields, f2);
 		types.v[bt].b = T_BOOL_ID; types.v[bt].flags |= TF_DONE;
 		u32 rec = NA(blk);
@@ -3034,7 +3036,7 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 	if (t == NONE) {
 		t = type_new(TY_STRUCT, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = na;
-		for (u32 i = 0; i < na; i++) { u32 a = extra.v[NA(n) + i]; TField f = {NK(a) == N_NAMED ? TOKSTR(NT(a)) : NONE, T_BAD_ID, 0, NT(a)}; vpush(tfields, f); }
+		for (u32 i = 0; i < na; i++) { u32 a = extra.v[NA(n) + i]; TField f = {NK(a) == N_NAMED ? TOKSTR(NT(a)) : NONE, T_BAD_ID, 0, NT(a), 0}; vpush(tfields, f); }
 		for (u32 i = 0; i < na; i++) {
 			u32 a = extra.v[NA(n) + i];
 			if (NK(a) != N_NAMED) { error_at(NT(a), "struct literals name every field"); continue; }
@@ -3278,7 +3280,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT || node_ref[in] == BI_ARRAY_FROM_PTR);
+		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
 		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
 		t = set_type(n, t);

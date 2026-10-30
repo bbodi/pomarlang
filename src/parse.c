@@ -324,7 +324,8 @@ static u32 parse_primary(void) {
 	case T_TIDENT: {
 		StrId s = TOKSTR(t);
 		const char *nm = str_of(s);
-		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String")) && !type_args_then_call_at(P + 1)) {
+		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String")) && !type_args_then_call_at(P + 1) && !(strcmp(nm, "String") && K(P + 2) == T_IDENT && K(P + 3) == T_EQ)) {
+			/* Array(name = value ...) is a struct literal, the prelude's Array(ptr = p, ...): a container's first argument is a type */
 			adv(); adv();
 			u32 mark = list_begin();
 			int ntypes = !strcmp(nm, "Array") ? 1 : !strcmp(nm, "Map") ? 2 : 0;

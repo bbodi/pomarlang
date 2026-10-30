@@ -47,13 +47,44 @@ TypeId type_new(int kind, StrId name) {
 }
 
 TypeId type_ptr(TypeId to, int mut) { return intern_type(TY_PTR, to, mut ? 1 : 0); }
-TypeId type_array(TypeId elem) { return intern_type(TY_ARRAY, elem, 0); }
+u32 array_decl = NONE, map_decl = NONE;
+/* every Array(T) and Map(K, V) is the type the prelude's generic struct declares: dot-calls and field
+   visibility find the prelude module through decl */
+TypeId type_array(TypeId elem) {
+	TypeId t = intern_type(TY_ARRAY, elem, 0);
+	if (types.v[t].decl == NONE) types.v[t].decl = array_decl;
+	return t;
+}
 TypeId type_fixed(TypeId elem, u32 n, u32 tok) {
 	TypeId t = intern_type(TY_FIXED, elem, n);
 	if (types.v[t].fields == 0) types.v[t].fields = tok;   /* where own-ness errors point */
 	return t;
 }
-TypeId type_map(TypeId k, TypeId v) { return intern_type(TY_MAP, k, v); }
+TypeId type_map(TypeId k, TypeId v) {
+	TypeId t = intern_type(TY_MAP, k, v);
+	if (types.v[t].decl == NONE) types.v[t].decl = map_decl;
+	return t;
+}
+
+/* Array(T) is { ptr: *mut T, len: int, cap: int } and a Map is { handle: *mut u8 }, all private (the layouts
+   the runtime and gen use). Seeded on first need, with the type arguments recorded like an instance's. */
+void type_seed_fields(TypeId t) {
+	if (types.v[t].count || (types.v[t].kind != TY_ARRAY && types.v[t].kind != TY_MAP)) return;
+	int arr = types.v[t].kind == TY_ARRAY;
+	TypeId a = types.v[t].a, b = types.v[t].b;
+	TypeId pt = type_ptr(arr ? a : T_U8_ID, 1);
+	u32 first = tfields.n;
+	TField f0 = {intern_c(arr ? "ptr" : "handle"), pt, 0, NONE, 1};
+	vpush(tfields, f0);
+	if (arr) {
+		TField f1 = {intern_c("len"), T_INT_ID, 8, NONE, 1}, f2 = {intern_c("cap"), T_INT_ID, 16, NONE, 1};
+		vpush(tfields, f1); vpush(tfields, f2);
+	}
+	types.v[t].fields = first; types.v[t].count = arr ? 3 : 1;
+	types.v[t].targs = extra.n;
+	vpush(extra, arr ? 1 : 2); vpush(extra, a);
+	if (!arr) vpush(extra, b);
+}
 TypeId type_tparam(u32 index) { return intern_type(TY_TPARAM, index, 0); }
 TypeId type_opt(TypeId t) { return intern_type(TY_OPT, t, 0); }
 TypeId type_result(TypeId ok, TypeId err) { return intern_type(TY_RESULT, ok, err); }
@@ -79,7 +110,7 @@ void types_init(void) {
 	T_SOURCELOC = type_new(TY_STRUCT, intern_c("SourceLoc"));
 	Type *sl = &types.v[T_SOURCELOC];
 	sl->fields = tfields.n; sl->count = 2;
-	TField f1 = {intern_c("file"), T_STR_ID, 0, NONE}, f2 = {intern_c("line"), T_INT_ID, 16, NONE};
+	TField f1 = {intern_c("file"), T_STR_ID, 0, NONE, 0}, f2 = {intern_c("line"), T_INT_ID, 16, NONE, 0};
 	vpush(tfields, f1); vpush(tfields, f2);
 	sl = &types.v[T_SOURCELOC];
 	sl->size = 24; sl->align = 8; sl->flags = TF_DONE | TF_HOLDS_MEM;

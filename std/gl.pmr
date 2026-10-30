@@ -155,8 +155,8 @@ fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
     if status == 0 {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
-        #unsafe get_shader_info_log(s, 4096, &mut len, mut log.ptr)
-        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #unsafe Str.from_ptr(log.ptr, #cast(int, len)))))
+        #unsafe get_shader_info_log(s, 4096, &mut len, mut (&mut log).ptr_mut())
+        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #unsafe Str.from_ptr(log.ptr(), #cast(int, len)))))
     }
     return ok(s)
 }
@@ -176,15 +176,15 @@ pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
     if status == 0 {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
-        #unsafe get_program_info_log(p, 4096, &mut len, mut log.ptr)
-        return err(ShaderFailed(log = fmt("link: {}", #unsafe Str.from_ptr(log.ptr, #cast(int, len)))))
+        #unsafe get_program_info_log(p, 4096, &mut len, mut (&mut log).ptr_mut())
+        return err(ShaderFailed(log = fmt("link: {}", #unsafe Str.from_ptr(log.ptr(), #cast(int, len)))))
     }
     return ok(p)
 }
 
 pub fn uniform(p: u32, name: Str) -> i32 {
     let z = zstr(name)
-    return #unsafe get_uniform_location(p, z.ptr)
+    return #unsafe get_uniform_location(p, z.ptr())
 }
 
 pub fn gen_vertex_array() -> u32 { let mut v: u32 = 0; #unsafe gen_vertex_arrays(1, &mut v); return v }
@@ -193,13 +193,13 @@ pub fn gen_texture() -> u32 { let mut t: u32 = 0; #unsafe gen_textures(1, &mut t
 
 // Uploads floats to the bound buffer of `target`.
 pub fn buffer_f32(target: u32, data: *Array(f32), usage: u32) {
-    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr), usage)
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
 }
 pub fn buffer_u32(target: u32, data: *Array(u32), usage: u32) {
-    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr), usage)
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
 }
 pub fn buffer_u8(target: u32, data: *Array(u8), usage: u32) {
-    #unsafe buffer_data(target, data.len(), data.ptr, usage)
+    #unsafe buffer_data(target, data.len(), data.ptr(), usage)
 }
 
 // Float vertex attribute `index`: `size` floats at byte `offset` within a `stride`-byte vertex.
@@ -215,14 +215,14 @@ pub fn attrib_u8n(index: u32, size: int, stride: int, offset: int) {
 
 pub fn draw(mode: u32, first: int, count: int) { #unsafe draw_arrays(mode, #cast(i32, first), #cast(i32, count)) }
 
-pub fn uniform_mat4(loc: i32, m: *Array(f32)) { #unsafe uniform_matrix4fv(loc, 1, 0, m.ptr) }
+pub fn uniform_mat4(loc: i32, m: *Array(f32)) { #unsafe uniform_matrix4fv(loc, 1, 0, m.ptr()) }
 
 // An RGBA texture from w*h*4 bytes, nearest filtering, repeating.
 pub fn texture_rgba(w: int, h: int, data: *Array(u8), mipmaps: bool) -> u32 {
     let t = gen_texture()
     #unsafe bind_texture(TEXTURE_2D, t)
     #unsafe pixel_store(UNPACK_ALIGNMENT, 1)
-    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, data.ptr)
+    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, data.ptr())
     #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
     #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, if mipmaps then NEAREST_MIPMAP_LINEAR else NEAREST)
     #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_S, REPEAT)
@@ -236,7 +236,7 @@ pub fn read_rgb(w: int, h: int) -> Array(u8) {
     let mut raw = Array(u8, len = w * h * 3)
     #unsafe pixel_store(PACK_ALIGNMENT, 1)
     #unsafe finish()
-    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, mut raw.ptr)
+    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, mut (&mut raw).ptr_mut())
     // GL rows run bottom to top
     let mut out = Array(u8, len = w * h * 3)
     let row = w * 3

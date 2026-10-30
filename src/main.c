@@ -351,11 +351,16 @@ int main(int argc, char **argv) {
 	types_init();
 	char *root_dir = dir_of(file);
 	load_module(file, NONE, NONE);
-	{	/* the prelude: std/str.pmr declares Str and is in every program; one more small module to parse */
-		char path[8192]; snprintf(path, sizeof path, "%s/str.pmr", std_dir);
-		prelude_mod = load_module(path, NONE, NONE);
-		/* not named str: the symbols of a user's own str module must not collide with it */
-		mods.v[prelude_mod].name = intern("std_str", 7);
+	{	/* the prelude: std/str.pmr, std/array.pmr and std/map.pmr declare Str, Array and Map and are in every program */
+		static const struct { const char *file, *name; u32 *mod; } prelude[] = {
+			{"str", "std_str", &prelude_mod}, {"array", "std_array", &prelude_array_mod}, {"map", "std_map", &prelude_map_mod},
+		};
+		for (int i = 0; i < 3; i++) {
+			char path[8192]; snprintf(path, sizeof path, "%s/%s.pmr", std_dir, prelude[i].file);
+			*prelude[i].mod = load_module(path, NONE, NONE);
+			/* not named str, array, map: the symbols of a user's own module of that name must not collide */
+			mods.v[*prelude[i].mod].name = intern(prelude[i].name, (u32)strlen(prelude[i].name));
+		}
 	}
 	load_imports(root_dir);
 	double t1 = now_ms();

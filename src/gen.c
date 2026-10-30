@@ -2458,16 +2458,6 @@ static GV gen_builtin(u32 n, int bi) {
 		}
 		return load(r, rt);
 	}
-	case BI_ARRAY_FROM_PTR: {
-		tyg_val p = gen_value(A[0]).v;
-		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
-		tyg_val len = gen_value(A[1]).v;
-		tyg_addr a = temp(rt);
-		tyg_store(P, TYG_I64, a, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
-		tyg_store(P, TYG_I64, addr_off(a, 8), len, 0);
-		tyg_store(P, TYG_I64, addr_off(a, 16), len, 0);
-		return gv_mem(a);
-	}
 	case BI_MOVE_OUT: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_addr r = temp(rt);

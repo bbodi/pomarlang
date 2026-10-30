@@ -134,7 +134,7 @@ fn cstr(s: Str) -> *u8 {
     let mut b = Array(u8, cap = s.len() + 1)
     for c in s { push(&mut b, c) }
     push(&mut b, 0)
-    return b.ptr
+    return b.ptr()
 }
 
 fn sdl_error() -> Str {
@@ -212,7 +212,7 @@ pub fn poll(w: *mut Window) -> bool {
     set w.wheel = 0
     set w.focus_lost = false
     let mut open = true
-    while (#unsafe sdl_poll_event(mut w.event.ptr)) != 0 {
+    while (#unsafe sdl_poll_event(mut (&mut w.event).ptr_mut())) != 0 {
         let kind = u32_at(&w.event, 0)
         if kind == EV_QUIT then set open = false
         else if kind == EV_KEYDOWN {
@@ -269,7 +269,7 @@ pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, c
 // Shows a frame: w x h RGB pixels, rows top to bottom, stretched to the window.
 pub fn present(w: *mut Window, rgb: *Array(u8)) {
     let null: *u8 = #cast(*u8, 0)
-    #unsafe sdl_update_texture(w.tex, null, rgb.ptr, #cast(i32, w.w * 3))
+    #unsafe sdl_update_texture(w.tex, null, rgb.ptr(), #cast(i32, w.w * 3))
     #unsafe sdl_render_clear(w.ren)
     #unsafe sdl_render_copy(w.ren, w.tex, null, null)
     #unsafe sdl_render_present(w.ren)

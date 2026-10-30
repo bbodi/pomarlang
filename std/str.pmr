@@ -3,6 +3,8 @@
 // The compiler takes this declaration as THE Str type, so literals, printing,
 // indexing and the builtins (eq, find, trim, ...) all work on it.
 
+import "std/array" as array   // the prelude's Array: this module's own ptr would hide a.ptr()
+
 // Both fields are private: outside this module a Str is made with the functions
 // below and read with ptr() and len().
 pub struct Str { ptr: *u8, len: int }
@@ -19,7 +21,7 @@ pub #unsafe fn from_ptr(p: *u8, n: int) -> Str {
 
 // A Str over all of b, sharing its bytes. Use slice(b, from, to) first for a part.
 pub fn from_bytes(b: Array(u8)) -> Str {
-    return Str(ptr = b.ptr, len = len(b))
+    return Str(ptr = array::ptr(b), len = len(b))
 }
 
 // The bytes at p up to the first nul, looking at no more than maxlen of them.
