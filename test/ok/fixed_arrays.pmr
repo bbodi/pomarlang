@@ -1,0 +1,73 @@
+// [N]T: plain values stored inline. Locals, fields, statics, params, nesting, loops, len.
+static SIZE = 4
+static mut table: [4]int = [4]int(fill = 7)
+static mut names: [2]Str = ["a", "b"]
+
+struct Board { cells: [SIZE]int, id: int }
+union Shape { Dot, Row: [3]int, Grid { rows: [2][2]u8 } }
+
+fn sum(a: [3]int) -> int {
+    let mut t = 0
+    for x in a { set t += x }
+    return t
+}
+
+// the parameter is a copy: writing to a local copy leaves the caller's array alone
+fn bumped(a: [3]int) -> [3]int {
+    let mut b = a
+    set b[0] += 100
+    return b
+}
+
+fn fill_ptr(p: *mut [3]int, v: int) {
+    for mut x in p { set *x = v }
+    set p[1] = v + 1
+}
+
+fn main() {
+    let a = [3]int[1, 2, 3]
+    let mut b = a
+    set b[1] = 20
+    println("{} {} {} {}", a[1], b[1], sum(a), sum(b))
+    let c = bumped(a)
+    println("{} {} {}", a[0], c[0], len(c))
+
+    let z: [3]int = [4, 5, 6]
+    let f = [5]u8(fill = 9)
+    let zero = [6]int(fill = 0)
+    println("{} {} {} {}", z[2], f[4], zero[5], len(zero))
+
+    // struct fields and nested arrays
+    let mut bd = Board(cells = [1, 2, 3, 4], id = 5)
+    set bd.cells[2] = 30
+    let copy_bd = bd
+    set bd.cells[0] = 10
+    println("{} {} {} {}", bd.cells[0], bd.cells[2], copy_bd.cells[0], len(bd.cells))
+    let mut grid = [4][3]int(fill = [0, 0, 0])
+    for i in 0..4 { for j in 0..3 { set grid[i][j] = i * j } }
+    let row = grid[3]
+    set grid[3][0] = 99
+    println("{} {} {} {}", grid[2][2], row[0], grid[3][0], len(grid))
+
+    // statics
+    set table[1] = 70
+    set names[1] = "z"
+    println("{} {} {}", table[0], table[1], names[1])
+
+    // union payloads
+    let s = Shape.Row([7, 8, 9])
+    if s as Shape.Row { println("row {}", s.value[2]) }
+    let g = Shape.Grid(rows = [[1, 2], [3, 4]])
+    if g as Shape.Grid { println("grid {}", g.rows[1][0]) }
+
+    // pointers and loops
+    let mut m = [3]int(fill = 0)
+    fill_ptr(&mut m, 5)
+    for i, x in m { print("{}:{} ", i, x) }
+    println("")
+    for p in &m { print("{} ", *p) }
+    println("")
+    let mut total = 0
+    for mut q in m { set *q += 1; set total += *q }
+    println("{} {}", total, m[0])
+}

@@ -73,15 +73,18 @@ A `#packed` directive may precede `struct`.
 
 ```
 type        = type_one [ "or" type_one ]          // T or E is Result(T, E)
-type_one    = ptr_type | named_type | numeric | "struct" "{" NL { field NL } "}"
+type_one    = ptr_type | fixed_type | named_type | numeric | "struct" "{" NL { field NL } "}"
 ptr_type    = "*" [ "mut" ] type_one | "?" type_one
+fixed_type  = "[" count "]" type_one                // [64]int, [8][8]Cell, *[32]u8
+count       = integer | ALL_CAPS
 named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
             | "#block" "(" [ params ] ")" [ "->" type ]
 type_args   = type { "," type }
 numeric     = "int" | "uint" | … | "f64"
 ```
 
-`?T` binds tighter than `*`: `*?T` is a pointer to an optional. Module
+In type position `[` followed by a count and `]` starts a fixed array (`[` cannot
+start any other type). `?T` binds tighter than `*`: `*?T` is a pointer to an optional. Module
 qualification on a type is `snake "::" named_type`.
 
 ## 5. Statements
@@ -124,7 +127,8 @@ call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
 arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
 primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
             | "(" expr ")" | "struct" call_args | block_expr | if_expr
-            | conversion | directive | "[" [ expr { "," expr } ] "]"
+            | conversion | directive | "[" [ expr { "," expr } ] "]" | fixed_lit
+fixed_lit   = fixed_type "(" "fill" "=" expr ")" | fixed_type "[" [ expr { "," expr } ] "]"
 block_expr  = "{" [ [ snake { "," snake } ] "=>" ] { stmt NL } "}"
 if_expr     = "if" expr "then" expr "else" expr
 conversion  = numeric "(" expr ")"            // u8(x): checked
@@ -166,6 +170,14 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
 |--------------------------------------------------|
 | `mixed operators need parentheses`               |
 | `expected a type, found snake_case name`         |
+| `a fixed array takes (fill = x) or [elements]`   |
 | `write c'a' for a byte or "a" for a Str`         |
 | `struct literal uses parentheses: Point(x = 1)`  |
 | `unexpected newline, line ends in an operand`    |
+
+In an expression, `[` opens a list literal, except that `[N]` (one integer
+literal or ALL_CAPS name) directly followed by a type token (a numeric
+keyword, `bool`, a `Camel` name, `[`, `*`, `?`) is a fixed-array type, and
+`(fill = x)` or `[elements]` must follow it. The decision looks at three
+tokens and nothing else. In `[N]Camel(fill = x)` the parenthesis is the fill,
+never type arguments.

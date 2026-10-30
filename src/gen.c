@@ -101,6 +101,10 @@ static const tyg_type *tgrecord(TypeId t) {
 	switch (ty->kind) {
 	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
 	case TY_STRING: case TY_ARRAY: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
+	case TY_FIXED:
+		/* a record around the array, so it can be passed and returned by value in C too */
+		if (tsize(ty->a)) { f[n].type = tyg_type_array(M, tgfield(ty->a), ty->b); f[n++].offset = 0; }
+		break;
 	case TY_POOL: for (int k = 0; k < 7; k++) { f[n].type = i64t; f[n++].offset = k * 8; } break;
 	case TY_STRUCT:
 		for (u32 i = 0; i < ty->count && n < 64; i++) {
@@ -276,6 +280,23 @@ static void depth_walk(tyg_addr a, TypeId t, int dest_kind, tyg_val dest, u32 to
 			if (tsize(f.type)) depth_walk(addr_off(a, f.offset), f.type, dest_kind, dest, tok);
 		}
 		return;
+	case TY_FIXED: {
+		/* every element, in a loop */
+		TypeId et = types.v[t].a; u32 es = tsize(et);
+		tyg_local il = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(il, 0), ic(0), 0);
+		tyg_block head = tyg_block_new(P), body = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(types.v[t].b)), body, done);
+		tyg_block_set(P, body);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+		depth_walk(tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, a), tyg_bin(P, TYG_MUL, iv, ic(es))), 0), et, dest_kind, dest, tok);
+		tyg_store(P, TYG_I64, tyg_at_local(il, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(1)), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, done);
+		return;
+	}
 	case TY_OPT: case TY_RESULT: case TY_UNION: case TY_ERRSET: {
 		/* the payload that the tag says is there */
 		tyg_val tag = tyg_load(P, TYG_I32, a, 0);
@@ -320,7 +341,11 @@ static int place_dest(u32 n) {
 	case N_FIELDX:
 		if (node_cfl[n] & (C_AUTODEREF | C_NARROW_PTR)) return DEST_ADDR;
 		return place_dest(NA(n));
-	case N_INDEX: case N_DEREF: return DEST_ADDR;
+	case N_INDEX:
+		/* an element of a [N]T lives where the array does */
+		if (types.v[node_type[NA(n)]].kind == TY_FIXED && !(node_cfl[n] & C_AUTODEREF)) return place_dest(NA(n));
+		return DEST_ADDR;
+	case N_DEREF: return DEST_ADDR;
 	case N_MARK: return place_dest(NA(n));
 	}
 	return DEST_NONE;
@@ -470,6 +495,14 @@ static tyg_addr gen_place(u32 n) {
 			u32 es = tsize(node_type[n]);
 			tyg_val base = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0), 0);
 			return tyg_at_val(tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(es))), 0);
+		}
+		if (types.v[bt].kind == TY_FIXED) {
+			/* inline elements: the base address plus index * size, checked against the constant length */
+			tyg_val idx = gen_value(NB(n)).v;
+			if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
+			if (!gen_release) bounds(idx, ic(types.v[bt].b), NT(n));
+			u32 es = tsize(node_type[n]);
+			return tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, h), es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es))), 0);
 		}
 		tyg_val idx = gen_value(NB(n)).v;
 		if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
@@ -855,8 +888,39 @@ static GV gen_expr(u32 n) {
 		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
 		return gv_mem(a);
 	}
-	case N_ARRAYLIT: {
+	case N_FIXEDLIT: case N_ARRAYLIT: {
 		TypeId t = node_type[n], et = types.v[t].a;
+		if (types.v[t].kind == TY_FIXED) {
+			tyg_addr a = temp(t);
+			u32 es = tsize(et);
+			u32 first, cnt; int fill = 0;
+			if (NK(n) == N_FIXEDLIT) { u32 rec = NB(n); fill = extra.v[rec] == 0; cnt = extra.v[rec + 1]; first = rec + 2; }
+			else { cnt = NB(n); first = NA(n); }
+			if (fill) {
+				u32 e = extra.v[first];
+				if (!es) { gen_value(e); return gv_mem(a); }
+				if (NK(e) == N_INT && nums.v[NA(e)] == 0 && is_scalar(et) && !type_is_float(et)) { tyg_zero(P, a, tsize(t)); return gv_mem(a); }
+				GV v = gen_value(e);
+				tyg_local il = tyg_local_new(P, 8, 8);
+				tyg_store(P, TYG_I64, tyg_at_local(il, 0), ic(0), 0);
+				tyg_block head = tyg_block_new(P), body = tyg_block_new(P), done = tyg_block_new(P);
+				tyg_jump(P, head);
+				tyg_block_set(P, head);
+				tyg_branch(P, tyg_cmp(P, TYG_SLT, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(types.v[t].b)), body, done);
+				tyg_block_set(P, body);
+				tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+				store(tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, a), tyg_bin(P, TYG_MUL, iv, ic(es))), 0), v, et);
+				tyg_store(P, TYG_I64, tyg_at_local(il, 0), tyg_bin(P, TYG_ADD, iv, ic(1)), 0);
+				tyg_jump(P, head);
+				tyg_block_set(P, done);
+				return gv_mem(a);
+			}
+			for (u32 i = 0; i < cnt; i++) {
+				GV v = gen_value(extra.v[first + i]);
+				if (es) store(addr_off(a, (i64)i * es), v, et);
+			}
+			return gv_mem(a);
+		}
 		u32 cnt = NB(n), es = tsize(et);
 		tyg_val p = rtcall("rt_alloc", 'p', "ll", ic((i64)cnt * es), ic(talign(et)));
 		tyg_local pl = tyg_local_new(P, 8, 8);
@@ -1356,6 +1420,7 @@ static void set_decl_local(u32 d, TypeId t) {
 }
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS, FK_POOL, FK_POOL_PTR, FK_POOL_FREE };
+enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
 static tyg_val container_ptr(u32 a) {
@@ -1435,6 +1500,27 @@ static void gen_for(u32 n) {
 		u32 ev = vd[nv - 1];
 		if (nv == 2) tyg_store(P, TYG_I64, store_addr(dstore[vd[0]]), iv, 0);
 		if (kind == FK_ARRAY_PTR) tyg_store(P, TYG_I64, store_addr(dstore[ev]), ep, 0);
+		else store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
+		break;
+	}
+	case FK_FIXED: case FK_FIXED_PTR: {
+		/* hp: the address of the array; the length is a constant */
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), container_ptr(cont_node), 0);
+		ct = node_type[cont_node];
+		if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		TypeId et = types.v[ct].a;
+		u32 es = tsize(et);
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, ic(types.v[ct].b)), bodyb, done);
+		tyg_block_set(P, bodyb);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0), es == 1 ? iv : tyg_bin(P, TYG_MUL, iv, ic(es)));
+		u32 ev = vd[nv - 1];
+		if (nv == 2) tyg_store(P, TYG_I64, store_addr(dstore[vd[0]]), iv, 0);
+		if (kind == FK_FIXED_PTR) tyg_store(P, TYG_I64, store_addr(dstore[ev]), ep, 0);
 		else store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
 		break;
 	}
@@ -1954,6 +2040,10 @@ static GV gen_builtin(u32 n, int bi) {
 		return gv_mem(r);
 	}
 	case BI_LEN: case BI_CAP: {
+		{
+			TypeId ft = vtype(A[0]); if (types.v[ft].kind == TY_PTR) ft = types.v[ft].a;
+			if (types.v[ft].kind == TY_FIXED) return gv_val(ic(types.v[ft].b));   /* a constant */
+		}
 		tyg_val h = container_ptr(A[0]);
 		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 		if (types.v[ct].kind == TY_MAP) return gv_val(hdr_field(tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), bi == BI_LEN ? 24 : 32));

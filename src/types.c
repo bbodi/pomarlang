@@ -48,6 +48,11 @@ TypeId type_new(int kind, StrId name) {
 
 TypeId type_ptr(TypeId to, int mut) { return intern_type(TY_PTR, to, mut ? 1 : 0); }
 TypeId type_array(TypeId elem) { return intern_type(TY_ARRAY, elem, 0); }
+TypeId type_fixed(TypeId elem, u32 n, u32 tok) {
+	TypeId t = intern_type(TY_FIXED, elem, n);
+	if (types.v[t].fields == 0) types.v[t].fields = tok;   /* where own-ness errors point */
+	return t;
+}
 TypeId type_map(TypeId k, TypeId v) { return intern_type(TY_MAP, k, v); }
 TypeId type_pool(TypeId elem) { return intern_type(TY_POOL, elem, 0); }
 TypeId type_handle(TypeId elem) { return intern_type(TY_HANDLE, elem, 0); }
@@ -169,6 +174,20 @@ void type_layout(TypeId id, u32 tok) {
 		fl = TF_HOLDS_MEM | (ef & (TF_OWN | TF_HAS_MUT));
 		break;
 	}
+	case TY_FIXED: {
+		/* N elements inline, like a struct of N equal fields */
+		u32 ftok = t->fields, n = t->b;
+		TypeId et = t->a;
+		type_layout(et, tok);
+		Type *e = &types.v[et];
+		if (e->flags & TF_OWN) error_at(ftok, "%s can't hold own type %s", type_str(id), type_str(et));
+		e = &types.v[et];
+		if ((u64)e->size * n > ((u64)1 << 30)) error_at(ftok, "%s is too large", type_str(id));
+		size = (u32)((u64)e->size * n > ((u64)1 << 30) ? 0 : e->size * n); align = e->align ? e->align : 1;
+		fl = e->flags & (TF_HOLDS_MEM | TF_HAS_MUT);
+		t = &types.v[id];
+		break;
+	}
 	case TY_OPT: {
 		type_layout(t->a, tok);
 		Type *in = &types.v[t->a];
@@ -250,6 +269,7 @@ const char *type_str(TypeId id) {
 	switch (t->kind) {
 	case TY_PTR: snprintf(b, 256, "*%s%s", t->b ? "mut " : "", type_str(t->a)); return b;
 	case TY_ARRAY: snprintf(b, 256, "Array(%s)", type_str(t->a)); return b;
+	case TY_FIXED: snprintf(b, 256, "[%u]%s", t->b, type_str(t->a)); return b;
 	case TY_POOL: snprintf(b, 256, "Pool(%s)", type_str(t->a)); return b;
 	case TY_HANDLE: snprintf(b, 256, "Handle(%s)", type_str(t->a)); return b;
 	case TY_MAP: snprintf(b, 256, "Map(%s, %s)", type_str(t->a), type_str(t->b)); return b;

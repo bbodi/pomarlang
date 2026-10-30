@@ -12,6 +12,7 @@ enum {
 	TY_STR, TY_STRING, TY_PTR, TY_ARRAY, TY_MAP, TY_OPT, TY_RESULT,
 	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK, TY_POOL, TY_HANDLE,
 	TY_TPARAM,    /* a type parameter's placeholder while inferring: a = its index */
+	TY_FIXED,     /* [N]T, a plain value stored inline: a = element, b = N, fields = first token */
 };
 
 enum {
@@ -51,6 +52,7 @@ extern TypeId T_SOURCELOC;
 void types_init(void);
 TypeId type_ptr(TypeId to, int mut);
 TypeId type_array(TypeId elem);
+TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
 TypeId type_pool(TypeId elem);
 TypeId type_handle(TypeId elem);
