@@ -35,6 +35,25 @@ The first argument is the name on every platform. `linux`, `macos` and
 Values are names, never linker flags: the compiler turns them into the
 spelling of the linker in use. `#framework` applies on macOS only.
 
+## 2a. C sources
+
+A module that needs C of its own, a header-only library's implementation or
+glue for a C API, lists the files:
+
+```
+#c_source("c/stb_impl.c")                          // a path relative to this module
+#c_source("c/enet/*.c", include = "c/enet/include", define = "HAS_SOCKLEN_T=1")
+#c_source("c/win_glue.c", only = windows)
+```
+
+The compiler builds each file with the C compiler, unoptimised for a debug
+build and at `-O2` for `--release`, and for wasm32 under `--target wasm`,
+then links the objects with the program. Objects are cached by a hash of the
+source, the flags, the compiler and the mode, so an unchanged file is not
+compiled again; the files compile in parallel. `include` and `define` may be
+repeated; `only` takes an OS. A header-only library needs a two-line `.c`
+file that defines its implementation macro and includes the header.
+
 ## 3. Calling
 
 Every call to an `extern` is marked:

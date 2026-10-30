@@ -5,6 +5,8 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <dirent.h>
+#include <glob.h>
+#include <errno.h>
 #include <limits.h>
 
 VecModule mods;
@@ -131,6 +133,7 @@ static int collect_libraries(Toolchain *tc, int wasm, char *libs, size_t cap) {
 				else if (!strcmp(key, HOST_OS)) name = val;
 			}
 			if (only && strcmp(only, HOST_OS)) continue;
+			if (NX(d) == 2) continue;  /* #c_source: compiled by build_c_sources */
 			if (wasm) continue;  /* the wasm host provides foreign calls */
 			size_t l = strlen(libs);
 			if (NX(d)) {  /* #framework */
@@ -191,6 +194,89 @@ static char *find_main(const char *dir) {
 	fprintf(stderr, "pomar: %d files in %s declare fn main, build one of them by name:\n", n, dir);
 	for (int i = 0; i < n; i++) fprintf(stderr, "  %s\n", found[i]);
 	exit(1);
+}
+
+/* ---- #c_source: a module's own C files, compiled, cached and linked ---- */
+static u64 fnv64(const void *p, size_t n, u64 h) {
+	const u8 *b = p;
+	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ull; }
+	return h;
+}
+
+/* compile every #c_source in parallel; appends the objects to objs */
+static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, size_t cap) {
+	char cache[PATH_MAX];
+	const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+	if (xdg && *xdg) snprintf(cache, sizeof cache, "%s/pomar", xdg);
+	else snprintf(cache, sizeof cache, "%s/.cache/pomar", home ? home : "/tmp");
+	mkdir(cache, 0755);
+	strncat(cache, "/c", sizeof cache - strlen(cache) - 1);
+	mkdir(cache, 0755);
+	char *cmds[256]; int ncmd = 0;
+	for (u32 mi = 0; mi < mods.n; mi++) {
+		u32 root = mods.v[mi].root;
+		char *mdir = dir_of(mods.v[mi].path);
+		for (u32 i = 0; i < NB(root); i++) {
+			u32 d = extra.v[NA(root) + i];
+			if (NK(d) != N_LIBRARY || NX(d) != 2) continue;
+			const char *only = NULL;
+			char flags[4096] = "";
+			u32 rec = NB(d), n = extra.v[rec];
+			for (u32 k = 0; k < n; k++) {
+				const char *key = str_of(extra.v[rec + 1 + 2 * k]), *val = str_of(extra.v[rec + 2 + 2 * k]);
+				size_t l = strlen(flags);
+				if (!strcmp(key, "only")) only = val;
+				else if (!strcmp(key, "include")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /I%s/%s" : " -I%s/%s", mdir, val);
+				else if (!strcmp(key, "define")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /D%s" : " -D%s", val);
+			}
+			if (only && strcmp(only, HOST_OS)) continue;
+			char pattern[PATH_MAX];
+			snprintf(pattern, sizeof pattern, "%s/%s", mdir, str_of(NA(d)));
+			glob_t g;
+			if (glob(pattern, 0, NULL, &g) != 0 || g.gl_pathc == 0) { error_at(NT(d), "no C file matches %s", pattern); continue; }
+			for (size_t f = 0; f < g.gl_pathc; f++) {
+				u32 len; char *src = read_file(g.gl_pathv[f], &len);
+				if (!src) { error_at(NT(d), "cannot read %s", g.gl_pathv[f]); continue; }
+				/* the object depends on the source, the flags, the compiler and the mode */
+				const char *mode = wasm ? "wasm" : release ? "release" : "debug";
+				u64 h = fnv64(src, len, 1469598103934665603ull);
+				h = fnv64(flags, strlen(flags), h); h = fnv64(tc->cc, strlen(tc->cc), h); h = fnv64(mode, strlen(mode), h);
+				h = fnv64(g.gl_pathv[f], strlen(g.gl_pathv[f]), h);
+				free(src);
+				char obj[PATH_MAX];
+				snprintf(obj, sizeof obj, "%s/%016llx.o", cache, (unsigned long long)h);
+				size_t l = strlen(objs);
+				snprintf(objs + l, cap - l, " %s", obj);
+				struct stat sb;
+				if (stat(obj, &sb) == 0) continue;  /* cached */
+				char cmd[16384];
+				if (wasm)
+					snprintf(cmd, sizeof cmd, "clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -I%s/../rt/wasm/include%s -c '%s' -o '%s.tmp' && mv '%s.tmp' '%s'",
+						exe_dir, flags, g.gl_pathv[f], obj, obj, obj);
+				else if (tc->msvc)
+					snprintf(cmd, sizeof cmd, "%s /nologo /c %s%s '%s' /Fo'%s'", tc->cc, release ? "/O2" : "/Od /Zi", flags, g.gl_pathv[f], obj);
+				else
+					snprintf(cmd, sizeof cmd, "%s -c %s -w%s '%s' -o '%s.tmp' && mv '%s.tmp' '%s'", tc->cc, release ? "-O2" : "-O0 -g", flags, g.gl_pathv[f], obj, obj, obj);
+				if (ncmd < 256) cmds[ncmd++] = xstrdup(cmd);
+			}
+			globfree(&g);
+		}
+		free(mdir);
+	}
+	if (n_errors) return 1;
+	/* one process per file, all at once */
+	pid_t pids[256];
+	for (int i = 0; i < ncmd; i++) {
+		pids[i] = fork();
+		if (pids[i] == 0) { execl("/bin/sh", "sh", "-c", cmds[i], (char *)NULL); _exit(127); }
+	}
+	int failed = 0;
+	for (int i = 0; i < ncmd; i++) {
+		int st = 0;
+		waitpid(pids[i], &st, 0);
+		if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { fprintf(stderr, "pomar: compiling C failed:\n  %s\n", cmds[i]); failed = 1; }
+	}
+	return failed;
 }
 
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
@@ -281,16 +367,22 @@ int main(int argc, char **argv) {
 	double t3 = now_ms();
 
 	Toolchain tc = toolchain(cc_name);
-	char libs[4096] = "";
+	char libs[8192] = "";
 	if (collect_libraries(&tc, wasm, libs, sizeof libs)) return 1;
+	char cobjs[8192] = "";
+	double tc0 = now_ms();
+	if (build_c_sources(&tc, wasm, release, cobjs, sizeof cobjs)) return 1;
+	double tc1 = now_ms();
+	/* the module's C objects link before the libraries they may need */
+	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); snprintf(libs, sizeof libs, "%s", both); }
 	char cmdline[16384];
 	if (wasm) {
 		/* tinygen writes x86-64 C; the code only assumes 8-byte pointer slots, which wasm32 code reads as uintptr_t */
 		snprintf(cmdline, sizeof cmdline,
 			"clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -D__x86_64__ -I%s/../rt/wasm/include -c %s -o %s.o && "
 			"clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -Wl,--export=pmr_start -Wl,--max-memory=4294967296 "
-			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o -o %s && rm -f %s.o",
-			exe_dir, obj, obj, obj, exe_dir, exe, obj);
+			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o%s -o %s && rm -f %s.o",
+			exe_dir, obj, obj, obj, exe_dir, cobjs, exe, obj);
 	} else if (release) {
 		/* optimised: the program and the runtime compiled together */
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo /O2 /w %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
@@ -304,6 +396,7 @@ int main(int argc, char **argv) {
 	}
 	int rc = system(cmdline);
 	double t4 = now_ms();
+	if (timing && tc1 - tc0 > 0.5) fprintf(stderr, "pomar: C sources %.1f ms\n", tc1 - tc0);
 	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms, %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
 		t1 - t0, t2 - t1, t3 - t2, via_c ? "c compile and link" : "link", t4 - t3, t4 - t0, total_lines(), mods.n,
 		release ? ", release" : via_c && !wasm ? ", via C" : "");

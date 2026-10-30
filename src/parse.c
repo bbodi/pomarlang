@@ -597,18 +597,20 @@ static u32 parse_decl(void) {
 			const char *d = str_of(TOKSTR(P));
 			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
 			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
-			if (!strcmp(d, "#library") || !strcmp(d, "#framework")) {
+			if (!strcmp(d, "#library") || !strcmp(d, "#framework") || !strcmp(d, "#c_source")) {
 				/* #library("SDL2", windows = "SDL2.lib", only = macos): a name, then per-platform overrides */
-				int fw = d[1] == 'f';
+				int fw = d[1] == 'f' ? 1 : d[1] == 'c' ? 2 : 0;
 				u32 t = adv(); expect(T_LPAREN, "(");
-				u32 s = expect(T_STR, "library name");
+				u32 s = expect(T_STR, fw == 2 ? "a C file path" : "library name");
 				u32 kv[32]; u32 nkv = 0;
 				while (accept(T_COMMA)) {
-					u32 key = expect(T_IDENT, "linux, macos, windows or only");
+					u32 key = expect(T_IDENT, fw == 2 ? "include, define or only" : "linux, macos, windows or only");
 					expect(T_EQ, "=");
 					u32 val = at(T_STR) || at(T_IDENT) ? adv() : expect(T_STR, "a library name");
 					const char *k = str_of(TOKSTR(key));
-					if (strcmp(k, "linux") && strcmp(k, "macos") && strcmp(k, "windows") && strcmp(k, "only"))
+					if (fw == 2 && strcmp(k, "include") && strcmp(k, "define") && strcmp(k, "only"))
+						error_at(key, "unknown key %s: use include, define or only", k);
+					else if (fw != 2 && strcmp(k, "linux") && strcmp(k, "macos") && strcmp(k, "windows") && strcmp(k, "only"))
 						error_at(key, "unknown key %s: use linux, macos, windows or only", k);
 					if (!strcmp(k, "only") && K(val) != T_IDENT) error_at(val, "only takes a platform name: only = macos");
 					if (strcmp(k, "only") && K(val) != T_STR) error_at(val, "%s takes a library name in quotes", k);

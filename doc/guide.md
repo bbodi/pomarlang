@@ -213,6 +213,13 @@ let y = #unsafe c_abs(-3)
 #framework("Cocoa", only = macos)        // a macOS framework
 ```
 
+Own C files are compiled for you, cached, and linked:
+
+```
+#c_source("c/stb_impl.c")                                      // relative to this .pmr
+#c_source("c/enet/*.c", include = "c/enet/include", define = "X=1", only = linux)
+```
+
 The values are library names, never flags; the compiler spells them for the
 linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.

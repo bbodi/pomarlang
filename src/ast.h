@@ -26,7 +26,7 @@ enum {
 	N_TY_ANON,   /* a,b = fields */
 	N_TY_BLOCK,  /* a=extra[params_start, params_n, ret] */
 	N_TY_RESULT, /* T or E: a=ok type, b=error type */
-	N_LIBRARY,   /* #library or #framework (aux 1): a=name StrId, b=extra[n, key, value...] */
+	N_LIBRARY,   /* #library, #framework (aux 1) or #c_source (aux 2): a=name StrId, b=extra[n, key, value...] */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */
 	N_LET,       /* tok=name; a=init, b=type or NONE; flags F_MUT, F_OWN (init marked own) */
