@@ -1,0 +1,27 @@
+// Freed arena memory is poisoned in debug builds; new allocations must still read as zero.
+struct Cell { a: int, b: Str }
+
+fn dirty(n: int) {
+    let mut a = Array(int, len = n)
+    for i in 0..n { set a[i] = 0x7777 }
+    let mut s = String(cap = 64)
+    push_str(&mut s, "poison poison poison")
+}
+
+fn main() {
+    for round in 0..3 {
+        arena {
+            dirty(1000)
+        }
+        arena {
+            let z = Array(int, len = 1000)
+            let c = Array(Cell, len = 10)
+            let m = Map(int, int, cap = 50)
+            let mut sum = 0
+            for x in z { set sum += x }
+            let mut ok = true
+            for x in c { if (x.a != 0) or (x.b.len() != 0) then set ok = false }
+            println("round {} sum {} cells {} map {} {}", round, sum, ok, len(m), has(m, 3))
+        }
+    }
+}

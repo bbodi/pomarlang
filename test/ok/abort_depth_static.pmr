@@ -1,0 +1,17 @@
+// A function called inside an arena block stores its Array into a static: after the block the
+// static would point at freed memory, so a debug build panics at the store.
+static mut cache = Array(int, cap = 4)
+
+fn remember() {
+    let mut tmp = Array(int, cap = 4)
+    push(&mut tmp, 7)
+    set cache = tmp
+}
+
+fn main() {
+    println("start")
+    arena {
+        remember()
+    }
+    println("unreachable")
+}

@@ -252,6 +252,80 @@ static void bounds(tyg_val i, tyg_val len, u32 tok) {
 	tyg_block_set(P, good);
 }
 
+/* ---- debug builds: the arena depth check ----
+ * A store of a value holding memory into a place in the arena image or a static must not
+ * put an inner arena's memory into an outer place. The value's depth comes from its
+ * pointers' addresses (rt_depth_check); the walk below visits every pointer in it. */
+enum { DEST_NONE, DEST_STATIC, DEST_ADDR };
+
+static void depth_walk(tyg_addr a, TypeId t, int dest_kind, tyg_val dest, u32 tok) {
+	type_layout(t, NONE);
+	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
+	int k = types.v[t].kind;
+	switch (k) {
+	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: {
+		/* a pointer, or a header whose first word is the buffer's address */
+		tyg_val v = tyg_load(P, TYG_I64, a, 0);
+		if (dest_kind == DEST_STATIC) rtcall("rt_depth_check_static", 'v', "ppl", v, str_ptr(file_str(tok)), ic(line_of(tok)));
+		else rtcall("rt_depth_check", 'v', "pppl", v, dest, str_ptr(file_str(tok)), ic(line_of(tok)));
+		return;
+	}
+	case TY_STRUCT:
+		for (u32 i = 0; i < types.v[t].count; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			if (tsize(f.type)) depth_walk(addr_off(a, f.offset), f.type, dest_kind, dest, tok);
+		}
+		return;
+	case TY_OPT: case TY_RESULT: case TY_UNION: case TY_ERRSET: {
+		/* the payload that the tag says is there */
+		tyg_val tag = tyg_load(P, TYG_I32, a, 0);
+		tyg_block done = tyg_block_new(P);
+		u32 po = types.v[t].payload_off, cnt = k == TY_OPT ? 1 : k == TY_RESULT ? 2 : types.v[t].count;
+		for (u32 i = 0; i < cnt; i++) {
+			TypeId pt = k == TY_OPT ? types.v[t].a : k == TY_RESULT ? (i ? types.v[t].b : types.v[t].a) : tfields.v[types.v[t].fields + i].type;
+			type_layout(pt, NONE);
+			if (!tsize(pt) || !(types.v[pt].flags & TF_HOLDS_MEM)) continue;
+			i64 tv = k == TY_OPT ? 1 : k == TY_ERRSET ? types.v[pt].tag : i;
+			tyg_block yes = tyg_block_new(P), no = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, tv)), yes, no);
+			tyg_block_set(P, yes);
+			depth_walk(addr_off(a, po), pt, dest_kind, dest, tok);
+			tyg_jump(P, done);
+			tyg_block_set(P, no);
+		}
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return;
+	}
+	}
+}
+
+/* check the value g of type t about to be stored; dest is an address inside the place */
+static void depth_check(GV g, TypeId t, int dest_kind, tyg_val dest, u32 tok) {
+	if (gen_release || dest_kind == DEST_NONE || g.dead) return;
+	type_layout(t, NONE);
+	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
+	depth_walk(to_mem(g, t), t, dest_kind, dest, tok);
+}
+
+/* where a place lives: a plain local (the lexical escape rule covers it), a static, or
+   anywhere behind a pointer or container, which the destination address tells */
+static int place_dest(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: {
+		u32 d = node_ref[n];
+		if (node_cfl[n] & C_NARROW_PTR) return DEST_ADDR;
+		return d != NONE && decls.v[d].kind == D_STATIC ? DEST_STATIC : DEST_NONE;
+	}
+	case N_FIELDX:
+		if (node_cfl[n] & (C_AUTODEREF | C_NARROW_PTR)) return DEST_ADDR;
+		return place_dest(NA(n));
+	case N_INDEX: case N_DEREF: return DEST_ADDR;
+	case N_MARK: return place_dest(NA(n));
+	}
+	return DEST_NONE;
+}
+
 static GV gen_expr(u32 n);
 static GV gen_value(u32 n);
 static tyg_addr gen_place(u32 n);
@@ -1508,6 +1582,7 @@ static void gen_set(u32 n) {
 		tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
 		GV v = gen_value(val);
 		if (terminated()) return;
+		depth_check(v, pt, place_dest(place), tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), NT(n));
 		store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), 0), v, pt);
 		return;
 	}
@@ -1840,6 +1915,7 @@ static GV gen_builtin(u32 n, int bi) {
 		len = hdr_field(h, 8);
 		u32 es = tsize(et);
 		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), es == 1 ? len : tyg_bin(P, TYG_MUL, len, ic(es)));
+		depth_check(v, et, DEST_ADDR, ep, tok);
 		store(tyg_at_val(ep, 0), v, et);
 		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_bin(P, TYG_ADD, len, ic(1)), 0);
 		return gv_val(0);
@@ -1970,6 +2046,7 @@ static GV gen_builtin(u32 n, int bi) {
 		idx = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
 		len = hdr_field(h, 8);
 		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, idx, ic(es)));
+		depth_check(v, et, DEST_ADDR, ep, tok);
 		tyg_move_dyn(P, tyg_bin(P, TYG_ADD, ep, ic(es)), ep, tyg_bin(P, TYG_MUL, tyg_bin(P, TYG_SUB, len, idx), ic(es)));
 		store(tyg_at_val(ep, 0), v, et);
 		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_bin(P, TYG_ADD, len, ic(1)), 0);
@@ -2051,6 +2128,12 @@ static GV gen_builtin(u32 n, int bi) {
 		if (bi == BI_PUT) {
 			GV v = gen_value(A[2]);
 			tyg_addr vm = to_mem(v, vt);
+			{
+				/* key and value are stored in the map's buffers: the map's own depth */
+				tyg_val md = tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0);
+				depth_check(gv_mem(k), kt, DEST_ADDR, md, tok);
+				depth_check(gv_mem(vm), vt, DEST_ADDR, md, tok);
+			}
 			tyg_local fresh = tyg_local_new(P, 8, 8);
 			tyg_val slot = rtcall("rt_map_insert", 'l', "ppppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
 				tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -2242,6 +2325,7 @@ static GV gen_builtin(u32 n, int bi) {
 		if (bi == BI_TAKE) tyg_zero(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), tsize(rt));
 		else {
 			GV v = gen_value(A[1]);
+			depth_check(v, rt, DEST_ADDR, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), tok);
 			store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), v, rt);
 		}
 		return load(r, rt);
@@ -2337,6 +2421,7 @@ static void gen_entry(void) {
 	frames.n = 0; gloops.n = 0; cur_arena = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = T_NOTHING_ID;
 	vpush(frames, f); cur_frame = 0;
+	if (!gen_release) rtcall("rt_debug_on", 'v', "");   /* poison freed arenas */
 	for (u32 i = 0; i < static_order.n; i++) {
 		u32 d = static_order.v[i];
 		TypeId t = decls.v[d].type;

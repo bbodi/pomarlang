@@ -129,6 +129,48 @@ next use of that memory put there. This is a logic bug, not corruption, and
 the escape rule makes it hard to write by accident. Pointers into fixed
 containers never go stale.
 
+### The depth check (debug builds)
+
+The escape rule is lexical, so it cannot see through a call: a function that
+stores an `Array` into a static does not know it was called inside an `arena`
+block. A debug build checks the store instead.
+
+The depth of any pointer is computable from its address. Native: `(addr -
+image) >> 34`, one subtraction and a shift. wasm32: region 0 is the first
+1 GB of the image and every other depth owns 192 MB, so one compare and a
+division by a constant. An address outside the image (a C pointer, a string
+literal, a local on the machine stack) has no depth and is ignored.
+
+On every store of a value that holds memory (a pointer, `Array`, `String`,
+`Str`, `Map`, or a struct, union, `?T`, `T or E` containing one, field by
+field) into a place that lives in the image or is a static, the generated
+code checks that the value is not deeper than the place. A static counts as
+depth 0. A value built from plain data, such as a struct of numbers, is not
+checked. The stores checked are `set` to a place behind a pointer, a field
+of one, an index, or a static; `push`, `insert_at`, `put` (key and value),
+and `replace`. Stores into plain locals are not checked: the lexical rule
+covers them. So is a store through a pointer to a local, or through a
+pointer to a static, whose address is outside the image.
+
+```
+static mut cache = Array(int, cap = 4)
+fn remember() { let mut t = Array(int, cap = 4); set cache = t }
+arena { remember() }
+// panic: value from arena depth 1 stored into depth 0 (a static), use copy
+```
+
+The check looks at the pointers a value holds, not at what they point to:
+elements were checked when they were stored. Release builds (`--release`) have
+no check and no cost.
+
+### Poisoning (debug builds)
+
+A debug build fills the memory an `arena` block frees with `0xDD`, so a stale
+pointer reads obvious garbage instead of the next tenant's data or zeros.
+Allocation still returns zeroed memory (`Array(T, len = n)`, `Map` and `Pool`
+rely on it): memory that was poisoned is zeroed when it is handed out.
+Release builds zero at the end of the block as before.
+
 ## 7. Statics
 
 `static x = v` and `static mut x = v` declare a global. Its storage is in
@@ -143,6 +185,7 @@ allocations go to the global arena.
 | `cannot copy Pool: it holds a *mut`              | 3       |
 | `cannot copy Array(File): elements are own`      | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
+| `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a static)` after the depth for a static) | 6 |
 
 ## 9. Implementation
 
@@ -153,5 +196,8 @@ allocations go to the global arena.
 - `arena { }` compiles to: push the current bump pointer, run the block,
   pop it.
 - "Holds memory" is one bit on every type, set when the type is built.
+- The depth check calls `rt_depth_check` (or `rt_depth_check_static`) once
+  per pointer in a stored value. Debug builds call `rt_debug_on` at start, which
+  turns poisoning on.
 - The escape check needs each binding's arena depth, an integer stored next
   to the binding, and a compare at `set`, `return`, and container inserts.

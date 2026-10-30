@@ -73,6 +73,13 @@ static void plat_commit(u8 *end) {
 	if (__builtin_wasm_memory_grow(0, need) == (size_t)-1) { host_write(2, (const u8 *)"out of memory\n", 14); host_exit(1); }
 }
 static void plat_release(u8 *base, size_t used) { memset(base, 0, used); }
+/* the depth of an image address (-1: outside the image). Region 0 is 1 GB, the rest 192 MB each. */
+static int addr_depth(uintptr_t a) {
+	uintptr_t off = a - (uintptr_t)image;
+	if (off < ((uintptr_t)1 << 30)) return 0;
+	uintptr_t d = (off - ((uintptr_t)1 << 30)) / ((uintptr_t)192 << 20);
+	return d < MAX_DEPTH - 1 ? (int)d + 1 : -1;
+}
 static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64)n); }
 static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
 static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
@@ -105,6 +112,12 @@ static void plat_release(u8 *base, size_t used) {
 	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
 	else memset(base, 0, used);
 }
+/* the depth of an image address (-1: outside the image): one subtraction and a shift */
+static int addr_depth(uintptr_t a) {
+	uintptr_t off = a - (uintptr_t)image;
+	if (off >= (uintptr_t)MAX_DEPTH << region_shift) return -1;
+	return (int)(off >> region_shift);
+}
 static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
 static void plat_exit(int code) { fflush(stdout); exit(code); }
 static int fmt_f64(double v, i64 prec, char *b) {
@@ -132,6 +145,28 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 static u8 *bump[MAX_DEPTH];
 static int depth;
 
+/* Debug builds poison freed arena memory with 0xDD. Allocation promises zeroed memory
+ * (Array(T, len = n), Map, Pool), so poisoned memory is zeroed again when it is handed out:
+ * dirty[d] is the top of what resets of depth d have poisoned. Release builds zero on reset. */
+#ifdef PMR_RELEASE
+static void arena_free(int d, u8 *base, size_t used) { (void)d; plat_release(base, used); }
+static void zero_dirty(int d, u8 *p, i64 size) { (void)d; (void)p; (void)size; }
+#else
+static int poison;
+static u8 *dirty[MAX_DEPTH];
+void rt_debug_on(void) { poison = 1; }
+static void arena_free(int d, u8 *base, size_t used) {
+	if (!poison) { plat_release(base, used); return; }
+	memset(base, 0xDD, used);
+	if (base + used > dirty[d]) dirty[d] = base + used;
+}
+static void zero_dirty(int d, u8 *p, i64 size) {
+	if (!poison || p >= dirty[d]) return;
+	size_t n = (size_t)(dirty[d] - p);
+	memset(p, 0, n < (size_t)size ? n : (size_t)size);
+}
+#endif
+
 void rt_panic(const char *msg, i64 len, const char *file, i64 line);
 
 static void *bump_alloc(int d, i64 size, i64 align) {
@@ -139,7 +174,8 @@ static void *bump_alloc(int d, i64 size, i64 align) {
 	if ((size_t)(p + size - region_base(d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
 	bump[d] = p + size;
 	plat_commit(bump[d]);
-	return p;  /* fresh memory is zero; reused arena memory is cleared on reset */
+	zero_dirty(d, p, size);
+	return p;  /* fresh memory is zero; reused memory is cleared on reset, or here when poisoned */
 }
 void *rt_alloc(i64 size, i64 align) {
 	if (size < 0) rt_panic("negative allocation size", 24, "", 0);
@@ -153,7 +189,7 @@ void rt_arena_push(void) {
 }
 void rt_arena_pop(void) {
 	u8 *base = region_base(depth);
-	plat_release(base, (size_t)(bump[depth] - base));
+	arena_free(depth, base, (size_t)(bump[depth] - base));
 	bump[depth] = base;
 	depth--;
 }
@@ -229,6 +265,30 @@ void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
 	}
 	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
 	plat_exit(101);
+}
+/* Debug builds: a value of arena depth dv stored into depth dd outlives its place. A value
+ * outside the image (C pointers, string literals, the stack) has no depth and passes. */
+static void depth_panic(int dv, int dd, int is_static, const char *file, i64 line) {
+	char b[160]; int n = 0;
+	memcpy(b, "value from arena depth ", 23); n = 23;
+	n += fmt_i64(dv, b + n);
+	memcpy(b + n, " stored into depth ", 19); n += 19;
+	n += fmt_i64(dd, b + n);
+	if (is_static) { memcpy(b + n, " (a static)", 11); n += 11; }
+	memcpy(b + n, ", use copy", 10); n += 10;
+	rt_panic(b, n, file, line);
+}
+/* v: the memory a value points at; dest: an address inside the place it is stored into */
+void rt_depth_check(const void *v, const void *dest, const char *file, i64 line) {
+	int dv = addr_depth((uintptr_t)v);
+	if (dv <= 0) return;
+	int dd = addr_depth((uintptr_t)dest);
+	if (dd >= 0 && dv > dd) depth_panic(dv, dd, 0, file, line);
+}
+/* statics count as depth 0 */
+void rt_depth_check_static(const void *v, const char *file, i64 line) {
+	int dv = addr_depth((uintptr_t)v);
+	if (dv > 0) depth_panic(dv, 0, 1, file, line);
 }
 void rt_panic_bounds(i64 i, i64 len, const char *file, i64 line) {
 	char b[128]; int n = 0;
