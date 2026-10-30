@@ -1,0 +1,515 @@
+// Thousands of boxes raining into a walled arena. Boxes of every size and
+// color fall from high above the whole arena, tumble onto two pyramids and
+// each other, and a long arm turning in the middle sweeps the heap around.
+// Once the arena holds as many boxes as asked for, the oldest are lifted back
+// up, so the rain never stops.
+//
+// The Goose sample uses the Box3D physics module and draws with the GPU gfx
+// module; neither exists in pomarlang. This port runs the sample's headless
+// path (`--frames 120`, the default arguments) with its own small physics:
+// every box is a bounding sphere for collisions (gravity, sphere-sphere
+// impulses over a spatial grid, the floor, the four walls, and the turning
+// kinematic arm as an oriented box), while the rotation of a box is only
+// integrated for looks. The last frame is drawn by a software rasterizer
+// (z-buffered flat-shaded cube faces, a sun, sky light and haze) and saved
+// with lib/png as physics_boxes.png. The numbers printed are the same kind
+// the Goose sample prints; the boxes' resting places differ, as the physics
+// does, so the "moving" count on stderr is this port's own.
+//
+//   ../build/pomar run 28_physics_boxes.pmr
+//   ../build/pomar run 28_physics_boxes.pmr -- --frames 60 --boxes 2000
+//
+// `--frames N` stops after N frames (default 120) and saves the last as
+// physics_boxes.png; `--boxes N` caps the boxes; `--rate N` drops N boxes a
+// frame.
+import "std/os"
+import "lib/png"
+
+struct Vec3 { x: f64, y: f64, z: f64 }
+struct Quat { x: f64, y: f64, z: f64, w: f64 }
+struct Body {
+    p: Vec3, v: Vec3, q: Quat, w: Vec3, half: Vec3, r: f64,
+    cr: int, cg: int, cb: int
+}
+struct Rng { s: u64 }
+
+static ARENA = 18.0
+static CELLS = 24
+static CELL = 1.3
+static DT = 1.0 / 60.0
+static GRID = 40            // grid cells across the arena, 1.0 each
+static GRID_Y = 32
+static SUBSTEPS = 4
+static GRAVITY = 10.0
+static SCREEN_W = 1280
+static SCREEN_H = 720
+
+// --- vectors ---------------------------------------------------------------
+
+fn vec(x: f64, y: f64, z: f64) -> Vec3 { return Vec3(x = x, y = y, z = z) }
+fn add(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x + b.x, y = a.y + b.y, z = a.z + b.z) }
+fn sub(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x - b.x, y = a.y - b.y, z = a.z - b.z) }
+fn scale(a: Vec3, k: f64) -> Vec3 { return Vec3(x = a.x * k, y = a.y * k, z = a.z * k) }
+fn dot(a: Vec3, b: Vec3) -> f64 { return ((a.x * b.x) + (a.y * b.y)) + (a.z * b.z) }
+fn length(a: Vec3) -> f64 { return sqrt(dot(a, a)) }
+fn normalize(a: Vec3) -> Vec3 { return scale(a, 1.0 / length(a)) }
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    return Vec3(x = (a.y * b.z) - (a.z * b.y), y = (a.z * b.x) - (a.x * b.z),
+                z = (a.x * b.y) - (a.y * b.x))
+}
+
+fn axis(i: int) -> Vec3 {
+    if i == 0 then return vec(1.0, 0.0, 0.0)
+    if i == 1 then return vec(0.0, 1.0, 0.0)
+    return vec(0.0, 0.0, 1.0)
+}
+
+fn quat_identity() -> Quat { return Quat(x = 0.0, y = 0.0, z = 0.0, w = 1.0) }
+
+fn quat_axis_angle(a: Vec3, angle: f64) -> Quat {
+    let n = normalize(a)
+    let s = sin(angle * 0.5)
+    return Quat(x = n.x * s, y = n.y * s, z = n.z * s, w = cos(angle * 0.5))
+}
+
+// Rotates v by the unit quaternion q.
+fn rotate(q: Quat, v: Vec3) -> Vec3 {
+    let qv = vec(q.x, q.y, q.z)
+    let t = scale(cross(qv, v), 2.0)
+    return add(add(v, scale(t, q.w)), cross(qv, t))
+}
+
+// q advanced by angular velocity w (world frame) over dt.
+fn integrate(q: Quat, w: Vec3, dt: f64) -> Quat {
+    let h = dt * 0.5
+    let nx = q.x + (h * (((w.x * q.w) + (w.y * q.z)) - (w.z * q.y)))
+    let ny = q.y + (h * (((w.y * q.w) + (w.z * q.x)) - (w.x * q.z)))
+    let nz = q.z + (h * (((w.z * q.w) + (w.x * q.y)) - (w.y * q.x)))
+    let nw = q.w - (h * (((w.x * q.x) + (w.y * q.y)) + (w.z * q.z)))
+    let l = sqrt((((nx * nx) + (ny * ny)) + (nz * nz)) + (nw * nw))
+    return Quat(x = nx / l, y = ny / l, z = nz / l, w = nw / l)
+}
+
+// --- random numbers: splitmix64 ----------------------------------------------
+
+fn rand_u64(r: *mut Rng) -> u64 {
+    set r.s = r.s + 11400714819323198485
+    let mut z = r.s
+    set z = (z ^ (z >> 30)) * 13787848793156543929
+    set z = (z ^ (z >> 27)) * 10723151780598845931
+    return z ^ (z >> 31)
+}
+
+fn rand_flt(r: *mut Rng) -> f64 {
+    return #cast(f64, rand_u64(mut r) >> 11) * (1.0 / 9007199254740992.0)
+}
+
+// A random number from lo to hi.
+fn flt(r: *mut Rng, lo: f64, hi: f64) -> f64 { return lo + ((hi - lo) * rand_flt(mut r)) }
+
+// Where the n-th box starts: 263 shares no factor with the 576 cells, so
+// stepping by it visits them all before any twice.
+fn raindrop(n: int, r: *mut Rng) -> Vec3 {
+    let c = (n * 263) % (CELLS * CELLS)
+    let middle = #cast(f64, CELLS - 1) * 0.5
+    let x = ((#cast(f64, c % CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
+    let y = flt(mut r, 24.0, 25.0)
+    let z = ((#cast(f64, c / CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
+    return vec(x, y, z)
+}
+
+// A bright color from around the color wheel, h from 0 to 1, as 0..255.
+fn hue(h: f64) -> Vec3 {
+    let r = clamp((abs((h * 6.0) - 3.0)) - 1.0, 0.0, 1.0)
+    let g = clamp(2.0 - abs((h * 6.0) - 2.0), 0.0, 1.0)
+    let b = clamp(2.0 - abs((h * 6.0) - 4.0), 0.0, 1.0)
+    return vec(round(50.0 + (190.0 * r)), round(50.0 + (190.0 * g)), round(50.0 + (190.0 * b)))
+}
+
+fn new_body(p: Vec3, v: Vec3, q: Quat, w: Vec3, half: Vec3, color: Vec3) -> Body {
+    return Body(p = p, v = v, q = q, w = w, half = half,
+                r = max(max(half.x, half.y), half.z),
+                cr = #cast(int, color.x), cg = #cast(int, color.y), cb = #cast(int, color.z))
+}
+
+// --- physics -----------------------------------------------------------------
+
+fn cell_of(p: Vec3) -> int {
+    let cx = clamp(#cast(int, floor(p.x + 20.0)), 0, GRID - 1)
+    let cy = clamp(#cast(int, floor(p.y)), 0, GRID_Y - 1)
+    let cz = clamp(#cast(int, floor(p.z + 20.0)), 0, GRID - 1)
+    return (((cy * GRID) + cz) * GRID) + cx
+}
+
+// Pushes two overlapping spheres apart and takes the approach speed out of
+// their velocities, with a little friction along the contact.
+fn collide_pair(bodies: *mut Array(Body), i: int, j: int) {
+    let d = sub(bodies[i].p, bodies[j].p)
+    let rr = bodies[i].r + bodies[j].r
+    let d2 = dot(d, d)
+    if d2 >= (rr * rr) then return
+    let dist = sqrt(d2)
+    let n = if dist > 0.000001 then scale(d, 1.0 / dist) else vec(0.0, 1.0, 0.0)
+    let pen = rr - dist
+    set bodies[i].p = add(bodies[i].p, scale(n, pen * 0.4))
+    set bodies[j].p = sub(bodies[j].p, scale(n, pen * 0.4))
+    let rel = sub(bodies[i].v, bodies[j].v)
+    let vn = dot(rel, n)
+    if vn < 0.0 {
+        set bodies[i].v = sub(bodies[i].v, scale(n, vn * 0.5))
+        set bodies[j].v = add(bodies[j].v, scale(n, vn * 0.5))
+    }
+    let vt = sub(rel, scale(n, vn))
+    set bodies[i].v = sub(bodies[i].v, scale(vt, 0.04))
+    set bodies[j].v = add(bodies[j].v, scale(vt, 0.04))
+    set bodies[i].w = scale(bodies[i].w, 0.97)
+    set bodies[j].w = scale(bodies[j].w, 0.97)
+}
+
+// The floor, the four walls, and the arm (an oriented box turned `angle`
+// about y at `arm_w` rad/s) against one body.
+fn collide_world(b: *mut Body, angle: f64, arm_w: f64, arm_half: Vec3, arm_at: Vec3) {
+    let r = b.r
+    if b.p.y < r {
+        set b.p.y = r
+        if b.v.y < 0.0 then set b.v.y = 0.0
+        set b.v.x = b.v.x * 0.96
+        set b.v.z = b.v.z * 0.96
+        set b.w = scale(b.w, 0.9)
+    }
+    let lim = ARENA - r
+    if b.p.x > lim {
+        set b.p.x = lim
+        if b.v.x > 0.0 then set b.v.x = 0.0
+    }
+    if b.p.x < (0.0 - lim) {
+        set b.p.x = 0.0 - lim
+        if b.v.x < 0.0 then set b.v.x = 0.0
+    }
+    if b.p.z > lim {
+        set b.p.z = lim
+        if b.v.z > 0.0 then set b.v.z = 0.0
+    }
+    if b.p.z < (0.0 - lim) {
+        set b.p.z = 0.0 - lim
+        if b.v.z < 0.0 then set b.v.z = 0.0
+    }
+
+    // The arm: the sphere's center in the arm's frame, the closest point of
+    // the box, and out along the line between them.
+    let xa = vec(cos(angle), 0.0, 0.0 - sin(angle))
+    let za = vec(sin(angle), 0.0, cos(angle))
+    let d = sub(b.p, arm_at)
+    let lx = dot(d, xa)
+    let ly = d.y
+    let lz = dot(d, za)
+    let cx = clamp(lx, 0.0 - arm_half.x, arm_half.x)
+    let cy = clamp(ly, 0.0 - arm_half.y, arm_half.y)
+    let cz = clamp(lz, 0.0 - arm_half.z, arm_half.z)
+    let ox = lx - cx
+    let oy = ly - cy
+    let oz = lz - cz
+    let d2 = (((ox * ox) + (oy * oy)) + (oz * oz))
+    if d2 < (r * r) {
+        let dist = sqrt(d2)
+        let local = if dist > 0.000001 then vec(ox / dist, oy / dist, oz / dist) else vec(0.0, 1.0, 0.0)
+        let n = add(add(scale(xa, local.x), vec(0.0, local.y, 0.0)), scale(za, local.z))
+        set b.p = add(b.p, scale(n, r - dist))
+        // The arm's own velocity where it touches.
+        let va = vec(arm_w * d.z, 0.0, 0.0 - (arm_w * d.x))
+        let rel = sub(b.v, va)
+        let vn = dot(rel, n)
+        if vn < 0.0 then set b.v = sub(b.v, scale(n, vn))
+        set b.v = add(b.v, scale(sub(va, b.v), 0.08))
+    }
+}
+
+fn step(bodies: *mut Array(Body), head: *mut Array(int), nxt: *mut Array(int),
+        angle: f64, arm_w: f64, dt: f64) {
+    let arm_half = vec(ARENA * 0.55, 0.6, 0.35)
+    let arm_at = vec(0.0, 0.6, 0.0)
+    let n = bodies.len()
+    for i in 0..n {
+        set bodies[i].v.y = bodies[i].v.y - (GRAVITY * dt)
+        set bodies[i].v = scale(bodies[i].v, 0.9995)
+        set bodies[i].p = add(bodies[i].p, scale(bodies[i].v, dt))
+        set bodies[i].q = integrate(bodies[i].q, bodies[i].w, dt)
+    }
+    // A grid of linked lists: head[cell] - 1 is the first body, nxt the rest.
+    for c in 0..head.len() { set head[c] = 0 }
+    for i in 0..n {
+        let c = cell_of(bodies[i].p)
+        set nxt[i] = head[c]
+        set head[c] = i + 1
+    }
+    for iter in 0..2 {
+        for i in 0..n {
+            let c = cell_of(bodies[i].p)
+            let cx = c % GRID
+            let cz = (c / GRID) % GRID
+            let cy = c / (GRID * GRID)
+            for dy in (-1)..2 {
+                for dz in (-1)..2 {
+                    for dx in (-1)..2 {
+                        let x = cx + dx
+                        let y = cy + dy
+                        let z = cz + dz
+                        if (x >= 0) and (x < GRID) and (y >= 0) and (y < GRID_Y) and (z >= 0) and (z < GRID) {
+                            let mut j = head[(((y * GRID) + z) * GRID) + x]
+                            while j > 0 {
+                                if (j - 1) > i then collide_pair(mut bodies, i, j - 1)
+                                set j = nxt[j - 1]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for i in 0..n { collide_world(&mut bodies[i], angle, arm_w, arm_half, arm_at) }
+    }
+}
+
+// --- drawing -----------------------------------------------------------------
+
+struct Cam { eye: Vec3, right: Vec3, up: Vec3, fwd: Vec3, tan_half: f64, aspect: f64 }
+struct Proj { x: f64, y: f64, iz: f64, ok: bool }
+
+fn project(cam: Cam, p: Vec3) -> Proj {
+    let rel = sub(p, cam.eye)
+    let zc = dot(rel, cam.fwd)
+    if zc < 0.3 then return Proj(x = 0.0, y = 0.0, iz = 0.0, ok = false)
+    let nx = dot(rel, cam.right) / (zc * cam.tan_half * cam.aspect)
+    let ny = dot(rel, cam.up) / (zc * cam.tan_half)
+    return Proj(x = ((nx * 0.5) + 0.5) * SCREEN_W, y = (0.5 - (ny * 0.5)) * SCREEN_H,
+                iz = 1.0 / zc, ok = true)
+}
+
+fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    return ((bx - ax) * (py - ay)) - ((by - ay) * (px - ax))
+}
+
+// A flat-colored triangle into the pixels, behind whatever is nearer.
+fn triangle(cam: Cam, rgb: *mut Array(u8), depth: *mut Array(f64), a: Vec3, b: Vec3, c: Vec3, color: Vec3) {
+    let pa = project(cam, a)
+    let pb = project(cam, b)
+    let pc = project(cam, c)
+    if not (pa.ok and pb.ok and pc.ok) then return
+    let area = edge(pa.x, pa.y, pb.x, pb.y, pc.x, pc.y)
+    if abs(area) < 0.000001 then return
+    let x0 = max(#cast(int, floor(min(min(pa.x, pb.x), pc.x))), 0)
+    let x1 = min(#cast(int, ceil(max(max(pa.x, pb.x), pc.x))), SCREEN_W - 1)
+    let y0 = max(#cast(int, floor(min(min(pa.y, pb.y), pc.y))), 0)
+    let y1 = min(#cast(int, ceil(max(max(pa.y, pb.y), pc.y))), SCREEN_H - 1)
+    let cr = #cast(u8, clamp(color.x, 0.0, 1.0) * 255.0)
+    let cg = #cast(u8, clamp(color.y, 0.0, 1.0) * 255.0)
+    let cb = #cast(u8, clamp(color.z, 0.0, 1.0) * 255.0)
+    for y in y0..(y1 + 1) {
+        for x in x0..(x1 + 1) {
+            let px = #cast(f64, x) + 0.5
+            let py = #cast(f64, y) + 0.5
+            let w0 = edge(pb.x, pb.y, pc.x, pc.y, px, py) / area
+            let w1 = edge(pc.x, pc.y, pa.x, pa.y, px, py) / area
+            let w2 = edge(pa.x, pa.y, pb.x, pb.y, px, py) / area
+            if (w0 >= 0.0) and (w1 >= 0.0) and (w2 >= 0.0) {
+                let iz = ((w0 * pa.iz) + (w1 * pb.iz)) + (w2 * pc.iz)
+                let at = (y * SCREEN_W) + x
+                if iz > depth[at] {
+                    set depth[at] = iz
+                    set rgb[at * 3] = cr
+                    set rgb[(at * 3) + 1] = cg
+                    set rgb[(at * 3) + 2] = cb
+                }
+            }
+        }
+    }
+}
+
+// One box: six faces, each lit by the sun and the sky, hazed by distance.
+fn draw_box(cam: Cam, rgb: *mut Array(u8), depth: *mut Array(f64), p: Vec3, q: Quat, half: Vec3,
+            base: Vec3, sun: Vec3) {
+    let haze = vec(0.62, 0.72, 0.84)
+    for f in 0..6 {
+        let sign = if (f % 2) == 0 then 1.0 else -1.0
+        let n = scale(axis(f / 2), sign)
+        let u = scale(axis(((f / 2) + 1) % 3), sign)
+        let v = cross(n, u)
+        let nw = rotate(q, n)
+        let mid = add(p, rotate(q, vec(n.x * half.x, n.y * half.y, n.z * half.z)))
+        if dot(nw, sub(cam.eye, mid)) > 0.0 {
+            let diffuse = max(dot(nw, sun), 0.0)
+            let sky = 0.35 + (0.25 * nw.y)
+            let lr = (1.0 * diffuse) + (0.55 * sky)
+            let lg = (0.95 * diffuse) + (0.65 * sky)
+            let lb = (0.85 * diffuse) + (0.8 * sky)
+            let dist = length(sub(cam.eye, mid))
+            let fog = 1.0 - exp((0.0 - dist) * 0.006)
+            let color = vec((((base.x * lr) * (1.0 - fog)) + (haze.x * fog)),
+                            (((base.y * lg) * (1.0 - fog)) + (haze.y * fog)),
+                            (((base.z * lb) * (1.0 - fog)) + (haze.z * fog)))
+            let mut c = Array(Vec3, cap = 4)
+            for k in 0..4 {
+                let cx = if (k == 0) or (k == 3) then -1.0 else 1.0
+                let cy = if k >= 2 then 1.0 else -1.0
+                let local = add(add(n, scale(u, cx)), scale(v, cy))
+                push(&mut c, add(p, rotate(q, vec(local.x * half.x, local.y * half.y, local.z * half.z))))
+            }
+            triangle(cam, mut rgb, mut depth, c[0], c[1], c[2], color)
+            triangle(cam, mut rgb, mut depth, c[0], c[2], c[3], color)
+        }
+    }
+}
+
+fn main() {
+    let mut frames = 120
+    let mut max_boxes = 10000
+    let mut rate = 25
+    let argv = os::args()
+    let mut a = 0
+    while (a + 1) < argv.len() {
+        if let n = parse_int(argv[a + 1]) {
+            if argv[a].eq("--frames") then set frames = n
+            if argv[a].eq("--boxes") then set max_boxes = max(n, 1)
+            if argv[a].eq("--rate") then set rate = max(n, 0)
+        }
+        set a += 2
+    }
+
+    // --- the world -----------------------------------------------------------
+    // The pieces drawn but never moved: the floor and four walls, as
+    // (center, half size).
+    let wall_color = vec(150.0, 155.0, 165.0)
+    let mut pieces = Array(Vec3, cap = 10)
+    push(&mut pieces, vec(0.0, -0.5, 0.0))
+    push(&mut pieces, vec(ARENA + 1.0, 0.5, ARENA + 1.0))
+    push(&mut pieces, vec(0.0, 1.5, ARENA + 0.5))
+    push(&mut pieces, vec(ARENA + 1.0, 1.5, 0.5))
+    push(&mut pieces, vec(0.0, 1.5, (0.0 - ARENA) - 0.5))
+    push(&mut pieces, vec(ARENA + 1.0, 1.5, 0.5))
+    push(&mut pieces, vec(ARENA + 0.5, 1.5, 0.0))
+    push(&mut pieces, vec(0.5, 1.5, ARENA + 1.0))
+    push(&mut pieces, vec((0.0 - ARENA) - 0.5, 1.5, 0.0))
+    push(&mut pieces, vec(0.5, 1.5, ARENA + 1.0))
+
+    // The arm: kinematic, so it turns at its own speed whatever it hits.
+    let arm_half = vec(ARENA * 0.55, 0.6, 0.35)
+    let arm_w = 0.5
+    let mut arm_angle = 0.0
+
+    // Two pyramids for the pour to bury and the arm to knock down.
+    let mut bodies = Array(Body, cap = 80 + max_boxes)
+    for p in 0..2 {
+        let center = if p == 0 then vec(8.0, 0.0, 5.0) else vec(-7.0, 0.0, -8.0)
+        let rows = 8
+        for row in 0..rows {
+            for k in 0..(rows - row) {
+                let at = add(center, vec((#cast(f64, k) - (#cast(f64, rows - row - 1) * 0.5)) * 1.02, 0.5 + #cast(f64, row), 0.0))
+                let shade = 180.0 + #cast(f64, row * 9)
+                let color = if p == 0 then vec(shade, shade, 90.0) else vec(90.0, shade, shade)
+                push(&mut bodies, new_body(at, vec(0.0, 0.0, 0.0), quat_identity(), vec(0.0, 0.0, 0.0),
+                                           vec(0.5, 0.5, 0.5), color))
+            }
+        }
+    }
+    let pyramid_boxes = bodies.len()
+    let mut head = Array(int, len = (GRID * GRID) * GRID_Y)
+    let mut nxt = Array(int, len = 80 + max_boxes)
+
+    // --- the pour ------------------------------------------------------------
+    let mut r = Rng(s = 2026)
+    let mut dropped = 0
+    let mut oldest = 0
+    let mut drawn = 0
+    let t0 = os::now()
+    loop {
+        // New boxes, and once there are enough, the oldest lifted back up.
+        for k in 0..rate {
+            let at = raindrop(dropped, &mut r)
+            let turn = quat_axis_angle(add(vec(flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0)),
+                                           vec(0.01, 0.01, 0.01)), flt(&mut r, 0.0, 3.14))
+            let velocity = vec(flt(&mut r, -0.3, 0.3), flt(&mut r, -5.0, -3.0), flt(&mut r, -0.3, 0.3))
+            let spin = vec(flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0))
+            let h = (#cast(f64, dropped) * 0.0007) + flt(&mut r, 0.0, 0.05)
+            let half = vec(flt(&mut r, 0.18, 0.45), flt(&mut r, 0.18, 0.45), flt(&mut r, 0.18, 0.45))
+            let color = hue(h - floor(h))
+            if (bodies.len() - pyramid_boxes) < max_boxes {
+                push(&mut bodies, new_body(at, velocity, turn, spin, half, color))
+            } else {
+                // The oldest box, back up; it keeps its shape.
+                let i = pyramid_boxes + oldest
+                set oldest = (oldest + 1) % max_boxes
+                set bodies[i].p = at
+                set bodies[i].q = turn
+                set bodies[i].v = velocity
+                set bodies[i].w = spin
+                set bodies[i].cr = #cast(int, color.x)
+                set bodies[i].cg = #cast(int, color.y)
+                set bodies[i].cb = #cast(int, color.z)
+            }
+            set dropped += 1
+        }
+
+        for s in 0..SUBSTEPS {
+            set arm_angle += arm_w * (DT / SUBSTEPS)
+            step(&mut bodies, &mut head, &mut nxt, arm_angle, arm_w, DT / SUBSTEPS)
+        }
+        // A box knocked over a wall has nothing under it: it rains again.
+        for i in 0..bodies.len() {
+            if bodies[i].p.y < -10.0 {
+                set bodies[i].p = raindrop(dropped, &mut r)
+                set dropped += 1
+                set bodies[i].v = vec(0.0, -4.0, 0.0)
+            }
+        }
+        set drawn += 1
+        if drawn == frames then break
+    }
+    let t1 = os::now()
+
+    // How the last frame left things: every box still in the arena, the
+    // pyramids knocked about, the arm turned.
+    let mut inside = true
+    let mut toppled = 0
+    for i in 0..bodies.len() {
+        let p = bodies[i].p
+        set inside = inside and (abs(p.x) < (ARENA + 1.0)) and (abs(p.z) < (ARENA + 1.0)) and (p.y > -0.1)
+    }
+    for i in 0..pyramid_boxes {
+        if length(bodies[i].v) > 0.01 then set toppled += 1
+    }
+    let arm_q = quat_axis_angle(vec(0.0, 1.0, 0.0), arm_angle)
+
+    // The screenshot: the camera the Goose sample ends on.
+    let yaw = 0.6 + (0.001 * #cast(f64, drawn))
+    let pitch = 0.45
+    let distance = 48.0
+    let eye = vec(distance * cos(pitch) * cos(yaw), distance * sin(pitch), distance * cos(pitch) * sin(yaw))
+    let fwd = normalize(sub(vec(0.0, 2.0, 0.0), eye))
+    let right = normalize(cross(fwd, vec(0.0, 1.0, 0.0)))
+    let up = cross(right, fwd)
+    let cam = Cam(eye = eye, right = right, up = up, fwd = fwd, tan_half = tan(0.45),
+                  aspect = #cast(f64, SCREEN_W) / #cast(f64, SCREEN_H))
+    let sun = normalize(vec(0.45, 1.0, 0.3))
+    let mut rgb = Array(u8, len = (SCREEN_W * SCREEN_H) * 3)
+    let mut depth = Array(f64, len = SCREEN_W * SCREEN_H)
+    for px in 0..(SCREEN_W * SCREEN_H) {
+        set rgb[px * 3] = 158
+        set rgb[(px * 3) + 1] = 184
+        set rgb[(px * 3) + 2] = 214
+    }
+    let ident = quat_identity()
+    for i in 0..5 {
+        let col = if i == 0 then vec(96.0, 104.0, 112.0) else wall_color
+        draw_box(cam, &mut rgb, &mut depth, pieces[i * 2], ident, pieces[(i * 2) + 1],
+                 vec(col.x / 255.0, col.y / 255.0, col.z / 255.0), sun)
+    }
+    draw_box(cam, &mut rgb, &mut depth, vec(0.0, 0.6, 0.0), arm_q, arm_half, vec(0.9, 0.35, 0.24), sun)
+    for i in 0..bodies.len() {
+        let col = vec(#cast(f64, bodies[i].cr) / 255.0, #cast(f64, bodies[i].cg) / 255.0, #cast(f64, bodies[i].cb) / 255.0)
+        draw_box(cam, &mut rgb, &mut depth, bodies[i].p, bodies[i].q, bodies[i].half, col, sun)
+    }
+    let saved = png::save("physics_boxes.png", SCREEN_W, SCREEN_H, &rgb)
+    println("drew {} frames; dropped {} boxes; all in the arena: {}; the arm turned {} degrees; saved physics_boxes.png: {}",
+            drawn, dropped, inside, #cast(int, round((2.0 * acos(arm_q.w)) * 57.29578)), saved)
+    eprintln("{} of {} pyramid boxes moving", toppled, pyramid_boxes)
+    eprintln("simulated in {.1} ms", (t1 - t0) * 1000.0)
+}

@@ -74,7 +74,8 @@ static void owrite(const void *p, size_t n) {
 }
 
 /* A sink is either stdout, stderr, or a String being built at the top of the current arena. */
-typedef struct { u8 *ptr; i64 len, cap; } RtString;
+typedef struct { u64 ptr; i64 len, cap; } RtString;
+#define SPTR(s) ((u8 *)(uintptr_t)(s)->ptr)
 static int sink_kind;          /* 0 stdout, 1 stderr, 2 string */
 static RtString *sink_str;
 
@@ -83,14 +84,14 @@ static void sink_write(const void *p, size_t n) {
 	else if (sink_kind == 1) { oflush(); fwrite(p, 1, n, stderr); }
 	else {
 		/* the string sits at the top of the arena and grows in place */
-		memcpy(sink_str->ptr + sink_str->len, p, n);
+		memcpy(SPTR(sink_str) + sink_str->len, p, n);
 		sink_str->len += (i64)n;
-		bump[depth] = sink_str->ptr + sink_str->len;
+		bump[depth] = SPTR(sink_str) + sink_str->len;
 	}
 }
 void rt_sink_stdout(void) { sink_kind = 0; }
 void rt_sink_stderr(void) { sink_kind = 1; }
-void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = bump[depth]; s->len = 0; s->cap = 0; }
+void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = (u64)(uintptr_t)bump[depth]; s->len = 0; s->cap = 0; }
 void rt_sink_end(void) {
 	if (sink_kind == 2) sink_str->cap = sink_str->len;
 	if (sink_kind == 1) fflush(stderr);
@@ -130,11 +131,18 @@ void rt_panic_full(const char *what, const char *file, i64 line) {
 }
 
 /* ---- maps: open addressing, keys of plain types or Str ---- */
+/* every field is 8 bytes on every target: the code generator reads them by offset */
 typedef struct {
-	u8 *keys, *vals, *used;   /* used: 0 empty, 1 full, 2 deleted */
+	u64 keys, vals, used;     /* pointers; used: 0 empty, 1 full, 2 deleted */
 	i64 len, cap, slots;
 	i64 ksize, vsize, kstr;
 } RtMap;
+#define MKEYS(m) ((u8 *)(uintptr_t)(m)->keys)
+#define MVALS(m) ((u8 *)(uintptr_t)(m)->vals)
+#define MUSED(m) ((u8 *)(uintptr_t)(m)->used)
+/* a Str in memory: an 8-byte pointer and an 8-byte length */
+static const u8 *str_ptr8(const u8 *s) { u64 p; memcpy(&p, s, 8); return (const u8 *)(uintptr_t)p; }
+static i64 str_len8(const u8 *s) { i64 n; memcpy(&n, s + 8, 8); return n; }
 
 static u64 hash_bytes(const u8 *p, i64 n) {
 	u64 h = 1469598103934665603ull;
@@ -142,14 +150,13 @@ static u64 hash_bytes(const u8 *p, i64 n) {
 	return h ^ (h >> 29);
 }
 static u64 key_hash(RtMap *m, const u8 *k) {
-	if (m->kstr) { const u8 *p; i64 n; memcpy(&p, k, 8); memcpy(&n, k + 8, 8); return hash_bytes(p, n); }
+	if (m->kstr) return hash_bytes(str_ptr8(k), str_len8(k));
 	return hash_bytes(k, m->ksize);
 }
 static int key_eq(RtMap *m, const u8 *a, const u8 *b) {
 	if (m->kstr) {
-		const u8 *pa, *pb; i64 na, nb;
-		memcpy(&pa, a, 8); memcpy(&na, a + 8, 8); memcpy(&pb, b, 8); memcpy(&nb, b + 8, 8);
-		return na == nb && memcmp(pa, pb, (size_t)na) == 0;
+		i64 na = str_len8(a), nb = str_len8(b);
+		return na == nb && memcmp(str_ptr8(a), str_ptr8(b), (size_t)na) == 0;
 	}
 	return memcmp(a, b, (size_t)m->ksize) == 0;
 }
@@ -158,17 +165,17 @@ RtMap *rt_map_new(i64 cap, i64 ksize, i64 vsize, i64 kstr) {
 	i64 slots = 8;
 	while (slots < cap * 2) slots *= 2;
 	m->cap = cap; m->slots = slots; m->ksize = ksize; m->vsize = vsize; m->kstr = kstr;
-	m->keys = rt_alloc(slots * ksize, 8);
-	m->vals = rt_alloc(slots * (vsize ? vsize : 1), 8);
-	m->used = rt_alloc(slots, 1);
+	m->keys = (u64)(uintptr_t)rt_alloc(slots * ksize, 8);
+	m->vals = (u64)(uintptr_t)rt_alloc(slots * (vsize ? vsize : 1), 8);
+	m->used = (u64)(uintptr_t)rt_alloc(slots, 1);
 	return m;
 }
 i64 rt_map_find(RtMap *m, const u8 *k) {
 	u64 mask = (u64)m->slots - 1;
 	u64 i = key_hash(m, k) & mask;
 	for (i64 probes = 0; probes < m->slots; probes++) {
-		if (m->used[i] == 0) return -1;
-		if (m->used[i] == 1 && key_eq(m, m->keys + i * m->ksize, k)) return (i64)i;
+		if (MUSED(m)[i] == 0) return -1;
+		if (MUSED(m)[i] == 1 && key_eq(m, MKEYS(m) + i * m->ksize, k)) return (i64)i;
 		i = (i + 1) & mask;
 	}
 	return -1;
@@ -180,9 +187,9 @@ i64 rt_map_insert(RtMap *m, const u8 *k, i64 *fresh, const char *file, i64 line)
 	if (m->len >= m->cap) rt_panic_full("Map", file, line);
 	u64 mask = (u64)m->slots - 1;
 	u64 i = key_hash(m, k) & mask;
-	while (m->used[i] == 1) i = (i + 1) & mask;
-	m->used[i] = 1;
-	memcpy(m->keys + i * m->ksize, k, (size_t)m->ksize);
+	while (MUSED(m)[i] == 1) i = (i + 1) & mask;
+	MUSED(m)[i] = 1;
+	memcpy(MKEYS(m) + i * m->ksize, k, (size_t)m->ksize);
 	m->len++;
 	*fresh = 1;
 	return (i64)i;
@@ -190,11 +197,11 @@ i64 rt_map_insert(RtMap *m, const u8 *k, i64 *fresh, const char *file, i64 line)
 i64 rt_map_remove(RtMap *m, const u8 *k) {
 	i64 f = rt_map_find(m, k);
 	if (f < 0) return -1;
-	m->used[f] = 2;
+	MUSED(m)[f] = 2;
 	m->len--;
 	return f;
 }
-void rt_map_clear(RtMap *m) { memset(m->used, 0, (size_t)m->slots); m->len = 0; }
+void rt_map_clear(RtMap *m) { memset(MUSED(m), 0, (size_t)m->slots); m->len = 0; }
 
 /* ---- strings ---- */
 i64 rt_str_find(const u8 *h, i64 hn, const u8 *n, i64 nn) {
@@ -280,14 +287,14 @@ int main(int argc, char **argv) {
 	return 0;
 }
 void rt_str_trim(u8 *s) {
-	const u8 *p; i64 n; memcpy(&p, s, 8); memcpy(&n, s + 8, 8);
+	const u8 *p = str_ptr8(s); i64 n = str_len8(s);
 	while (n > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == '\n' || p[0] == '\r')) { p++; n--; }
 	while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
-	memcpy(s, &p, 8); memcpy(s + 8, &n, 8);
+	u64 pv = (u64)(uintptr_t)p;
+	memcpy(s, &pv, 8); memcpy(s + 8, &n, 8);
 }
 i64 rt_str_cmp(const u8 *a, const u8 *b) {
-	const u8 *pa, *pb; i64 na, nb;
-	memcpy(&pa, a, 8); memcpy(&na, a + 8, 8); memcpy(&pb, b, 8); memcpy(&nb, b + 8, 8);
+	const u8 *pa = str_ptr8(a), *pb = str_ptr8(b); i64 na = str_len8(a), nb = str_len8(b);
 	i64 n = na < nb ? na : nb;
 	int c = memcmp(pa, pb, (size_t)n);
 	if (c) return c;

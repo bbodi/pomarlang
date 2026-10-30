@@ -1,0 +1,530 @@
+// The game rules: loading the things, walking with collision, doors and lifts,
+// pickups, and simple monsters. Everything runs in fixed 1/60 s ticks.
+// Positions are map units in the (x, y) plane; z is the height of the feet.
+import "lib/doom_data" as d
+import "lib/doom_wad" as wad
+
+pub static STEP = 1.0 / 60.0
+static PLAYER_RADIUS = 16.0
+static PLAYER_HEIGHT = 56.0
+pub static PI = 3.141592653589793
+
+fn random_int(limit: int) -> int {
+    set d::random_state = (d::random_state * 1664525) + 1013904223
+    return #cast(int, d::random_state >> 8) % limit
+}
+
+fn cross2(ax: f64, ay: f64, bx: f64, by: f64) -> f64 { return (ax * by) - (ay * bx) }
+fn dist2(ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    return sqrt(((ax - bx) * (ax - bx)) + ((ay - by) * (ay - by)))
+}
+
+fn is_monster(kind: int) -> bool {
+    return (kind == 3004) or (kind == 9) or (kind == 3001) or (kind == 3002) or (kind == 58)
+}
+
+fn monster_prefix(kind: int) -> Str {
+    if kind == 3004 then return "POSS"
+    if kind == 9 then return "SPOS"
+    if kind == 3001 then return "TROO"
+    return "SARG"
+}
+
+fn monster_health(kind: int) -> int {
+    if kind == 3004 then return 20
+    if kind == 9 then return 30
+    if kind == 3001 then return 60
+    return 150
+}
+
+// The front-view sprite lump of a thing type; "" for types we leave out.
+fn thing_sprite(kind: int) -> Str {
+    if kind == 3004 then return "POSSA1"
+    if kind == 9 then return "SPOSA1"
+    if kind == 3001 then return "TROOA1"
+    if (kind == 3002) or (kind == 58) then return "SARGA1"
+    if kind == 2001 then return "SHOTA0"
+    if kind == 2002 then return "MGUNA0"
+    if kind == 2003 then return "LAUNA0"
+    if kind == 2004 then return "PLASA0"
+    if kind == 2005 then return "CSAWA0"
+    if kind == 2006 then return "BFUGA0"
+    if kind == 2007 then return "CLIPA0"
+    if kind == 2008 then return "SHELA0"
+    if kind == 2010 then return "ROCKA0"
+    if kind == 2046 then return "BROKA0"
+    if kind == 2047 then return "CELLA0"
+    if kind == 2048 then return "AMMOA0"
+    if kind == 2049 then return "SBOXA0"
+    if kind == 17 then return "CELPA0"
+    if kind == 8 then return "BPAKA0"
+    if kind == 2011 then return "STIMA0"
+    if kind == 2012 then return "MEDIA0"
+    if kind == 2013 then return "SOULA0"
+    if kind == 2014 then return "BON1A0"
+    if kind == 2015 then return "BON2A0"
+    if kind == 2018 then return "ARM1A0"
+    if kind == 2019 then return "ARM2A0"
+    if kind == 2023 then return "PSTRA0"
+    if kind == 5 then return "BKEYA0"
+    if kind == 2035 then return "BAR1A0"
+    if kind == 2028 then return "COLUA0"
+    if kind == 43 then return "TRE1A0"
+    if kind == 54 then return "TRE2A0"
+    if kind == 47 then return "SMITA0"
+    if kind == 48 then return "ELECA0"
+    if kind == 10 then return "PLAYW0"
+    if kind == 12 then return "PLAYW0"
+    if kind == 15 then return "PLAYN0"
+    if kind == 18 then return "POSSL0"
+    if kind == 19 then return "SPOSL0"
+    if kind == 20 then return "TROOM0"
+    if kind == 21 then return "SARGN0"
+    if kind == 24 then return "POL5A0"
+    if kind == 26 then return "POL6A0"
+    if kind == 60 then return "GOR4A0"
+    return ""
+}
+
+// Sets up a fresh game: the player start and the medium-skill things.
+pub fn reset() {
+    clear(&mut d::actors)
+    set d::kills = 0
+    set d::secrets = 0
+    set d::total_monsters = 0
+    set d::total_secrets = 0
+    set d::tick_count = 0
+    set d::damage_clock = 0.0
+    set d::random_state = 12345
+    set d::won = false
+    for i in 0..d::lines.len() { set d::lines[i].activated = false }
+    for i in 0..d::sectors.len() {
+        set d::sectors[i].floor = d::sectors[i].start_floor
+        set d::sectors[i].ceiling = d::sectors[i].start_ceiling
+        set d::sectors[i].motion = 0
+        set d::sectors[i].wait = 0.0
+        set d::sectors[i].secret_found = false
+        if d::sectors[i].special == 9 then set d::total_secrets += 1
+    }
+    set d::player = d::Player(x = 0.0, y = 0.0, z = 0.0, falling = 0.0, yaw = 0.0,
+        health = 100, armor = 0, bullets = 50, shells = 0, blue_key = false,
+        bonus = 0.0, hurt = 0.0, bob = 0.0)
+    // Monster and barrel frames are looked up by name every frame: load them now.
+    for prefix in ["POSS", "SPOS", "TROO", "SARG", "BAR1", "BEXP"] {
+        for f in 0..16 { d::frame_sprite(prefix, f) }
+    }
+    let things = wad::start_of("THINGS")
+    let mut have_start = false
+    for i in 0..(wad::lumps[wad::lump("THINGS")].size / 10) {
+        let at = things + (i * 10)
+        let x = wad::i16le(at)
+        let y = wad::i16le(at + 2)
+        let kind = wad::u16le(at + 6)
+        let flags = wad::u16le(at + 8)
+        let z = d::sectors[d::sector_at(x, y)].floor
+        if kind == 1 {
+            set d::player.x = x
+            set d::player.y = y
+            set d::player.z = z
+            set d::player.yaw = (PI * wad::i16le(at + 4)) / 180.0
+            set have_start = true
+        }
+        // Skill bit 2 is medium; bit 16 marks multiplayer-only things.
+        if ((flags & 2) == 0) or ((flags & 16) != 0) then continue
+        let name = thing_sprite(kind)
+        if name.len() == 0 then continue
+        let sprite = d::sprite(name)
+        if sprite < 0 then continue
+        let enemy = is_monster(kind)
+        let solid = enemy or (kind == 2035) or (kind == 2028) or (kind == 43) or
+                    (kind == 54) or (kind == 47) or (kind == 48)
+        let health = if enemy then monster_health(kind) else (if kind == 2035 then 20 else 0)
+        push(&mut d::actors, d::Actor(x = x, y = y, z = z, kind = kind, sprite = sprite,
+            radius = if (kind == 3002) or (kind == 58) then 30.0 else 16.0,
+            health = health, alive = true, solid = solid, awake = false,
+            timer = 0.5 + (0.1 * #cast(f64, i % 10)), pain = 0.0, death = 0.0, attacking = 0.0))
+        if enemy then set d::total_monsters += 1
+    }
+    if not have_start then panic("mini doom: missing player-one start")
+}
+
+// --- collision and walking ----------------------------------------------------
+
+fn nearest_on_line(px: f64, py: f64, a: d::Pt, b: d::Pt) -> d::Pt {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let t = clamp((((px - a.x) * dx) + ((py - a.y) * dy)) / max(((dx * dx) + (dy * dy)), 0.001), 0.0, 1.0)
+    return d::Pt(x = a.x + (dx * t), y = a.y + (dy * t))
+}
+
+// Distance along a finite ray to a line segment; -1 means no hit.
+fn intersect_ray(px: f64, py: f64, dx: f64, dy: f64, a: d::Pt, b: d::Pt) -> f64 {
+    let ex = b.x - a.x
+    let ey = b.y - a.y
+    let den = cross2(dx, dy, ex, ey)
+    if abs(den) < 0.00001 then return -1.0
+    let t = cross2(a.x - px, a.y - py, ex, ey) / den
+    let u = cross2(a.x - px, a.y - py, dx, dy) / den
+    return if (t > 0.001) and (u >= 0.0) and (u <= 1.0) then t else -1.0
+}
+
+// Nearest wall (or closed opening) along a ray, up to limit.
+fn wall_distance(px: f64, py: f64, z: f64, dx: f64, dy: f64, slope: f64, limit: f64) -> f64 {
+    let mut nearest = limit
+    for l in d::lines {
+        let t = intersect_ray(px, py, dx, dy, l.a, l.b)
+        if (t < 0.0) or (t >= nearest) then continue
+        let back = d::back_sector(l)
+        if back < 0 {
+            set nearest = t
+            continue
+        }
+        let a = d::sectors[d::front_sector(l)]
+        let b = d::sectors[back]
+        let height = z + (t * slope)
+        if (height <= max(a.floor, b.floor)) or (height >= min(a.ceiling, b.ceiling)) then set nearest = t
+    }
+    return nearest
+}
+
+fn visible(ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64) -> bool {
+    let dist = dist2(ax, ay, bx, by)
+    if dist < 0.1 then return true
+    return wall_distance(ax, ay, az, (bx - ax) / dist, (by - ay) / dist, (bz - az) / dist, dist) >= (dist - 0.1)
+}
+
+fn can_stand(x: f64, y: f64, z: f64, radius: f64, height: f64, ignore: int, enemy: bool) -> bool {
+    let here = d::sectors[d::sector_at(x, y)]
+    if (here.floor > (z + 24.0)) or (here.ceiling < (max(z, here.floor) + height)) then return false
+    for l in d::lines {
+        // A tiny tolerance lets a circle slide along an exactly tangent wall.
+        let n = nearest_on_line(x, y, l.a, l.b)
+        if dist2(x, y, n.x, n.y) >= (radius - 0.01) then continue
+        let back = d::back_sector(l)
+        if (back < 0) or ((l.flags & 1) != 0) or (enemy and ((l.flags & 2) != 0)) then return false
+        let a = d::sectors[d::front_sector(l)]
+        let b = d::sectors[back]
+        let bottom = max(a.floor, b.floor)
+        let top = min(a.ceiling, b.ceiling)
+        if (bottom > (z + 24.0)) or ((top - max(z, bottom)) < height) then return false
+    }
+    for i in 0..d::actors.len() {
+        if i == ignore then continue
+        let a = d::actors[i]
+        if (not a.alive) or (not a.solid) then continue
+        if (abs(a.z - z) < height) and (dist2(x, y, a.x, a.y) < (radius + a.radius)) then return false
+    }
+    if enemy and (d::player.health > 0) and (abs(d::player.z - z) < height) and
+       (dist2(x, y, d::player.x, d::player.y) < (radius + PLAYER_RADIUS)) then return false
+    return true
+}
+
+// Moves by delta, sliding along walls when the straight move is blocked.
+fn slide(x: f64, y: f64, z: f64, dx: f64, dy: f64, radius: f64, ignore: int, enemy: bool) -> d::Pt {
+    if can_stand(x + dx, y + dy, z, radius, PLAYER_HEIGHT, ignore, enemy) {
+        return d::Pt(x = x + dx, y = y + dy)
+    }
+    let mut nx = x
+    if can_stand(x + dx, y, z, radius, PLAYER_HEIGHT, ignore, enemy) then set nx = x + dx
+    let mut ny = y
+    if can_stand(nx, y + dy, z, radius, PLAYER_HEIGHT, ignore, enemy) then set ny = y + dy
+    return d::Pt(x = nx, y = ny)
+}
+
+// One tick of walking. forward and strafe are -1, 0 or 1.
+fn walk(forward: f64, strafe: f64, running: bool) {
+    let fx = cos(d::player.yaw)
+    let fy = sin(d::player.yaw)
+    let mut mx = (fx * forward) + (fy * strafe)
+    let mut my = (fy * forward) - (fx * strafe)
+    let len = sqrt((mx * mx) + (my * my))
+    if len > 1.0 {
+        set mx = mx / len
+        set my = my / len
+    }
+    let speed = (if running then 260.0 else 170.0) * STEP
+    set mx = mx * speed
+    set my = my * speed
+    let ox = d::player.x
+    let oy = d::player.y
+    let steps = max(1, #cast(int, ceil(sqrt((mx * mx) + (my * my)) / 4.0)))
+    for i in 0..steps {
+        let p = slide(d::player.x, d::player.y, d::player.z, mx / steps, my / steps, PLAYER_RADIUS, -1, false)
+        set d::player.x = p.x
+        set d::player.y = p.y
+        let floor_z = d::sectors[d::sector_at(p.x, p.y)].floor
+        if floor_z > d::player.z {
+            set d::player.z = floor_z
+            set d::player.falling = 0.0
+        }
+    }
+    let ground = d::sectors[d::sector_at(d::player.x, d::player.y)].floor
+    if d::player.z > ground {
+        set d::player.falling -= 700.0 * STEP
+        set d::player.z = max(ground, d::player.z + (d::player.falling * STEP))
+    } else {
+        set d::player.z = ground
+        set d::player.falling = 0.0
+    }
+    let moved = dist2(ox, oy, d::player.x, d::player.y)
+    set d::player.bob += moved * 0.055
+    if moved > 0.001 {
+        // Walk-over line specials fire when this step crosses them.
+        for i in 0..d::lines.len() {
+            let l = d::lines[i]
+            if (l.special != 2) and (l.special != 88) then continue
+            let t = intersect_ray(ox, oy, d::player.x - ox, d::player.y - oy, l.a, l.b)
+            if (t > 0.0) and (t <= 1.0) then activate_line(i, true)
+        }
+    }
+}
+
+// --- doors, lifts and use triggers --------------------------------------------
+
+// The lowest neighbouring floor and the lowest neighbouring ceiling.
+fn neighbor_limits(sector: int) -> struct { low: f64, top: f64 } {
+    let mut low = d::sectors[sector].start_floor
+    let mut top = 32768.0
+    for l in d::lines {
+        let a = d::front_sector(l)
+        let b = d::back_sector(l)
+        let mut neighbor = -1
+        if a == sector then set neighbor = b
+        else if b == sector then set neighbor = a
+        if (neighbor >= 0) and (neighbor != sector) {
+            set low = min(low, d::sectors[neighbor].floor)
+            set top = min(top, d::sectors[neighbor].ceiling)
+        }
+    }
+    return struct(low = low, top = top)
+}
+
+// motion: 1 opening, 2 waiting, 3 closing, 4 open and stay; 5 lowering, 6 low and waiting, 7 rising, 8 lowering for good.
+fn open_door(index: int, fast: bool, stay: bool) {
+    let lim = neighbor_limits(index)
+    if lim.top == 32768.0 then return
+    set d::sectors[index].target = lim.top - 4.0
+    set d::sectors[index].motion = if stay then 4 else 1
+    set d::sectors[index].speed = if fast then 280.0 else 90.0
+    set d::sectors[index].wait = 0.0
+}
+
+fn activate_line(index: int, crossing: bool) {
+    let l = d::lines[index]
+    let special = l.special
+    if crossing != ((special == 2) or (special == 88)) then return
+    if special == 11 {
+        set d::lines[index].activated = true
+        set d::won = true
+    } else if (special == 1) or (special == 26) or (special == 117) {
+        if (special == 26) and (not d::player.blue_key) then return
+        let back = d::back_sector(l)
+        if back >= 0 then open_door(back, special == 117, false)
+    } else if (special == 2) or (special == 62) or (special == 88) or (special == 23) {
+        set d::lines[index].activated = true
+        for i in 0..d::sectors.len() {
+            if (l.tag == 0) or (d::sectors[i].tag != l.tag) then continue
+            if special == 2 {
+                open_door(i, false, true)
+            } else if d::sectors[i].motion == 0 {
+                let lim = neighbor_limits(i)
+                set d::sectors[i].target = lim.low
+                set d::sectors[i].speed = 120.0
+                set d::sectors[i].motion = if special == 23 then 8 else 5
+            }
+        }
+    }
+}
+
+// The use key: a short ray ahead, stopped by walls, closed passages and usable faces.
+pub fn use_ahead() {
+    let dx = cos(d::player.yaw)
+    let dy = sin(d::player.yaw)
+    let mut nearest = 80.0
+    let mut found = -1
+    for i in 0..d::lines.len() {
+        let l = d::lines[i]
+        let t = intersect_ray(d::player.x, d::player.y, dx, dy, l.a, l.b)
+        if (t < 0.0) or (t >= nearest) then continue
+        let b = d::back_sector(l)
+        let blocks = (b < 0) or ((b >= 0) and (d::sectors[b].ceiling <= d::sectors[b].floor))
+        let usable = (l.special != 0) and (l.special != 2) and (l.special != 88) and
+                     (cross2(l.b.x - l.a.x, l.b.y - l.a.y, d::player.x - l.a.x, d::player.y - l.a.y) <= 0.0)
+        if blocks or usable {
+            set nearest = t
+            set found = if usable then i else -1
+        }
+    }
+    if found >= 0 then activate_line(found, false)
+}
+
+fn occupied(index: int, ceiling: f64) -> bool {
+    if (d::sector_at(d::player.x, d::player.y) == index) and ((d::player.z + PLAYER_HEIGHT) > ceiling) then return true
+    for a in d::actors {
+        if a.alive and a.solid and (d::sector_at(a.x, a.y) == index) and ((a.z + PLAYER_HEIGHT) > ceiling) then return true
+    }
+    return false
+}
+
+fn move_sectors() {
+    for i in 0..d::sectors.len() {
+        let s = d::sectors[i]
+        if s.motion == 0 then continue
+        let amount = s.speed * STEP
+        if (s.motion == 1) or (s.motion == 4) {
+            set d::sectors[i].ceiling = min(s.target, s.ceiling + amount)
+            if d::sectors[i].ceiling == s.target {
+                set d::sectors[i].motion = if s.motion == 4 then 0 else 2
+                set d::sectors[i].wait = 4.0
+            }
+        } else if s.motion == 2 {
+            set d::sectors[i].wait -= STEP
+            if d::sectors[i].wait <= 0.0 then set d::sectors[i].motion = 3
+        } else if s.motion == 3 {
+            let next = max(s.floor, s.ceiling - amount)
+            if occupied(i, next) {
+                set d::sectors[i].motion = 1
+            } else {
+                set d::sectors[i].ceiling = next
+                if next == s.floor then set d::sectors[i].motion = 0
+            }
+        } else {
+            let old_floor = s.floor
+            if (s.motion == 5) or (s.motion == 8) {
+                set d::sectors[i].floor = max(s.target, s.floor - amount)
+                if d::sectors[i].floor == s.target {
+                    set d::sectors[i].motion = if s.motion == 8 then 0 else 6
+                    set d::sectors[i].wait = 3.0
+                }
+            } else if s.motion == 6 {
+                set d::sectors[i].wait -= STEP
+                if d::sectors[i].wait <= 0.0 then set d::sectors[i].motion = 7
+            } else if s.motion == 7 {
+                let next = min(s.start_floor, s.floor + amount)
+                // A lift reverses instead of crushing someone into a ceiling.
+                if occupied(i, s.ceiling - (next - s.floor)) {
+                    set d::sectors[i].motion = 5
+                } else {
+                    set d::sectors[i].floor = next
+                    if next == s.start_floor then set d::sectors[i].motion = 0
+                }
+            }
+            // Whoever stands on the floor rides it.
+            let new_floor = d::sectors[i].floor
+            if (d::sector_at(d::player.x, d::player.y) == i) and (abs(d::player.z - old_floor) < 0.1) then set d::player.z = new_floor
+            for k in 0..d::actors.len() {
+                let a = d::actors[k]
+                if a.alive and (d::sector_at(a.x, a.y) == i) and (abs(a.z - old_floor) < 0.1) then set d::actors[k].z = new_floor
+            }
+        }
+    }
+}
+
+// --- pickups and monsters -----------------------------------------------------
+
+fn hurt_player(damage: int) {
+    if (d::player.health <= 0) or d::won then return
+    let absorbed = min(d::player.armor, damage / 3)
+    set d::player.armor -= absorbed
+    set d::player.health = max(0, (d::player.health - damage) + absorbed)
+    set d::player.hurt = 0.35
+}
+
+fn pickup(index: int) {
+    let kind = d::actors[index].kind
+    let mut taken = false
+    if kind == 5 {
+        set d::player.blue_key = true
+        set taken = true
+    } else if kind == 2001 {
+        set taken = d::player.shells < 100
+        set d::player.shells = min(100, d::player.shells + 8)
+    } else if (kind == 2008) or (kind == 2049) {
+        set taken = d::player.shells < 100
+        set d::player.shells = min(100, d::player.shells + (if kind == 2049 then 20 else 4))
+    } else if (kind == 2007) or (kind == 2048) or (kind == 8) or (kind == 2002) {
+        set taken = d::player.bullets < 300
+        set d::player.bullets = min(300, d::player.bullets + (if (kind == 2048) or (kind == 8) then 50 else 10))
+        if kind == 8 then set d::player.shells = min(100, d::player.shells + 8)
+    } else if (kind == 2011) or (kind == 2012) or (kind == 2013) or (kind == 2014) or (kind == 2023) {
+        let maximum = if (kind == 2013) or (kind == 2014) then 200 else 100
+        set taken = d::player.health < maximum
+        let amount = if kind == 2014 then 1 else (if kind == 2011 then 10 else (if kind == 2012 then 25 else 100))
+        if taken then set d::player.health = min(maximum, d::player.health + amount)
+    } else if (kind == 2015) or (kind == 2018) or (kind == 2019) {
+        let amount = if kind == 2015 then 1 else (if kind == 2018 then 100 else 200)
+        set taken = if kind == 2015 then d::player.armor < 200 else d::player.armor < amount
+        if taken then set d::player.armor = if kind == 2015 then d::player.armor + 1 else amount
+    }
+    if taken {
+        set d::actors[index].alive = false
+        set d::player.bonus = 0.18
+    }
+}
+
+fn update_actors() {
+    for i in 0..d::actors.len() {
+        let a = d::actors[i]
+        if not a.alive then continue
+        let floor_z = d::sectors[d::sector_at(a.x, a.y)].floor
+        set d::actors[i].z = max(floor_z, a.z - (220.0 * STEP))
+        if not is_monster(a.kind) then continue
+        set d::actors[i].pain = max(0.0, a.pain - STEP)
+        set d::actors[i].attacking = max(0.0, a.attacking - STEP)
+        set d::actors[i].timer = a.timer - STEP
+        let dx = d::player.x - a.x
+        let dy = d::player.y - a.y
+        let dist = sqrt((dx * dx) + (dy * dy))
+        let sees = (d::player.health > 0) and (dist < 1500.0) and
+                   visible(a.x, a.y, d::actors[i].z + 36.0, d::player.x, d::player.y, d::player.z + 32.0)
+        if sees then set d::actors[i].awake = true
+        let b = d::actors[i]
+        if (not b.awake) or (d::player.health <= 0) or (b.pain > 0.0) then continue
+        if sees and (b.timer <= 0.0) and ((dist < 650.0) or (dist < (b.radius + 38.0))) {
+            let melee = (b.kind == 3002) or (b.kind == 58)
+            if (not melee) or (dist < (b.radius + 38.0)) {
+                set d::actors[i].attacking = 0.28
+                set d::actors[i].timer = 1.0 + (0.012 * #cast(f64, random_int(100)))
+                if melee or (dist < 75.0) {
+                    hurt_player(5 + random_int(12))
+                } else if random_int(100) < max(20, 85 - #cast(int, dist * 0.08)) {
+                    hurt_player(if b.kind == 9 then 6 + random_int(10) else 3 + random_int(7))
+                }
+            }
+        }
+        if (d::actors[i].attacking > 0.0) or (dist < 1.0) then continue
+        let speed = if (b.kind == 3002) or (b.kind == 58) then 105.0 else 58.0
+        let p = slide(b.x, b.y, d::actors[i].z, (dx * speed * STEP) / dist, (dy * speed * STEP) / dist, b.radius, i, true)
+        set d::actors[i].x = p.x
+        set d::actors[i].y = p.y
+        set d::actors[i].z = max(d::actors[i].z, d::sectors[d::sector_at(p.x, p.y)].floor)
+    }
+}
+
+// One simulation step. forward and strafe are -1, 0 or 1.
+pub fn tick(forward: f64, strafe: f64, running: bool) {
+    set d::tick_count += 1
+    set d::player.hurt = max(0.0, d::player.hurt - STEP)
+    set d::player.bonus = max(0.0, d::player.bonus - STEP)
+    move_sectors()
+    if d::player.health > 0 {
+        walk(forward, strafe, running)
+        let si = d::sector_at(d::player.x, d::player.y)
+        let s = d::sectors[si]
+        if (s.special == 9) and (not s.secret_found) {
+            set d::sectors[si].secret_found = true
+            set d::secrets += 1
+        }
+        set d::damage_clock += STEP
+        if d::damage_clock >= 1.0 {
+            set d::damage_clock -= 1.0
+            if (s.special == 7) and (d::player.z <= (s.floor + 1.0)) then hurt_player(5)
+        }
+        for i in 0..d::actors.len() {
+            let a = d::actors[i]
+            if a.alive and (a.death == 0.0) and (not a.solid) and (dist2(a.x, a.y, d::player.x, d::player.y) < 28.0) and
+               (abs(a.z - d::player.z) < 32.0) then pickup(i)
+        }
+    }
+    update_actors()
+}

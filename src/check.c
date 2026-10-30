@@ -1211,12 +1211,20 @@ static TypeId arith_unify(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
 	return T_BAD_ID;
 }
 
+/* an operand: the hint only types a literal, nothing is converted yet */
+static TypeId check_operand(u32 n, TypeId hint) {
+	TypeId t = check_expr(n, is_lit(n) ? hint : NONE);
+	if (reach && type_is_own(t) && !is_place(n) && NK(n) != N_MARK) error_at(NT(n), "result not consumed");
+	return t;
+}
+
 /* check two operands, the literal one after the other so it takes its type */
 static TypeId check_pair(u32 a, u32 b, TypeId exp, u32 tok) {
 	TypeId ta, tb;
-	if (is_lit(a) && !is_lit(b)) { tb = check_value(b, lit_target(exp) != NONE && is_lit(a) ? NONE : NONE, MV_BORROW); ta = check_value(a, type_is_num(tb) ? tb : NONE, MV_BORROW); }
-	else { ta = check_value(a, is_lit(a) ? lit_target(exp) : NONE, MV_BORROW); tb = check_value(b, type_is_num(ta) ? ta : NONE, MV_BORROW); }
-	if (is_lit(a) && is_lit(b) && lit_target(exp) != NONE) { ta = check_value(a, lit_target(exp), MV_BORROW); tb = check_value(b, lit_target(exp), MV_BORROW); }
+	if (is_lit(a) && is_lit(b)) { ta = check_operand(a, lit_target(exp)); tb = check_operand(b, lit_target(exp) != NONE ? lit_target(exp) : ta); }
+	else if (is_lit(a)) { tb = check_operand(b, NONE); ta = check_operand(a, type_is_num(tb) ? tb : NONE); }
+	else { ta = check_operand(a, NONE); tb = check_operand(b, type_is_num(ta) ? ta : NONE); }
+	/* an int literal next to a float operand becomes a float literal of that type */
 	return arith_unify(a, ta, b, tb, tok);
 }
 
@@ -1975,8 +1983,8 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		return set_type(n, T_BAD_ID);
 	case T_EQEQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: {
 		TypeId ta, tb;
-		if (is_lit(a) && !is_lit(b)) { tb = check_value(b, NONE, MV_BORROW); ta = check_value(a, type_is_num(tb) ? tb : NONE, MV_BORROW); }
-		else { ta = check_value(a, NONE, MV_BORROW); tb = check_value(b, type_is_num(ta) || types.v[ta].kind == TY_UNION ? ta : NONE, MV_BORROW); }
+		if (is_lit(a) && !is_lit(b)) { tb = check_operand(b, NONE); ta = check_operand(a, type_is_num(tb) ? tb : NONE); }
+		else { ta = check_operand(a, NONE); tb = check_operand(b, type_is_num(ta) ? ta : NONE); }
 		TypeId t;
 		if (type_is_num(ta) && type_is_num(tb)) t = arith_unify(a, ta, b, tb, NT(n));
 		else t = unify_branches(a, ta, b, tb, NT(n));

@@ -1,0 +1,319 @@
+// A little block world, built entirely from code: terrain, caves, trees,
+// pixel textures, and sky. There are no asset files.
+// Start empty-handed, gather wood, make a pick, mine stone and coal, then
+// build a cabin and light it. This is a programming sample, not an engine:
+// a finite grid, a few plain structs, and one update/render loop.
+//
+//   ./30_mini_minecraft
+//   ./30_mini_minecraft --seed 123
+//   ./30_mini_minecraft --frames 120
+//   ./30_mini_minecraft --test
+//
+// This version has no window and no input handling. The game logic is the
+// same as the Goose sample (walking, swimming, jumping, mining, crafting,
+// placing, daylight, lamps, explicit saves to mini_minecraft.sav), but the
+// GPU drawing is replaced by a software renderer: a voxel ray cast (DDA) per
+// pixel into an RGB array, written out as a PNG.
+// --frames runs a fresh, deterministic world with a scripted walk and look,
+// and saves the last frame as mini_minecraft.png in the working directory.
+// --test checks gameplay without touching save files.
+//
+// Deliberate limits: 80 x 40 x 80 blocks, no mobs, hunger, damage, dropped
+// items, fluid simulation, tool wear, or infinite streaming. Water stays
+// where it was generated. Materials go straight into the inventory.
+// Lamps are full blocks, with at most sixteen placed lights. Lighting is
+// approximate, so it can leak through a wall. Tools are permanent upgrades.
+// A day lasts ten minutes; night is peaceful, but lamps help you see.
+//
+// The game lives in lib/mc_world.pmr, the renderer in lib/mc_render.pmr.
+import "std/os"
+import "lib/png"
+import "lib/mc_world" as w
+import "lib/mc_render" as r
+
+static FRAME_W = 320
+static FRAME_H = 200
+
+// --- gameplay checks, with no window ------------------------------------------
+
+fn world_checksum() -> u32 {
+    let mut h: u32 = 2166136261
+    for i in 0..w::VOLUME { set h = (h ^ w::blocks[i]) * 16777619 }
+    return h
+}
+
+fn stand(x: f64, y: f64, z: f64, grounded: bool) {
+    set w::game.player = w::Player(x = x, y = y, z = z, velocity = 0.0, yaw = 0.0, pitch = 0.0, grounded = grounded)
+}
+fn walk_for(n: int, dx: f64, dy: f64, jump: bool, run: bool, sneak: bool) {
+    for i in 0..n { w::walk(dx, dy, jump, run, sneak) }
+}
+fn idle_for(n: int) { walk_for(n, 0.0, 0.0, false, false, false) }
+fn feet_x() -> f64 { return w::game.player.x }
+fn feet_y() -> f64 { return w::game.player.y }
+fn bag_is(a: int, b: int) -> bool { return w::bag[a] == b }
+
+fn gameplay_tests() {
+    w::generate(123)
+    let checksum = world_checksum()
+    assert(not w::blocked_at_feet())
+    assert(w::valid_current())
+    assert((w::daylight() == 1.0) and (w::sun_direction().y > 0.0))
+    set w::day_time = 450.0
+    assert((w::daylight() == 0.0) and (w::sun_direction().y < 0.0))
+    set w::day_time = w::DAY_LENGTH - 0.25
+    w::advance_time(0.5)
+    assert(abs(w::day_time - 0.25) < 0.001)
+    w::generate(123)
+    assert(checksum == world_checksum())
+    let mut counts = Array(int, len = 13)
+    for i in 0..w::VOLUME { set counts[w::blocks[i]] += 1 }
+    assert((counts[w::WOOD] > 20) and (counts[w::WATER] > 20) and (counts[w::COAL] > 20))
+    w::generate(321)
+    assert(checksum != world_checksum())
+
+    // A small, controlled arena isolates movement and interaction from the
+    // terrain generator. All checks call the same functions as the game.
+    set w::game = w::new_game(7)
+    for i in 0..8 { set w::bag[i] = 0 }
+    for i in 0..w::VOLUME { set w::blocks[i] = w::AIR }
+    for z in 0..w::DEPTH {
+        for x in 0..w::WIDTH { w::put(w::cell(x, 0, z), w::BEDROCK) }
+    }
+    w::dirty_all()
+    w::find_lamps()
+    stand(10.5, 1.001, 10.5, false)
+    w::put(w::cell(10, 2, 7), w::WOOD)
+    let hit = w::ray(w::eye(), w::v3(0.0, 0.0, -1.0), 6.0)
+    assert(hit.found and w::same(hit.at, w::cell(10, 2, 7)) and w::same(hit.before, w::cell(10, 2, 8)))
+    assert(not w::ray(w::eye(), w::v3(1.0, 0.0, 0.0), 6.0).found)
+    assert(w::mine(hit.at) and bag_is(2, 1) and (w::block_at(hit.at) == w::AIR))
+    assert(w::debris[0].life > 0.0)
+    w::animate_debris(1.0)
+    for bit in w::debris { assert(bit.life <= 0.0) }
+    assert(not w::mine(w::cell(10, 0, 10)))
+    assert(w::craft(0) and bag_is(3, 4) and bag_is(2, 0))
+    assert(not w::craft(1))
+    set w::bag[2] = 1
+    assert(w::craft(0) and w::craft(1) and (w::game.tool == 1) and bag_is(3, 3))
+    for x in 0..3 {
+        w::put(w::cell(15 + x, 1, 10), w::STONE)
+        assert(w::mine(w::cell(15 + x, 1, 10)))
+    }
+    assert(w::craft(2) and (w::game.tool == 2) and bag_is(1, 0) and bag_is(3, 1))
+    w::put(w::cell(15, 1, 10), w::COAL)
+    assert(w::mine(w::cell(15, 1, 10)) and w::craft(3) and bag_is(6, 4))
+    set w::game.selected = 6
+    assert(w::place(hit) and (w::block_at(hit.before) == w::LAMP) and (w::lamp_count == 1))
+    set w::game.selected = 0
+    w::pick_material(w::Hit(found = true, at = hit.before, before = hit.at, distance = 1.0))
+    assert((w::game.selected == 6) and bag_is(6, 3))
+    assert(not w::place(hit))               // Cannot place twice in the same cell.
+    let self_hit = w::Hit(found = true, at = w::cell(10, 1, 9), before = w::cell(10, 1, 10), distance = 1.0)
+    assert(not w::place(self_hit))          // Cannot trap the player in a block.
+    assert(w::mine(hit.before) and (w::lamp_count == 0))
+    idle_for(120)
+    assert(w::game.player.grounded and (abs(feet_y() - 1.0) < 0.005))
+    let mut peak = 0.0
+    for i in 0..180 {
+        w::walk(0.0, 0.0, i == 0, false, false)
+        set peak = max(peak, feet_y())
+    }
+    assert((peak > 2.1) and w::game.player.grounded)
+    for y in 1..5 { w::put(w::cell(11, y, 10), w::STONE) }
+    walk_for(120, 1.0, 0.0, false, true, false)
+    assert((feet_x() < 10.711) and (not w::blocked_at_feet()))
+    assert(w::blocked(0.0, 1.0, 2.0))
+
+    // A low ceiling stops a jump; swimming can climb a one-block shore.
+    w::put(w::cell(10, 3, 10), w::STONE)
+    for i in 0..40 { w::walk(0.0, 0.0, i == 0, false, false) }
+    assert((feet_y() < 1.201) and (not w::blocked_at_feet()))
+    stand(30.5, 1.0, 30.5, false)
+    for y in 1..4 {
+        for x in 29..32 { w::put(w::cell(x, y, 30), w::WATER) }
+        w::put(w::cell(32, y, 30), w::SAND)
+    }
+    w::put(w::cell(32, 4, 30), w::SAND)
+    walk_for(240, 1.0, 0.0, true, false, false)
+    assert((feet_x() > 32.5) and (not w::blocked_at_feet()))
+    stand(30.5, 1.0, 30.5, false)
+    walk_for(240, 1.0, 0.0, true, false, true)
+    assert((feet_x() > 32.5) and (not w::blocked_at_feet()))
+
+    // Sneaking holds every edge and corner of a one-block platform, even
+    // if run is held too. Jumping or releasing sneak still lets us leave.
+    w::put(w::cell(60, 3, 60), w::STONE)
+    let mut dirs = Array(f64, len = 16)
+    let dxs = [1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, -1.0]
+    let dys = [0.0, 0.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0]
+    for k in 0..8 {
+        set dirs[k * 2] = dxs[k]
+        set dirs[(k * 2) + 1] = dys[k]
+    }
+    for k in 0..8 {
+        stand(60.5, 4.001, 60.5, true)
+        walk_for(240, dirs[k * 2], dirs[(k * 2) + 1], false, true, true)
+        assert((feet_y() > 3.999) and w::game.player.grounded and w::player_supported())
+    }
+    walk_for(120, -1.0, -1.0, false, false, false)
+    assert(feet_y() < 3.0)
+    stand(60.5, 4.001, 60.5, true)
+    for i in 0..120 { w::walk(1.0, 0.0, i == 0, false, true) }
+    assert((feet_x() > 61.3) and (feet_y() < 3.95))
+    stand(60.5, 4.001, 60.5, true)
+    w::put(w::cell(60, 3, 60), w::AIR)
+    walk_for(120, 0.0, 0.0, false, false, true)
+    assert(feet_y() < 1.01)                 // Mining the floor still makes us fall.
+
+    // Bulk crafting consumes only complete recipes, respects stack space,
+    // and buys a permanent tool once. Ordinary crafting still makes one batch.
+    let mut saved_inventory = Array(int, len = 8)
+    for i in 0..8 { set saved_inventory[i] = w::bag[i] }
+    let saved_tool = w::game.tool
+    set w::bag[2] = 3
+    set w::bag[3] = 0
+    assert((w::craft_batches(0, false) == 1) and bag_is(2, 2) and bag_is(3, 4))
+    assert((w::craft_batches(0, true) == 2) and bag_is(2, 0) and bag_is(3, 12))
+    set w::bag[2] = 3
+    set w::bag[3] = 994
+    assert((w::craft_batches(0, true) == 1) and bag_is(2, 2) and bag_is(3, 998))
+    assert((w::craft_batches(0, true) == 0) and bag_is(2, 2))
+    set w::bag[7] = 3
+    set w::bag[3] = 2
+    set w::bag[6] = 0
+    assert((w::craft_batches(3, true) == 2) and bag_is(7, 1) and bag_is(3, 0) and bag_is(6, 8))
+    set w::game.tool = 0
+    set w::bag[3] = 10
+    assert((w::craft_batches(1, true) == 1) and (w::game.tool == 1) and bag_is(3, 5))
+    assert((w::craft_batches(1, true) == 0) and bag_is(3, 5))
+    set w::bag[1] = 6
+    assert((w::craft_batches(2, true) == 1) and (w::game.tool == 2) and bag_is(1, 3) and bag_is(3, 3))
+    for i in 0..8 { set w::bag[i] = saved_inventory[i] }
+    set w::game.tool = saved_tool
+
+    // Out-of-range reach, negative directions, and chunk-border edits.
+    w::put(w::cell(30, 8, 30), w::STONE)
+    assert(not w::ray(w::v3(20.5, 8.5, 30.5), w::v3(1.0, 0.0, 0.0), 6.0).found)
+    let back = w::ray(w::v3(33.5, 8.5, 30.5), w::v3(-1.0, 0.0, 0.0), 6.0)
+    assert(back.found and w::same(back.before, w::cell(31, 8, 30)))
+    for i in 0..25 { set w::chunk_dirty[i] = false }
+    w::edit(w::cell(15, 8, 15), w::PLANKS)
+    assert(w::chunk_dirty[0] and w::chunk_dirty[1] and w::chunk_dirty[w::CHUNKS_X] and w::chunk_dirty[w::CHUNKS_X + 1])
+
+    set w::game.selected = 6
+    set w::bag[6] = 20
+    for i in 0..w::MAX_LAMPS { w::edit(w::cell(i + 1, 2, 1), w::LAMP) }
+    assert((w::lamp_count == w::MAX_LAMPS) and (not w::place(back)))
+    assert(bag_is(6, 20))
+    set w::bag[2] = 999
+    w::put(w::cell(20, 2, 20), w::WOOD)
+    assert((not w::mine(w::cell(20, 2, 20))) and (w::block_at(w::cell(20, 2, 20)) == w::WOOD))
+
+    set w::day_time = 450.0
+    let mut image = w::save_image()
+    let saved_checksum = world_checksum()
+    let mut saved_bag = Array(int, len = 8)
+    for i in 0..8 { set saved_bag[i] = w::bag[i] }
+    set w::blocks[0] = w::AIR
+    set w::bag[0] = 123
+    set w::day_time = 90.0
+    assert(w::restore(&image, image.len()) and w::valid_current())
+    let mut same_bag = true
+    for i in 0..8 { set same_bag = same_bag and (w::bag[i] == saved_bag[i]) }
+    assert((world_checksum() == saved_checksum) and same_bag)
+    assert(w::day_time == 450.0)
+    // Out-of-range clocks cannot replace a good world.
+    set w::day_time = -1.0
+    let bad_clock = w::save_image()
+    set w::day_time = 450.0
+    assert((not w::restore(&bad_clock, bad_clock.len())) and (w::day_time == 450.0))
+    let grid_start = 4 + w::header_size()
+    let mut legacy = Array(u8, cap = grid_start + w::VOLUME)
+    for i in 0..(grid_start + w::VOLUME) { push(&mut legacy, image[i]) }
+    set legacy[3] = c'1'
+    assert(w::restore(&legacy, legacy.len()) and (w::day_time == 90.0))
+    set same_bag = true
+    for i in 0..8 { set same_bag = same_bag and (w::bag[i] == saved_bag[i]) }
+    assert((world_checksum() == saved_checksum) and same_bag)
+    assert(not w::restore(&image, image.len() - 1))
+    assert(not w::restore(&image, 2))
+    set image[0] = c'X'
+    assert((not w::restore(&image, image.len())) and (world_checksum() == saved_checksum))
+    set image[0] = c'G'
+    set image[grid_start] = w::AIR
+    assert(not w::restore(&image, image.len()))
+    set w::game.selected = 100
+    assert(not w::valid_current())
+    println("mini minecraft: terrain, ray, mining, crafting, placement, movement, daylight and saves passed")
+}
+
+// --- the program: a scripted walk, simulation, and rendering ------------------
+
+fn usage() -> Never {
+    eprintln("usage: mini_minecraft [--seed N] [--frames N] [--test]")
+    os::exit(1)
+}
+
+fn main() {
+    let mut seed = 2026
+    let mut frames = -1
+    let mut test = false
+    let argv = os::args()
+    let mut a = 0
+    while a < argv.len() {
+        if argv[a].eq("--test") {
+            set test = true
+            set a += 1
+            continue
+        }
+        if ((a + 1) >= argv.len()) or ((not argv[a].eq("--seed")) and (not argv[a].eq("--frames"))) {
+            usage()
+        }
+        let n = parse_int(argv[a + 1]) orelse -1
+        if (n < 0) or (n > 2147483647) or (argv[a].eq("--frames") and (n == 0)) {
+            eprintln("seed must be 0..2147483647; frames must be 1..2147483647")
+            os::exit(1)
+        }
+        if argv[a].eq("--seed") then set seed = n else set frames = n
+        set a += 2
+    }
+    if test {
+        gameplay_tests()
+        if frames < 0 then return
+    }
+    if frames < 0 then set frames = 1
+    w::generate(seed)
+    let mut pixels = Array(u8, len = FRAME_W * FRAME_H * 3)
+    let dt = 1.0 / 60.0
+    let mut elapsed = 0.0
+    let mut accumulator = 0.0
+    let mut drawn = 0
+    let mut render_seconds = 0.0
+    for frame in 0..frames {
+        // The script: look slowly to the right, walk ahead, and break one
+        // block on the way. The game steps at a fixed 120 Hz, like the original.
+        set elapsed += dt
+        w::advance_time(dt)
+        w::animate_debris(dt)
+        set w::message_time = max(0.0, w::message_time - dt)
+        set w::game.player.yaw += dt * 1.6
+        set w::game.player.pitch = -0.12
+        set accumulator += dt
+        while accumulator >= w::STEP {
+            w::walk(0.0, 1.0, false, false, false)
+            set accumulator -= w::STEP
+        }
+        if (frame % 10) == 9 {
+            let hit = w::ray(w::eye(), w::forward(), 6.0)
+            if hit.found then w::mine(hit.at)
+        }
+        let t0 = os::now()
+        r::render(&mut pixels, FRAME_W, FRAME_H, elapsed)
+        set render_seconds += os::now() - t0
+        set drawn += 1
+    }
+    let saved = png::save("mini_minecraft.png", FRAME_W, FRAME_H, &pixels)
+    println("drew {} frames; saved mini_minecraft.png: {}", drawn, saved)
+    eprintln("rendered {} frames of {}x{} in {.2} s", drawn, FRAME_W, FRAME_H, render_seconds)
+}
