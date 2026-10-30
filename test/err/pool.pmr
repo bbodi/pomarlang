@@ -1,19 +1,36 @@
+// std/pool misuse: the wrong handle, clear on own elements, writing a pool that is read-only.
+import "std/pool"
+
 struct Ship { hp: int }
 struct Rock { size: int }
 own struct Conn { id: int }
 
 fn mixed() {
-    let mut ships = Pool(Ship, cap = 2)
-    let mut rocks = Pool(Rock, cap = 2)
-    let r = insert(&mut rocks, Rock(size = 1))
-    let s = ships[r] // error: Pool(Ship) is indexed by a Handle(Ship), not Handle(Rock)
-    let i = ships[0] // error: Pool(Ship) is indexed by a Handle(Ship), not int
+    let mut ships: pool::Pool(Ship) = pool::make(2)
+    let mut rocks: pool::Pool(Rock) = pool::make(2)
+    let r = pool::insert(&mut rocks, Rock(size = 1))
+    let s = ships[r] // error: expected Handle(Ship), found Handle(Rock)
+    let i = ships[0] // error: expected Handle(Ship), found int
 }
 
 fn own_elems() {
-    let mut conns = Pool(Conn, cap = 2)
-    insert(&mut conns, Conn(id = 1))
-    clear(&mut conns) // error: no clear for Pool(Conn): elements are own, use free
-} // error: conns not consumed at end of scope
+    let mut conns: pool::Pool(Conn) = pool::make(2)
+    pool::insert(&mut conns, Conn(id = 1))
+    pool::clear(&mut conns) // error: in elements_must_be_plain[Conn], instantiated here
+} // error: conns.elems not consumed at end of scope
+
+fn read_only(ships: pool::Pool(Ship), h: pool::Handle(Ship)) {
+    set ships[h].hp = 1 // error: ships is a parameter; parameters are read-only
+}
+
+fn not_mut(h: pool::Handle(Ship)) {
+    let ships: pool::Pool(Ship) = pool::make(2)
+    set ships[h].hp = 1 // error: ships is not let mut
+    let p = &mut ships[h] // error: ships is not let mut
+}
+
+fn through_ptr(ships: *pool::Pool(Ship), h: pool::Handle(Ship)) {
+    set ships[h].hp = 1 // error: *Pool(Ship) is read-only
+}
 
 fn main() {}

@@ -34,8 +34,14 @@ them.
 The type arguments are inferred from the arguments: each parameter's type is
 matched against its argument's, through pointers, arrays, maps, optionals,
 results and generic types. `*T` also matches a `T` passed by address, and
-`?T` a plain `T`. A literal is `int` or `f64`. A type parameter that no argument
-determines is the error `cannot infer T for f: no argument says what it is`.
+`?T` a plain `T`. A literal is `int` or `f64`. A type parameter that no
+argument determines is taken from the type the context expects, matched
+against the return type: with `fn make[T](cap: int) -> Pool(T)`, `let p:
+pool::Pool(Ship) = pool::make(8)` makes `make[Ship]`. The expected type
+comes from a `let` with a type, a parameter the call is passed to, a
+`return`, a `set`. Arguments win over it. A type parameter that neither says, and that no
+explicit type argument gives, is the error `cannot infer T for f: no
+argument says what it is`.
 
 Type arguments can be written instead, in brackets before the arguments:
 

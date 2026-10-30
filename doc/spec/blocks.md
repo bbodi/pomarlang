@@ -60,6 +60,10 @@ forms are the same sugar:
 | `for b in s`       | `each(s)`, `s: Str`  | `u8`           |
 | `for i in 0..n`    | `range(0, n)`        | `int`          |
 
+A struct or union of your own is iterated by its `each` function, `for mut`
+by `each_mut` (functions chapter, 3a): `for h, s in pool` is `each(pool)`
+and `for h, mut s in pool` is `each_mut(&mut pool)`.
+
 `for x in arr` on an `Array(File)` is the error `elements are own, use
 &arr, &mut arr, or free`.
 

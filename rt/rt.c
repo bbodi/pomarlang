@@ -375,54 +375,6 @@ i64 rt_map_remove(RtMap *m, const u8 *k) {
 	m->len--;
 	return f;
 }
-/* ---- pools: fixed slots, a free list, a generation per slot (odd: in use) ---- */
-typedef struct { u64 elems, gens, free; i64 len, cap, top, nfree; } RtPool;
-#define PGENS(p) ((uint32_t *)(uintptr_t)(p)->gens)
-#define PFREE(p) ((uint32_t *)(uintptr_t)(p)->free)
-void rt_pool_init(RtPool *p, i64 cap, i64 esize, i64 align) {
-	if (cap > 0xffffffffll) rt_panic("Pool capacity too large", 23, "", 0);
-	p->elems = (u64)(uintptr_t)rt_alloc(cap * (esize ? esize : 1), align);
-	p->gens = (u64)(uintptr_t)rt_alloc(cap * 4, 4);
-	p->free = (u64)(uintptr_t)rt_alloc(cap * 4, 4);
-	p->len = 0; p->cap = cap; p->top = 0; p->nfree = 0;
-}
-/* a slot for a new element; the handle packs the generation over the index */
-i64 rt_pool_take(RtPool *p, const char *file, i64 line) {
-	i64 i;
-	if (p->nfree) i = PFREE(p)[--p->nfree];
-	else if (p->top < p->cap) i = p->top++;
-	else { rt_panic_full("Pool", file, line); return 0; }
-	PGENS(p)[i]++;
-	p->len++;
-	return (i64)(((u64)PGENS(p)[i] << 32) | (u64)i);
-}
-static int pool_live(RtPool *p, i64 h) {
-	u64 i = (u64)h & 0xffffffffu, g = (u64)h >> 32;
-	return (i64)i < p->top && PGENS(p)[i] == g && (g & 1);
-}
-i64 rt_pool_has(RtPool *p, i64 h) { return pool_live(p, h); }
-i64 rt_pool_slot(RtPool *p, i64 h, const char *file, i64 line) {
-	if (!pool_live(p, h)) rt_panic("stale handle: its element was removed", 37, file, line);
-	return (i64)((u64)h & 0xffffffffu);
-}
-void rt_pool_release(RtPool *p, i64 i) {
-	PGENS(p)[i]++;
-	PFREE(p)[p->nfree++] = (uint32_t)i;
-	p->len--;
-}
-void rt_pool_clear(RtPool *p) {
-	for (i64 i = 0; i < p->top; i++) if (PGENS(p)[i] & 1) { PGENS(p)[i]++; PFREE(p)[p->nfree++] = (uint32_t)i; }
-	p->len = 0;
-}
-void rt_put_handle(i64 h) {
-	char b[48]; int n = 0;
-	b[n++] = '#';
-	n += fmt_i64((i64)((u64)h & 0xffffffffu), b + n);
-	b[n++] = '.';
-	n += fmt_i64((i64)((u64)h >> 32), b + n);
-	sink_write(b, (size_t)n);
-}
-
 void rt_map_clear(RtMap *m) { memset(MUSED(m), 0, (size_t)m->slots); m->len = 0; }
 
 /* ---- strings ---- */

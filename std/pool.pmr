@@ -1,0 +1,150 @@
+// Pool(T): a fixed number of slots that are handed out and reused, named by generational handles.
+//
+//     let mut ships: pool::Pool(Ship) = pool::make(1000)
+//     let h = pool::insert(&mut ships, Ship(hp = 10))
+//     set ships[h].hp -= 1                  // index_mut
+//     let s = pool::remove(&mut ships, h)   // the value comes back, the slot is reused
+//     for h, s in ships { }                 // each: live slots, s is a *Ship
+//     for h, mut s in ships { }             // each_mut: s is a *mut Ship
+//     for c in pool::free(own conns) { }    // a pool of own values is drained
+//
+// A slot never moves, so a pointer to an element stays valid until the element is removed. A handle
+// holds the slot and the slot's generation; removing moves the generation on, so an old handle to a
+// reused slot panics instead of reading the next tenant.
+
+pub struct Handle[T] { index: u32, gen: u32 }
+
+pub struct Pool[T] {
+    elems: Array(T),    // only the storage: slot i is at elems.ptr + i * #sizeof(T), len stays 0
+    gens: Array(u32),   // one per slot: odd while the slot is in use
+    spare: Array(u32),  // slots to reuse, a stack of nspare entries
+    top: int,           // slots handed out so far
+    nspare: int,
+    count: int,
+    slots: int,
+}
+
+pub fn make[T](cap: int) -> Pool(T) {
+    if cap > 4294967295 { panic("Pool capacity too large") }
+    return Pool(elems = Array(T, cap = cap), gens = Array(u32, len = cap), spare = Array(u32, len = cap), top = 0, nspare = 0, count = 0, slots = cap)
+}
+
+pub fn eq[T](a: Handle(T), b: Handle(T)) -> bool {
+    return (a.index == b.index) and (a.gen == b.gen)
+}
+
+pub fn len[T](p: *Pool(T)) -> int { return p.count }
+pub fn cap[T](p: *Pool(T)) -> int { return p.slots }
+
+pub fn has[T](p: *Pool(T), h: Handle(T)) -> bool {
+    let i: int = h.index
+    if i >= p.top { return false }
+    return (p.gens[i] == h.gen) and ((h.gen & 1) == 1)
+}
+
+// where slot i lives. Reading or writing it is the caller's business.
+fn slot_ptr[T](p: *Pool(T), i: int) -> *mut T {
+    return #cast(*mut T, #cast(int, p.elems.ptr) + (i * #sizeof(T)))
+}
+
+// the slot a live handle names
+fn live_slot[T](p: *Pool(T), h: Handle(T)) -> int {
+    if not has(p, h) { panic("stale handle: its element was removed") }
+    return h.index
+}
+
+// slot i is free again; its generation moves on so old handles to it go stale
+fn release[T](p: *mut Pool(T), i: int) {
+    set p.gens[i] = wrapping_add(p.gens[i], 1)
+    set p.spare[p.nspare] = u32(i)
+    set p.nspare += 1
+    set p.count -= 1
+}
+
+// the value in slot i, moved out. The slot is left as it was: release it next.
+fn take_slot[T](p: *mut Pool(T), i: int) -> T {
+    // a one-element view of the slot is how an own value leaves raw storage
+    let mut one = #array(slot_ptr(p, i), 1)
+    let x = pop(&mut one) orelse panic("Pool slot is empty")
+    #unsafe forget(own one)
+    return x
+}
+
+pub fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T) {
+    let mut i = p.top
+    if p.nspare > 0 {
+        set p.nspare -= 1
+        set i = p.spare[p.nspare]
+    } else {
+        if p.top >= p.slots { panic("Pool full") }
+        set p.top += 1
+    }
+    set p.gens[i] = wrapping_add(p.gens[i], 1)
+    set p.count += 1
+    // the slot holds nothing yet: what replace hands back is not a value
+    let old = replace(&mut *slot_ptr(p, i), own x)
+    #unsafe forget(own old)
+    let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
+    return h
+}
+
+pub fn remove[T](p: *mut Pool(T), h: Handle(T)) -> T {
+    let i = live_slot(p, h)
+    let x = take_slot(mut p, i)
+    release(mut p, i)
+    return x
+}
+
+// clear drops elements unread, which only plain ones allow. Never called: copying one is the check.
+fn elements_must_be_plain[T](x: *T) { let one: T = *x; #unsafe forget(own one) }
+
+// forgets every element; for plain elements only, own ones go through free
+pub fn clear[T](p: *mut Pool(T)) {
+    if false { elements_must_be_plain(slot_ptr(p, 0)) }
+    let mut i = 0
+    while i < p.top {
+        if (p.gens[i] & 1) == 1 { release(mut p, i) }
+        set i += 1
+    }
+}
+
+pub fn index[T](p: *Pool(T), h: Handle(T)) -> *T {
+    return slot_ptr(p, live_slot(p, h))
+}
+
+pub fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T {
+    return slot_ptr(p, live_slot(p, h))
+}
+
+// the live slots in slot order; slots added or removed by the body are seen
+pub fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T)) {
+    let mut i = 0
+    while i < p.top {
+        if (p.gens[i] & 1) == 1 {
+            let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
+            body(h, slot_ptr(p, i))
+        }
+        set i += 1
+    }
+}
+
+pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T)) {
+    let mut i = 0
+    while i < p.top {
+        if (p.gens[i] & 1) == 1 {
+            let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
+            body(h, mut slot_ptr(p, i))
+        }
+        set i += 1
+    }
+}
+
+// consumes a pool of own values, handing each one to the body
+pub fn free[T](own p: Pool(T), body: #block(own x: T)) {
+    let mut i = 0
+    while i < p.top {
+        if (p.gens[i] & 1) == 1 { body(own take_slot(&mut p, i)) }
+        set i += 1
+    }
+    #unsafe forget(own p.elems)
+}

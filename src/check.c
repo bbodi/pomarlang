@@ -28,7 +28,7 @@ const char *bi_names[] = {
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "fmod", "sort",
-	"wrapping_add", "wrapping_sub", "wrapping_mul", "insert",
+	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
@@ -69,13 +69,13 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 }
 
 /* ---- names ---- */
-static StrId S_Pool, S_Handle, S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
+static StrId S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
 	S_main, S_ptr, S_len, S_cap, S_file, S_line;
 static u32 cur_mod;
 static u32 next_error_tag = 1;
 
 static int is_builtin_type_name(StrId s) {
-	return s == S_Pool || s == S_Handle || s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
+	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
 }
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
@@ -217,10 +217,6 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 			TypeId k = resolve_type(args[0]);
 			t = type_map(k, resolve_type(args[1]));
 			if (type_is_own(k)) error_at(tok, "Map keys must be plain");
-		} else if (first == S_Pool || first == S_Handle) {
-			if (na != 1) { error_at(tok, "%s takes one type: %s(T)", str_of(first), str_of(first)); return T_BAD_ID; }
-			TypeId e = resolve_type(args[0]);
-			t = first == S_Pool ? type_pool(e) : type_handle(e);
 		} else if (first == S_Maybe) {
 			/* ?T is sugar for Maybe(T): both are the same type */
 			if (na != 1) { error_at(tok, "Maybe takes one type: Maybe(T)"); return T_BAD_ID; }
@@ -709,7 +705,7 @@ static void list_consumers(TypeId t, u32 tok) {
 		}
 	}
 	int k = types.v[t].kind;
-	if ((k == TY_ARRAY || k == TY_POOL) && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
+	if (k == TY_ARRAY && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
 	if (k == TY_RESULT || k == TY_OPT) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sif let x = own ... or orelse", shown++ ? ", " : "");
 	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str(t)); return; }
 	if (more) snprintf(buf + l, sizeof buf - l, ", and %d more", more);
@@ -898,6 +894,13 @@ static int place_root_depth(u32 n) {
 	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)decls.v[d].aux2 : 0; }
 	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth(NA(n));
 	case N_MARK: return place_root_depth(NA(n));
+	case N_DEREF:
+		if (node_cfl[n] & C_USERIDX) {   /* x[i] through index: as deep as x */
+			u32 r = NA(NA(n));
+			while (NK(r) == N_ADDR || NK(r) == N_MARK) r = NA(r);
+			return place_root_depth(r);
+		}
+		return 0;
 	}
 	return 0;
 }
@@ -1107,24 +1110,86 @@ static TypeId check_field(u32 n) {
 	return node_type[n];
 }
 
+
+/* ---- user-type indexing: x[i] is *index(&x, i), or *index_mut(&mut x, i) when written ---- */
+
+/* set while a place is typed that is about to be written: by set, &mut, for mut.
+   check_expr clears it on every node that is not a step along a place. */
+static int write_ctx;
+
+static u32 mk_node(int kind, int flags, int aux, u32 tok, u32 a, u32 b) {
+	Node nd = {(u8)kind, (u8)flags, (uint16_t)aux, tok, a, b};
+	vpush(nodes, nd);
+	sema_tables_grow();
+	return nodes.n - 1;
+}
+
+/* a name token for a call the checker writes itself; it points at the source position of `like` */
+static u32 synth_tok(u32 like, const char *name) {
+	Tok t = toks.v[like];
+	t.kind = T_IDENT;
+	vpush(toks, t);
+	vpush(tok_val, intern_c(name));
+	return toks.n - 1;
+}
+
+/* recv.name(args...) */
+static u32 mk_dotcall(u32 like, const char *name, u32 recv, const u32 *args, u32 nargs) {
+	u32 rec = extra.n;
+	vpush(extra, nargs);
+	for (u32 i = 0; i < nargs; i++) vpush(extra, args[i]);
+	u32 c = mk_node(N_DOTCALL, 0, 0, synth_tok(like, name), recv, rec);
+	node_cfl[c] |= C_USERIDX;   /* found by lookup_fn_overload */
+	return c;
+}
+
+/* the receiver for a write: &mut x for a value, mut p for a pointer */
+static u32 mk_mut_recv(u32 tok, u32 base, TypeId bt) {
+	u32 m = types.v[bt].kind == TY_PTR ? mk_node(N_MARK, 0, MARK_MUT, tok, base, 0) : mk_node(N_ADDR, F_MUT, 0, tok, base, 0);
+	node_cfl[m] |= C_USERIDX;
+	return m;
+}
+
+static int is_user_type(TypeId t) {
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	return types.v[t].kind == TY_STRUCT || types.v[t].kind == TY_UNION;
+}
+
+static TypeId check_expr(u32 n, TypeId exp);
+static u32 lookup_fn_for_dot(StrId name, TypeId recv_t);
+static u32 lookup_fn_overload(StrId name, TypeId recv_t);
+
+/* rewrites the index node n into a deref of a call of index or index_mut, then checks it */
+static TypeId index_by_call(u32 n, TypeId bt, int w) {
+	u32 base = NA(n), idx = NB(n), tok = NT(n);
+	int sup = suppress_use;
+	TypeId ub = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
+	const char *fn = w ? "index_mut" : "index";
+	if (lookup_fn_overload(intern_c(fn), bt) == NONE) {
+		if (w && lookup_fn_overload(intern_c("index"), bt) != NONE)
+			error_at(tok, "%s has index but no index_mut, so it cannot be written through [ ]", type_str(ub));
+		else
+			error_at(tok, "%s cannot be indexed: it has no %s function, in this module or in its own", type_str(ub), fn);
+		suppress_use = 0; check_value(idx, NONE, MV_BORROW); suppress_use = sup;
+		return set_type(n, T_BAD_ID);
+	}
+	u32 recv = w ? mk_mut_recv(tok, base, bt) : base;
+	u32 call = mk_dotcall(tok, fn, recv, &idx, 1);
+	NK(n) = N_DEREF; NA(n) = call; NB(n) = 0;
+	node_cfl[n] |= C_USERIDX;
+	suppress_use = sup;
+	return check_expr(n, NONE);
+}
+
 static TypeId check_index(u32 n) {
+	int w = write_ctx;
 	int sup = suppress_use;
 	TypeId bt = check_expr(NA(n), NONE);
+	write_ctx = 0;
+	if (is_user_type(bt)) return index_by_call(n, bt, w);
 	suppress_use = 0;
 	TypeId it = check_value(NB(n), NONE, MV_BORROW);
 	suppress_use = sup;
-	{
-		/* a pool is indexed by a handle of its element type */
-		TypeId pb = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
-		if (types.v[pb].kind == TY_POOL) {
-			int ro = (node_cfl[NA(n)] & C_RO) != 0;
-			if (types.v[bt].kind == TY_PTR) { if (!types.v[bt].b) ro = 1; node_cfl[n] |= C_AUTODEREF; }
-			if (it != type_handle(types.v[pb].a) && types.v[it].kind != TY_BAD) error_at(NT(NB(n)), "%s is indexed by a Handle(%s), not %s", type_str(pb), type_str(types.v[pb].a), type_str(it));
-			TypeId et = types.v[pb].a;
-			if (ro) { node_cfl[n] |= C_RO; et = type_strip_mut(et); }
-			return set_type(n, et);
-		}
-	}
 	if (!type_is_int(it) && types.v[it].kind != TY_BAD) error_at(NT(NB(n)), "an index must be an integer, not %s", type_str(it));
 	else coerce(NB(n), it, T_INT_ID, NT(NB(n)));
 	if (type_is_int(it) && !widen_ok(it, T_INT_ID)) node_conv[NB(n)] = NONE; /* u64 indexes are fine */
@@ -1332,15 +1397,57 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 	return NONE;
 }
 
-static TypeId recv_type_peek(u32 r) {
+/* index, index_mut, each, each_mut are found like a dot-call finds a function, but a function in
+   this module counts only if it takes the type, and a type from another module is looked up in
+   that module first: a module's own `index` for its own type does not hide Pool's. */
+/* does function d take the nominal type t as its first parameter, by value or through a pointer?
+   A first parameter named by a type parameter takes anything. */
+static int fn_takes_type(u32 d, TypeId t) {
+	u32 rec = NA(decls.v[d].node);
+	if (extra.v[rec + 1] == 0) return 0;
+	u32 pn = NA(extra.v[extra.v[rec]]);
+	while (NK(pn) == N_TY_PTR) pn = NA(pn);
+	if (NK(pn) != N_TY_NAME) return 0;
+	StrId first = extra.v[NB(pn) + 1];
+	u32 prec = decl_tparams(d, NULL);
+	if (prec != NONE) for (u32 i = 0; i < extra.v[prec]; i++) if (extra.v[prec + 1 + i] == first) return 1;
+	return types.v[t].name == first;
+}
+
+static u32 lookup_fn_overload(StrId name, TypeId recv_t) {
+	TypeId t = recv_t;
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
+	u32 tmod = types.v[t].decl != NONE ? decls.v[types.v[t].decl].mod : NONE;
+	int d;
+	if (tmod != NONE && tmod != cur_mod) {
+		d = module_lookup(tmod, name);
+		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return (u32)d;
+	}
+	d = module_lookup(cur_mod, name);
+	if (d >= 0 && decls.v[d].kind == D_FN && fn_takes_type((u32)d, t)) return (u32)d;
+	return NONE;
+}
+
+/* the function a dot-call node names */
+static u32 lookup_for_call(u32 call, StrId name, TypeId recv_t) {
+	return (node_cfl[call] & C_USERIDX) ? lookup_fn_overload(name, recv_t) : lookup_fn_for_dot(name, recv_t);
+}
+
+/* a peek checks the place once, so it must say whether the place is going to be written:
+   an index node on a user type is rewritten by the first check, to index or to index_mut */
+static TypeId recv_type_peek_w(u32 r, int w) {
 	/* the receiver's type without checking twice: check it once, args are checked later */
 	if (NK(r) == N_MARK) r = NA(r);
-	if (NK(r) == N_ADDR) r = NA(r);
+	if (NK(r) == N_ADDR) { w |= (NF(r) & F_MUT) != 0; r = NA(r); }
 	int sup = suppress_use; suppress_use = 1;
+	write_ctx = w;
 	TypeId t = check_expr(r, NONE);
+	write_ctx = 0;
 	suppress_use = sup;
 	return t;
 }
+static TypeId recv_type_peek(u32 r) { return recv_type_peek_w(r, 0); }
 
 /* calls between inline functions, to reject cycles: they would expand forever */
 static VecU32 inline_edges;   /* pairs: caller decl, callee decl */
@@ -1348,18 +1455,22 @@ static VecU32 inline_edges;   /* pairs: caller decl, callee decl */
 /* ---- inference of type arguments ---- */
 
 /* the type an argument will have, without consuming anything yet */
-static TypeId peek_arg(u32 a) {
+static TypeId peek_arg_w(u32 a, int w);
+static TypeId peek_arg(u32 a) { return peek_arg_w(a, 0); }
+static TypeId peek_arg_w(u32 a, int w) {
 	switch (NK(a)) {
-	case N_NAMED: return peek_arg(NA(a));
-	case N_MARK: return peek_arg(NA(a));
-	case N_ADDR: { TypeId in = peek_arg(NA(a)); return in == NONE ? NONE : type_ptr(in, (NF(a) & F_MUT) != 0); }
+	case N_NAMED: return peek_arg_w(NA(a), w);
+	case N_MARK: return peek_arg_w(NA(a), w);
+	case N_ADDR: { TypeId in = peek_arg_w(NA(a), (NF(a) & F_MUT) != 0); return in == NONE ? NONE : type_ptr(in, (NF(a) & F_MUT) != 0); }
 	case N_INT: return T_INT_ID;
 	case N_FLOAT: return T_F64_ID;
 	case N_BLOCKEXPR: return NONE;
 	}
 	if (is_lit(a)) return NK(NA(a)) == N_FLOAT ? T_F64_ID : T_INT_ID;
 	int sup = suppress_use; suppress_use = 1;
+	write_ctx = w;
 	TypeId t = check_expr(a, NONE);
+	write_ctx = 0;
 	suppress_use = sup;
 	return t;
 }
@@ -1374,7 +1485,7 @@ static void unify(TypeId p, TypeId a, TypeId *bound) {
 		return;
 	case TY_PTR: unify(pt->a, at->kind == TY_PTR ? at->a : a, bound); return;   /* *T also takes a T place */
 	case TY_OPT: unify(pt->a, at->kind == TY_OPT ? at->a : a, bound); return;   /* a T lifts into ?T */
-	case TY_ARRAY: case TY_POOL: case TY_HANDLE: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
+	case TY_ARRAY: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
 	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
 	case TY_FIXED: if (at->kind == TY_FIXED && at->b == pt->b) unify(pt->a, at->a, bound); return;
 	case TY_STRUCT: case TY_UNION: {
@@ -1426,7 +1537,7 @@ static u32 explicit_call(u32 n, u32 d) {
 }
 
 /* the instance a call of generic function d needs, from its arguments */
-static u32 infer_call(u32 n, u32 d) {
+static u32 infer_call(u32 n, u32 d, TypeId exp) {
 	if (NF(n) & F_TARGS) return explicit_call(n, d);
 	u32 node = decls.v[d].node, rec = NA(node);
 	u32 ps = extra.v[rec], np = extra.v[rec + 1];
@@ -1436,6 +1547,7 @@ static u32 infer_call(u32 n, u32 d) {
 	tenv_set(decl_tparams(d, NULL), ph);
 	TypeId pat[64];
 	for (u32 i = 0; i < np && i < 64; i++) pat[i] = resolve_type(NA(extra.v[ps + i]));
+	TypeId retpat = extra.v[rec + 2] != NONE ? resolve_type(extra.v[rec + 2]) : NONE;
 	tenv = save; cur_mod = save_mod;
 	/* match arguments to parameters as check_args does: positional first, then named */
 	u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
@@ -1449,7 +1561,15 @@ static u32 infer_call(u32 n, u32 d) {
 	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = NONE;
 	/* the u32 *call_args buffer is shared: peek_arg may check nested calls, so copy first */
 	u32 args[64]; for (u32 j = 0; j < np && j < 64; j++) args[j] = res[j];
+	/* a nested call in an argument refills the shared argument buffer: keep this call's */
+	u32 keep[64], keep_n = call_nargs > 64 ? 64 : call_nargs;
+	for (u32 i = 0; i < keep_n; i++) keep[i] = call_args[i];
 	for (u32 j = 0; j < np && j < 64; j++) if (args[j] != NONE && types.v[pat[j]].kind != TY_BLOCK) unify(pat[j], peek_arg(args[j]), bound);
+	argbuf.n = 0;
+	for (u32 i = 0; i < keep_n; i++) vpush(argbuf, keep[i]);
+	call_args = argbuf.v; call_nargs = argbuf.n;
+	/* a parameter only the return type mentions comes from the type the context expects */
+	if (exp != NONE) for (u32 i = 0; i < ntp; i++) if (bound[i] == NONE) { unify(retpat, exp, bound); break; }
 	if (!all_bound(d, bound, ntp, NT(n), str_of(decls.v[d].name))) return NONE;
 	return instantiate_fn(d, bound, ntp, NT(n));
 }
@@ -1514,12 +1634,11 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 		return set_type(n, T_BAD_ID);
 	}
 	if (decls.v[d].flags & DF_GENERIC) {
-		u32 d2 = infer_call(n, d);
+		u32 d2 = infer_call(n, d, exp);
 		if (d2 == NONE) { for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE); in_unsafe = 0; return set_type(n, T_BAD_ID); }
 		d = d2;
 	}
 	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
-	(void)exp;
 	Sig *s = &sigs.v[decls.v[d].aux];
 	const char *fname = str_of(decls.v[d].name);
 	if (s->is_extern && !in_unsafe) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
@@ -1545,7 +1664,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		StrId name = TOKSTR(NT(n));
 		u32 recv = NA(n);
 		TypeId rt = recv_type_peek(recv);
-		u32 d = lookup_fn_for_dot(name, rt);
+		u32 d = lookup_for_call(n, name, rt);
 		gather_args(n, recv);
 		if (d != NONE) {
 			/* reset types the peek computed, the real check follows */
@@ -1697,7 +1816,7 @@ static u32 count_placeholders(StrId s, u32 tok) {
 
 static int fmt_arg_ok(TypeId t) {
 	Type *ty = &types.v[t];
-	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR || ty->kind == TY_HANDLE
+	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR
 		|| (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0) || ty->kind == TY_ERRSET;
 }
 
@@ -1769,17 +1888,6 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "no push for %s: push takes an Array or a String", type_str(node_type[A[0]]));
 		break;
 	}
-	case BI_INSERT: {
-		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
-		TypeId c = check_container_arg(A[0], 1, nm);
-		if (types.v[c].kind != TY_POOL) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "insert needs a Pool, not %s", type_str(c)); check_expr(A[1], NONE); r = T_BAD_ID; break; }
-		TypeId et = types.v[c].a;
-		TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
-		check_launder(A[1], vt, NT(A[1]));
-		check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
-		r = type_handle(et);
-		break;
-	}
 	case BI_POP: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 1, nm);
@@ -1791,7 +1899,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
 		int k = types.v[c].kind;
-		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && !(k == TY_STR && bi == BI_LEN) && !(k == TY_FIXED && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
+		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && !(k == TY_STR && bi == BI_LEN) && !(k == TY_FIXED && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
 		r = T_INT_ID;
 		break;
 	}
@@ -1801,8 +1909,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		int k = types.v[c].kind;
 		if (k == TY_ARRAY && type_is_own(types.v[c].a)) error_at(NT(n), "no clear for %s: elements are own, use drain", type_str(c));
 		else if (k == TY_MAP && type_is_own(types.v[c].b)) error_at(NT(n), "no clear for %s: values are own", type_str(c));
-		else if (k == TY_POOL && type_is_own(types.v[c].a)) error_at(NT(n), "no clear for %s: elements are own, use free", type_str(c));
-		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
+		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
 		break;
 	}
 	case BI_AT: case BI_AT_MUT: case BI_GET: {
@@ -1884,12 +1991,6 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], bi != BI_HAS, nm);
-		if (types.v[c].kind == TY_POOL && bi != BI_GET_PTR) {
-			/* has(pool, h) -> bool; remove(&mut pool, h) -> the element, own or not */
-			check_value(A[1], type_handle(types.v[c].a), MV_BORROW);
-			r = bi == BI_HAS ? T_BOOL_ID : types.v[c].a;
-			break;
-		}
 		if (types.v[c].kind != TY_MAP) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs a Map", nm); check_expr(A[1], NONE); r = T_BAD_ID; break; }
 		check_value(A[1], types.v[c].a, MV_BORROW);
 		r = bi == BI_HAS ? T_BOOL_ID : bi == BI_REMOVE ? type_opt(types.v[c].b) : type_opt(type_ptr(types.v[c].b, 1));
@@ -2372,7 +2473,6 @@ static TypeId check_newcont(u32 n) {
 	const char *nm = str_of(TOKSTR(NT(n)));
 	TypeId t;
 	if (nm[0] == 'A') t = type_array(tys[0]);
-	else if (nm[0] == 'P') t = type_pool(tys[0]);
 	else if (nm[0] == 'M') { t = type_map(tys[0], tys[1]); if (type_is_own(tys[0])) error_at(NT(n), "Map keys must be plain"); }
 	else t = T_STRING_ID;
 	int got = 0;
@@ -2511,7 +2611,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		int eq = op == T_EQEQ || op == T_NE;
 		if (ty->kind == TY_BAD) {}
 		else if (type_is_num(t)) {}
-		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || ty->kind == TY_HANDLE || type_payloadless(t))) {}
+		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || type_payloadless(t))) {}
 		else if (ty->kind == TY_STR || ty->kind == TY_STRING) error_at(NT(n), "Str has no %s, use eq", tok_name(op));
 		else if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) error_at(NT(n), "%s has no %s, write eq", type_str(t), tok_name(op));
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
@@ -2540,6 +2640,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 static TypeId check_expr(u32 n, TypeId exp) {
 	sema_tables_grow();
 	int k = NK(n);
+	if (k != N_FIELDX && k != N_INDEX && k != N_DEREF) write_ctx = 0;
 	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_NEWCONT || k == N_ARRAYLIT || k == N_FIXEDLIT || k == N_ANONLIT ||
 		k == N_IF || k == N_MATCH || k == N_ORELSE || k == N_CAST || k == N_UNSAFE || k == N_BIN))
 		return node_type[n];
@@ -2578,15 +2679,19 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_ADDR: {
 		u32 in = NA(n);
 		int m = (NF(n) & F_MUT) != 0;
+		write_ctx = m;
 		TypeId it = check_expr(in, NONE);
+		write_ctx = 0;
 		if (!is_place(in)) {
 			if (m) error_at(NT(n), "cannot take &mut of a temporary");
 			node_cfl[n] |= C_TEMP;
 			if (type_is_own(it) && reach) error_at(NT(n), "result not consumed");
 		} else if (m && !writable(in)) {
-			if (NK(in) == N_IDENT && decls.v[node_ref[in]].kind == D_PARAM) error_at(NT(n), "cannot take &mut of %s: parameters are read-only", str_of(NA(in)));
-			else if (NK(in) == N_IDENT) error_at(NT(n), "cannot take &mut of %s: it is not let mut", str_of(NA(in)));
-			else error_at(NT(n), "cannot take &mut of a read-only place");
+			/* an &mut the checker wrote for x[i] or for mut: say it as set does */
+			int made = (node_cfl[n] & C_USERIDX) != 0;
+			if (NK(in) == N_IDENT && decls.v[node_ref[in]].kind == D_PARAM) error_at(NT(n), made ? "%s is a parameter; parameters are read-only" : "cannot take &mut of %s: parameters are read-only", str_of(NA(in)));
+			else if (NK(in) == N_IDENT) error_at(NT(n), made ? "%s is not let mut" : "cannot take &mut of %s: it is not let mut", str_of(NA(in)));
+			else error_at(NT(n), made ? "read-only place" : "cannot take &mut of a read-only place");
 		}
 		if (NK(in) == N_IDENT && node_ref[in] != NONE && decls.v[node_ref[in]].kind == D_STATIC) {}
 		t = set_type(n, type_ptr(it, m));
@@ -2755,7 +2860,9 @@ static void check_set(u32 n) {
 	u32 place = NA(n), val = NB(n);
 	int op = NX(n);
 	suppress_use = 1;
+	write_ctx = 1;
 	TypeId pt = check_expr(place, NONE);
+	write_ctx = 0;
 	suppress_use = 0;
 	if (!is_place(place)) { error_at(NT(place), "cannot assign to this"); check_expr(val, NONE); return; }
 	if (!writable(place)) {
@@ -2874,7 +2981,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 	pop_loop(tok, 1);
 }
 
-enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS, FK_POOL, FK_POOL_PTR, FK_POOL_FREE };
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
@@ -2898,10 +3005,32 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 	} else if (NK(call) == N_DOTCALL) {
 		*name = TOKSTR(NT(call));
 		TypeId rt = recv_type_peek(NA(call));
-		d = lookup_fn_for_dot(*name, rt);
+		d = lookup_for_call(call, *name, rt);
 		if (d == NONE) return 1;
 	} else return 0;
 	return decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE);
+}
+
+/* `for x in v` over a user type calls its each function, `for mut x in v` its each_mut:
+   the iterator becomes the dot-call v.each() and the loop goes on as one over an inline function */
+static u32 overload_iter(u32 iter, u32 iter_slot, int want_mut) {
+	u32 inner = iter;
+	int marked = 0;
+	if (NK(inner) == N_MARK && NX(inner) == MARK_MUT) { inner = NA(inner); marked = 1; }
+	else if (NK(inner) == N_ADDR) { inner = NA(inner); marked = 1; }
+	TypeId bt = recv_type_peek_w(inner, want_mut);
+	if (!is_user_type(bt)) return iter;
+	TypeId ub = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
+	const char *fn = want_mut ? "each_mut" : "each";
+	if (lookup_fn_overload(intern_c(fn), bt) == NONE) {
+		error_at(NT(iter), "cannot iterate over %s: it has no %s function, in this module or in its own", type_str(ub), fn);
+		return NONE;
+	}
+	if (marked && (NK(iter) == N_MARK || (NF(iter) & F_MUT))) error_at(NT(iter), "write for mut p in x: the mut on the variable is the mark");
+	else if (marked && want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
+	u32 call = mk_dotcall(NT(iter), fn, want_mut ? mk_mut_recv(NT(iter), inner, bt) : iter, NULL, 0);
+	extra.v[iter_slot] = call;
+	return call;
 }
 
 static void check_for(u32 n) {
@@ -2917,7 +3046,13 @@ static void check_for(u32 n) {
 	u32 cont = iter;
 	int mutp = 0;
 	StrId bname; int is_dot;
-	if (NK(iter) == N_BIN && NX(iter) == T_DOTDOT) {
+	int no_iter = 0;   /* the iterator was an error already: only the body is checked */
+	if (!(NK(iter) == N_BIN && NX(iter) == T_DOTDOT) && NK(iter) != N_CALL && NK(iter) != N_DOTCALL) {
+		u32 over = overload_iter(iter, rec + 1 + nv, nv >= 1 && (vtoks[nv - 1] & MUT_BIT));
+		if (over == NONE) { no_iter = 1; kind = FK_RANGE; } else iter = over;
+	}
+	if (no_iter) {
+	} else if (NK(iter) == N_BIN && NX(iter) == T_DOTDOT) {
 		kind = FK_RANGE;
 		TypeId t = check_pair(NA(iter), NB(iter), NONE, NT(iter));
 		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(iter), "a range needs integers");
@@ -2931,7 +3066,7 @@ static void check_for(u32 n) {
 		int builtin_name = is_free || is_drain || is_split || is_chars || is_each || is_eachi;
 		int user = 0;
 		if (!builtin_name) user = 1;
-		else if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); if (lookup_fn_for_dot(bname, rt) != NONE) user = 1; }
+		else if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); if (lookup_for_call(iter, bname, rt) != NONE) user = 1; }
 		else if (NK(NA(iter)) != N_IDENT || module_lookup(cur_mod, bname) >= 0) user = 1;
 		if (!user) {
 			gather_args(iter, is_dot ? NA(iter) : NONE);
@@ -2948,11 +3083,10 @@ static void check_for(u32 n) {
 					node_cfl[args[0]] |= C_ADDR;
 					if (!is_place(NK(args[0]) == N_MARK ? NA(args[0]) : args[0])) node_cfl[args[0]] |= C_TEMP;
 				} else c = check_container_arg(args[0], 1, nm);
-				if (types.v[c].kind == TY_ARRAY || (types.v[c].kind == TY_POOL && is_free)) {
+				if (types.v[c].kind == TY_ARRAY) {
 					if (!type_is_own(types.v[c].a)) error_at(NT(iter), "%s is plain, nothing to %s: its memory belongs to the arena", type_str(c), nm);
 					vtypes[0] = types.v[c].a; vflags[0] = DF_MUT;
-					if (types.v[c].kind == TY_POOL) kind = FK_POOL_FREE;
-				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array%s, not %s", nm, is_free ? " or a Pool" : "", type_str(c));
+				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array, not %s", nm, type_str(c));
 				cont = args[0];
 				if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
 			} else if (is_split || is_chars) {
@@ -3014,12 +3148,13 @@ static void check_for(u32 n) {
 			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 			else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
-			else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 			if (want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
 		} else {
+			write_ctx = want_mut;   /* for mut writes into a place reached through a user index */
 			c = check_container_arg(iter, 0, "for");
+			write_ctx = 0;
 			TypeId it = node_type[iter];
 			if (want_mut) {
 				int ok = types.v[it].kind == TY_PTR ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
@@ -3030,14 +3165,12 @@ static void check_for(u32 n) {
 					else error_at(NT(iter), "for mut needs a writable container");
 				}
 				mutp = 1;
-				if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
-				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
-				if (types.v[c].kind == TY_POOL) kind = FK_POOL;
-				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
@@ -3045,14 +3178,7 @@ static void check_for(u32 n) {
 		}
 		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
-		if (kind == FK_POOL || kind == FK_POOL_PTR) {
-			/* live slots: the element, or the handle and the element */
-			TypeId et = ct->a;
-			if (kind == FK_POOL && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &pool, for mut x in pool, or free");
-			TypeId vt = kind == FK_POOL_PTR ? type_ptr(et, mutp) : et;
-			if (nv == 2) { vtypes[0] = type_handle(et); vtypes[1] = vt; }
-			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for over a Pool gives x or h, x"); }
-		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
+		if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
 			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
 			TypeId vt = (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) ? type_ptr(et, mutp) : et;
@@ -3071,7 +3197,7 @@ static void check_for(u32 n) {
 	vpush(extra, (u32)kind); vpush(extra, nv);
 	for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
 	vpush(extra, cont);
-	int own_elems = kind == FK_FREE || kind == FK_DRAIN || kind == FK_POOL_FREE;
+	int own_elems = kind == FK_FREE || kind == FK_DRAIN;
 	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
@@ -3239,7 +3365,7 @@ static int scan_block_calls(u32 n, StrId name, int depth) {
 
 void check_program(void) {
 	sema_tables_grow();
-	S_Pool = intern_c("Pool"); S_Handle = intern_c("Handle"); S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
+	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");

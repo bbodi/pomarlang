@@ -46,6 +46,40 @@ Resolution is by the first parameter's type, then by name. Two functions
 with the same name and different first parameter types are still an
 overload, and an error.
 
+## 3a. Index and loop overloading
+
+Two pieces of syntax call functions you write, for a struct or union
+`T` that is not a builtin container.
+
+```
+pub fn index[T](p: *Pool(T), h: Handle(T)) -> *T              // ships[h].hp
+pub fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T  // set ships[h].hp = 1
+pub fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T))
+pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
+```
+
+- `x[i]` means `*index(x, i)`, and `*index_mut(&mut x, i)` when the place
+  is written: the target of `set`, the operand of `&mut`, or a field or
+  index reached from one of those. The result is a real place, so
+  `set x[i].f += 1`, `&x[i]` and `bump(&mut x[i])` work, and `x[i][j]`
+  nests.
+- Writability is the usual one: `index_mut` is called with `&mut x`, so `x`
+  must be `let mut` or a `*mut`. A write to a type with `index` and no
+  `index_mut` is the error `T has index but no index_mut, so it cannot be
+  written through [ ]`; a type with neither is `T cannot be indexed`.
+- `for a, b in x` is `for a, b in each(x)`; `for a, mut b in x` (a `mut` on
+  the last variable) is `each_mut(&mut x)`. Both functions are inline
+  functions (blocks chapter), so the loop is expanded in place. The number
+  of variables is the block's. A type without them is `cannot iterate over
+  T: it has no each function`.
+- The functions are found like a dot-call's, with one difference: if the
+  type is declared in another module, that module is tried first, so a
+  module's own `index` does not hide `Pool`'s. A function in the current
+  module counts only if its first parameter is the type (or a type
+  parameter).
+- `Array`, `Str`, `String` and `Map` are indexed and iterated by the
+  compiler as before. The grammar does not change.
+
 ## 4. Return
 
 `return v` transfers ownership for an own type. A function whose body ends
@@ -118,6 +152,9 @@ is a statement. There is no other expression form of `if`, and no ternary.
 | `f already declared`                        | 1       |
 | `alpha has a default, pass it by name`      | 2       |
 | `no push for *Map(int, int)`                | 3       |
+| `Opaque cannot be indexed: it has no index function` | 3a |
+| `Table has index but no index_mut, so it cannot be written through [ ]` | 3a |
+| `cannot iterate over Opaque: it has no each function` | 3a |
 | `300 does not fit u8`                       | 5       |
 | `f64 to int loses precision, use #cast`     | 5       |
 | `mixed operators need parentheses`          | 6       |

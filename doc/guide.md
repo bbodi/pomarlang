@@ -145,6 +145,7 @@ let p = Pair(first = 1, second = "x")   // Pair(int, Str)
 let t: Tree(int) = Tree.Leaf(5)    // a written type decides too
 let ships = make[Ship](1000)       // explicit type arguments, all of them, when no argument says
 let p = pool::make[Pair(int, Str)](8)   // also qualified; x.f[T](y) works too
+let a: Array(int) = empty()        // fn empty[T]() -> Array(T): T only in the result, the expected type gives it
 ```
 
 Each use makes an instance that is checked as if the types were written in;
@@ -176,7 +177,7 @@ let a = Array(int, cap = 100)    // fixed capacity, push past it panics
 let g = Array(u8, len = 1000)    // len = n: n zeroed elements
 let m = Map(Str, int, cap = 64)
 let s = String(cap = 256)
-let p = Pool(Ship, cap = 100)    // slots with handles: insert, p[h], remove, has, for h, x in p
+let ships: pool::Pool(Ship) = pool::make(100)   // std/pool: slots with handles, see below
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
     let tmp = fmt("{}", 1)       // allocated in the temporary arena
@@ -193,7 +194,6 @@ copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
-| Pools | `insert(&mut p, x) -> Handle(T)`, `p[h]`, `remove(&mut p, h) -> T`, `has(p, h)`, `len`, `cap`, `clear` |
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
@@ -201,6 +201,40 @@ copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x)` |
+
+## Pools and index overloading
+
+`std/pool` has `Pool(T)`: fixed slots that are reused, named by generational handles.
+
+```
+import "std/pool"
+let mut ships: pool::Pool(Ship) = pool::make(1000)    // full panics
+let h = pool::insert(&mut ships, Ship(hp = 10))       // h: pool::Handle(Ship)
+set ships[h].hp -= 1                                  // index_mut
+let hp = ships[h].hp                                  // index
+let s = pool::remove(&mut ships, h)                   // the value comes back, the slot is reused
+ships.has(h)                                          // false once removed; ships[h] now panics: stale handle
+ships.len(); ships.cap(); pool::clear(&mut ships)     // clear is for plain elements
+a.eq(b)                                               // handles have no ==
+for h, s in ships { }                                 // each: live slots, s is a *Ship
+for h, mut s in ships { set s.hp += 1 }               // each_mut: s is a *mut Ship
+for c in pool::free(own conns) { close(own c) }       // a pool of own values is drained like an Array
+```
+
+`x[i]` on a user struct or union is `*index(x, i)`, or `*index_mut(&mut x, i)` when the place is
+written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in x`
+is `each_mut(&mut x)`. You write these functions yourself:
+
+```
+pub fn index[T](p: *Pool(T), h: Handle(T)) -> *T
+pub fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T
+pub fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T))
+pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
+```
+
+They are found like a dot-call's function: in the module that declares the type, or in the current
+module when it takes the type. `Array`, `Map` and `Str` index as before. `let mut` and `*mut` decide
+what may be written, as everywhere.
 
 ## Loops and blocks
 
@@ -210,6 +244,7 @@ for x in arr { }             // copies; for i, x in arr gives the index too
 for mut p in arr { }         // p: *mut T into arr; arr is let mut, or a *mut Array
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in map gives v: *mut V
+for h, s in pool { }         // a user type: its each (each_mut for mut), see Pools and index overloading
 for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
 outer: for ... { break outer }
 loop { } while c { }
@@ -238,6 +273,8 @@ the module that declares the type of `v`.
 context (`open_gl`, `swap`), with keyboard, mouse and quit. `std/gl`: the
 OpenGL calls a renderer needs, plus `program(vs, fs)`, buffers, textures, an
 offscreen `target` and `read_rgb` for headless frames.
+
+`std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
 `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,

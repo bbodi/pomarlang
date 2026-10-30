@@ -54,6 +54,11 @@ fmt::dump(p)               // fmt is neither, stays qualified
 Builtin types count as declared in a builtin module that is always in
 scope, so `a.len()` works without an import.
 
+`x[i]` and `for … in x` on a user type look up `index`, `index_mut`,
+`each`, `each_mut` the same way, with the type's own module tried first
+(functions chapter, 3a). `std/pool` is the example: `ships[h]` finds
+`pool::index` whatever the current module declares.
+
 ## 4. `pub`
 
 A declaration is private to its module unless marked `pub`: functions,
