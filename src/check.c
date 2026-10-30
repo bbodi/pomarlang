@@ -1788,8 +1788,14 @@ static u32 explicit_call(u32 n, u32 d) {
 	return instantiate_fn(d, bound, ntp, NT(n));
 }
 
+/* type parameters a constructor call `Pool(Ship).make(8)` already binds, for infer_call to take once */
+static TypeId ctor_seed[16];
+static int ctor_seeded;
+
 /* the instance a call of generic function d needs, from its arguments */
 static u32 infer_call(u32 n, u32 d, TypeId exp) {
+	TypeId seed[16]; int seeded = ctor_seeded;
+	memcpy(seed, ctor_seed, sizeof seed); ctor_seeded = 0;
 	if (NF(n) & F_TARGS) return explicit_call(n, d);
 	u32 node = decls.v[d].node, rec = NA(node);
 	u32 ps = extra.v[rec], np = extra.v[rec + 1];
@@ -1810,7 +1816,7 @@ static u32 infer_call(u32 n, u32 d, TypeId exp) {
 			for (u32 j = 0; j < np && j < 64; j++) if (TOKSTR(NT(extra.v[ps + j])) == TOKSTR(NT(a))) res[j] = NA(a);
 		} else if (pos < np && pos < 64) res[pos++] = a;
 	}
-	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = NONE;
+	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = seeded ? seed[i] : NONE;
 	/* the u32 *call_args buffer is shared: peek_arg may check nested calls, so copy first */
 	u32 args[64]; for (u32 j = 0; j < np && j < 64; j++) args[j] = res[j];
 	/* a nested call in an argument refills the shared argument buffer: keep this call's */
@@ -1913,9 +1919,91 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	return set_type(n, rt);
 }
 
+/* the return type of declaration d, with its type parameters (if any) as placeholders */
+static TypeId fn_ret_pattern(u32 d, TypeId *ph, u32 *ntp) {
+	if (!(decls.v[d].flags & DF_GENERIC)) { *ntp = 0; return sigs.v[decls.v[d].aux].ret; }
+	u32 ret = extra.v[NA(decls.v[d].node) + 2];
+	*ntp = placeholders(d, ph);
+	TEnv save = tenv; u32 save_mod = cur_mod;
+	cur_mod = decls.v[d].mod;
+	tenv_set(decl_tparams(d, NULL), ph);
+	TypeId r = ret != NONE ? resolve_type(ret) : T_NOTHING_ID;
+	tenv = save; cur_mod = save_mod;
+	return r;
+}
+
+/* T, or what a constructor wraps T in: ?T and T or E */
+static TypeId ctor_base(TypeId r) {
+	Type *t = &types.v[r];
+	return t->kind == TY_OPT || t->kind == TY_RESULT ? t->a : r;
+}
+static int is_type_of_decl(TypeId t, u32 d) {
+	Type *ty = &types.v[t];
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+}
+
+/* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
+   The type arguments written before the dot bind those of the function's result. */
+static TypeId check_type_call(u32 n, TypeId exp, int mark) {
+	u32 recv = NA(n), tyname = NA(recv);
+	StrId fname = TOKSTR(NT(n));
+	u32 rec = NB(tyname), nn = extra.v[rec];
+	StrId first = extra.v[rec + 1];
+	u32 nargs = extra.v[rec + 1 + nn];
+	gather_args(n, NONE);
+	u32 mod = cur_mod;
+	if (NA(tyname) != NONE) {
+		mod = lookup_import(cur_mod, NA(tyname), NT(tyname));
+		if (mod == NONE) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	} else for (u32 k = 0; k < tenv.n; k++) if (tenv.names[k] == first) {
+		error_at(NT(tyname), "%s is a type parameter, it has no constructor functions", str_of(first));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	int td = module_lookup(mod, first);
+	if (td < 0 || decls.v[td].kind != D_TYPE) {
+		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
+		else error_at(NT(tyname), "unknown type %s", str_of(first));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	if (nn > 1) { error_at(NT(tyname), "%s is a variant, it has no constructor functions", str_of(first)); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	if (mod != cur_mod) visible((u32)td, NT(tyname));
+	u32 tmod = decls.v[td].mod;
+	int fd = module_lookup(tmod, fname);
+	if (fd < 0 || decls.v[fd].kind != D_FN) {
+		error_at(NT(n), "%s has no function %s in %s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : str_of(mods.v[tmod].name));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	if (!visible((u32)fd, NT(n))) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	TypeId ph[16]; u32 ntp;
+	TypeId pat = fn_ret_pattern((u32)fd, ph, &ntp);
+	TypeId base = ctor_base(pat);
+	if (!is_type_of_decl(base, (u32)td)) {
+		char c = str_of(first)[0]; if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+		error_at(NT(n), "%s.%s is not a constructor of %s: it returns %s; call it as %c.%s()", str_of(first), str_of(fname), str_of(first), type_str(pat), c, str_of(fname));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	/* the type as written: Pool(Ship) is concrete, a bare Pool is left to inference */
+	TypeId written = NONE;
+	if (!(decls.v[td].flags & DF_GENERIC)) written = decls.v[td].type;
+	else if (nargs) { written = resolve_type_name(tyname, 1); if (types.v[written].kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); } }
+	set_type(recv, written != NONE ? written : T_BAD_ID);
+	if (written != NONE && (decls.v[fd].flags & DF_GENERIC)) {
+		TypeId seed[16]; for (u32 i = 0; i < 16; i++) seed[i] = NONE;
+		unify(base, written, seed);
+		memcpy(ctor_seed, seed, sizeof seed); ctor_seeded = 1;
+	}
+	in_unsafe = mark;
+	TypeId rt = finish_user_call(n, (u32)fd, exp);
+	ctor_seeded = 0;
+	if (written != NONE && types.v[rt].kind != TY_BAD && ctor_base(rt) != written)
+		error_at(NT(n), "%s.%s returns %s, not %s", str_of(first), str_of(fname), type_str(rt), type_str(written));
+	return rt;
+}
+
 static TypeId check_call(u32 n, TypeId exp) {
 	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
 	in_unsafe = 0;
+	if (NK(n) == N_DOTCALL && NK(NA(n)) == N_TYPEREF) return check_type_call(n, exp, mark);
 	if (NK(n) == N_DOTCALL) {
 		StrId name = TOKSTR(NT(n));
 		u32 recv = NA(n);

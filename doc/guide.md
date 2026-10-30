@@ -83,6 +83,8 @@ let mut q = &mut pt
 bump(mut q)          // passing an existing *mut pointer on needs mut
 close(own f)         // handing over an own value needs own
 (&mut arr).push(4)   // dot-call: x.f(a) is f(x, a); the mark stays on x
+Pool(Ship).make(8)   // constructor call: fn make in the type's module, result T, ?T or T or E;
+                     // pool::Pool(Ship).make(8) binds T = Ship. Camel after the dot is a variant
 ```
 
 Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)`.

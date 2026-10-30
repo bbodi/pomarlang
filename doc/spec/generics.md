@@ -63,6 +63,9 @@ The parser tells the two uses of `[` apart by looking ahead to the matching
 `]`: if `(` follows, the brackets hold type arguments, otherwise they index.
 Nothing is ever called through an index, so this is never ambiguous.
 
+A constructor call writes the type's arguments instead: `pool::Pool(Ship).make(1000)`
+is `make[Ship]` for `fn make[T](cap: int) -> Pool(T)` (functions chapter, 3b).
+
 Inline functions can be generic: `fn each_pair[T](xs: *Array(T), body:
 #block(a: T, b: T))` works with `for a, b in each_pair(&xs)`.
 

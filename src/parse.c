@@ -272,6 +272,28 @@ static u32 parse_block_expr(void) {
 	return mk(N_BLOCKEXPR, t, rec, 0);
 }
 
+/* At `(` after a type name in an expression: are these the type arguments of a constructor
+   call, Pool(Ship).make(8)? Yes when every argument starts like a type, none is named, and
+   `.name(` follows the closing paren. A struct literal names its fields, so it never matches. */
+static int type_args_then_call_at(u32 lp) {
+	u32 q = lp + 1;
+	int depth = 1, start = 1;
+	for (; K(q) != T_EOF; q++) {
+		int k = K(q);
+		if (start) {
+			start = 0;
+			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK ||
+				(k == T_IDENT && K(q + 1) == T_COLONCOLON);
+			if (!tyk) return 0;
+		}
+		if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) depth++;
+		else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) { if (--depth == 0) break; }
+		else if (k == T_COMMA && depth == 1) start = 1;
+		else if (k == T_EQ) return 0;
+	}
+	return q > lp + 1 && K(q) == T_RPAREN && K(q + 1) == T_DOT && K(q + 2) == T_IDENT && K(q + 3) == T_LPAREN;
+}
+
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -285,7 +307,10 @@ static u32 parse_primary(void) {
 		adv();
 		if (at(T_COLONCOLON)) {
 			adv();
-			if (at(T_TIDENT)) { u32 ty = parse_type_name(TOKSTR(t), 0); return mk(N_TYPEREF, NT(ty), ty, 0); }
+			if (at(T_TIDENT)) {
+				u32 ty = parse_type_name(TOKSTR(t), K(P + 1) == T_LPAREN && type_args_then_call_at(P + 1));
+				return mk(N_TYPEREF, NT(ty), ty, 0);
+			}
 			u32 nt = expect(T_IDENT, "name after ::");
 			return mk(N_QUAL, nt, TOKSTR(t), TOKSTR(nt));
 		}
@@ -317,7 +342,7 @@ static u32 parse_primary(void) {
 			xput(na); for (u32 i = 0; i < na; i++) xput(args[i]);
 			return mk(N_NEWCONT, t, rec, 0);
 		}
-		u32 ty = parse_type_name(NONE, 0);
+		u32 ty = parse_type_name(NONE, K(P + 1) == T_LPAREN && type_args_then_call_at(P + 1));
 		if (at(T_LBRACE) && K(P + 1) == T_IDENT && K(P + 2) == T_EQ) {
 			/* Point { x = 1 }: a literal written the C way */
 			error_at(P, "struct literal uses parentheses: %s(%s = ...)", str_of(TOKSTR(t)), str_of(TOKSTR(P + 1)));
