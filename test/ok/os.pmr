@@ -1,0 +1,20 @@
+import "std/os"
+
+fn main() {
+    let a = os::args()
+    println("args {}", a.len())
+    let path = "/tmp/pomar_os_test.txt"
+    if let x = os::write_file(path, "hello file\n") {} else e { println("write failed") }
+    let data = os::read_file(path) orelse e { panic("cannot read {}", path) }
+    print("{}", as_str(data))
+    if let y = os::read_file("/nonexistent/x") {
+        println("unexpected")
+    } else e {
+        if e as os::IoError.{
+            NotFound then println("not found {}", e.path)
+            WriteFailed then println("??")
+        }
+    }
+    let t0 = os::now()
+    println("time ok {}", os::now() >= t0)
+}

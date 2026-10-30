@@ -71,6 +71,7 @@ enum {
 	N_ANONLIT,   /* a,b = named args */
 	N_LIST,      /* a,b = items (module top level) */
 	N_SIZEOF,    /* a=type */
+	N_RAWVIEW,   /* #str(p, n) or #array(p, n): aux 0 str, 1 array; a=ptr, b=len */
 	N_COUNT
 };
 

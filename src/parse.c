@@ -294,6 +294,14 @@ static u32 parse_primary(void) {
 			expect(T_RPAREN, ")");
 			return mkf(N_CAST, t, ty, e, 0, d[1] == 'b');
 		}
+		if (!strcmp(d, "#str") || !strcmp(d, "#array")) {
+			expect(T_LPAREN, "(");
+			u32 ptr = parse_expr();
+			expect(T_COMMA, ",");
+			u32 len = parse_expr();
+			expect(T_RPAREN, ")");
+			return mkf(N_RAWVIEW, t, ptr, len, 0, d[1] == 'a');
+		}
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
 		if (!strcmp(d, "#unsafe")) { u32 e = parse_unary(); return mk(N_UNSAFE, t, e, 0); }

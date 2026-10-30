@@ -1548,6 +1548,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = T_BAD_ID;
 	}
 	call_args = local; call_nargs = cn;
+	if (r == T_NEVER_ID) reach = 0;
 	TypeId res = store_args(n, r);
 	call_args = argbuf.v;
 	return res;
@@ -2079,6 +2080,14 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_ANONLIT: t = check_anonlit(n, exp); break;
 	case N_CAST: t = check_cast(n); break;
 	case N_HERE: t = set_type(n, T_SOURCELOC); break;
+	case N_RAWVIEW: {
+		TypeId pt = check_value(NA(n), NONE, MV_BORROW);
+		check_value(NB(n), T_INT_ID, MV_BORROW);
+		if (types.v[pt].kind != TY_PTR) { if (types.v[pt].kind != TY_BAD) error_at(NT(n), "%s needs a pointer, not %s", NX(n) ? "#array" : "#str", type_str(pt)); t = set_type(n, T_BAD_ID); break; }
+		if (!NX(n) && types.v[pt].a != T_U8_ID) error_at(NT(n), "#str needs a *u8");
+		t = set_type(n, NX(n) ? type_array(types.v[pt].a) : T_STR_ID);
+		break;
+	}
 	case N_SIZEOF: { TypeId st = resolve_type(NA(n)); type_layout(st, NT(n)); node_aux[n] = types.v[st].size; t = set_type(n, T_INT_ID); break; }
 	case N_UNSAFE: {
 		u32 in = NA(n);

@@ -621,6 +621,16 @@ static GV gen_expr(u32 n) {
 		return gv_mem(a);
 	}
 	case N_SIZEOF: return gv_val(ic(node_aux[n]));
+	case N_RAWVIEW: {
+		tyg_val p = gen_value(NA(n)).v;
+		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
+		tyg_val len = gen_value(NB(n)).v;
+		tyg_addr a = temp(node_type[n]);
+		tyg_store(P, TYG_I64, a, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), len, 0);
+		if (NX(n)) tyg_store(P, TYG_I64, addr_off(a, 16), len, 0);
+		return gv_mem(a);
+	}
 	case N_UNSAFE: return gen_value(NA(n));
 	}
 	fprintf(stderr, "internal: cannot generate node kind %d\n", NK(n));
