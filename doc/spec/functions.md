@@ -72,6 +72,13 @@ f32 f64`. `usize` exists for FFI only.
 - Overflow of a typed integer panics in debug builds and wraps otherwise.
   `wrapping_add` and friends exist for code that means it.
 
+## 5a. Evaluation order
+
+Everything evaluates left to right, as written. The operands of an operator,
+the arguments of a call (named ones in the order they are written, defaults
+after them), the fields of a literal, and in `set place = value` the place
+before the value.
+
 ## 6. Operators
 
 No precedence. Mixing different binary operators without parentheses is a

@@ -20,6 +20,8 @@
 #link("SDL_GetRelativeMouseState") extern fn sdl_get_relative_mouse_state(x: *mut i32, y: *mut i32) -> u32
 #link("SDL_SetWindowTitle") extern fn sdl_set_window_title(w: *u8, title: *u8)
 #link("SDL_GetError") extern fn sdl_get_error() -> *u8
+#link("SDL_GetMouseState") extern fn sdl_get_mouse_state(x: *mut i32, y: *mut i32) -> u32
+#link("SDL_GetWindowFlags") extern fn sdl_get_window_flags(w: *u8) -> u32
 #link("SDL_GL_SetAttribute") extern fn sdl_gl_set_attribute(attr: i32, value: i32) -> i32
 #link("SDL_GL_CreateContext") extern fn sdl_gl_create_context(w: *u8) -> *u8
 #link("SDL_GL_DeleteContext") extern fn sdl_gl_delete_context(c: *u8)
@@ -245,6 +247,19 @@ pub fn pressed(w: *Window, scancode: int) -> bool {
 // Hides the cursor and reports relative motion, for mouse look.
 pub fn capture_mouse(w: *mut Window, on: bool) {
     #unsafe sdl_set_relative_mouse_mode(if on then 1 else 0)
+}
+
+// The cursor position in window coordinates.
+pub fn mouse_position(w: *Window) -> struct { x: int, y: int } {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    #unsafe sdl_get_mouse_state(&mut x, &mut y)
+    return struct(x = #cast(int, x), y = #cast(int, y))
+}
+
+// Does the window have keyboard focus now.
+pub fn focused(w: *Window) -> bool {
+    return ((#unsafe sdl_get_window_flags(w.win)) & 0x200) != 0
 }
 
 pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }

@@ -523,17 +523,45 @@ static GV gen_bin(u32 n) {
 	return gv_val(arith(op, a.v, b.v, node_type[n]));
 }
 
+/* Arguments evaluate left to right as written. Nodes are numbered in source order, so
+   sorting by node id gives that order; defaults (declared elsewhere) come last. */
+static void source_order(const u32 *args, u32 n, const u8 *is_default, u32 *order) {
+	for (u32 i = 0; i < n; i++) order[i] = i;
+	for (u32 i = 1; i < n; i++) {
+		u32 x = order[i], j = i;
+		while (j > 0) {
+			u32 y = order[j - 1];
+			u32 kx = args[x] == NONE ? UINT32_MAX : (is_default && is_default[x]) ? UINT32_MAX - 1 : args[x];
+			u32 ky = args[y] == NONE ? UINT32_MAX : (is_default && is_default[y]) ? UINT32_MAX - 1 : args[y];
+			if (ky <= kx) break;
+			order[j] = y; j--;
+		}
+		order[j] = x;
+	}
+}
+
+/* a value kept for later: aggregates are copied so later arguments cannot change them */
+static GV hold(GV g, TypeId t) {
+	if (!g.mem || g.dead) return g;
+	tyg_addr a = temp(t);
+	if (tsize(t)) tyg_copy(P, a, g.a, tsize(t));
+	return gv_mem(a);
+}
+
 static GV gen_construct(u32 n) {
 	TypeId t = node_type[n];
 	tyg_addr a = temp(t);
 	if (tsize(t)) tyg_zero(P, a, tsize(t));
 	u32 rec = node_aux[n];
-	Type *ty = &types.v[t];
-	for (u32 i = 0; i < ty->count; i++) {
-		u32 arg = extra.v[rec + i];
-		if (arg == NONE) continue;
+	u32 cnt = types.v[t].count;
+	u32 args[64], order[64];
+	for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
+	source_order(args, cnt, NULL, order);
+	for (u32 k = 0; k < cnt && k < 64; k++) {
+		u32 i = order[k];
+		if (args[i] == NONE) continue;
 		TField f = tfields.v[types.v[t].fields + i];
-		GV v = gen_value(arg);
+		GV v = gen_value(args[i]);
 		if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
 	}
 	return gv_mem(a);
@@ -670,11 +698,15 @@ static GV gen_expr(u32 n) {
 		tyg_addr a = temp(t);
 		if (tsize(t)) tyg_zero(P, a, tsize(t));
 		u32 rec = node_aux[n];
-		for (u32 i = 0; i < types.v[t].count; i++) {
-			u32 arg = extra.v[rec + i];
-			if (arg == NONE) continue;
+		u32 cnt = types.v[t].count;
+		u32 args[64], order[64];
+		for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
+		source_order(args, cnt, NULL, order);
+		for (u32 k = 0; k < cnt && k < 64; k++) {
+			u32 i = order[k];
+			if (args[i] == NONE) continue;
 			TField f = tfields.v[types.v[t].fields + i];
-			GV v = gen_value(arg);
+			GV v = gen_value(args[i]);
 			if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
 		}
 		return gv_mem(a);
@@ -739,14 +771,23 @@ static GV gen_call(u32 n) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	u32 rec = node_aux[n];
 	tyg_arg args[64]; int na = 0;
-	for (u32 i = 0; i < s->np; i++) {
+	u32 an[64], order[64]; u8 isdef[64]; GV vals[64];
+	u32 np = s->np > 64 ? 64 : s->np;
+	for (u32 i = 0; i < np; i++) { an[i] = extra.v[rec + i]; isdef[i] = an[i] == sparams.v[s->pstart + i].def; }
+	source_order(an, np, isdef, order);
+	for (u32 k = 0; k < np; k++) {
+		u32 i = order[k];
 		TypeId pt = sparams.v[s->pstart + i].type;
-		u32 a = extra.v[rec + i];
 		u32 save = here_tok;
-		if (a == sparams.v[s->pstart + i].def) here_tok = NT(n);
-		if (types.v[pt].kind == TY_PTR) { tyg_val v = gen_ptr_arg(a); memset(&args[na], 0, sizeof args[na]); args[na++].val = v; }
-		else push_arg(args, &na, gen_value(a), pt);
+		if (isdef[i]) here_tok = NT(n);
+		if (types.v[pt].kind == TY_PTR) vals[i] = gv_val(gen_ptr_arg(an[i]));
+		else vals[i] = np > 1 ? hold(gen_value(an[i]), pt) : gen_value(an[i]);
 		here_tok = save;
+	}
+	for (u32 i = 0; i < np; i++) {
+		TypeId pt = sparams.v[s->pstart + i].type;
+		if (types.v[pt].kind == TY_PTR) { memset(&args[na], 0, sizeof args[na]); args[na++].val = vals[i].v; }
+		else push_arg(args, &na, vals[i], pt);
 	}
 	TypeId rt = s->ret;
 	tyg_sig *sg = sig_of(decls.v[d].aux);
@@ -769,11 +810,18 @@ static GV gen_inline(u32 call, u32 for_node) {
 	u32 np = s->np;
 	/* evaluate the arguments in the caller's bindings first */
 	Store vals[64]; int isblock[64];
-	for (u32 i = 0; i < np; i++) {
+	u32 an[64], order[64]; u8 isdef[64];
+	for (u32 i = 0; i < np && i < 64; i++) {
+		isblock[i] = types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK;
+		an[i] = isblock[i] ? NONE : extra.v[rec + i];
+		isdef[i] = !isblock[i] && an[i] == sparams.v[s->pstart + i].def;
+	}
+	source_order(an, np, isdef, order);
+	for (u32 k = 0; k < np; k++) {
+		u32 i = order[k];
 		TypeId pt = sparams.v[s->pstart + i].type;
-		isblock[i] = types.v[pt].kind == TY_BLOCK;
 		if (isblock[i]) continue;
-		u32 a = extra.v[rec + i];
+		u32 a = an[i];
 		u32 save = here_tok;
 		if (a == sparams.v[s->pstart + i].def) here_tok = NT(call);
 		tyg_local l = tyg_local_new(P, tsize(pt) ? tsize(pt) : 1, talign(pt));
@@ -1311,10 +1359,13 @@ static void gen_set(u32 n) {
 	int op = NX(n);
 	TypeId pt = node_type[place];
 	if (op == T_EQ) {
+		/* left to right: the place, then the value; the value is held so it cannot alias */
+		tyg_addr a = gen_place(place);
+		tyg_local al = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
 		GV v = gen_value(val);
 		if (terminated()) return;
-		tyg_addr a = gen_place(place);
-		store(a, v, pt);
+		store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), 0), v, pt);
 		return;
 	}
 	tyg_addr a = gen_place(place);

@@ -1,0 +1,63 @@
+// The small vector and matrix kit the mini Minecraft needs: the Goose
+// `vec`/`gfx::mat4` pieces, written out as functions because pomarlang has no
+// operator overloading. Matrices are column-major, as OpenGL wants them.
+
+pub struct Float2 { x: f32, y: f32 }
+pub struct Float3 { x: f32, y: f32, z: f32 }
+pub struct Float4 { x: f32, y: f32, z: f32, w: f32 }
+pub struct Mat4 { c0: Float4, c1: Float4, c2: Float4, c3: Float4 }
+
+pub fn f2(x: f32, y: f32) -> Float2 { return Float2(x = x, y = y) }
+pub fn f3(x: f32, y: f32, z: f32) -> Float3 { return Float3(x = x, y = y, z = z) }
+pub fn f4(x: f32, y: f32, z: f32, w: f32) -> Float4 { return Float4(x = x, y = y, z = z, w = w) }
+pub fn splat(n: f32) -> Float3 { return Float3(x = n, y = n, z = n) }
+
+pub fn add(a: Float3, b: Float3) -> Float3 { return f3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn sub(a: Float3, b: Float3) -> Float3 { return f3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn mul(a: Float3, b: Float3) -> Float3 { return f3(a.x * b.x, a.y * b.y, a.z * b.z) }
+pub fn scale(a: Float3, n: f32) -> Float3 { return f3(a.x * n, a.y * n, a.z * n) }
+pub fn dot(a: Float3, b: Float3) -> f32 { return ((a.x * b.x) + (a.y * b.y)) + (a.z * b.z) }
+pub fn length_sq(a: Float3) -> f32 { return dot(a, a) }
+pub fn normalize(a: Float3) -> Float3 {
+    let l = sqrt(dot(a, a))
+    return f3(a.x / l, a.y / l, a.z / l)
+}
+pub fn cross(a: Float3, b: Float3) -> Float3 {
+    return f3((a.y * b.z) - (a.z * b.y), (a.z * b.x) - (a.x * b.z), (a.x * b.y) - (a.y * b.x))
+}
+pub fn length_sq2(a: Float2) -> f32 { return (a.x * a.x) + (a.y * a.y) }
+pub fn normalize2(a: Float2) -> Float2 {
+    let l = sqrt(length_sq2(a))
+    return f2(a.x / l, a.y / l)
+}
+
+pub fn row(m: Mat4, i: int) -> Float4 {
+    if i == 0 then return f4(m.c0.x, m.c1.x, m.c2.x, m.c3.x)
+    if i == 1 then return f4(m.c0.y, m.c1.y, m.c2.y, m.c3.y)
+    if i == 2 then return f4(m.c0.z, m.c1.z, m.c2.z, m.c3.z)
+    return f4(m.c0.w, m.c1.w, m.c2.w, m.c3.w)
+}
+pub fn dot4(a: Float4, b: Float4) -> f32 { return (((a.x * b.x) + (a.y * b.y)) + (a.z * b.z)) + (a.w * b.w) }
+pub fn mul_v(m: Mat4, v: Float4) -> Float4 {
+    return f4(dot4(row(m, 0), v), dot4(row(m, 1), v), dot4(row(m, 2), v), dot4(row(m, 3), v))
+}
+pub fn mul_m(a: Mat4, b: Mat4) -> Mat4 {
+    return Mat4(c0 = mul_v(a, b.c0), c1 = mul_v(a, b.c1), c2 = mul_v(a, b.c2), c3 = mul_v(a, b.c3))
+}
+
+// OpenGL clip space: y up, depth from -1 to 1 (Goose's gfx used 0 to 1).
+pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let f = 1.0 / tan(fovy * 0.5)
+    return Mat4(c0 = f4(f / aspect, 0.0, 0.0, 0.0), c1 = f4(0.0, f, 0.0, 0.0),
+        c2 = f4(0.0, 0.0, (far + near) / (near - far), -1.0),
+        c3 = f4(0.0, 0.0, ((2.0 * far) * near) / (near - far), 0.0))
+}
+
+pub fn look_at(eye: Float3, target: Float3, up: Float3) -> Mat4 {
+    let f = normalize(sub(target, eye))
+    let s = normalize(cross(f, up))
+    let u = cross(s, f)
+    return Mat4(c0 = f4(s.x, u.x, -f.x, 0.0), c1 = f4(s.y, u.y, -f.y, 0.0),
+        c2 = f4(s.z, u.z, -f.z, 0.0),
+        c3 = f4(-dot(s, eye), -dot(u, eye), dot(f, eye), 1.0))
+}
