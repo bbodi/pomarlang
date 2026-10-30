@@ -2337,11 +2337,18 @@ static void gen_entry(void) {
 	frames.n = 0; gloops.n = 0; cur_arena = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = T_NOTHING_ID;
 	vpush(frames, f); cur_frame = 0;
-	for (u32 i = 0; i < static_order.n; i++) {
-		u32 d = static_order.v[i];
-		TypeId t = decls.v[d].type;
-		GV v = gen_value(NA(decls.v[d].node));
-		if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+	/* imports first, so an initializer that calls into another module finds its statics set;
+	   within a module, the order the checker settled them in. Import cycles are an error,
+	   so every module has a well-defined place. */
+	for (u32 k = 0; k < module_init_order.n; k++) {
+		u32 m = module_init_order.v[k];
+		for (u32 i = 0; i < static_order.n; i++) {
+			u32 d = static_order.v[i];
+			if (decls.v[d].mod != m) continue;
+			TypeId t = decls.v[d].type;
+			GV v = gen_value(NA(decls.v[d].node));
+			if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+		}
 	}
 	Sig *ms = &sigs.v[decls.v[main_decl].aux];
 	tyg_val r = tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, NULL);
