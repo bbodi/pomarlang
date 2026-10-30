@@ -4,7 +4,7 @@
 # If test/ok/<name>.aborts exists, the program must exit nonzero, its stdout must
 # match <name>.out, and every nonblank line of <name>.stderr must be in its stderr.
 cd "$(dirname "$0")/.."
-POMAR="./build/pomar"
+POMAR="${POMAR:-./build/pomar}"
 pass=0; fail=0
 tmp=$(mktemp -d)
 for f in test/ok/*.pmr; do
@@ -48,12 +48,15 @@ for f in test/err/*.pmr; do
 	done < "$tmp/want.txt"
 	if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
 done
-# a project directory: pomar build dir finds the one file with fn main
-if $POMAR build test/project --quiet -o "$tmp/project" 2> "$tmp/project.err" && "$tmp/project" | cmp -s - test/project/expected.out; then
-	pass=$((pass+1))
-else
-	echo "FAIL test/project"; cat "$tmp/project.err"; fail=$((fail+1))
-fi
+# project directories (test/project, test/project_*): pomar build dir finds the one file with fn main
+for dir in test/project test/project_*; do
+	[ -f "$dir/expected.out" ] || continue
+	if $POMAR build "$dir" --quiet -o "$tmp/project" 2> "$tmp/project.err" && "$tmp/project" | cmp -s - "$dir/expected.out"; then
+		pass=$((pass+1))
+	else
+		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))
+	fi
+done
 # release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
 sh test/release.sh > "$tmp/release.out" 2>&1
 sed '$d' "$tmp/release.out"

@@ -79,6 +79,10 @@ enclosing arena (the global arena when there is none). It is an error
 for types holding a `*mut` or an own value: the former would alias, the
 latter would duplicate a resource.
 
+Str, String, Array and Map are duplicated, with whatever their elements hold, and so are the
+fields of structs, unions and Maybe. A plain `*T` is copied as the pointer, and a `Pool` is not
+duplicated.
+
 Own values follow the ownership chapter: they must be consumed before the
 block ends, whatever arena they live in.
 

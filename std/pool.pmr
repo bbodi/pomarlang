@@ -15,7 +15,7 @@
 pub struct Handle[T] { index: u32, gen: u32 }
 
 pub struct Pool[T] {
-    elems: Array(T),    // only the storage: slot i is at elems.ptr + i * #sizeof(T), len stays 0
+    elems: Array(T),    // slot i is at elems.ptr + i * #sizeof(T); len is top, so copy() sees every slot
     gens: Array(u32),   // one per slot: odd while the slot is in use
     spare: Array(u32),  // slots to reuse, a stack of nspare entries
     top: int,           // slots handed out so far
@@ -75,15 +75,16 @@ pub fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T) {
     if p.nspare > 0 {
         set p.nspare -= 1
         set i = p.spare[p.nspare]
+        // a released slot: what replace hands back was moved out already
+        let old = replace(&mut *slot_ptr(p, i), own x)
+        #unsafe forget(own old)
     } else {
         if p.top >= p.slots { panic("Pool full") }
         set p.top += 1
+        push(&mut p.elems, own x)
     }
     set p.gens[i] = wrapping_add(p.gens[i], 1)
     set p.count += 1
-    // the slot holds nothing yet: what replace hands back is not a value
-    let old = replace(&mut *slot_ptr(p, i), own x)
-    #unsafe forget(own old)
     let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
     return h
 }

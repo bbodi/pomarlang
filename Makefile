@@ -14,6 +14,11 @@ build/pomar: $(SRC) src/*.h build/tinygen.o
 	@mkdir -p build
 	$(CC) $(CFLAGS) -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
 
+# the compiler under AddressSanitizer: ASAN_OPTIONS=detect_leaks=0 POMAR=build/pomar_asan test/run.sh (it never frees, by design)
+build/pomar_asan: $(SRC) src/*.h build/tinygen.o
+	@mkdir -p build
+	$(CC) $(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
+
 build/rt.o: rt/rt.c
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -g -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
@@ -25,10 +30,12 @@ build/rt_wasm.o: rt/rt.c rt/wasm/include/*.h
 
 wasm: all build/rt_wasm.o
 
+asan: all build/pomar_asan
+
 test: all
 	./test/run.sh
 
 clean:
 	rm -rf build
 
-.PHONY: all test clean wasm
+.PHONY: all test clean wasm asan

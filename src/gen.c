@@ -95,7 +95,8 @@ static const tyg_type *tgfield(TypeId t) {
 static const tyg_type *tgrecord(TypeId t) {
 	type_layout(t, NONE);
 	Type *ty = &types.v[t];
-	tyg_field f[64]; int n = 0;
+	tyg_field fsmall[64], *f = fsmall; int n = 0;
+	if (ty->count + 4 > 64) f = xrealloc(NULL, (ty->count + 4) * sizeof *f);   /* a record, whatever its field count */
 	const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *i32t = tyg_type_scalar(M, TYG_I32);
 	switch (ty->kind) {
 	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
@@ -105,7 +106,7 @@ static const tyg_type *tgrecord(TypeId t) {
 		if (tsize(ty->a)) { f[n].type = tyg_type_array(M, tgfield(ty->a), ty->b); f[n++].offset = 0; }
 		break;
 	case TY_STRUCT:
-		for (u32 i = 0; i < ty->count && n < 64; i++) {
+		for (u32 i = 0; i < ty->count; i++) {
 			TField fl = tfields.v[types.v[t].fields + i];
 			if (!tsize(fl.type)) continue;
 			f[n].type = tgfield(fl.type); f[n++].offset = fl.offset;
@@ -119,7 +120,7 @@ static const tyg_type *tgrecord(TypeId t) {
 		break;
 	case TY_UNION: case TY_ERRSET:
 		f[n].type = i32t; f[n++].offset = 0;
-		for (u32 i = 0; i < ty->count && n < 64; i++) {
+		for (u32 i = 0; i < ty->count; i++) {
 			TypeId vt = tfields.v[types.v[t].fields + i].type;
 			if (!tsize(vt)) continue;
 			f[n].type = tgfield(vt); f[n++].offset = ty->payload_off;
@@ -127,7 +128,9 @@ static const tyg_type *tgrecord(TypeId t) {
 		break;
 	}
 	ty = &types.v[t];
-	return tyg_type_record(M, ty->size ? ty->size : 1, ty->align ? ty->align : 1, f, n);
+	const tyg_type *rec = tyg_type_record(M, ty->size ? ty->size : 1, ty->align ? ty->align : 1, f, n);
+	if (f != fsmall) free(f);
+	return rec;
 }
 
 static tyg_sig *sig_of(u32 s) {
@@ -731,22 +734,28 @@ static GV hold(GV g, TypeId t) {
 	return gv_mem(a);
 }
 
-static GV gen_construct(u32 n) {
-	TypeId t = node_type[n];
-	tyg_addr a = temp(t);
-	if (tsize(t)) tyg_zero(P, a, tsize(t));
-	u32 rec = node_aux[n];
+/* store the field values of a struct literal into a, in source order */
+static void gen_field_inits(TypeId t, tyg_addr a, u32 rec) {
 	u32 cnt = types.v[t].count;
-	u32 args[64], order[64];
-	for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
+	u32 small[2 * 64], *args = small, *order = small + 64;
+	if (cnt > 64) { args = xrealloc(NULL, 2 * cnt * sizeof *args); order = args + cnt; }
+	for (u32 i = 0; i < cnt; i++) args[i] = extra.v[rec + i];
 	source_order(args, cnt, NULL, order);
-	for (u32 k = 0; k < cnt && k < 64; k++) {
+	for (u32 k = 0; k < cnt; k++) {
 		u32 i = order[k];
 		if (args[i] == NONE) continue;
 		TField f = tfields.v[types.v[t].fields + i];
 		GV v = gen_value(args[i]);
 		if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
 	}
+	if (args != small) free(args);
+}
+
+static GV gen_construct(u32 n) {
+	TypeId t = node_type[n];
+	tyg_addr a = temp(t);
+	if (tsize(t)) tyg_zero(P, a, tsize(t));
+	gen_field_inits(t, a, node_aux[n]);
 	return gv_mem(a);
 }
 
@@ -926,18 +935,7 @@ static GV gen_expr(u32 n) {
 		TypeId t = node_type[n];
 		tyg_addr a = temp(t);
 		if (tsize(t)) tyg_zero(P, a, tsize(t));
-		u32 rec = node_aux[n];
-		u32 cnt = types.v[t].count;
-		u32 args[64], order[64];
-		for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
-		source_order(args, cnt, NULL, order);
-		for (u32 k = 0; k < cnt && k < 64; k++) {
-			u32 i = order[k];
-			if (args[i] == NONE) continue;
-			TField f = tfields.v[types.v[t].fields + i];
-			GV v = gen_value(args[i]);
-			if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
-		}
+		gen_field_inits(t, a, node_aux[n]);
 		return gv_mem(a);
 	}
 	case N_CAST: {
@@ -989,6 +987,120 @@ static GV gen_expr(u32 n) {
 }
 
 /* ---- calls ---- */
+/* ---- copy(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
+enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED };
+
+/* does a copy of this type have to allocate anything? pointers are shared, not copied */
+static int deep_needed(TypeId t) {
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: return 1;
+	case TY_OPT: case TY_FIXED: return deep_needed(ty->a);
+	case TY_STRUCT:
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	}
+	return 0;
+}
+
+typedef struct { u32 *w; u32 n, cap; TypeId *ty; u32 *at; u32 nty; } DeepTab;
+static void dt_put(DeepTab *d, u32 x) { if (d->n == d->cap) { d->cap = d->cap ? d->cap * 2 : 64; d->w = xrealloc(d->w, d->cap * sizeof *d->w); } d->w[d->n++] = x; }
+
+/* the node for type t, built once per table; a node is registered before its parts, so
+   a type that holds an Array of itself ends in a back reference */
+static u32 dt_node(DeepTab *d, TypeId t) {
+	for (u32 i = 0; i < d->nty; i++) if (d->ty[i] == t) return d->at[i];
+	u32 at = d->n;
+	d->ty = xrealloc(d->ty, (d->nty + 1) * sizeof *d->ty); d->at = xrealloc(d->at, (d->nty + 1) * sizeof *d->at);
+	d->ty[d->nty] = t; d->at[d->nty++] = at;
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_STR: dt_put(d, DC_STR); break;
+	case TY_STRING: dt_put(d, DC_STRING); break;
+	case TY_ARRAY: {
+		TypeId et = ty->a;
+		dt_put(d, DC_ARRAY); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
+		u32 e = deep_needed(et) ? dt_node(d, et) : DC_NONE;
+		d->w[at + 2] = e;
+		break;
+	}
+	case TY_MAP: {
+		TypeId vt = ty->b;
+		dt_put(d, DC_MAP); dt_put(d, types.v[ty->a].kind == TY_STR); dt_put(d, tsize(vt)); dt_put(d, 0);
+		u32 e = deep_needed(vt) ? dt_node(d, vt) : DC_NONE;
+		d->w[at + 3] = e;
+		break;
+	}
+	case TY_STRUCT: {
+		u32 n = 0;
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) n++;
+		dt_put(d, DC_STRUCT); dt_put(d, n);
+		for (u32 i = 0; i < 2 * n; i++) dt_put(d, 0);
+		u32 k = 0;
+		for (u32 i = 0; i < ty->count; i++) {
+			TField f = tfields.v[ty->fields + i];
+			if (!deep_needed(f.type)) continue;
+			u32 e = dt_node(d, f.type);
+			d->w[at + 2 + 2 * k] = f.offset; d->w[at + 3 + 2 * k] = e; k++;
+		}
+		break;
+	}
+	case TY_UNION: case TY_ERRSET: {
+		u32 n = 0;
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) n++;
+		dt_put(d, DC_UNION); dt_put(d, ty->payload_off); dt_put(d, n);
+		for (u32 i = 0; i < 2 * n; i++) dt_put(d, 0);
+		u32 k = 0;
+		for (u32 i = 0; i < ty->count; i++) {
+			TypeId vt = tfields.v[ty->fields + i].type;
+			if (!deep_needed(vt)) continue;
+			u32 e = dt_node(d, vt);
+			d->w[at + 3 + 2 * k] = ty->kind == TY_ERRSET ? types.v[vt].tag : i; d->w[at + 4 + 2 * k] = e; k++;
+		}
+		break;
+	}
+	case TY_FIXED: {
+		dt_put(d, DC_FIXED); dt_put(d, ty->b); dt_put(d, tsize(ty->a)); dt_put(d, 0);
+		u32 e = dt_node(d, ty->a);
+		d->w[at + 3] = e;
+		break;
+	}
+	case TY_OPT: {
+		dt_put(d, DC_MAYBE); dt_put(d, ty->payload_off); dt_put(d, 0);
+		u32 e = dt_node(d, ty->a);
+		d->w[at + 2] = e;
+		break;
+	}
+	default: dt_put(d, 0); break;
+	}
+	return at;
+}
+
+/* the table of t, as read-only data in this module; its root node is at word 0 */
+static __thread tyg_sym *deep_syms; static __thread u32 deep_syms_cap;
+static tyg_val deep_table(TypeId t) {
+	if (t >= deep_syms_cap) {
+		u32 nc = t + 256;
+		deep_syms = xrealloc(deep_syms, nc * sizeof *deep_syms);
+		for (u32 i = deep_syms_cap; i < nc; i++) deep_syms[i] = TYG_NO_SYM;
+		deep_syms_cap = nc;
+	}
+	if (deep_syms[t] == TYG_NO_SYM) {
+		DeepTab d = {0};
+		dt_node(&d, t);
+		char name[32]; snprintf(name, sizeof name, ".Ldeep%u", t);
+		tyg_sym sym = tyg_symbol(M, name, 0);
+		tyg_data(M, sym, TYG_SECTION_RODATA, d.w, d.n * 4, 4);   /* tinygen keeps the buffer; d.w is never freed */
+		free(d.ty); free(d.at);
+		deep_syms[t] = sym;
+	}
+	return tyg_addr_of(P, tyg_at_sym(deep_syms[t], 0));
+}
+static i64 deep_root(TypeId t) { (void)t; return 0; }
+
 static GV gen_builtin(u32 n, int bi);
 static GV gen_inline(u32 call, u32 for_node);
 static GV gen_block_run(u32 call);
@@ -1776,13 +1888,31 @@ static void gen_put_value(GV g, TypeId t, const char *spec, u32 speclen) {
 	}
 }
 
-static void gen_fmt_args(u32 first) {
+/* The arguments of print/fmt/panic, evaluated into temps before the sink is chosen: an
+   argument may itself be a fmt (which switches the runtime's sink) or allocate a String
+   (which would land on the one being built). */
+typedef struct { u32 first, n; u32 args[16]; tyg_addr held[16]; TypeId held_t[16]; tyg_addr pat_s; } FmtPrep;
+
+static void fmt_eval(FmtPrep *fp, u32 first) {
 	/* nested builtins reuse bargs, so work on a copy */
-	u32 bargs_l[16]; u32 bn = bnargs; memcpy(bargs_l, bargs, sizeof bargs_l);
-	u32 *bargs = bargs_l; u32 bnargs = bn;
-	u32 pat = bargs[first];
+	fp->first = first; fp->n = bnargs;
+	memcpy(fp->args, bargs, sizeof fp->args);
+	u32 pat = fp->args[first];
+	if (NK(pat) != N_STR) { fp->pat_s = str_arg(pat); return; }
+	/* every argument is evaluated, left to right, before anything is printed, so a
+	   panicking argument never leaves half a line behind */
+	for (u32 k = first + 1; k < fp->n && k < 16; k++) {
+		fp->held_t[k] = vtype(fp->args[k]);
+		fp->held[k] = temp(fp->held_t[k]);
+		store(fp->held[k], gen_value(fp->args[k]), fp->held_t[k]);
+	}
+}
+
+static void fmt_emit(FmtPrep *fp) {
+	u32 first = fp->first, bnargs = fp->n;
+	u32 pat = fp->args[first];
 	if (NK(pat) != N_STR) {
-		tyg_addr s = str_arg(pat);
+		tyg_addr s = fp->pat_s;
 		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
 		return;
 	}
@@ -1790,14 +1920,7 @@ static void gen_fmt_args(u32 first) {
 	u32 len = str_len(ps);
 	char *p = xrealloc(NULL, len + 1);
 	memcpy(p, str_of(ps), len + 1);
-	/* every argument is evaluated, left to right, before anything is printed, so a
-	   panicking argument never leaves half a line behind */
-	tyg_addr held[16]; TypeId held_t[16];
-	for (u32 k = first + 1; k < bnargs && k < 16; k++) {
-		held_t[k] = vtype(bargs[k]);
-		held[k] = temp(held_t[k]);
-		store(held[k], gen_value(bargs[k]), held_t[k]);
-	}
+	tyg_addr *held = fp->held; TypeId *held_t = fp->held_t;
 	u32 argi = first + 1;
 	char buf[4096]; u32 bl = 0;
 #define FLUSH() do { if (bl) { StrId ss = intern(buf, bl); rtcall("rt_put_str", 'v', "pl", str_ptr(ss), ic(bl)); bl = 0; } } while (0)
@@ -1822,7 +1945,6 @@ static void gen_fmt_args(u32 first) {
 	free(p);
 #undef FLUSH
 }
-
 
 static const char *math_fn(int bi, int f32) {
 	static const char *d[] = {"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log", "asin", "acos", "atan", "fmod"};
@@ -2262,16 +2384,19 @@ static GV gen_builtin(u32 n, int bi) {
 		rtcall("rt_str_trim", 'v', "p", rp);
 		return gv_mem(r);
 	}
-	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN:
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: {
+		FmtPrep fp; fmt_eval(&fp, 0);
 		if (bi == BI_EPRINTLN) rtcall("rt_sink_stderr", 'v', "");
-		gen_fmt_args(0);
+		fmt_emit(&fp);
 		if (bi != BI_PRINT) rtcall("rt_put_str", 'v', "pl", cstr("\n"), ic(1));
 		rtcall("rt_sink_end", 'v', "");
 		return gv_val(0);
+	}
 	case BI_FMT: case BI_PANIC: {
+		FmtPrep fp; fmt_eval(&fp, 0);
 		tyg_addr s = temp(T_STRING_ID);
 		rtcall("rt_sink_string", 'v', "p", tyg_addr_of(P, s));
-		gen_fmt_args(0);
+		fmt_emit(&fp);
 		rtcall("rt_sink_end", 'v', "");
 		if (bi == BI_FMT) return gv_mem(s);
 		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -2294,20 +2419,16 @@ static GV gen_builtin(u32 n, int bi) {
 	case BI_COPY: {
 		GV v = gen_value(A[0]);
 		TypeId t = vtype(A[0]);
+		if (types.v[t].kind == TY_MAP) {
+			tyg_local ml = tyg_local_new(P, 8, 8);
+			tyg_store(P, TYG_I64, tyg_at_local(ml, 0), v.v, 0);
+			rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, tyg_at_local(ml, 0)), deep_table(t), ic(deep_root(t)));
+			return gv_val(tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0));
+		}
 		if (is_scalar(t)) return v;
 		tyg_addr r = temp(rt);
 		tyg_copy(P, r, v.a, tsize(t) < tsize(rt) ? tsize(t) : tsize(rt));
-		Type *ty = &types.v[t];
-		if (ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY) {
-			u32 es = ty->kind == TY_ARRAY ? tsize(ty->a) : 1;
-			tyg_val len = tyg_load(P, TYG_I64, addr_off(r, 8), 0);
-			tyg_val cap = ty->kind == TY_STR ? len : tyg_load(P, TYG_I64, addr_off(r, 16), 0);
-			tyg_val bytes = es == 1 ? cap : tyg_bin(P, TYG_MUL, cap, ic(es));
-			tyg_val np = rtcall("rt_alloc_outer", 'p', "ll", bytes, ic(ty->kind == TY_ARRAY ? talign(ty->a) : 1));
-			tyg_val lb = es == 1 ? tyg_load(P, TYG_I64, addr_off(r, 8), 0) : tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, addr_off(r, 8), 0), ic(es));
-			tyg_copy_dyn(P, np, tyg_load(P, TYG_I64, r, 0), lb);
-			tyg_store(P, TYG_I64, r, np, 0);
-		}
+		if (deep_needed(t)) rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, r), deep_table(t), ic(deep_root(t)));
 		return gv_mem(r);
 	}
 	case BI_FORGET: gen_value(A[0]); return gv_val(0);
@@ -2433,11 +2554,18 @@ static void gen_entry(void) {
 	Frame f; memset(&f, 0, sizeof f); f.ret = T_NOTHING_ID;
 	vpush(frames, f); cur_frame = 0;
 	if (!gen_release) rtcall("rt_debug_on", 'v', "");   /* poison freed arenas */
-	for (u32 i = 0; i < static_order.n; i++) {
-		u32 d = static_order.v[i];
-		TypeId t = decls.v[d].type;
-		GV v = gen_value(NA(decls.v[d].node));
-		if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+	/* imports first, so an initializer that calls into another module finds its statics set;
+	   within a module, the order the checker settled them in. Import cycles are an error,
+	   so every module has a well-defined place. */
+	for (u32 k = 0; k < module_init_order.n; k++) {
+		u32 m = module_init_order.v[k];
+		for (u32 i = 0; i < static_order.n; i++) {
+			u32 d = static_order.v[i];
+			if (decls.v[d].mod != m) continue;
+			TypeId t = decls.v[d].type;
+			GV v = gen_value(NA(decls.v[d].node));
+			if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+		}
 	}
 	Sig *ms = &sigs.v[decls.v[main_decl].aux];
 	tyg_val r = tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, NULL);
