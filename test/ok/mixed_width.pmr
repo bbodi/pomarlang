@@ -1,0 +1,60 @@
+// Mixed arithmetic widens to the wider operand. #bitcast only compiles when the sizes match, so it shows the size of each result.
+fn main() {
+    let u8v: u8 = 200
+    let i8v: i8 = -100
+    let u16v: u16 = 65335
+    let i16v: i16 = -300
+    let i32v: i32 = 100000
+    let u32v: u32 = 4294967295
+    let i64v: i64 = 100
+    let u64v: u64 = 1
+    let k: i64 = 1000
+    let big: i32 = 2147483647
+    let u32b: u32 = 4294901760
+    let seven: i32 = 7
+    let five: i32 = 5
+
+    println("u8 + i64 {}", #bitcast(i64, u8v + i64v))
+    println("i8 + i32 {}", #bitcast(i32, i8v + i32v))
+    println("u16 + i32 {}", #bitcast(i32, u16v + i32v))
+    println("u8 * i64 {}", #bitcast(i64, u8v * k))
+    println("u8 + u16 {}", #bitcast(u16, u8v + u16v))
+    println("u32 + u64 {}", #bitcast(u64, u32v + u64v))
+    println("i32 + i64 {}", #bitcast(i64, big + i64v))
+    println("u8 + i16 {}", #bitcast(i16, u8v + i16v))
+    println("u16 + u32 {}", #bitcast(u32, u16v + u32b))
+    println("i16 * i32 {}", #bitcast(i32, i16v * seven))
+    println("i32 - u8 {}", #bitcast(i32, five - u8v))
+    println("i64 % u8 {}", i64v % u8v)
+
+    let thousand: i32 = 1000
+    let sevenb: u8 = 7
+    println("i32 / u8 {} {}", #bitcast(i32, thousand / sevenb), #bitcast(i32, thousand % sevenb))
+
+    let n300 = 300
+    let neg1: i32 = -1
+    let big16: u16 = 40000
+    let i32b: i32 = 40000
+    println("compare {} {} {} {}", u8v < n300, neg1 < u8v, big16 == i32b, u64v == u8v)
+
+    let f32v: f32 = 1.5
+    let f64v: f64 = 2.25
+    let half: f32 = 0.5
+    let three: i16 = -3
+    let f5: f64 = 0.5
+    let quarter: f64 = 0.25
+    let four: int = 4
+    let two: f64 = 2.0
+    println("f32 + f64 {x}", #bitcast(u64, f32v + f64v))
+    println("i16 + f32 {x}", #bitcast(u32, i16v + half))
+    println("i16 + f32 {x}", #bitcast(u32, three + half))
+    println("u8 * f32 {x}", #bitcast(u32, u8v * half))
+    println("i32 + f64 {}", i32v + f5)
+    println("int + f64 {x}", #bitcast(u64, four + quarter))
+    println("u32 * f64 {}", u32v * two)
+    println("f32 + int literal {x}", #bitcast(u32, half + 1))
+
+    let tenth: f32 = 0.1
+    let widened: f64 = tenth
+    println("widening is exact {} {}", widened == 0.1, widened == 0.10000000149011612)
+}

@@ -71,6 +71,10 @@ f32 f64`. `usize` exists for FFI only.
     conversion: it panics in a debug build when the value does not fit, and
     truncates in `--release`. A numeric type keyword before `(` is always a
     conversion, so the grammar stays context free.
+    `f32(x)` of a finite `f64` past the `f32` range panics too; NaN and
+    infinity carry over. `u8(true)` is 1. Unary `-` needs a signed type:
+    `-x` on an unsigned value is a compile error, `wrapping_sub(0, x)` says
+    what is meant.
   - `#cast(u8, x)` converts without checking, in every build: integers keep
     their low bits, floats round toward zero, and pointers and integers turn
     into each other. It is for code that means it: hashes, fixed-point

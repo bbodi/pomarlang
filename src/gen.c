@@ -829,6 +829,14 @@ static GV gen_expr(u32 n) {
 		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
 		/* u8(x) checks in debug builds; #cast never does: it keeps the low bits on purpose */
 		if (NX(n) == 2 && !gen_release && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
+		if (NX(n) == 2 && !gen_release && types.v[from].kind == TY_F64 && types.v[to].kind == TY_F32) {
+			/* a finite value past f32's range; NaN and infinity carry over */
+			tyg_val x = v.v;
+			tyg_val ax = tyg_select(P, tyg_cmp(P, TYG_FLT, x, tyg_fconst(P, TYG_F64, 0)), tyg_un(P, TYG_FNEG, x), x);
+			tyg_val inf = tyg_fconst(P, TYG_F64, 1.0 / 0.0);
+			tyg_val bad = tyg_bin(P, TYG_AND, tyg_cmp(P, TYG_FGT, ax, tyg_fconst(P, TYG_F64, 3.4028234663852886e38)), tyg_cmp(P, TYG_FLT, ax, inf));
+			check_or_panic(tyg_cmp(P, TYG_EQ, bad, tyg_iconst(P, TYG_I8, 0)), NT(n), "f32(x): the value does not fit");
+		}
 		return gv_val(num_convert(v.v, from, to));
 	}
 	case N_HERE: {

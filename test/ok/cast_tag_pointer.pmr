@@ -1,0 +1,23 @@
+// #cast turns an enum-like union into its tag (numbered in declaration order) and a pointer into an integer and back.
+union Color { Red, Green, Blue, Alpha }
+
+fn pick(i: int) -> Color {
+    if i == 0 then return Color.Red
+    if i == 1 then return Color.Green
+    if i == 2 then return Color.Blue
+    return Color.Alpha
+}
+
+fn main() {
+    for i in 0..4 {
+        let c = pick(i)
+        println("tag {} {} {} {}", #cast(int, c), #cast(u8, c), #cast(i16, c), #cast(u64, c))
+    }
+    let arr = Array(int, len = 2)
+    let p = &arr
+    let n = #cast(uint, p)
+    let q = #cast(*Array(int), n)
+    println("pointer nonzero {}", n != 0)
+    println("pointer round trip {}", #cast(uint, p) == #cast(uint, q))
+    println("same array {}", len(q) == 2)
+}

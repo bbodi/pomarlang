@@ -2210,6 +2210,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 			if (NK(NA(n)) == N_INT) { t = check_int_lit(NA(n), exp, 1); if (!type_is_signed(t)) error_at(NT(n), "-%llu does not fit %s", (unsigned long long)nums.v[NA(NA(n))], type_str(t)); }
 			else t = check_value(NA(n), lit_target(exp), MV_BORROW);
 			if (!type_is_num(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "- needs a number");
+			else if (type_is_int(t) && !type_is_signed(t) && NK(NA(n)) != N_INT) error_at(NT(n), "- needs a signed number, not %s; write wrapping_sub(0, x)", type_str(t));
 		} else if (op == T_NOT) { check_value(NA(n), T_BOOL_ID, MV_BORROW); t = T_BOOL_ID; }
 		else { t = check_value(NA(n), lit_target(exp), MV_BORROW); if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "~ needs an integer"); }
 		t = set_type(n, t);

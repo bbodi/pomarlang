@@ -1,0 +1,76 @@
+// Code that wraps on purpose: hashes, generators and big recurrences, with published values (FNV-1a, Numerical Recipes LCG, SplitMix64, 25!, fib(100)).
+fn fnv32(s: Str) -> u32 {
+    let mut h: u32 = 2166136261
+    for b in s {
+        set h = h ^ u32(b)
+        set h = wrapping_mul(h, 16777619)
+    }
+    return h
+}
+
+fn fnv64(s: Str) -> u64 {
+    let mut h: u64 = 14695981039346656037
+    for b in s {
+        set h = h ^ u64(b)
+        set h = wrapping_mul(h, 1099511628211)
+    }
+    return h
+}
+
+fn java_hash(s: Str) -> i32 {
+    let mut h: i32 = 0
+    for b in s {
+        set h = wrapping_add(wrapping_mul(h, 31), i32(b))
+    }
+    return h
+}
+
+fn lcg(x: u32) -> u32 {
+    return wrapping_add(wrapping_mul(x, 1664525), 1013904223)
+}
+
+fn splitmix_mix(x: u64) -> u64 {
+    let mut z = x
+    set z = wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9)
+    set z = wrapping_mul(z ^ (z >> 27), 0x94d049bb133111eb)
+    return z ^ (z >> 31)
+}
+
+fn main() {
+    println("fnv32 {x} {x} {x}", fnv32(""), fnv32("a"), fnv32("foobar"))
+    println("fnv64 {x} {x} {x}", fnv64(""), fnv64("a"), fnv64("foobar"))
+    println("java {} {}", java_hash("hello world"), java_hash("The quick brown fox"))
+
+    let mut x: u32 = 0
+    for i in 0..5 {
+        set x = lcg(x)
+        println("lcg {}", x)
+    }
+
+    let mut st: u64 = 0
+    for i in 0..3 {
+        set st = wrapping_add(st, 0x9e3779b97f4a7c15)
+        println("splitmix {x}", splitmix_mix(st))
+    }
+
+    let mut cubes: u16 = 0
+    for i in 1..1001 {
+        let k = #cast(u16, i)
+        set cubes = wrapping_add(cubes, wrapping_mul(wrapping_mul(k, k), k))
+    }
+    println("cubes {}", cubes)
+    let mut p: u8 = 1
+    for i in 0..20 { set p = wrapping_mul(p, 3) }
+    println("3^20 {}", p)
+    let mut f: u64 = 1
+    for i in 1..26 { set f = wrapping_mul(f, #cast(u64, i)) }
+    println("25! {}", f)
+    let mut a: u64 = 0
+    let mut b: u64 = 1
+    for i in 0..100 {
+        let next = wrapping_add(a, b)
+        set a = b
+        set b = next
+    }
+    println("fib 100 {}", a)
+}

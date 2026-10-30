@@ -1,0 +1,42 @@
+#!/bin/sh
+# Release-build checks. run.sh only builds debug, where overflow panics; here every
+# test/release/<name>.pmr is built with --release and its stdout must equal <name>.out.
+# If test/release/<name>.aborts exists the program must exit nonzero instead (stdout
+# still compared), and every nonblank line of <name>.stderr must be in its stderr.
+# Prints failures, then a last line "N passed, M failed".
+cd "$(dirname "$0")/.."
+POMAR="./build/pomar"
+pass=0; fail=0
+tmp=$(mktemp -d)
+for f in test/release/*.pmr; do
+	[ -f "$f" ] || continue
+	name=$(basename "$f" .pmr)
+	exp="test/release/$name.out"
+	if ! $POMAR build "$f" --release --quiet -o "$tmp/$name" 2> "$tmp/$name.err"; then
+		echo "FAIL $f: does not compile with --release"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
+	fi
+	"$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
+	code=$?
+	if [ -f "test/release/$name.aborts" ]; then
+		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; fail=$((fail+1)); continue; fi
+	elif [ $code != 0 ]; then
+		echo "FAIL $f: exited with $code"; sed 's/^/    /' "$tmp/$name.stderr" | head -5; fail=$((fail+1)); continue
+	fi
+	if ! cmp -s "$exp" "$tmp/$name.got"; then
+		echo "FAIL $f: output differs"; diff "$exp" "$tmp/$name.got" | head -20; fail=$((fail+1)); continue
+	fi
+	bad=0
+	if [ -f "test/release/$name.stderr" ]; then
+		while IFS= read -r want; do
+			case "$want" in *[![:space:]]*) ;; *) continue ;; esac
+			if ! grep -qF -- "$want" "$tmp/$name.stderr"; then
+				echo "FAIL $f: stderr lacks: $want"; bad=1
+			fi
+		done < "test/release/$name.stderr"
+	fi
+	if [ $bad = 1 ]; then fail=$((fail+1)); continue; fi
+	pass=$((pass+1))
+done
+rm -rf "$tmp"
+echo "$pass passed, $fail failed"
+[ $fail = 0 ]

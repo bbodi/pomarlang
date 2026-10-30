@@ -1,0 +1,37 @@
+// #cast to a wider type extends: signed sources by sign, unsigned sources with zeros; to a narrower type it keeps the low bits.
+fn main() {
+    let m1: i8 = -1
+    println("i8 -1 {} {} {} {} {} {}", #cast(i16, m1), #cast(i32, m1), #cast(i64, m1), #cast(u16, m1), #cast(u32, m1), #cast(u64, m1))
+    let lo: i8 = -128
+    println("i8 -128 {} {} {} {} {}", #cast(i16, lo), #cast(i64, lo), #cast(u16, lo), #cast(u32, lo), #cast(u8, lo))
+    let hi: i8 = 127
+    println("i8 127 {} {} {}", #cast(u16, hi), #cast(u64, hi), #cast(i64, hi))
+    let b: u8 = 255
+    println("u8 255 {} {} {} {} {} {}", #cast(i16, b), #cast(i32, b), #cast(i64, b), #cast(u16, b), #cast(u64, b), #cast(i8, b))
+    let b2: u8 = 128
+    println("u8 128 {} {} {}", #cast(i16, b2), #cast(i64, b2), #cast(i8, b2))
+    let s: i16 = -32768
+    println("i16 {} {} {} {}", #cast(i32, s), #cast(i64, s), #cast(u32, s), #cast(u64, s))
+    let w: u16 = 65535
+    println("u16 {} {} {} {}", #cast(i32, w), #cast(i64, w), #cast(i16, w), #cast(i8, w))
+    let i: i32 = -2147483648
+    println("i32 {} {} {} {}", #cast(i64, i), #cast(u64, i), #cast(u32, i), #cast(i16, i))
+    let u: u32 = 4294967295
+    println("u32 {} {} {} {}", #cast(i64, u), #cast(u64, u), #cast(i32, u), #cast(u8, u))
+    let umax: u64 = 18446744073709551615
+    println("u64 {} {} {} {} {}", #cast(i64, umax), #cast(i32, umax), #cast(i8, umax), #cast(u32, umax), #cast(u8, umax))
+    let imin: i64 = -9223372036854775807 - 1
+    println("i64 MIN {} {} {} {}", #cast(u64, imin), #cast(i32, imin), #cast(u8, imin), #cast(i8, imin + 1 + 127))
+    let bits: i64 = 1311768467294899695
+    println("pattern {} {} {} {}", #cast(u8, bits), #cast(u16, bits), #cast(u32, bits), #cast(i8, bits))
+    println("pattern signed {} {} {}", #cast(i16, bits), #cast(i32, bits), #cast(i64, bits))
+    // int and uint are the 64-bit types
+    let n: int = -1
+    let un: uint = 18446744073709551615
+    println("int uint {} {} {} {}", #cast(uint, n), #cast(int, un), #cast(u64, n), #cast(i64, un))
+    // casting to the same type changes nothing
+    println("same {} {} {}", #cast(u8, b), #cast(i32, i), #cast(u64, umax))
+    // a cast and then back loses what was cut
+    let three: i32 = 300
+    println("round trip {} {}", #cast(i32, #cast(u8, three)), #cast(i32, #cast(i16, three)))
+}

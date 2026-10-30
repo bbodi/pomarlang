@@ -54,6 +54,13 @@ if $POMAR build test/project --quiet -o "$tmp/project" 2> "$tmp/project.err" && 
 else
 	echo "FAIL test/project"; cat "$tmp/project.err"; fail=$((fail+1))
 fi
+# release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
+sh test/release.sh > "$tmp/release.out" 2>&1
+sed '$d' "$tmp/release.out"
+rel=$(tail -n 1 "$tmp/release.out")
+rp=${rel%% passed*}
+rf=${rel#*, }; rf=${rf%% failed*}
+case "$rp$rf" in *[!0-9]*|"") echo "FAIL test/release.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+rp)); fail=$((fail+rf)) ;; esac
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

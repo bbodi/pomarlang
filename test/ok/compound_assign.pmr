@@ -1,0 +1,79 @@
+// set x += 1 and friends: checked like the operator they stand for, up to the limit of the type, on locals, fields, elements and statics.
+struct Acc { n: i16, big: u64 }
+static mut total: u8 = 250
+
+fn main() {
+    let mut a: u8 = 250
+    set a += 5
+    println("u8 {}", a)
+    set a -= 255
+    println("u8 {}", a)
+    set a += 100
+    set a *= 2
+    println("u8 {}", a)
+    set a /= 3
+    println("u8 {}", a)
+
+    let mut b: i8 = -100
+    set b -= 28
+    println("i8 {}", b)
+    set b += 127
+    println("i8 {}", b)
+    set b *= -127
+    println("i8 {}", b)
+    set b /= -1
+    println("i8 {}", b)
+
+    let mut c: i64 = 3037000499
+    set c *= 3037000499
+    println("i64 {}", c)
+    set c -= 4611686018427387904
+    println("i64 {}", c)
+
+    let mut d: u64 = 18446744073709551614
+    set d += 1
+    println("u64 {}", d)
+    set d /= 2
+    println("u64 {}", d)
+
+    let mut acc = Acc(n = 0, big = 1)
+    set acc.n += 32767
+    set acc.big *= 4294967296
+    println("fields {} {}", acc.n, acc.big)
+    set acc.n -= 32767
+    set acc.n -= 32767
+    set acc.n -= 1
+    println("fields {}", acc.n)
+
+    let mut arr = Array(u16, len = 3)
+    set arr[0] += 65535
+    set arr[1] += 1
+    set arr[1] *= 65535
+    set arr[2] -= 0
+    println("array {} {} {}", arr[0], arr[1], arr[2])
+
+    set total += 5
+    println("static {}", total)
+    set total -= 255
+    println("static {}", total)
+
+    // the right side may be narrower: it widens
+    let mut wide: i64 = 1000
+    let small: u8 = 255
+    set wide += small
+    set wide *= small
+    println("widened rhs {}", wide)
+    let mut fl: f64 = 0.5
+    let single: f32 = 0.25
+    set fl += single
+    set fl *= 4
+    println("float {}", fl)
+
+    // a running sum that stays inside u16: 0 + 1 + ... + 255
+    let mut sum: u16 = 0
+    for i in 0..256 { set sum += #cast(u16, i) }
+    println("sum {}", sum)
+    let mut down: i16 = 32767
+    for i in 0..32767 { set down -= 1 }
+    println("down {}", down)
+}
