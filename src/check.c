@@ -1375,8 +1375,28 @@ static int all_bound(u32 d, const TypeId *bound, u32 np, u32 tok, const char *wh
 	return 1;
 }
 
+/* f[T, U](...): the written type arguments bind the type parameters in order, all of them */
+static u32 explicit_call(u32 n, u32 d) {
+	u32 rec = NB(n), at = rec + 1 + extra.v[rec];
+	u32 nt = extra.v[at];
+	TypeId bound[16]; u32 ntp = placeholders(d, bound);
+	const char *fname = str_of(decls.v[d].name);
+	if (nt != ntp) {
+		error_at(NT(n), "%s takes %u type argument%s, got %u", fname, ntp, ntp == 1 ? "" : "s", nt);
+		return NONE;
+	}
+	int bad = 0;
+	for (u32 i = 0; i < nt; i++) {
+		bound[i] = resolve_type(extra.v[at + 1 + i]);
+		if (types.v[bound[i]].kind == TY_BAD) bad = 1;
+	}
+	if (bad) return NONE;
+	return instantiate_fn(d, bound, ntp, NT(n));
+}
+
 /* the instance a call of generic function d needs, from its arguments */
 static u32 infer_call(u32 n, u32 d) {
+	if (NF(n) & F_TARGS) return explicit_call(n, d);
 	u32 node = decls.v[d].node, rec = NA(node);
 	u32 ps = extra.v[rec], np = extra.v[rec + 1];
 	TypeId ph[16]; u32 ntp = placeholders(d, ph);
@@ -1456,6 +1476,12 @@ static u32 generic_type_decl(u32 tyname) {
 }
 
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
+		error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(decls.v[d].name));
+		for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE);
+		in_unsafe = 0;
+		return set_type(n, T_BAD_ID);
+	}
 	if (decls.v[d].flags & DF_GENERIC) {
 		u32 d2 = infer_call(n, d);
 		if (d2 == NONE) { for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE); in_unsafe = 0; return set_type(n, T_BAD_ID); }
@@ -1507,6 +1533,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		int d = lookup_local(name);
 		if (d >= 0 && types.v[decls.v[d].type].kind == TY_BLOCK) {
 			/* calling a #block parameter */
+			if (NF(n) & F_TARGS) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(name));
 			TypeId bt = decls.v[d].type;
 			node_ref[n] = (u32)d; node_cfl[n] |= C_BLOCKCALL; node_ref[callee] = (u32)d;
 			if (call_nargs != types.v[bt].count) error_at(NT(n), "%s takes %u arguments", str_of(name), types.v[bt].count);
@@ -1553,6 +1580,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 }
 
 static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
+	if (NF(n) & F_TARGS) error_at(NT(n), "a type's arguments go in parentheses, Pair(int, Str), not brackets");
 	u32 gd = generic_type_decl(NA(tyref));
 	TypeId t = gd != NONE ? infer_constructor(NA(tyref), gd, call_args, call_nargs, exp) : resolve_type_name(NA(tyref), 1);
 	set_type(tyref, t);
@@ -1687,6 +1715,7 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
+	if (NF(n) & F_TARGS) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
 	const char *nm = bi_names[bi];
 	int unsafe_here = in_unsafe;
 	in_unsafe = 0;

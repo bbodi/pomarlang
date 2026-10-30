@@ -354,13 +354,55 @@ static u32 parse_primary(void) {
 	return mk(N_BOOL, t, 0, 0);
 }
 
+/* At `[`: does the matching `]` come right before `(`? Then the brackets hold type
+   arguments of a call, f[T](x); otherwise they index. Safe because nothing is called
+   through an index (there are no function values). */
+static int targs_ahead(void) {
+	u32 q = P; int depth = 0;
+	for (; K(q) != T_EOF; q++) {
+		int k = K(q);
+		if (k == T_LPAREN || k == T_LBRACK) depth++;
+		else if (k == T_RPAREN || k == T_RBRACK) { if (--depth == 0) return k == T_RBRACK && K(q + 1) == T_LPAREN; }
+	}
+	return 0;
+}
+
+/* `[T, U]` before call arguments; returns the count, types in out (at most 16) */
+static u32 parse_targs(u32 *out) {
+	adv(); /* [ */
+	u32 n = 0;
+	while (!at(T_RBRACK) && !at(T_EOF)) {
+		u32 t = parse_type();
+		if (n < 16) out[n++] = t; else error_at(P, "at most 16 type arguments");
+		if (!accept(T_COMMA)) break;
+	}
+	expect(T_RBRACK, "]");
+	return n;
+}
+
+/* a call's argument record, then (flagged F_TARGS) [ntargs, type nodes...] right after it */
+static u32 call_node(int kind, u32 tok, u32 callee, u32 args_start, u32 argc, const u32 *targs, u32 ntargs) {
+	u32 rec = args_record(args_start, argc);
+	if (ntargs) { xput(ntargs); for (u32 i = 0; i < ntargs; i++) xput(targs[i]); }
+	u32 n = mk(kind, tok, callee, rec);
+	if (ntargs) nodes.v[n].flags |= F_TARGS;
+	return n;
+}
+
 static u32 parse_postfix(void) {
 	u32 e = parse_primary();
 	for (;;) {
+		u32 targs[16]; u32 nt = 0;
 		if (at(T_DOT) && K(P + 1) == T_IDENT) {
 			adv(); u32 name = adv();
-			if (at(T_LPAREN)) { u32 c; u32 s = parse_args(&c); e = mk(N_DOTCALL, name, e, args_record(s, c)); }
+			if (at(T_LBRACK) && targs_ahead()) nt = parse_targs(targs);
+			if (at(T_LPAREN)) { u32 c; u32 s = parse_args(&c); e = call_node(N_DOTCALL, name, e, s, c, targs, nt); }
 			else e = mk(N_FIELDX, name, e, 0);
+		} else if (at(T_LBRACK) && targs_ahead()) {
+			u32 t = P;
+			nt = parse_targs(targs);
+			u32 c; u32 s = parse_args(&c);
+			e = call_node(N_CALL, t, e, s, c, targs, nt);
 		} else if (at(T_LBRACK)) {
 			u32 t = adv();
 			u32 i = parse_expr();
@@ -369,7 +411,7 @@ static u32 parse_postfix(void) {
 		} else if (at(T_LPAREN)) {
 			u32 t = P;
 			u32 c; u32 s = parse_args(&c);
-			e = mk(N_CALL, t, e, args_record(s, c));
+			e = call_node(N_CALL, t, e, s, c, NULL, 0);
 		} else break;
 	}
 	return e;

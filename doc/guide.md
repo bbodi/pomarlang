@@ -126,6 +126,8 @@ fn top[T](s: *Stack(T)) -> ?T { return s.items.last() }
 max(3, 7)                          // T = int, inferred from the arguments
 let p = Pair(first = 1, second = "x")   // Pair(int, Str)
 let t: Tree(int) = Tree.Leaf(5)    // a written type decides too
+let ships = make[Ship](1000)       // explicit type arguments, all of them, when no argument says
+let p = pool::make[Pair(int, Str)](8)   // also qualified; x.f[T](y) works too
 ```
 
 Each use makes an instance that is checked as if the types were written in;

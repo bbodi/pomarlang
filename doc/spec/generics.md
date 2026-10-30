@@ -34,9 +34,28 @@ them.
 The type arguments are inferred from the arguments: each parameter's type is
 matched against its argument's, through pointers, arrays, maps, optionals,
 results and generic types. `*T` also matches a `T` passed by address, and
-`?T` a plain `T`. A literal is `int` or `f64`. There is no explicit form yet;
-a type parameter that no argument determines is the error `cannot infer T
-for f: no argument says what it is`.
+`?T` a plain `T`. A literal is `int` or `f64`. A type parameter that no argument
+determines is the error `cannot infer T for f: no argument says what it is`.
+
+Type arguments can be written instead, in brackets before the arguments:
+
+```
+let ships = make[Ship](1000)
+let p = pool::make[Pair(int, Str)](8)
+let n = size_of_thing[*u8]()
+let t = x.tag[i64]()
+```
+
+They bind the type parameters in order and must name all of them: `make[int,
+Str](1)` for a one-parameter `make` is the error `make takes 1 type argument,
+got 2`. The function must be generic (`f is not generic, it takes no type
+arguments`). The arguments are then checked against the instantiated signature
+as usual. This is how a parameter that only the return type mentions is bound.
+An explicit call and an inferred one with the same types share one instance.
+
+The parser tells the two uses of `[` apart by looking ahead to the matching
+`]`: if `(` follows, the brackets hold type arguments, otherwise they index.
+Nothing is ever called through an index, so this is never ambiguous.
 
 Inline functions can be generic: `fn each_pair[T](xs: *Array(T), body:
 #block(a: T, b: T))` works with `for a, b in each_pair(&xs)`.

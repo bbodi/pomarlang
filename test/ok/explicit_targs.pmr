@@ -1,0 +1,66 @@
+// Explicit type arguments on calls: f[T](args), mod::f[T](args), x.f[T](args).
+import "lib/targs_lib"
+
+struct Pair[A, B] { first: A, second: B }
+
+fn make[T](cap: int) -> Array(T) { return Array(T, cap = cap) }
+
+fn zero[T]() -> T { return #cast(T, 0) }
+
+fn size_of_thing[T]() -> int { return #sizeof(T) }
+
+fn first_of[T](xs: *Array(T)) -> T { return xs[0] }
+
+fn add_to[T](xs: *mut Array(T), v: T) { push(mut xs, v) }
+
+fn pick[A, B](a: A, b: B) -> Pair(A, B) { return Pair(first = a, second = b) }
+
+fn wrap[T](x: T) -> Array(T) {
+    let mut a = make[T](1)
+    push(&mut a, x)
+    return a
+}
+
+fn main() {
+    let mut xs = make[int](4)
+    push(&mut xs, 7)
+    add_to[int](&mut xs, 8)
+    println("{} {}", xs.len(), xs[1])
+    let i = [10, 20, 30]
+    let k = 1
+    println("{}", i[k])            // plain indexing is untouched
+    println("{}", first_of[int](&xs))
+
+    // the return type alone decides T
+    let z = zero[i64]()
+    let f = zero[f64]()
+    println("{} {}", z, f)
+    println("{} {} {}", size_of_thing[*u8](), size_of_thing[i32](), size_of_thing[Pair(int, int)]())
+
+    // nested generic type arguments
+    let mut ps = make[Pair(int, Str)](2)
+    push(&mut ps, Pair(first = 1, second = "one"))
+    println("{} {}", ps[0].first, ps[0].second)
+    let nested = make[Array(Pair(int, Str))](1)
+    println("{}", nested.len())
+
+    // an inferred call and an explicit one with the same types share an instance
+    let a = pick(1, "x")
+    let b = pick[int, Str](2, "y")
+    println("{} {}", a.first, b.second)
+    let w = wrap[Str]("hi")
+    println("{}", w[0])
+
+    // module-qualified
+    let mut qs = targs_lib::make[int](2)
+    push(&mut qs, 5)
+    println("{}", qs[0])
+    let c = targs_lib::conv[int, Str](3, "three")
+    println("{} {}", c.first, c.second)
+
+    // a bracket split over lines still parses as type arguments
+    let m = make[
+        int
+    ](1)
+    println("{}", m.cap())
+}
