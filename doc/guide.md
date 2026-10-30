@@ -1,0 +1,173 @@
+# Writing pomarlang
+
+A practical cheat sheet for the language as the compiler implements it. The
+chapters in `doc/spec/` give the reasons; this page gives the forms.
+
+```
+make                                  # builds build/pomar and build/rt.o
+./build/pomar run file.pmr -- args    # build and run
+./build/pomar build file.pmr -o out   # build an executable
+./build/pomar check file.pmr          # only check
+./build/pomar build file.pmr --emit-c # go through C (for wasm or debugging)
+```
+
+## Names and lines
+
+- `CamelCase` is a type or a variant. `snake_case` is a value, function, field
+  or module. `ALL_CAPS` (two or more characters) is a value too, for constants.
+- Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
+  `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
+  `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)`, `Nothing`, `Never`.
+- A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
+  also separates statements.
+- `//` comments only.
+
+## Operators
+
+- No precedence: `a + b * c` is an error, write `a + (b * c)`. Chains of one
+  operator are fine: `a + b + c`. `x % 2 == 0` needs `(x % 2) == 0`.
+- `and or not` for booleans. `& | ^ << >> ~` for bits. No `==` on `Str` (use
+  `a.eq(b)`) or on structs. Enum-like unions (no payloads) compare with `==`.
+- Integer literals take the type the context asks for: `let x: u8 = 200`.
+  `u8 + 100` stays `u8` and wraps. Lossless widening is implicit (`u8` to
+  `int`, any int to `f64`, `f32` to `f64`); everything else is
+  `#cast(T, v)`.
+
+## Bindings and mutation
+
+```
+let x = 1                 // read-only, deeply: nothing reachable through x can be written
+let mut y = 2             // writable
+set y = y + 1             // every write is a set
+set y += 1                // += -= *= /=
+static LIMIT = 10         // module constant
+static mut counter = 0    // module variable
+```
+
+Parameters are read-only. A `*mut T` parameter lets the function write through
+it; an `own` parameter belongs to the function and is writable.
+
+## Pointers and call-site marks
+
+```
+fn bump(p: *mut Point) { set p.x += 1 }
+fn show(p: *Point) -> int { return p.x }
+
+bump(&mut pt)        // &mut takes the address: pt must be let mut
+show(pt)             // *T parameters take the address implicitly, no mark
+let mut q = &mut pt
+bump(mut q)          // passing an existing *mut pointer on needs mut
+close(own f)         // handing over an own value needs own
+(&mut arr).push(4)   // dot-call: x.f(a) is f(x, a); the mark stays on x
+```
+
+Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)`.
+
+## Structs, unions, errors
+
+```
+struct Point { x: int, y: int }
+let p = Point(x = 1, y = 2)           // every field named, no defaults
+
+union Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
+let s = Shape.Rect(w = 2.0, h = 3.0)  // the union name is always written
+let c = Shape.Circle(1.5)             // a single payload is positional, read as .value
+
+if s as Shape.{                        // exhaustive; s is narrowed in each arm
+    Empty then println("empty")
+    Circle then println("r = {}", s.value)
+    Rect then println("{} x {}", s.w, s.h)
+}
+if s as Shape.Rect { ... } else { ... }
+
+error NotFound { path: Str }
+error Permission
+error IoError = NotFound | Permission  // sets flatten and widen by themselves
+fn open(p: Str) -> Result(File, IoError) { ... return err(Permission) ... return ok(f) }
+
+let f = open(p) orelse e { return err(e) }   // value, or leave
+let n = parse_int(s) orelse 0                // or a fallback value
+if let f = open(p) { ... } else e { ... }    // both arms continue
+let maybe: ?int = none
+let v: ?int = some(3)
+```
+
+## Ownership
+
+`own struct`, `own union` and `own error` declare types that must be consumed
+exactly once on every path: passed with `own x`, returned, stored, or matched
+with `own`. `Result` is always own, so every result must be handled.
+`Array(T)` and `Map(K, V)` are own when their elements are. A leaf own value
+ends with `forget(own x)` inside the function that releases it.
+
+```
+for f in free(own files) { close(own f) }   // consume an Array of own values
+for f in drain(&mut files) { close(own f) } // empty it, keep the array
+let old = replace(&mut p.name, own new)     // take an own field out through a pointer
+```
+
+## Memory
+
+Everything allocates from the current arena; nothing is freed one by one.
+
+```
+let a = Array(int, cap = 100)    // fixed capacity, push past it panics
+let g = Array(u8, len = 1000)    // len = n: n zeroed elements
+let m = Map(Str, int, cap = 64)
+let s = String(cap = 256)
+arena {                          // a temporary arena, reset at the end
+    let tmp = fmt("{}", 1)
+    set kept = copy(tmp)         // copy allocates in the enclosing arena
+}
+```
+
+## Builtins
+
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice` |
+|---|---|
+| Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
+| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str` |
+| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex |
+| Values | `some none ok err copy forget replace take` |
+| Math | `min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
+| Unchecked | `#cast(T, v) #bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...)` |
+
+## Loops and blocks
+
+```
+for i in 0..n { }            // range
+for x in arr { }             // copies; for i, x in arr gives the index too
+for p in &mut arr { }        // p: *mut T; `for p in mut ptr_to_arr` when you hold a *mut Array
+for k, v in map { }
+for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
+outer: for ... { break outer }
+loop { } while c { }
+
+fn each_even(n: int, body: #block(i: int)) {   // a #block function is expanded inline
+    for i in 0..n { if (i % 2) == 0 then body(i) }
+}
+for i in each_even(10) { println("{}", i) }
+sort(&mut xs, { a, b => a < b })               // a block argument
+```
+
+`return` inside a block returns from the function the block is written in.
+
+## Modules
+
+One file is one module. `import "lib/geom"` (relative to the main file's
+folder) or `import "std/os"`. Use names as `geom::length(v)`; declarations are
+private unless `pub`. `v.length()` finds `length` in the current module or in
+the module that declares the type of `v`.
+
+`std/os`: `args() -> Array(Str)`, `read_file(path) -> Result(Array(u8), IoError)`,
+`write_file(path, data: Str)`, `read_stdin() -> Str`, `now() -> f64`,
+`sleep(s)`, `exit(code)`.
+
+## FFI
+
+```
+#link("abs") extern fn c_abs(x: i32) -> i32
+let y = #unsafe c_abs(-3)
+```
+
+Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`.
