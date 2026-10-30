@@ -14,8 +14,8 @@ struct Vec3 { x: f32, y: f32, z: f32 }
 struct Sphere { center: Vec3, radius: f32, color: Vec3, shine: f32 }
 struct Hit { t: f32, point: Vec3, normal: Vec3, color: Vec3, shine: f32 }
 
-static W = 320
-static H = 200
+static WIDTH = 320
+static HEIGHT = 200
 static LIGHT = Vec3(x = 5.0, y = 8.0, z = -3.0)
 static SKY = Vec3(x = 0.55, y = 0.7, z = 0.95)
 static ZERO = Vec3(x = 0.0, y = 0.0, z = 0.0)
@@ -100,13 +100,13 @@ fn main() {
                               color = Vec3(x = 0.3, y = 0.4, z = 0.95), shine = 0.0))
 
     // The pixels, row by row.
-    let mut rgb = Array(u8, cap = (W * H) * 3)
+    let mut rgb = Array(u8, cap = (WIDTH * HEIGHT) * 3)
     let t0 = os::now()
     let eye = Vec3(x = 0.0, y = 0.5, z = 0.0)
-    let wf = #cast(f32, W)
-    let hf = #cast(f32, H)
-    for y in 0..H {
-        for x in 0..W {
+    let wf = #cast(f32, WIDTH)
+    let hf = #cast(f32, HEIGHT)
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
             // A pixel's direction: the view plane at z = 1.
             let px = (((#cast(f32, x) + 0.5) / wf) * 2.0) - 1.0
             let py = 1.0 - (((#cast(f32, y) + 0.5) / hf) * 2.0)
@@ -120,25 +120,25 @@ fn main() {
     let ms = (os::now() - t0) * 1000.0
 
     // The same bytes as a PPM, with its header in front.
-    let header = fmt("P6 {} {} 255\n", W, H)
+    let header = fmt("P6 {} {} 255\n", WIDTH, HEIGHT)
     let mut ppm = Array(u8, cap = header.len() + rgb.len())
     for b in header { push(&mut ppm, b) }
     for b in rgb { push(&mut ppm, b) }
     let mut ok = false
     if let done = os::write_file("raytrace.ppm", as_str(ppm)) { set ok = true } else e { set ok = false }
     println("wrote raytrace.ppm: {} ({} bytes)", ok, ppm.len())
-    let saved = png::save("raytrace.png", W, H, &rgb)
+    let saved = png::save("raytrace.png", WIDTH, HEIGHT, &rgb)
     eprintln("wrote raytrace.png: {}", saved)
-    eprintln("traced {} pixels in {.1} ms", W * H, ms)
+    eprintln("traced {} pixels in {.1} ms", WIDTH * HEIGHT, ms)
 
     // The same scene, 80x25, as brightness characters.
     let ramp = " .:-=+*#%@"
     for cy in 0..25 {
         let mut line = String(cap = 100)
         for cx in 0..80 {
-            let x = (cx * W) / 80
-            let y = (cy * H) / 25
-            let i = ((y * W) + x) * 3
+            let x = (cx * WIDTH) / 80
+            let y = (cy * HEIGHT) / 25
+            let i = ((y * WIDTH) + x) * 3
             let lum = (((#cast(int, rgb[i]) * 3) + (#cast(int, rgb[i + 1]) * 6)) + #cast(int, rgb[i + 2])) / 10
             push(&mut line, ramp[(lum * ramp.len()) / 256])
         }

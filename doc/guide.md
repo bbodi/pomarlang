@@ -23,7 +23,7 @@ make wasm                             # also builds the wasm32 runtime
 ## Names and lines
 
 - `CamelCase` is a type or a variant. `snake_case` is a value, function, field
-  or module. `ALL_CAPS` (no lowercase letter, so `N` too) is a value, for constants.
+  or module. `ALL_CAPS` of two or more characters is a value, for constants (`MAX`, `N2`). A single capital (`T`) is a type name, kept for type parameters.
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
   `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`

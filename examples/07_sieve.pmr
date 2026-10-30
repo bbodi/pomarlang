@@ -2,7 +2,7 @@
 // crossed out in place, then a few statistics over the primes.
 import "std/os"
 
-static N = 10000000
+static LIMIT = 10000000
 
 fn print_list(label: Str, xs: *Array(int)) {
     print("{}[", label)
@@ -14,15 +14,15 @@ fn print_list(label: Str, xs: *Array(int)) {
 }
 
 fn main() {
-    let mut flags = Array(u8, len = N + 1)
-    for k in 2..(N + 1) { set flags[k] = 1 }
+    let mut flags = Array(u8, len = LIMIT + 1)
+    for k in 2..(LIMIT + 1) { set flags[k] = 1 }
     let t0 = os::now()
     let mut i = 2
-    while (i * i) <= N {
+    while (i * i) <= LIMIT {
         if flags[i] == 1 {
             // Smaller multiples were crossed out by a smaller prime already.
             let mut j = i * i
-            while j <= N {
+            while j <= LIMIT {
                 set flags[j] = 0
                 set j += i
             }
@@ -43,7 +43,7 @@ fn main() {
     for k in 1..primes.len() {
         if (primes[k] - primes[k - 1]) == 2 then set twins += 1
     }
-    println("{} primes up to {}", primes.len(), N)
+    println("{} primes up to {}", primes.len(), LIMIT)
     eprintln("sieve took {.1} ms", (t1 - t0) * 1000.0)
     let mut last = Array(int, cap = 10)
     for k in (primes.len() - 10)..primes.len() { push(&mut last, primes[k]) }

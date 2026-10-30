@@ -8,8 +8,8 @@
 import "std/os"
 import "lib/png"
 
-static W = 512
-static H = 384
+static WIDTH = 512
+static HEIGHT = 384
 
 // splitmix64, one word of state: the same generator the Goose sample uses.
 struct Rng { s: u64 }
@@ -36,14 +36,14 @@ fn rand_int(r: *mut Rng, n: int) -> int {
 // A test picture: a gradient with rings, a bright disc and some noise.
 fn generate(img: *mut Array(u8)) {
     let mut r = Rng(s = 99)
-    for y in 0..H {
-        for x in 0..W {
-            let dx = #cast(f64, x - (W / 2))
-            let dy = #cast(f64, y - (H / 2))
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let dx = #cast(f64, x - (WIDTH / 2))
+            let dy = #cast(f64, y - (HEIGHT / 2))
             let d = sqrt((dx * dx) + (dy * dy))
-            let mut v: f64 = (96.0 + (64.0 * sin(d / 12.0))) + (((#cast(f64, x)) / W) * 60.0)
+            let mut v: f64 = (96.0 + (64.0 * sin(d / 12.0))) + (((#cast(f64, x)) / WIDTH) * 60.0)
             if d < 60.0 then set v = 230.0
-            if ((((x / 64) + (y / 64)) % 2) == 0) and (y > ((H * 3) / 4)) then set v = 40.0
+            if ((((x / 64) + (y / 64)) % 2) == 0) and (y > ((HEIGHT * 3) / 4)) then set v = 40.0
             set v += rand_int(&mut r, 21) - 10
             push(mut img, #cast(u8, clamp(v, 0.0, 255.0)))
         }
@@ -52,17 +52,17 @@ fn generate(img: *mut Array(u8)) {
 
 // A 3x3 box blur of the interior; the border is copied.
 fn blur(src: *Array(u8), dst: *mut Array(u8)) {
-    for x in 0..W {
+    for x in 0..WIDTH {
         set dst[x] = src[x]
-        set dst[(((H - 1) * W) + x)] = src[(((H - 1) * W) + x)]
+        set dst[(((HEIGHT - 1) * WIDTH) + x)] = src[(((HEIGHT - 1) * WIDTH) + x)]
     }
-    for y in 1..(H - 1) {
-        let a = (y - 1) * W
-        let b = y * W
-        let c = (y + 1) * W
+    for y in 1..(HEIGHT - 1) {
+        let a = (y - 1) * WIDTH
+        let b = y * WIDTH
+        let c = (y + 1) * WIDTH
         set dst[b] = src[b]
-        set dst[b + (W - 1)] = src[b + (W - 1)]
-        for x in 1..(W - 1) {
+        set dst[b + (WIDTH - 1)] = src[b + (WIDTH - 1)]
+        for x in 1..(WIDTH - 1) {
             let mut s: u16 = #cast(u16, src[a + (x - 1)])
             set s += src[a + x]
             set s += src[a + (x + 1)]
@@ -79,17 +79,17 @@ fn blur(src: *Array(u8), dst: *mut Array(u8)) {
 
 // Sobel edge magnitude, same shape: two 3x3 kernels, one per axis.
 fn sobel(src: *Array(u8), dst: *mut Array(u8)) {
-    for x in 0..W {
+    for x in 0..WIDTH {
         set dst[x] = 0
-        set dst[(((H - 1) * W) + x)] = 0
+        set dst[(((HEIGHT - 1) * WIDTH) + x)] = 0
     }
-    for y in 1..(H - 1) {
-        let a = (y - 1) * W
-        let b = y * W
-        let c = (y + 1) * W
+    for y in 1..(HEIGHT - 1) {
+        let a = (y - 1) * WIDTH
+        let b = y * WIDTH
+        let c = (y + 1) * WIDTH
         set dst[b] = 0
-        set dst[b + (W - 1)] = 0
-        for x in 1..(W - 1) {
+        set dst[b + (WIDTH - 1)] = 0
+        for x in 1..(WIDTH - 1) {
             let ax0 = #cast(int, src[a + (x - 1)])
             let ax1 = #cast(int, src[a + x])
             let ax2 = #cast(int, src[a + (x + 1)])
@@ -122,7 +122,7 @@ fn show(label: Str, h: *Array(int)) {
 }
 
 fn write_pgm(path: Str, img: *Array(u8)) {
-    let header = fmt("P5 {} {} 255\n", W, H)
+    let header = fmt("P5 {} {} 255\n", WIDTH, HEIGHT)
     let mut out = Array(u8, cap = header.len() + img.len())
     for b in header { push(&mut out, b) }
     for b in img { push(&mut out, b) }
@@ -139,15 +139,15 @@ fn write_png(path: Str, img: *Array(u8)) {
         push(&mut rgb, v)
         push(&mut rgb, v)
     }
-    let ok = png::save(path, W, H, &rgb)
+    let ok = png::save(path, WIDTH, HEIGHT, &rgb)
     eprintln("{}: {}", path, ok)
 }
 
 fn main() {
-    let mut img = Array(u8, cap = W * H)
+    let mut img = Array(u8, cap = WIDTH * HEIGHT)
     generate(&mut img)
-    let mut tmp = Array(u8, len = W * H)
-    let mut edges = Array(u8, len = W * H)
+    let mut tmp = Array(u8, len = WIDTH * HEIGHT)
+    let mut edges = Array(u8, len = WIDTH * HEIGHT)
 
     let t0 = os::now()
     for i in 0..4 {                      // four blur passes, ping-ponging the buffers
@@ -166,7 +166,7 @@ fn main() {
     show("histogram of the edges: ", &h2)
     let mut strong = 0
     for v in edges { if v > 128 then set strong += 1 }
-    println("{} strong edge pixels of {}", strong, W * H)
+    println("{} strong edge pixels of {}", strong, WIDTH * HEIGHT)
     write_pgm("blurred.pgm", &img)
     write_pgm("edges.pgm", &edges)
     write_png("blurred.png", &img)

@@ -10,8 +10,8 @@
 //   ../build/pomar run 23_mandelbrot_threads.pmr
 import "std/os"
 
-static W = 78
-static H = 36
+static WIDTH = 78
+static HEIGHT = 36
 static MAXITER = 20000
 
 // Iterations until |z| > 2, or MAXITER.
@@ -31,9 +31,9 @@ fn iterate(cx: f64, cy: f64) -> int {
 // Renders row y into out, at out[at..at + W].
 fn render_row(y: int, out: *mut Array(u8), at: int) {
     let ramp = " .:-=+*#%@"
-    for x in 0..W {
-        let cx = (-2.2) + ((3.0 * #cast(f64, x)) / W)
-        let cy = (-1.2) + ((2.4 * #cast(f64, y)) / H)
+    for x in 0..WIDTH {
+        let cx = (-2.2) + ((3.0 * #cast(f64, x)) / WIDTH)
+        let cy = (-1.2) + ((2.4 * #cast(f64, y)) / HEIGHT)
         let n = iterate(cx, cy)
         set out[at + x] = if n == MAXITER then 64 else ramp[(n * 3) % (ramp.len() - 1)]
     }
@@ -42,30 +42,30 @@ fn render_row(y: int, out: *mut Array(u8), at: int) {
 fn main() {
     // In order first.
     let t0 = os::now()
-    let mut serial = Array(u8, len = W * H)
-    for y in 0..H { render_row(y, &mut serial, y * W) }
+    let mut serial = Array(u8, len = WIDTH * HEIGHT)
+    for y in 0..HEIGHT { render_row(y, &mut serial, y * WIDTH) }
     let t1 = os::now()
 
     // Then rows in a scrambled order (stepping by 7, which shares no factor
     // with 36), each landing in a buffer in arrival order; `order` maps a row
     // index to where its bytes went.
-    let mut rows = Array(u8, len = W * H)
-    let mut order = Array(int, len = H)
-    for done in 0..H {
-        let y = (done * 7) % H
-        set order[y] = done * W
-        render_row(y, &mut rows, done * W)
+    let mut rows = Array(u8, len = WIDTH * HEIGHT)
+    let mut order = Array(int, len = HEIGHT)
+    for done in 0..HEIGHT {
+        let y = (done * 7) % HEIGHT
+        set order[y] = done * WIDTH
+        render_row(y, &mut rows, done * WIDTH)
     }
     let t2 = os::now()
 
     // Rows arrived in a scrambled order; print them in order.
     let mut same = true
-    for y in 0..H {
+    for y in 0..HEIGHT {
         let k = order[y]
-        let mut line = String(cap = W + 1)
-        for x in 0..W {
+        let mut line = String(cap = WIDTH + 1)
+        for x in 0..WIDTH {
             push(&mut line, rows[k + x])
-            if rows[k + x] != serial[(y * W) + x] then set same = false
+            if rows[k + x] != serial[(y * WIDTH) + x] then set same = false
         }
         println("{}", line)
     }

@@ -9,8 +9,9 @@ table.
 
 **Casing.** `CamelCase` (a capital letter and at least one lowercase letter)
 is a type, a union variant, or an error name. `snake_case` is a value,
-function, field, module, or label. A name with no lowercase letter, such as
-`N` or `MAX_LAMPS`, is a value too, for constants. The numeric
+function, field, module, or label. A name of two or more characters with no
+lowercase letter, such as `MAX_LAMPS`, is a value too, for constants. A
+single capital letter (`T`) is a type name, kept for type parameters. The numeric
 type names are keywords. A `CamelCase` name followed by `(` is a
 constructor, by `.CamelCase` a nested type, by `.{` a match table.
 
