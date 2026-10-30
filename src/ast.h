@@ -25,6 +25,7 @@ enum {
 	N_TY_OPT,    /* a=inner */
 	N_TY_ANON,   /* a,b = fields */
 	N_TY_BLOCK,  /* a=extra[params_start, params_n, ret] */
+	N_TY_RESULT, /* T or E: a=ok type, b=error type */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */
 	N_LET,       /* tok=name; a=init, b=type or NONE; flags F_MUT, F_OWN (init marked own) */

@@ -7,7 +7,7 @@ error AppError = IoError | BadLine
 
 own struct File { fd: int }
 
-fn open(path: Str) -> Result(File, IoError) {
+fn open(path: Str) -> File or IoError {
     if path.eq("secret") then return err(Permission)
     if path.len() == 0 then return err(NotFound(path = path))
     return ok(File(fd = path.len()))
@@ -17,12 +17,12 @@ fn close(own f: File) {
     #unsafe forget(own f)
 }
 
-fn parse(f: *File) -> Result(int, BadLine) {
+fn parse(f: *File) -> int or BadLine {
     if f.fd > 5 then return err(BadLine(line = f.fd))
     return ok(f.fd * 10)
 }
 
-fn load(path: Str) -> Result(int, AppError) {
+fn load(path: Str) -> int or AppError {
     let f = open(path) orelse e { return err(e) }
     let v = parse(&f) orelse e {
         close(own f)

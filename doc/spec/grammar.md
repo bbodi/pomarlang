@@ -71,8 +71,9 @@ A `#packed` directive may precede `struct`.
 ## 4. Types
 
 ```
-type        = ptr_type | named_type | numeric | "struct" "{" NL { field NL } "}"
-ptr_type    = "*" [ "mut" ] type
+type        = type_one [ "or" type_one ]          // T or E is Result(T, E)
+type_one    = ptr_type | named_type | numeric | "struct" "{" NL { field NL } "}"
+ptr_type    = "*" [ "mut" ] type_one | "?" type_one
 named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
             | "#block" "(" [ params ] ")" [ "->" type ]
 type_args   = type { "," type }

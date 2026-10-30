@@ -122,11 +122,24 @@ static u32 parse_type_name(u32 qual, int with_args) {
 	return mk(N_TY_NAME, first, qual, start);
 }
 
+static u32 parse_type_one(void);
+
+/* `T or E` is sugar for Result(T, E); it binds looser than * and ? */
 static u32 parse_type(void) {
 	u32 t = P;
+	u32 ok = parse_type_one();
+	if (!at(T_OR)) return ok;
+	adv();
+	u32 e = parse_type_one();
+	if (at(T_OR)) { error_at(P, "one error type only: make an error set, error E = A | B"); while (accept(T_OR)) parse_type_one(); }
+	return mk(N_TY_RESULT, t, ok, e);
+}
+
+static u32 parse_type_one(void) {
+	u32 t = P;
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
-	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
-	if (accept(T_QUESTION)) { u32 in = parse_type(); return mk(N_TY_OPT, t, in, 0); }
+	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type_one(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
+	if (accept(T_QUESTION)) { u32 in = parse_type_one(); return mk(N_TY_OPT, t, in, 0); }
 	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c); return mk(N_TY_ANON, t, s, c); }
 	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
 		adv(); u32 c; u32 s = parse_params(&c, 0);

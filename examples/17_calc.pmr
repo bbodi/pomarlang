@@ -25,7 +25,7 @@ fn is_alpha(c: u8) -> bool {
     return ((c >= c'a') and (c <= c'z')) or ((c >= c'A') and (c <= c'Z'))
 }
 
-fn tokenize(p: *mut Parser) -> Result(Nothing, CalcError) {
+fn tokenize(p: *mut Parser) -> Nothing or CalcError {
     let line = p.line
     let mut i = 0
     while i < line.len() {
@@ -79,7 +79,7 @@ fn peek_end(p: *Parser) -> bool {
 fn name_of(p: *Parser, t: Token.Name) -> Str { return p.line.slice(t.at, t.at + t.n) }
 
 // expr := term (('+' | '-') term)*
-fn parse_expr(p: *mut Parser) -> Result(f64, CalcError) {
+fn parse_expr(p: *mut Parser) -> f64 or CalcError {
     let mut v = parse_term(mut p) orelse e { return err(e) }
     loop {
         if peek_op(p, c'+') {
@@ -98,7 +98,7 @@ fn parse_expr(p: *mut Parser) -> Result(f64, CalcError) {
 }
 
 // term := power (('*' | '/') power)*
-fn parse_term(p: *mut Parser) -> Result(f64, CalcError) {
+fn parse_term(p: *mut Parser) -> f64 or CalcError {
     let mut v = parse_power(mut p) orelse e { return err(e) }
     loop {
         if peek_op(p, c'*') {
@@ -118,7 +118,7 @@ fn parse_term(p: *mut Parser) -> Result(f64, CalcError) {
 }
 
 // power := unary ('^' power)?     (right associative)
-fn parse_power(p: *mut Parser) -> Result(f64, CalcError) {
+fn parse_power(p: *mut Parser) -> f64 or CalcError {
     let base = parse_unary(mut p) orelse e { return err(e) }
     if peek_op(p, c'^') {
         set p.pos += 1
@@ -129,7 +129,7 @@ fn parse_power(p: *mut Parser) -> Result(f64, CalcError) {
 }
 
 // unary := '-' unary | '(' expr ')' | number | name
-fn parse_unary(p: *mut Parser) -> Result(f64, CalcError) {
+fn parse_unary(p: *mut Parser) -> f64 or CalcError {
     if peek_op(p, c'-') {
         set p.pos += 1
         let v = parse_unary(mut p) orelse e { return err(e) }
@@ -163,7 +163,7 @@ fn parse_unary(p: *mut Parser) -> Result(f64, CalcError) {
 }
 
 // One line: `name = expr` or `expr`. Every deep failure comes back here.
-fn evaluate(line: Str) -> Result(f64, CalcError) {
+fn evaluate(line: Str) -> f64 or CalcError {
     let mut p = Parser(line = line, tokens = Array(Token, cap = line.len() + 2), pos = 0)
     tokenize(&mut p) orelse e { return err(e) }
     // An assignment is a name followed by '='.

@@ -1,0 +1,31 @@
+// T or E is the short form of Result(T, E); both spellings are one type.
+error NotFound { path: Str }
+error Denied
+error IoError = NotFound | Denied
+own struct File { fd: int }
+
+fn open(path: Str) -> File or IoError {
+    if path.len() == 0 then return err(NotFound(path = path))
+    if path.eq("root") then return err(Denied)
+    return ok(File(fd = 3))
+}
+fn close(own f: File) { #unsafe forget(own f) }
+fn same(own r: Result(int, Denied)) -> int or Denied { return r }
+fn check(x: int) -> Nothing or Denied {
+    if x < 0 then return err(Denied)
+    return ok()
+}
+fn maybe_ptr(p: *int) -> ?*int or Denied { return ok(some(p)) }
+
+fn main() {
+    let f = open("a") orelse e { return }
+    println("fd {}", f.fd)
+    close(own f)
+    if let g = open("root") { close(own g) } else e { println("{}", e) }
+    let n = same(ok(4)) orelse 0
+    println("n {}", n)
+    if let u = check(-1) {} else e { println("check {}", e) }
+    let v = 5
+    let p = maybe_ptr(&v) orelse none
+    println("p {}", *(p orelse &v))
+}

@@ -27,14 +27,14 @@ pub fn args() -> Array(Str) {
 }
 
 // The whole file, in the current arena.
-pub fn read_file(path: Str) -> Result(Array(u8), IoError) {
+pub fn read_file(path: Str) -> Array(u8) or IoError {
     let mut p: *u8 = #cast(*u8, 0)
     let n = #unsafe rt_read_file(path.ptr, path.len(), &mut p)
     if n < 0 then return err(NotFound(path = path))
     return ok(#array(p, n))
 }
 
-pub fn write_file(path: Str, data: Str) -> Result(Nothing, IoError) {
+pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
     let okay = #unsafe rt_write_file(path.ptr, path.len(), data.ptr, data.len())
     if okay == 0 then return err(WriteFailed(path = path))
     return ok()

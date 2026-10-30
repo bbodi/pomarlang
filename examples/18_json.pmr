@@ -42,7 +42,7 @@ fn skip_space(p: *mut Parser) {
     }
 }
 
-fn expect(p: *mut Parser, c: u8) -> Result(Nothing, ParseError) {
+fn expect(p: *mut Parser, c: u8) -> Nothing or ParseError {
     skip_space(mut p)
     if (p.pos < p.text.len()) and (p.text[p.pos] == c) {
         set p.pos += 1
@@ -53,7 +53,7 @@ fn expect(p: *mut Parser, c: u8) -> Result(Nothing, ParseError) {
     return err(fail(p, fmt("expected '{}'", s)))
 }
 
-fn hex_digit(p: *Parser, c: u8) -> Result(int, ParseError) {
+fn hex_digit(p: *Parser, c: u8) -> int or ParseError {
     if (c >= c'0') and (c <= c'9') then return ok(#cast(int, c - c'0'))
     if (c >= c'a') and (c <= c'f') then return ok(#cast(int, (c - c'a') + 10))
     if (c >= c'A') and (c <= c'F') then return ok(#cast(int, (c - c'A') + 10))
@@ -80,7 +80,7 @@ fn push_utf8(s: *mut String, cp: int) {
 
 // A string's decoded bytes. The decoded text is never longer than the rest
 // of the input, which bounds the builder.
-fn parse_string(p: *mut Parser) -> Result(Str, ParseError) {
+fn parse_string(p: *mut Parser) -> Str or ParseError {
     expect(mut p, c'"') orelse e { return err(e) }
     let mut s = String(cap = (p.text.len() - p.pos) + 4)
     loop {
@@ -122,7 +122,7 @@ fn is_number_byte(c: u8) -> bool {
            (c == c'.') or (c == c'e') or (c == c'E')
 }
 
-fn parse_number(p: *mut Parser) -> Result(f64, ParseError) {
+fn parse_number(p: *mut Parser) -> f64 or ParseError {
     let start = p.pos
     while (p.pos < p.text.len()) and is_number_byte(p.text[p.pos]) { set p.pos += 1 }
     let v = parse_float(p.text.slice(start, p.pos)) orelse {
@@ -131,7 +131,7 @@ fn parse_number(p: *mut Parser) -> Result(f64, ParseError) {
     return ok(v)
 }
 
-fn parse_word(p: *mut Parser, w: Str) -> Result(Nothing, ParseError) {
+fn parse_word(p: *mut Parser, w: Str) -> Nothing or ParseError {
     if ((p.pos + w.len()) > p.text.len()) or (not p.text.slice(p.pos, p.pos + w.len()).eq(w)) {
         return err(fail(p, "unexpected token"))
     }
@@ -148,7 +148,7 @@ fn add(p: *mut Parser, key: Str, val: Json) -> int {
 
 // One child of a container: an object member (key, colon, value) or an
 // array element.
-fn parse_child(p: *mut Parser, is_obj: bool) -> Result(int, ParseError) {
+fn parse_child(p: *mut Parser, is_obj: bool) -> int or ParseError {
     if is_obj {
         let key = parse_string(mut p) orelse e { return err(e) }
         expect(mut p, c':') orelse e { return err(e) }
@@ -161,7 +161,7 @@ fn parse_child(p: *mut Parser, is_obj: bool) -> Result(int, ParseError) {
 
 // One value, pushed onto the pool as a node with the given key; the index it
 // returns is what the caller links into its own chain.
-fn parse_value(p: *mut Parser, key: Str) -> Result(int, ParseError) {
+fn parse_value(p: *mut Parser, key: Str) -> int or ParseError {
     skip_space(mut p)
     if p.pos >= p.text.len() then return err(fail(p, "unexpected end of input"))
     let c = p.text[p.pos]
@@ -216,7 +216,7 @@ fn parse_value(p: *mut Parser, key: Str) -> Result(int, ParseError) {
 }
 
 // The root node's index, or the error.
-fn parse(p: *mut Parser) -> Result(int, ParseError) {
+fn parse(p: *mut Parser) -> int or ParseError {
     let root = parse_value(mut p, "") orelse e { return err(e) }
     skip_space(mut p)
     if p.pos != p.text.len() then return err(fail(p, "trailing input"))

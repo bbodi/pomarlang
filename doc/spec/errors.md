@@ -36,9 +36,19 @@ contains it, with nothing written. `NotFound` is an `IoError`, `IoError` is
 an `AppError`. Narrowing never happens by itself: that is a match (section
 5).
 
-## 3. `Result(T, E)`
+## 3. `Result(T, E)`, written `T or E`
 
-`Result(T, E)` is an intrinsic, always own. It is built with `ok(v)` and
+`Result(T, E)` is an intrinsic, always own. `T or E` is the short form: both
+spellings are the same type, the way `?T` is `Maybe(T)`. `or` binds looser
+than `*` and `?`, so `?File or IoError` is `Result(?File, IoError)`. The right
+side is one error or one error set; `A or B or C` is an error, because the
+set should be named: `error E = B | C`.
+
+```
+fn open(path: Str) -> File or IoError
+fn check(x: int) -> Nothing or Denied
+```
+ It is built with `ok(v)` and
 `err(e)`, bare, like `some` and `none`. `err(e)` widens `e` to `E` if it
 needs to.
 

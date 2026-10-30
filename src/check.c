@@ -168,6 +168,12 @@ static TypeId resolve_type(u32 n) {
 	case N_TY_NUM: return num_type_of_kw(NX(n));
 	case N_TY_PTR: return type_ptr(resolve_type(NA(n)), NF(n) & F_MUT);
 	case N_TY_OPT: return type_opt(resolve_type(NA(n)));
+	case N_TY_RESULT: {
+		TypeId ok = resolve_type(NA(n)), e = resolve_type(NB(n));
+		if (types.v[e].kind != TY_ERRSET && !(types.v[e].flags & TF_ERROR) && types.v[e].kind != TY_BAD)
+			error_at(NT(NB(n)), "the right side of or must be an error or an error set, not %s", type_str(e));
+		return type_result(ok, e);
+	}
 	case N_TY_NAME: return resolve_type_name(n, 1);
 	case N_TY_ANON: {
 		TypeId t = type_new(TY_STRUCT, NONE);

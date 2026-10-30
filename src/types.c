@@ -240,7 +240,7 @@ const char *type_str(TypeId id) {
 	case TY_ARRAY: snprintf(b, 256, "Array(%s)", type_str(t->a)); return b;
 	case TY_MAP: snprintf(b, 256, "Map(%s, %s)", type_str(t->a), type_str(t->b)); return b;
 	case TY_OPT: snprintf(b, 256, "?%s", type_str(t->a)); return b;  /* Maybe(T) prints as ?T */
-	case TY_RESULT: snprintf(b, 256, "Result(%s, %s)", type_str(t->a), type_str(t->b)); return b;
+	case TY_RESULT: snprintf(b, 256, "%s or %s", type_str(t->a), type_str(t->b)); return b;  /* the short form of Result(T, E) */
 	case TY_BLOCK: return "#block";
 	case TY_STRUCT:
 		if (t->flags & TF_VARIANT) { snprintf(b, 256, "%s.%s", type_str(t->a), str_of(t->name)); return b; }

@@ -21,8 +21,8 @@ make wasm                             # also builds the wasm32 runtime
   or module. `ALL_CAPS` (no lowercase letter, so `N` too) is a value, for constants.
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
-  `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`,
-  `Nothing`, `Never`.
+  `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
+  (written `T or E` for short), `Nothing`, `Never`.
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
 - `//` comments only.
@@ -92,7 +92,8 @@ if s as Shape.Rect { ... } else { ... }
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
-fn open(p: Str) -> Result(File, IoError) { ... return err(Permission) ... return ok(f) }
+fn open(p: Str) -> File or IoError { ... return err(Permission) ... return ok(f) }
+fn check(x: int) -> Nothing or IoError { ... return ok() }
 
 let f = open(p) orelse e { return err(e) }   // value, or leave
 let n = parse_int(s) orelse 0                // or a fallback value
@@ -172,7 +173,7 @@ folder) or `import "std/os"`. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 
-`std/os`: `args() -> Array(Str)`, `read_file(path) -> Result(Array(u8), IoError)`,
+`std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
 wasm too, through the host in `rt/wasm/host.mjs`.
