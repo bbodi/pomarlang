@@ -247,3 +247,20 @@ third_party/tinygen/   as a git submodule
 - No generic instantiation machinery. The intrinsics are code in
   `check.c` and `gen.c` with the `where` cases as `if`s.
 - No incremental checking inside a module. The unit is the module.
+
+## 15. Status of the implementation
+
+The first implementation follows this plan with these differences:
+
+- All modules share one node array and one token array, and the program is
+  one tinygen module written as one object. Per-module objects and the
+  module cache come later.
+- Everything runs on one thread.
+- Loops use tinygen blocks and jumps, not the structured calls, so `break`
+  and `continue` across inline expansions are plain jumps.
+- Inline functions are expanded by re-walking the callee's nodes with its
+  declarations rebound; their storage is saved and restored around each
+  expansion, so nested expansions of one function work.
+- wasm32 goes through tinygen's C output and clang. The runtime has a
+  freestanding branch, and `rt/wasm/host.mjs` provides output, files, time
+  and math.

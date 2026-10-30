@@ -1,0 +1,66 @@
+# pomarlang
+
+A small systems language with linear `own` types, call-site mutation marks,
+arenas instead of a heap, and a compiler built for speed. The compiler is C99
+with flat AST arrays and one checking walk per function, and it emits machine
+code through [tinygen](https://github.com/bbodi/tinygen). It also targets
+wasm32 through tinygen's C output.
+
+```
+fn main() {
+    let mut xs = [5, 3, 9, 1]
+    sort(&mut xs)
+    for i, x in xs { println("{}: {}", i, x) }
+}
+```
+
+## Build
+
+```
+make            # build/pomar and build/rt.o; tinygen is read from ~/dev/misc/tinygen
+make wasm       # also the wasm32 runtime (needs clang with the wasm32 target)
+make test       # the test suite
+TINYGEN=/path/to/tinygen make
+```
+
+## Use
+
+```
+build/pomar run file.pmr -- args
+build/pomar build file.pmr -o prog
+build/pomar check file.pmr
+build/pomar run file.pmr --target wasm          # runs under node
+build/pomar build file.pmr --time               # phase timings
+```
+
+## Read
+
+- `doc/guide.md`: the language as implemented, as a cheat sheet.
+- `doc/spec/`: the design, chapter by chapter, with the reasons.
+- `doc/architecture.md`: how the compiler is put together.
+
+## Examples
+
+`examples/` holds 21 ports of the [Goose](https://github.com/aardappel/goose)
+samples. Each prints exactly what the Goose version prints, on both targets.
+Among them are a software-rendered block world (`30_mini_minecraft.pmr`) and a
+Doom renderer that plays E1M1 from the Freedoom WAD (`31_mini_doom.pmr`).
+
+```
+examples/check.sh           # native
+WASM=1 examples/check.sh    # wasm32 under node
+```
+
+The doom example needs `examples/data/freedoom1-e1m1.wad`, which is not in
+the repository; copy it from the Goose samples.
+
+## Speed
+
+On a generated 50,000-line program:
+
+| Phase | Time |
+|---|---|
+| parse | 18 ms |
+| check | 8 ms |
+| code generation (tinygen) | 69 ms |
+| link (system cc) | 38 ms |
