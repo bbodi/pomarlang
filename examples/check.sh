@@ -10,6 +10,8 @@ for f in [0-9]*.pmr; do
 	n=$(echo "$f" | sed 's/^[0-9]*_//; s/\.pmr$//')
 	exp="expected/$n.out"
 	[ -f "$exp" ] || continue
+	# the GPU games need OpenGL, which the wasm host does not provide
+	if [ -n "$WASM" ] && grep -q 'import "std/gl"' "$f"; then echo "skip $f: needs OpenGL"; continue; fi
 	if ! ../build/pomar build "$f" --quiet $target -o "/tmp/pomar_ex_$n" 2>/tmp/pomar_ex_err; then echo "FAIL $f: does not compile"; head -5 /tmp/pomar_ex_err; fail=$((fail+1)); continue; fi
 	args=""
 	[ -f "data/$n.args" ] && args=$(cat "data/$n.args")
