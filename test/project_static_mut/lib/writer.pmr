@@ -1,0 +1,22 @@
+import "lib/state"
+
+// the static's initial value comes from a function that reads another module's statics
+pub static mut banner: Str = fmt("<{}>", state::name)
+
+pub fn rename(n: Str) {
+    set state::name = n
+    state::note(n)
+    push_str(&mut state::title, n)
+    set state::entry = state::Entry(id = len(state::log), tag = n)
+    push(&mut state::entries, state::entry)
+    put(&mut state::counts, n, len(state::log))
+}
+
+pub fn advance() {
+    let ph = state::phase
+    if ph as state::Phase.{
+        Start then set state::phase = state::Phase.Run(1)
+        Run then set state::phase = state::Phase.Run(ph.value + 1)
+        Done then set state::phase = state::Phase.Start
+    }
+}

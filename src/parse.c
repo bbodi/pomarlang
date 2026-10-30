@@ -55,7 +55,7 @@ static u32 list_end(u32 mark, u32 *count) {
 	u32 n = scratch.n - mark;
 	u32 start = extra.n;
 	vgrow(extra, n);
-	memcpy(extra.v + extra.n, scratch.v + mark, n * sizeof(u32));
+	if (n) memcpy(extra.v + extra.n, scratch.v + mark, n * sizeof(u32));
 	extra.n += n;
 	scratch.n = mark;
 	*count = n;

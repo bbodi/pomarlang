@@ -1,0 +1,34 @@
+import "lib/state"
+import "lib/writer"
+
+static mut local_note: Str = "local"
+
+fn report() {
+    let last = state::last orelse "-"
+    println("name={} title={} log={} last={} entry={}:{} entries={}", state::name, state::title, len(state::log), last, state::entry.id, state::entry.tag, len(state::entries))
+    let ph = state::phase
+    if ph as state::Phase.{
+        Start then println("phase start")
+        Run then println("phase run {}", ph.value)
+        Done then println("phase done {}", ph.value)
+    }
+}
+
+fn main() {
+    println("banner=[{}] local={}", writer::banner, local_note)
+    report()
+    writer::rename("alpha")
+    writer::advance()
+    report()
+    writer::rename("beta")
+    writer::advance()
+    writer::advance()
+    report()
+    set state::phase = state::Phase.Done("fin")
+    report()
+    writer::advance()
+    report()
+    set local_note = state::name
+    println("local={} counts a={} b={}", local_note, get(state::counts, "alpha") orelse -1, get(state::counts, "beta") orelse -1)
+    println("entries {} {}", state::entries[0].tag, state::entries[1].id)
+}
