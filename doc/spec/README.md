@@ -28,14 +28,14 @@ the call site, no implicit anything.
   `let mut` on writable bindings, `own` on every own declaration, `#` on
   every compile-time or unchecked thing.
 - Generics with `[T]`, inferred at each use, checked per instance (generics.md).
-  `Array(T)`, `Map(K, V)`, `Pool(T)`, `?T`, `Result(T, E)` are builtin.
-- No overloading, no methods, no closures, no precedence, no implicit
+  `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are builtin. `Pool(T)` is in `std/pool`.
+- No overloading, except `x[i]` and `for x in v` on a user type, which call the
+  functions `index`, `index_mut`, `each`, `each_mut` (functions.md, 3a). No methods, no closures, no precedence, no implicit
   conversions except: own-type variant to its union, error to its superset,
   lossless numeric widening, `T` to `?T`.
 
 ## Deferred
 
-- `Pool(T)` with slot reuse.
 - Code point literal and type.
 - Globals and the call-site invariant.
 - `if mut p as …` for writable narrowing: open in unions.md.

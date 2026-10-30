@@ -268,6 +268,16 @@ The first implementation follows this plan with these differences:
 - Inline functions are expanded by re-walking the callee's nodes with its
   declarations rebound; their storage is saved and restored around each
   expansion, so nested expansions of one function work.
+- Indexing and loop overloading are rewrites the checker makes in place. For a
+  user type, `x[i]` turns the index node into a deref of a new dot-call node
+  `x.index(i)` (`x.index_mut(i)` when the place is being written: `set`,
+  `&mut` and `for mut` set a flag while their place is typed), and
+  `for a in x` replaces the loop's iterator with the dot-call `x.each()` or
+  `x.each_mut()`. Everything after that, generic inference, argument modes,
+  inline expansion, code generation, is the ordinary call path; gen has no
+  case for either. The synthetic calls carry `C_USERIDX`, which selects the
+  lookup that tries the type's own module first.
+- `Pool(T)` is `std/pool.pmr`, not a compiler type.
 - wasm32 goes through tinygen's C output and clang. The runtime has a
   freestanding branch, and `rt/wasm/host.mjs` provides output, files, time
   and math.

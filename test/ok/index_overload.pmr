@@ -1,0 +1,94 @@
+// x[i] on a user type calls index (read) or index_mut (written); for over one calls each or each_mut.
+// The functions are found as a dot-call finds them: this module first, then the type's own module.
+import "std/pool"
+
+struct Cell { v: int, tag: Str }
+struct Row { cells: Array(Cell) }
+struct Grid { rows: Array(Row) }
+
+fn make_grid(w: int, h: int) -> Grid {
+    let mut rows = Array(Row, cap = h)
+    for y in 0..h {
+        let mut cells = Array(Cell, cap = w)
+        for x in 0..w { push(&mut cells, Cell(v = (y * 10) + x, tag = "c")) }
+        push(&mut rows, Row(cells = cells))
+    }
+    return Grid(rows = rows)
+}
+
+fn index(g: *Grid, y: int) -> *Row { return &g.rows[y] }
+fn index_mut(g: *mut Grid, y: int) -> *mut Row { return &mut g.rows[y] }
+
+fn each(g: *Grid, body: #block(y: int, r: *Row)) {
+    for y, r in &g.rows { body(y, r) }
+}
+fn each_mut(g: *mut Grid, body: #block(y: int, r: *mut Row)) {
+    for y, mut r in g.rows { body(y, mut r) }
+}
+
+fn bump(c: *mut Cell) { set c.v += 100 }
+fn show(c: *Cell) -> int { return c.v }
+fn double(c: *mut Cell) { set c.v *= 2 }
+fn bump_any[T](x: *mut T) { }       // generic: its argument is typed once to infer T, and must still be a write
+fn zero(r: *mut Row) { for mut cell in r.cells { set cell.v = 0 } }
+
+fn through_ptr(g: *mut Grid) {
+    set g[1].cells[0].v = 7        // a write through *mut
+    bump(&mut g[1].cells[1])       // &mut
+}
+
+fn read_only(g: *Grid) -> int { return g[1].cells[0].v + g[1].cells[1].v }
+
+struct Fleet { name: Str, grid: Grid }
+
+fn main() {
+    let mut g = make_grid(3, 2)
+    println("{} {} {}", g[0].cells[0].v, g[0].cells[2].v, g[1].cells[1].v)
+    set g[0].cells[1].v = 42
+    set g[1].cells[2].v += 5
+    set g[1].cells[2].tag = "five"
+    println("{} {} {}", g[0].cells[1].v, g[1].cells[2].v, g[1].cells[2].tag)
+    through_ptr(&mut g)
+    println("{} {}", read_only(&g), show(g[1].cells[1]))
+    let c = g[0].cells[1]                   // a copy of the cell
+    set g[0].cells[1].v = 0
+    println("copy {} now {}", c.v, g[0].cells[1].v)
+    let p = &g[0].cells[1]
+    println("p {}", p.v)
+    let mut total = 0
+    for y, r in g { for cell in &r.cells { set total += cell.v } }
+    println("total {}", total)
+    for y, mut r in g { for mut cell in r.cells { set cell.v += 1 } }
+    println("after each_mut {} {}", g[0].cells[0].v, g[1].cells[2].v)
+    for y, r in g {
+        if y == 0 then continue
+        println("row {} has {}", y, r.cells.len())
+        break
+    }
+
+    // the write is recognised wherever the place is looked at first
+    (&mut g[0].cells[2]).double()
+    bump_any(&mut g[0].cells[2])
+    double(&mut g[0].cells[2])
+    println("doubled twice {}", g[0].cells[2].v)
+    for mut cell in g[1].cells { set cell.v = 1 }
+    println("for mut {} {} {}", g[1].cells[0].v, g[1].cells[1].v, g[1].cells[2].v)
+    zero(&mut g[0])
+    println("zeroed {} {}", g[0].cells[1].v, g[0].cells[2].v)
+
+    // a user index inside a user index: Pool's index, then Grid's
+    let mut grids: pool::Pool(Grid) = pool::make(2)
+    let h = pool::insert(&mut grids, make_grid(2, 2))
+    set grids[h][1].cells[1].v = 99
+    bump(&mut grids[h][0].cells[0])
+    println("pooled {} {}", grids[h][1].cells[1].v, grids[h][0].cells[0].v)
+    for k, mut gr in grids { set gr[0].cells[1].v = 5 }
+    for k, gr in grids { println("each over pool of grids {}", gr[0].cells[1].v) }
+
+    // a user index with a pointer base, and a place reached through a field
+    let mut f = Fleet(name = "f", grid = make_grid(1, 1))
+    set f.grid[0].cells[0].v = 3
+    let mut fp = &mut f
+    set fp.grid[0].cells[0].v += 4
+    println("{} {}", f.name, f.grid[0].cells[0].v)
+}

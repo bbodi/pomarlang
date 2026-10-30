@@ -41,6 +41,10 @@ own struct Pool { conns: Array(Conn), name: String, hits: int }
 struct Point { x: int, y: int }
 ```
 
+An instance of a generic struct is the exception: it is own exactly when
+one of its fields is, so `struct Pool[T] { elems: Array(T), ... }` is plain
+for `Pool(int)` and own for `Pool(Conn)`, with no `own` on the declaration.
+
 ## 2. Consuming
 
 A value is consumed by exactly these actions:

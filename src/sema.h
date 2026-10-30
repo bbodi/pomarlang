@@ -10,7 +10,7 @@ enum {
 	TY_I8, TY_I16, TY_I32, TY_I64, TY_U8, TY_U16, TY_U32, TY_U64, TY_F32, TY_F64,
 	TY_NONE_LIT,  /* `none` before the context gives it a type */
 	TY_STR, TY_STRING, TY_PTR, TY_ARRAY, TY_MAP, TY_OPT, TY_RESULT,
-	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK, TY_POOL, TY_HANDLE,
+	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK,
 	TY_TPARAM,    /* a type parameter's placeholder while inferring: a = its index */
 };
 
@@ -52,8 +52,6 @@ void types_init(void);
 TypeId type_ptr(TypeId to, int mut);
 TypeId type_array(TypeId elem);
 TypeId type_map(TypeId k, TypeId v);
-TypeId type_pool(TypeId elem);
-TypeId type_handle(TypeId elem);
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
@@ -119,7 +117,7 @@ enum {
 	BI_MIN, BI_MAX, BI_ABS, BI_CLAMP,
 	BI_SQRT, BI_SIN, BI_COS, BI_TAN, BI_ATAN2, BI_FLOOR, BI_CEIL, BI_ROUND, BI_POW, BI_EXP, BI_LOG,
 	BI_ASIN, BI_ACOS, BI_ATAN, BI_FMOD, BI_SORT,
-	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL, BI_INSERT,
+	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL,
 	/* iteration */
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
 	BI_COUNT
@@ -140,6 +138,8 @@ enum {
 	C_RO = 512,       /* a read-only value */
 	C_TEMP = 1024,    /* an implicit address of a temporary */
 	C_UNSAFE = 2048,
+	/* 4096 is the checker's "already checked" mark */
+	C_USERIDX = 8192, /* a deref the checker made from x[i] on a user type: *index(x, i) */
 };
 extern u32 *node_type;    /* type of the expression */
 extern u32 *node_ref;     /* resolved decl, or builtin id */

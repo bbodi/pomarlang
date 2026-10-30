@@ -258,10 +258,10 @@ static u32 parse_primary(void) {
 	case T_TIDENT: {
 		StrId s = TOKSTR(t);
 		const char *nm = str_of(s);
-		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String") || !strcmp(nm, "Pool"))) {
+		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String"))) {
 			adv(); adv();
 			u32 mark = list_begin();
-			int ntypes = !strcmp(nm, "Array") || !strcmp(nm, "Pool") ? 1 : !strcmp(nm, "Map") ? 2 : 0;
+			int ntypes = !strcmp(nm, "Array") ? 1 : !strcmp(nm, "Map") ? 2 : 0;
 			for (int i = 0; i < ntypes; i++) {
 				vpush(scratch, parse_type());
 				if (!accept(T_COMMA)) break;

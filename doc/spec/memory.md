@@ -102,24 +102,32 @@ moves it back. Two fixes, both local: wrap the loop body in `arena { }`, or
 create the container once outside the loop and `clear` it each round.
 
 Objects that come and go for the life of the program need slot reuse: a
-`Pool(T)`.
+`Pool(T)`. It is not builtin: it is ordinary code in `std/pool`, written
+with the language's own indexing and loop overloading (functions chapter,
+section 3a).
 
 ```
-let mut ships = Pool(Ship, cap = 1000)     // fixed capacity; full panics
-let h = insert(&mut ships, Ship(...))      // h: Handle(Ship)
-set ships[h].hp -= 10                      // index by handle
-let s = remove(&mut ships, h)              // the value comes back, the slot is reused
-has(ships, h)                              // false once removed
-for h, mut s in ships { }                  // live slots: h, x / x / mut x
-for c in free(own conns) { close(own c) }  // a pool of own values is drained like an Array
+import "std/pool"
+let mut ships: pool::Pool(Ship) = pool::make(1000)   // fixed capacity; full panics
+let h = pool::insert(&mut ships, Ship(...))          // h: pool::Handle(Ship)
+set ships[h].hp -= 10                                // index_mut by handle
+let s = pool::remove(&mut ships, h)                  // the value comes back, the slot is reused
+ships.has(h)                                         // false once removed
+for h, mut s in ships { }                            // each_mut: live slots, h and s
+for c in pool::free(own conns) { close(own c) }      // a pool of own values is drained like an Array
 ```
 
-A `Handle(T)` is 8 bytes: a slot index and the slot's generation. Removing
-an element moves the generation on, so an old handle to a reused slot panics
-with `stale handle` instead of reading the slot's next tenant. A handle
-indexes pools of its element type only. Slots never move, so a pointer to an
-element stays valid until the element is removed. `Pool(T)` is own when `T`
-is.
+A `Handle(T)` is a slot index and the slot's generation. Removing an
+element moves the generation on, so an old handle to a reused slot panics
+with `stale handle: its element was removed` instead of reading the slot's
+next tenant. A handle indexes pools of its element type only, and has no
+`==`: `a.eq(b)`. Slots never move, so a pointer to an element stays valid
+until the element is removed. `Pool(T)` is own when `T` is (ownership
+chapter: an instance of a generic struct takes its own-ness from its
+fields), so a pool of own values must be drained with `free`; `clear` is an
+error for them.
+The elements live in raw storage inside the pool, so `Pool(T)` needs
+nothing from the compiler but `#sizeof`, `#cast` and `#array`.
 
 ## 6. Pointers
 
@@ -140,7 +148,7 @@ allocations go to the global arena.
 | Message                                          | Section |
 |--------------------------------------------------|---------|
 | `parsed holds memory and cannot leave the arena block, use copy` | 3 |
-| `cannot copy Pool: it holds a *mut`              | 3       |
+| `cannot copy Viewer: it holds a *mut`            | 3       |
 | `cannot copy Array(File): elements are own`      | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
 
