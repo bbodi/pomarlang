@@ -1602,7 +1602,8 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	if (ty->kind != TY_STRUCT) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
-	u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
+	u32 res_small[64], *res = nf <= 64 ? res_small : xrealloc(NULL, nf * sizeof *res);   /* any number of fields */
+	for (u32 i = 0; i < nf; i++) res[i] = NONE;
 	int single = (types.v[t].flags & TF_VARIANT) && nf == 1 && tfields.v[types.v[t].fields].name == S_value;
 	for (u32 i = 0; i < call_nargs; i++) {
 		u32 a = call_args[i];
@@ -1616,7 +1617,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 		if (res[idx] != NONE) { error_at(NT(a), "field %s given twice", str_of(TOKSTR(NT(a)))); continue; }
 		res[idx] = NA(a);
 	}
-	for (u32 i = 0; i < nf && i < 64; i++) {
+	for (u32 i = 0; i < nf; i++) {
 		TField f = tfields.v[types.v[t].fields + i];
 		if (res[i] == NONE) { error_at(NT(n), "%s literal is missing %s", type_str(t), str_of(f.name)); continue; }
 		TypeId vt = check_value(res[i], f.type, type_is_own(f.type) ? MV_MOVE : MV_BORROW);
@@ -1624,6 +1625,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	}
 	u32 rec = extra.n;
 	for (u32 i = 0; i < nf; i++) vpush(extra, res[i]);
+	if (res != res_small) free(res);
 	node_aux[n] = rec;
 	node_ref[n] = NONE;
 	return set_type(n, t);
@@ -2412,7 +2414,8 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 		for (u32 i = 0; i < na; i++) vpush(extra, NA(extra.v[NA(n) + i]));
 	} else {
 		u32 nf = types.v[t].count;
-		u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
+		u32 res_small[64], *res = nf <= 64 ? res_small : xrealloc(NULL, nf * sizeof *res);
+		for (u32 i = 0; i < nf; i++) res[i] = NONE;
 		for (u32 i = 0; i < na; i++) {
 			u32 a = extra.v[NA(n) + i];
 			int idx = -1;
@@ -2422,6 +2425,7 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 			check_value(NA(a), tfields.v[types.v[t].fields + idx].type, MV_MOVE);
 		}
 		for (u32 i = 0; i < nf; i++) { if (res[i] == NONE) error_at(NT(n), "missing field %s", str_of(tfields.v[types.v[t].fields + i].name)); vpush(extra, res[i]); }
+		if (res != res_small) free(res);
 	}
 	node_aux[n] = rec;
 	return set_type(n, t);

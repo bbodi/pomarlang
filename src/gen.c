@@ -96,14 +96,15 @@ static const tyg_type *tgfield(TypeId t) {
 static const tyg_type *tgrecord(TypeId t) {
 	type_layout(t, NONE);
 	Type *ty = &types.v[t];
-	tyg_field f[64]; int n = 0;
+	tyg_field fsmall[64], *f = fsmall; int n = 0;
+	if (ty->count + 4 > 64) f = xrealloc(NULL, (ty->count + 4) * sizeof *f);   /* a record, whatever its field count */
 	const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *i32t = tyg_type_scalar(M, TYG_I32);
 	switch (ty->kind) {
 	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
 	case TY_STRING: case TY_ARRAY: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
 	case TY_POOL: for (int k = 0; k < 7; k++) { f[n].type = i64t; f[n++].offset = k * 8; } break;
 	case TY_STRUCT:
-		for (u32 i = 0; i < ty->count && n < 64; i++) {
+		for (u32 i = 0; i < ty->count; i++) {
 			TField fl = tfields.v[types.v[t].fields + i];
 			if (!tsize(fl.type)) continue;
 			f[n].type = tgfield(fl.type); f[n++].offset = fl.offset;
@@ -117,7 +118,7 @@ static const tyg_type *tgrecord(TypeId t) {
 		break;
 	case TY_UNION: case TY_ERRSET:
 		f[n].type = i32t; f[n++].offset = 0;
-		for (u32 i = 0; i < ty->count && n < 64; i++) {
+		for (u32 i = 0; i < ty->count; i++) {
 			TypeId vt = tfields.v[types.v[t].fields + i].type;
 			if (!tsize(vt)) continue;
 			f[n].type = tgfield(vt); f[n++].offset = ty->payload_off;
@@ -125,7 +126,9 @@ static const tyg_type *tgrecord(TypeId t) {
 		break;
 	}
 	ty = &types.v[t];
-	return tyg_type_record(M, ty->size ? ty->size : 1, ty->align ? ty->align : 1, f, n);
+	const tyg_type *rec = tyg_type_record(M, ty->size ? ty->size : 1, ty->align ? ty->align : 1, f, n);
+	if (f != fsmall) free(f);
+	return rec;
 }
 
 static tyg_sig *sig_of(u32 s) {
@@ -637,22 +640,28 @@ static GV hold(GV g, TypeId t) {
 	return gv_mem(a);
 }
 
-static GV gen_construct(u32 n) {
-	TypeId t = node_type[n];
-	tyg_addr a = temp(t);
-	if (tsize(t)) tyg_zero(P, a, tsize(t));
-	u32 rec = node_aux[n];
+/* store the field values of a struct literal into a, in source order */
+static void gen_field_inits(TypeId t, tyg_addr a, u32 rec) {
 	u32 cnt = types.v[t].count;
-	u32 args[64], order[64];
-	for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
+	u32 small[2 * 64], *args = small, *order = small + 64;
+	if (cnt > 64) { args = xrealloc(NULL, 2 * cnt * sizeof *args); order = args + cnt; }
+	for (u32 i = 0; i < cnt; i++) args[i] = extra.v[rec + i];
 	source_order(args, cnt, NULL, order);
-	for (u32 k = 0; k < cnt && k < 64; k++) {
+	for (u32 k = 0; k < cnt; k++) {
 		u32 i = order[k];
 		if (args[i] == NONE) continue;
 		TField f = tfields.v[types.v[t].fields + i];
 		GV v = gen_value(args[i]);
 		if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
 	}
+	if (args != small) free(args);
+}
+
+static GV gen_construct(u32 n) {
+	TypeId t = node_type[n];
+	tyg_addr a = temp(t);
+	if (tsize(t)) tyg_zero(P, a, tsize(t));
+	gen_field_inits(t, a, node_aux[n]);
 	return gv_mem(a);
 }
 
@@ -802,18 +811,7 @@ static GV gen_expr(u32 n) {
 		TypeId t = node_type[n];
 		tyg_addr a = temp(t);
 		if (tsize(t)) tyg_zero(P, a, tsize(t));
-		u32 rec = node_aux[n];
-		u32 cnt = types.v[t].count;
-		u32 args[64], order[64];
-		for (u32 i = 0; i < cnt && i < 64; i++) args[i] = extra.v[rec + i];
-		source_order(args, cnt, NULL, order);
-		for (u32 k = 0; k < cnt && k < 64; k++) {
-			u32 i = order[k];
-			if (args[i] == NONE) continue;
-			TField f = tfields.v[types.v[t].fields + i];
-			GV v = gen_value(args[i]);
-			if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
-		}
+		gen_field_inits(t, a, node_aux[n]);
 		return gv_mem(a);
 	}
 	case N_CAST: {
