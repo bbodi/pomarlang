@@ -124,6 +124,7 @@ enum {
 	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL,
 	/* iteration */
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
+	BI_ARRAY_FROM_PTR,   /* #unsafe Array(T).from_ptr(p, n), reached only through check_type_call */
 	BI_COUNT
 };
 extern const char *bi_names[];

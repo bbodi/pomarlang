@@ -31,6 +31,7 @@ const char *bi_names[] = {
 	"asin", "acos", "atan", "fmod", "sort",
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
+	"Array.from_ptr",   /* not an identifier: no call by that name reaches it */
 };
 static StrId bi_ids[BI_COUNT];
 static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
@@ -1965,6 +1966,7 @@ static int is_type_of_decl(TypeId t, u32 d) {
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
    The type arguments written before the dot bind those of the function's result. */
+static TypeId array_ctor_elem;   /* T of the Array(T) in Array(T).from_ptr, for check_builtin */
 static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	u32 recv = NA(n), tyname = NA(recv);
 	StrId fname = TOKSTR(NT(n));
@@ -1981,6 +1983,20 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	int td = module_lookup(mod, first);
+	if (td < 0 && first == S_Array && NA(tyname) == NONE) {
+		/* Array(T).from_ptr(p, n): the one constructor of the builtin Array */
+		if (fname != intern_c("from_ptr")) {
+			error_at(NT(n), "Array has no function %s; the only one is #unsafe Array(T).from_ptr(p, n)", str_of(fname));
+			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+		}
+		TypeId at = resolve_type_name(tyname, 0);
+		if (types.v[at].kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+		set_type(recv, at);
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_ARRAY_FROM_PTR;
+		in_unsafe = mark;
+		array_ctor_elem = types.v[at].a;
+		return check_builtin(n, BI_ARRAY_FROM_PTR, exp);
+	}
 	if (td < 0 && first == S_Str && NA(tyname) == NONE && prelude_mod != NONE) { td = module_lookup(prelude_mod, S_Str); mod = prelude_mod; }   /* Str is in every module */
 	if (td < 0 || decls.v[td].kind != D_TYPE) {
 		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
@@ -2471,6 +2487,19 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
+	}
+	case BI_ARRAY_FROM_PTR: {
+		/* an Array(T) over n elements at p, len = cap = n, nothing copied or checked */
+		if (!unsafe_here) error_at(NT(n), "Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)");
+		if (!argc_is(n, 2, "Array.from_ptr")) return set_type(n, T_BAD_ID);
+		TypeId et = array_ctor_elem;
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind != TY_PTR || types.v[pt].a != et) {
+			if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "Array(%s).from_ptr takes a *%s or *mut %s, not %s", type_str(et), type_str(et), type_str(et), type_str(pt));
+		}
+		check_value(A[1], T_INT_ID, MV_BORROW);
+		r = type_array(et);
+		break;
 	}
 	case BI_MOVE_OUT: {
 		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
@@ -3212,13 +3241,6 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_ANONLIT: t = check_anonlit(n, exp); break;
 	case N_CAST: t = check_cast(n); break;
 	case N_HERE: t = set_type(n, T_SOURCELOC); break;
-	case N_RAWVIEW: {
-		TypeId pt = check_value(NA(n), NONE, MV_BORROW);
-		check_value(NB(n), T_INT_ID, MV_BORROW);
-		if (types.v[pt].kind != TY_PTR) { if (types.v[pt].kind != TY_BAD) error_at(NT(n), "#array needs a pointer, not %s", type_str(pt)); t = set_type(n, T_BAD_ID); break; }
-		t = set_type(n, type_array(types.v[pt].a));
-		break;
-	}
 	case N_SIZEOF: { TypeId st = resolve_type(NA(n)); type_layout(st, NT(n)); node_aux[n] = types.v[st].size; t = set_type(n, T_INT_ID); break; }
 	case N_UNSAFE: {
 		u32 in = NA(n);
@@ -3226,7 +3248,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
+		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT || node_ref[in] == BI_ARRAY_FROM_PTR);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
 		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
 		t = set_type(n, t);

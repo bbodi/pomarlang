@@ -3,7 +3,8 @@
 #link("rt_argc") extern fn rt_argc() -> int
 #link("rt_argv") extern fn rt_argv(i: int) -> *u8
 #link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
-#link("rt_read_file") extern fn rt_read_file(path: *u8, plen: int, out: *mut *u8) -> int
+#link("rt_file_size") extern fn rt_file_size(path: *u8, plen: int) -> int
+#link("rt_file_read") extern fn rt_file_read(path: *u8, plen: int, buf: *mut u8, n: int) -> int
 #link("rt_write_file") extern fn rt_write_file(path: *u8, plen: int, data: *u8, n: int) -> int
 #link("rt_remove_file") extern fn rt_remove_file(path: *u8, plen: int) -> int
 #link("rt_read_stdin") extern fn rt_read_stdin(out: *mut *u8) -> int
@@ -28,10 +29,11 @@ pub fn args() -> Array(Str) {
 
 // The whole file, in the current arena.
 pub fn read_file(path: Str) -> Array(u8) or IoError {
-    let mut p: *u8 = #cast(*u8, 0)
-    let n = #unsafe rt_read_file(path.ptr, path.len(), &mut p)
+    let n = #unsafe rt_file_size(path.ptr, path.len())
     if n < 0 then return err(NotFound(path = path))
-    return ok(#array(p, n))
+    let mut buf = Array(u8, len = n)
+    if (#unsafe rt_file_read(path.ptr, path.len(), mut buf.ptr, n)) < 0 then return err(NotFound(path = path))
+    return ok(buf)
 }
 
 pub fn write_file(path: Str, data: Str) -> Nothing or IoError {

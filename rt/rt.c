@@ -484,6 +484,7 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 /* ======================================================================
  * The OS, for std/os
  * ====================================================================== */
+void rt_memcpy(u8 *d, const u8 *s, i64 n) { memcpy(d, s, (size_t)n); }
 #ifdef __wasm__
 i64 rt_argc(void) { return host_argc(); }
 const u8 *rt_argv(i64 i) {
@@ -493,14 +494,9 @@ const u8 *rt_argv(i64 i) {
 	return p;
 }
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
-i64 rt_read_file(const u8 *path, i64 plen, u8 **out) {
-	i64 n = host_file_size(path, plen);
-	if (n < 0) return -1;
-	u8 *buf = rt_alloc(n, 16);
-	if (host_file_read(path, plen, buf) != n) return -1;
-	*out = buf;
-	return n;
-}
+/* the size of a file, or -1; then its bytes into a buffer of that size (the caller allocates) */
+i64 rt_file_size(const u8 *path, i64 plen) { return host_file_size(path, plen); }
+i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) { return host_file_read(path, plen, buf) == n ? n : -1; }
 i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) { return host_file_write(path, plen, data, n); }
 i64 rt_remove_file(const u8 *path, i64 plen) { return host_file_remove(path, plen); }
 double rt_now(void) { return host_now(); }
@@ -518,18 +514,24 @@ static int g_argc; static char **g_argv;
 i64 rt_argc(void) { return g_argc; }
 const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
-/* read a whole file into the current arena; returns the length, or -1 */
-i64 rt_read_file(const u8 *path, i64 plen, u8 **out) {
+/* the size of a file, or -1; then its bytes into a buffer of that size (the caller allocates) */
+i64 rt_file_size(const u8 *path, i64 plen) {
 	char p[4096]; if (plen >= (i64)sizeof p) return -1;
 	memcpy(p, path, (size_t)plen); p[plen] = 0;
 	FILE *f = fopen(p, "rb");
 	if (!f) return -1;
-	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-	u8 *buf = rt_alloc(n, 16);
-	if (fread(buf, 1, (size_t)n, f) != (size_t)n) { fclose(f); return -1; }
+	fseek(f, 0, SEEK_END); long n = ftell(f);
 	fclose(f);
-	*out = buf;
 	return n;
+}
+i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) {
+	char p[4096]; if (plen >= (i64)sizeof p) return -1;
+	memcpy(p, path, (size_t)plen); p[plen] = 0;
+	FILE *f = fopen(p, "rb");
+	if (!f) return -1;
+	size_t got = fread(buf, 1, (size_t)n, f);
+	fclose(f);
+	return got == (size_t)n ? n : -1;
 }
 i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) {
 	char p[4096]; if (plen >= (i64)sizeof p) return 0;

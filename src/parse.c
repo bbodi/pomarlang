@@ -318,7 +318,7 @@ static u32 parse_primary(void) {
 	case T_TIDENT: {
 		StrId s = TOKSTR(t);
 		const char *nm = str_of(s);
-		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String"))) {
+		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String")) && !type_args_then_call_at(P + 1)) {
 			adv(); adv();
 			u32 mark = list_begin();
 			int ntypes = !strcmp(nm, "Array") ? 1 : !strcmp(nm, "Map") ? 2 : 0;
@@ -422,12 +422,8 @@ static u32 parse_primary(void) {
 			return mk(N_BOOL, t, 0, 0);
 		}
 		if (!strcmp(d, "#array")) {
-			expect(T_LPAREN, "(");
-			u32 ptr = parse_expr();
-			expect(T_COMMA, ",");
-			u32 len = parse_expr();
-			expect(T_RPAREN, ")");
-			return mkf(N_RAWVIEW, t, ptr, len, 0, 1);
+			error_at(t, "#array is gone: use #unsafe Array(T).from_ptr(p, n)");
+			return mk(N_BOOL, t, 0, 0);
 		}
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
