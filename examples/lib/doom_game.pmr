@@ -501,9 +501,59 @@ fn update_actors() {
     }
 }
 
+// Seconds until the weapon can fire again.
+static mut cooldown = 0.0
+
+// Fires the pistol (fists when out of bullets): one hitscan ray along the
+// view direction, hitting the nearest awake-or-asleep live monster in sight.
+pub fn fire() {
+    if (cooldown > 0.0) or (d::player.health <= 0) or d::won then return
+    let fists = d::player.bullets <= 0
+    if not fists then set d::player.bullets -= 1
+    set cooldown = if fists then 0.42 else 0.28
+    let dx = cos(d::player.yaw)
+    let dy = sin(d::player.yaw)
+    let eye = d::player.z + 41.0
+    let mut nearest = if fists then 70.0 else 1800.0
+    let mut target = -1
+    for i in 0..d::actors.len() {
+        let a = d::actors[i]
+        if (not a.alive) or (not is_monster(a.kind)) or (a.health <= 0) then continue
+        let rx = a.x - d::player.x
+        let ry = a.y - d::player.y
+        let along = (rx * dx) + (ry * dy)
+        let across = abs(cross2(dx, dy, rx, ry))
+        if (along <= 0.0) or (along >= nearest) or (across > a.radius) then continue
+        // modest automatic vertical aim, as for stairs
+        if abs((a.z + 28.0) - eye) > (40.0 + (along * 0.5)) then continue
+        if visible(d::player.x, d::player.y, eye, a.x, a.y, a.z + 28.0) {
+            set nearest = along
+            set target = i
+        }
+    }
+    if target >= 0 {
+        let damage = if fists then 12 + random_int(12) else 5 * (1 + random_int(3))
+        set d::actors[target].health -= damage
+        set d::actors[target].awake = true
+        set d::actors[target].pain = 0.2
+        if d::actors[target].health <= 0 {
+            set d::actors[target].alive = false
+            set d::actors[target].solid = false
+            set d::kills += 1
+        }
+    }
+    // The noise wakes monsters that can see the player.
+    for i in 0..d::actors.len() {
+        let a = d::actors[i]
+        if a.alive and is_monster(a.kind) and (dist2(a.x, a.y, d::player.x, d::player.y) < 1000.0) and
+           visible(a.x, a.y, a.z + 32.0, d::player.x, d::player.y, d::player.z + 32.0) then set d::actors[i].awake = true
+    }
+}
+
 // One simulation step. forward and strafe are -1, 0 or 1.
 pub fn tick(forward: f64, strafe: f64, running: bool) {
     set d::tick_count += 1
+    set cooldown = max(0.0, cooldown - STEP)
     set d::player.hurt = max(0.0, d::player.hurt - STEP)
     set d::player.bonus = max(0.0, d::player.bonus - STEP)
     move_sectors()

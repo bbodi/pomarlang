@@ -3,25 +3,38 @@
 // sprites and font. This is an independent, deliberately small game; it is
 // not a source port and does not reproduce Doom's simulation exactly.
 //
-//   ./build/pomar run examples/31_mini_doom.pmr -- --frames 30
+// Play it in a window (SDL2), from the repository root:
+//
+//   ./build/pomar run examples/31_mini_doom.pmr
 //   ./build/pomar run examples/31_mini_doom.pmr -- --wad path/to/freedoom1-e1m1.wad
 //
-// This version has no window and no input handling: it is a software
-// renderer that runs headless. `--frames N` plays N frames of a scripted
+// Controls: W A S D or the arrow keys walk (Left/Right arrows turn, A/D
+// strafe), the mouse turns, Shift runs, Space or E uses doors and switches,
+// left click or Ctrl fires the pistol (fists once the bullets are gone),
+// R restarts. Escape releases the mouse and pauses; click to capture it and
+// carry on; Escape again, or closing the window, quits. Losing focus pauses.
+// The game steps in fixed 1/60 s ticks from the clock, so its speed does not
+// depend on the frame rate.
+//
+// Headless: `--frames N` opens no window. It plays N frames of a scripted
 // walk from the player start in E1M1 (forward, running, a left turn, one
 // press of the use key), drawing each one into a 320 x 200 pixel array, and
 // saves the last frame as mini_doom.png in the current directory.
+//
+//   ./build/pomar run examples/31_mini_doom.pmr -- --frames 30
 //
 // Included: solid walls, stairs, falling, lifts, locked/secret doors, sector
 // lighting, animated liquids, damaging floors, pickups, four enemy types
 // with simple pursuit, wall and flat textures with the WAD palette and
 // light levels, sprites, a see-through middle texture pass, a small status
-// bar. Left out: shooting, imp fireballs, barrel explosions, weapon animation,
-// sound, the automap and every kind of input.
+// bar, and hitscan shooting (monsters just disappear when killed). Left out:
+// imp fireballs, barrel explosions, weapon animation, other weapons, sound,
+// the automap.
 //
 // Read downwards: bytes (lib/doom_wad) -> pictures and map (lib/doom_data)
 // -> movement and rules (lib/doom_game) -> rendering (lib/doom_render).
 import "std/os"
+import "std/sdl"
 import "lib/png"
 import "lib/doom_data" as d
 import "lib/doom_game" as game
@@ -36,8 +49,71 @@ fn script_turn(frame: int) -> f64 {
 }
 fn script_use(frame: int) -> bool { return frame == 20 }
 
+// Scancode of R; std/sdl has no constant for it.
+
+// Runs the game in a window until it is closed.
+fn play() {
+    let mut win = sdl::open("Mini Doom", render::W, render::H, 3) orelse e {
+        eprintln("mini doom: cannot open a window: {}", e.reason)
+        return
+    }
+    let mut captured = true
+    sdl::capture_mouse(&mut win, true)
+    let mut quit = false
+    let mut last = os::now()
+    let mut acc = 0.0
+    while (not quit) and sdl::poll(&mut win) {
+        let now = os::now()
+        set acc += min(now - last, 0.1)
+        set last = now
+
+        let was_captured = captured
+        if sdl::pressed(&win, sdl::KEY_ESCAPE) {
+            if captured {
+                set captured = false
+            } else {
+                set quit = true
+            }
+        }
+        if win.focus_lost then set captured = false
+        if (not captured) and ((win.clicked & 1) != 0) then set captured = true
+        if captured != was_captured then sdl::capture_mouse(&mut win, captured)
+
+        if captured {
+            // the frame the mouse is grabbed carries a stale jump, skip it
+            if was_captured then set d::player.yaw -= #cast(f64, win.mouse_dx) * 0.003
+            if sdl::pressed(&win, sdl::KEY_E) or sdl::pressed(&win, sdl::KEY_SPACE) then game::use_ahead()
+            if sdl::pressed(&win, sdl::KEY_R) then game::reset()
+            let left = sdl::down(&win, sdl::KEY_LEFT)
+            let right = sdl::down(&win, sdl::KEY_RIGHT)
+            let mut forward = 0.0
+            let mut strafe = 0.0
+            if sdl::down(&win, sdl::KEY_W) or sdl::down(&win, sdl::KEY_UP) then set forward += 1.0
+            if sdl::down(&win, sdl::KEY_S) or sdl::down(&win, sdl::KEY_DOWN) then set forward -= 1.0
+            if sdl::down(&win, sdl::KEY_D) then set strafe += 1.0
+            if sdl::down(&win, sdl::KEY_A) then set strafe -= 1.0
+            let running = sdl::down(&win, sdl::KEY_LSHIFT) or sdl::down(&win, sdl::KEY_RSHIFT)
+            let firing = ((win.buttons & 1) != 0) or sdl::down(&win, sdl::KEY_LCTRL) or sdl::down(&win, sdl::KEY_RCTRL)
+            while acc >= game::STEP {
+                set acc -= game::STEP
+                if left then set d::player.yaw += 2.2 * game::STEP
+                if right then set d::player.yaw -= 2.2 * game::STEP
+                if firing then game::fire()
+                game::tick(forward, strafe, running)
+            }
+        } else {
+            // paused: the world stands still
+            set acc = 0.0
+        }
+        render::render()
+        sdl::present(&mut win, &render::rgb)
+    }
+    sdl::capture_mouse(&mut win, false)
+    sdl::close(own win)
+}
+
 fn main() {
-    let mut frames = 30
+    let mut frames = 0
     let mut path = "data/freedoom1-e1m1.wad"
     let argv = os::args()
     let mut i = 0
@@ -66,6 +142,10 @@ fn main() {
     eprintln("loaded {} sectors, {} segs, {} textures in {.1} ms", d::sectors.len(), d::segs.len(),
         d::textures.len(), (t1 - t0) * 1000.0)
 
+    if frames == 0 {
+        play()
+        return
+    }
     let mut drawn = 0
     for frame in 0..frames {
         set d::player.yaw += script_turn(frame)
