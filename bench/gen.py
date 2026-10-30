@@ -15,13 +15,13 @@ target = int(sys.argv[2]) if len(sys.argv) > 2 else 50000
 NMOD = 10
 os.makedirs(os.path.join(out, "lib"), exist_ok=True)
 
-COMMON = '''pub struct Vec2 { x: f64, y: f64 }
-pub struct Box[T] { item: T, count: int }
+COMMON = '''pub struct Vec2 { pub x: f64, pub y: f64 }
+pub struct Box[T] { pub item: T, pub count: int }
 pub union Shape { Circle { r: f64 }, Rect { w: f64, h: f64 }, Empty }
 error DivZero
 error Negative
 pub error MathError = DivZero | Negative
-pub own struct Handle { id: int }
+pub own struct Handle { pub id: int }
 
 pub fn close(own h: Handle) -> int {
     let id = h.id

@@ -12,8 +12,9 @@
 `std/str.pmr`. That module is the prelude: every program loads it without an
 import and `Str` is visible in every module, unqualified. The compiler takes
 that declaration as the Str type, so literals, printing and the operations below
-are built on it, and `std` can build a `Str` with a struct literal. The fields
-are public: `s.ptr` and `s.len` read them (`s.len()` is the same number).
+are built on it. Its fields are private (structs chapter): only `std/str.pmr` can open or
+build a `Str` by field. Other modules read the pointer with `s.ptr()` and the length with
+`s.len()`, and build one with the constructors of 3a.
 
 `Str` is 16 bytes and copies freely. `String` is plain too, and converts to
 `Str` by itself; pushing past `cap` panics like every container.
@@ -59,7 +60,6 @@ The functions in `std/str.pmr`, called as `Str.fn(args)` (functions chapter, 3b)
 #unsafe Str.from_ptr(p, n)    // n bytes at p; nothing copied or checked, p must outlive the Str
 Str.from_bytes(b)             // all of an Array(u8), sharing its bytes; slice(b, i, j) first for a part
 Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen bytes; a null p gives ""
-Str(ptr = p, len = n)         // the literal, a plain struct
 ```
 
 `from_cstr` is safe in the sense that it never reads past `maxlen`; it still trusts
@@ -86,3 +86,5 @@ function in its module, found with the dot-call rule.
 | `Str has no ==, use eq`                | 3       |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `#str is gone: use #unsafe Str.from_ptr(p, n), ...` | 3a |
+| `ptr is private to module std_str`     | 1       |
+| `Str has private fields (ptr, len), build it with a function from its module` | 1 |

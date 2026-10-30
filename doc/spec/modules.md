@@ -68,8 +68,9 @@ chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.
 
 A declaration is private to its module unless marked `pub`: functions,
 types, statics, errors. A `pub` function may not mention a private type in
-its signature. Struct fields are visible wherever the struct is, there is no
-per-field visibility.
+its signature. The fields of a struct are private too: `pub` before a field makes it
+public (structs chapter). The error is `name is private to module ships`, with the
+module's import name.
 
 ## 5. Statics and init
 
@@ -97,3 +98,4 @@ may call functions. There is no other init hook.
 | `push is not declared here, write array::push`   | 2 |
 | `no rename for *mut Pool in this module or net/pool` | 3 |
 | `pub fn parse uses private type Lexer`     | 4       |
+| `name is private to module ships`          | 4       |

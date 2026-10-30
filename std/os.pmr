@@ -29,22 +29,22 @@ pub fn args() -> Array(Str) {
 
 // The whole file, in the current arena.
 pub fn read_file(path: Str) -> Array(u8) or IoError {
-    let n = #unsafe rt_file_size(path.ptr, path.len())
+    let n = #unsafe rt_file_size(path.ptr(), path.len())
     if n < 0 then return err(NotFound(path = path))
     let mut buf = Array(u8, len = n)
-    if (#unsafe rt_file_read(path.ptr, path.len(), mut buf.ptr, n)) < 0 then return err(NotFound(path = path))
+    if (#unsafe rt_file_read(path.ptr(), path.len(), mut buf.ptr, n)) < 0 then return err(NotFound(path = path))
     return ok(buf)
 }
 
 pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
-    let okay = #unsafe rt_write_file(path.ptr, path.len(), data.ptr, data.len())
+    let okay = #unsafe rt_write_file(path.ptr(), path.len(), data.ptr(), data.len())
     if okay == 0 then return err(WriteFailed(path = path))
     return ok()
 }
 
 // Deletes a file; false when it could not.
 pub fn remove_file(path: Str) -> bool {
-    return (#unsafe rt_remove_file(path.ptr, path.len())) != 0
+    return (#unsafe rt_remove_file(path.ptr(), path.len())) != 0
 }
 
 pub fn read_stdin() -> Str {

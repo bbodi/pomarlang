@@ -12,7 +12,7 @@ extern fn host_log(msg: *u8, n: usize)
 
 Only these types cross: numeric types, `bool`, pointers to them, and
 pointers to `#packed` structs of them. `Str`, `Array`, `Map`, `String`,
-unions, and own types do not. Pass a `Str` as `s.ptr` and `s.len()`. C memory
+unions, and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
 comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
 pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
@@ -63,7 +63,7 @@ file that defines its implementation macro and includes the header.
 Every call to an `extern` is marked:
 
 ```
-let n = #unsafe write(1, s.ptr, s.len())
+let n = #unsafe write(1, s.ptr(), s.len())
 ```
 
 `#unsafe` is the only way to call an `extern`. It is not a block and does

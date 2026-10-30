@@ -95,6 +95,9 @@ Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)`.
 ```
 struct Point { x: int, y: int }
 let p = Point(x = 1, y = 2)           // every field named, no defaults
+pub struct Ship { pub hp: int, name: Str }   // fields are private to their module unless pub:
+                                      // other modules read and write hp; name is invisible to them, and
+                                      // Ship(...) from another module needs every field pub (use a function)
 
 union Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
 let s = Shape.Rect(w = 2.0, h = 3.0)  // the union name is always written
@@ -203,7 +206,7 @@ a compile error.
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
-| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; fields `s.ptr`, `s.len` |
+| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
@@ -250,7 +253,8 @@ what may be written, as everywhere.
 `Str` is a plain struct declared in `std/str.pmr`, which every program loads
 with no import: `pub struct Str { ptr: *u8, len: int }`. Literals, `{}`,
 `for b in s`, `s[i]`, `len(s)`, `split`, `chars` and the builtins above work on
-it; `s.ptr` and `s.len` read the fields (`s.len()` and `len(s)` stay). Build one
+it. Its fields are private, so no module outside `std` can forge a `Str`: read the
+pointer with `s.ptr()` and the length with `s.len()` or `len(s)`, and build one
 from bytes you already have with the constructors in that file:
 
 ```
@@ -258,7 +262,7 @@ let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must
 let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
 let c = Str.from_bytes(slice(buf, 2, 6))   // a part of it
 let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
-let e = Str(ptr = p, len = n)         // the struct literal works too
+                                      // Str(ptr = p, len = n) is an error outside std/str: private fields
 ```
 
 `#str(p, n)` is gone. `#unsafe Array(T).from_ptr(p, n)` is the same for C memory
@@ -333,7 +337,7 @@ The values are library names, never flags; the compiler spells them for the
 linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.
 
-Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`. C memory comes back as
+Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr(), s.len()`. C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Limits

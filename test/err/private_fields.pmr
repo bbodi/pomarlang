@@ -1,0 +1,22 @@
+// A private field is invisible outside the module that declares the struct.
+import "../ok/lib/fields_lib" as fl
+
+fn main() {
+    let mut s = fl::make_ship("ann", 10)
+    let a = s.name // error: name is private to module fields_lib
+    set s.name = "bea" // error: name is private to module fields_lib
+    let p = &s.name // error: name is private to module fields_lib
+    let q = &mut s.name // error: name is private to module fields_lib
+    let b = fl::Ship(hp = 1, name = "x") // error: Ship has private fields (name), build it with a function from its module
+    let c = fl::Ship(hp = 1) // error: Ship has private fields (name), build it with a function from its module
+
+    let f = fl::make_fleet("zed", 3)
+    let d = f.flagship.hp // error: flagship is private to module fields_lib
+    let e = f.flagship.name // error: flagship is private to module fields_lib
+    let g = fl::Fleet(flagship = s, size = 1) // error: Fleet has private fields (flagship), build it with a function from its module
+
+    let k = fl::crate_of(1, "l")
+    let h = k.label // error: label is private to module fields_lib
+    let i = fl::Crate(item = 1, label = "x") // error: Crate(int) has private fields (label), build it with a function from its module
+    let j = k.item
+}

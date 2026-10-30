@@ -86,7 +86,7 @@ void types_init(void) {
 	/* Str { ptr: *u8, len: int }: std/str.pmr declares it, and the checker only verifies the declaration against these */
 	Type *st = &types.v[T_STR_ID];
 	st->fields = tfields.n; st->count = 2;
-	TField g1 = {intern_c("ptr"), type_ptr(T_U8_ID, 0), 0, NONE}, g2 = {intern_c("len"), T_INT_ID, 8, NONE};
+	TField g1 = {intern_c("ptr"), type_ptr(T_U8_ID, 0), 0, NONE, 1}, g2 = {intern_c("len"), T_INT_ID, 8, NONE, 1};   /* private: only std/str.pmr builds or opens a Str */
 	vpush(tfields, g1); vpush(tfields, g2);
 }
 

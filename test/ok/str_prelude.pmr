@@ -1,5 +1,5 @@
-// Str is a struct declared in std/str.pmr and visible everywhere: literals, fields, a literal
-// of its own, the builtins, and Str inside generics, structs and maps.
+// Str is a struct declared in std/str.pmr and visible everywhere: literals, its accessors, the
+// constructors, the builtins, and Str inside generics, structs and maps.
 struct Pair[A, B] { first: A, second: B }
 struct Line { text: Str, n: int }
 
@@ -8,14 +8,14 @@ fn first_of[T](a: T, b: T) -> T { return a }
 fn main() {
     // literals, fields, printing
     let s = "hello"
-    println("{} {} {} {}", s, s.len, len(s), s.len())
+    println("{} {} {} {}", s, s.len(), len(s), s.len())
     println("{}", s[1])
-    println("{}", #cast(int, s.ptr) != 0)
+    println("{}", #cast(int, s.ptr()) != 0)
 
-    // a struct literal of Str itself
-    let t = Str(ptr = s.ptr, len = 3)
+    // from_ptr builds one over bytes that are already there
+    let t = #unsafe Str.from_ptr(s.ptr(), 3)
     println("[{}] {}", t, t.eq("hel"))
-    let empty = Str(ptr = s.ptr, len = 0)
+    let empty = #unsafe Str.from_ptr(s.ptr(), 0)
     println("[{}] {}", empty, len(empty))
 
     // the builtins are unchanged
@@ -31,7 +31,7 @@ fn main() {
     println("{} {}", p.first, p.second)
     println("{}", first_of("q", "r"))
     let l = Line(text = "row", n = 5)
-    println("{} {}", l.text, l.text.len)
+    println("{} {}", l.text, l.text.len())
     let mut m = Map(Str, Str, cap = 8)
     put(&mut m, "k", "v")
     println("{}", get(m, "k") orelse "none")
@@ -44,8 +44,8 @@ fn main() {
     let mut b = Array(u8, len = 5)
     for i in 0..5 { set b[i] = #cast(u8, 97 + i) }
     let a = #unsafe Str.from_ptr(b.ptr, 3)
-    println("{} {}", a, a.len)
-    println("{}", (#unsafe Str.from_ptr(b.ptr, 0)).len)
+    println("{} {}", a, a.len())
+    println("{}", (#unsafe Str.from_ptr(b.ptr, 0)).len())
 
     // from_bytes: all of an array, or a slice of it
     println("{} {}", Str.from_bytes(b), Str.from_bytes(slice(b, 1, 4)))
@@ -64,7 +64,7 @@ fn main() {
     set z[0] = c'x'; set z[1] = c'y'; set z[2] = c'z'
     println("[{}]", Str.from_cstr(z.ptr, 3))              // no nul inside maxlen: all three, never past
     println("[{}]", Str.from_cstr(#cast(*u8, 0), 8))     // null: empty
-    println("[{}]", Str.from_cstr("lit".ptr, 10))        // a literal is nul terminated
+    println("[{}]", Str.from_cstr("lit".ptr(), 10))        // a literal is nul terminated
 
     // Array(T).from_ptr: a view with len = cap = n
     let mut ints = Array(int, len = 4)

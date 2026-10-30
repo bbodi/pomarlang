@@ -1,0 +1,26 @@
+// Struct fields are private unless marked pub. Everything here is allowed: this is the declaring module.
+
+pub struct Ship { pub hp: int, name: Str }
+pub struct Pos { pub x: int, pub y: int }
+pub struct Fleet { flagship: Ship, pub size: int }
+pub struct Inner { pub v: int }
+pub struct Outer { pub mid: Inner, pub tag: int }
+pub struct Crate[T] { pub item: T, label: Str }
+
+pub union Msg { Welcome { id: int, nick: Str }, Quit }
+pub error NotFound { path: Str }
+
+pub fn make_ship(name: Str, hp: int) -> Ship { return Ship(hp = hp, name = name) }
+pub fn name_of(s: *Ship) -> Str { return s.name }
+pub fn rename(s: *mut Ship, name: Str) { set s.name = name }
+pub fn name_len(s: *Ship) -> int { let p = &s.name; return len(*p) }
+
+pub fn make_fleet(name: Str, size: int) -> Fleet { return Fleet(flagship = make_ship(name, 100), size = size) }
+pub fn flagship_name(f: *Fleet) -> Str { return f.flagship.name }
+pub fn flagship_hp(f: *Fleet) -> int { return f.flagship.hp }
+
+pub fn crate_of[T](item: T, label: Str) -> Crate(T) { return Crate(item = item, label = label) }
+pub fn label_of[T](c: *Crate(T)) -> Str { return c.label }
+
+pub fn welcome(id: int, nick: Str) -> Msg { return Msg.Welcome(id = id, nick = nick) }
+pub fn missing(path: Str) -> Nothing or NotFound { return err(NotFound(path = path)) }

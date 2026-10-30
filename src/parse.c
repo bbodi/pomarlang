@@ -71,16 +71,22 @@ static u32 parse_unary(void);
 
 static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
 
-/* name: type pairs inside { }, separated by , or newlines */
-static void parse_fields(u32 *start, u32 *count) {
+/* [pub] name: type pairs inside { }, separated by , or newlines. Only a struct declaration's
+   fields can be pub (the rest are always public). */
+static void parse_fields(u32 *start, u32 *count, int allow_pub) {
 	expect(T_LBRACE, "{");
 	u32 mark = list_begin();
 	skip_nl();
 	while (!at(T_RBRACE) && !at(T_EOF)) {
+		int pub = 0;
+		if (at(T_PUB)) {
+			if (!allow_pub) error_at(P, "pub on a field is only for struct declarations, the fields of unions, errors and anonymous structs are always public");
+			adv(); pub = 1;
+		}
 		u32 name = expect(T_IDENT, "field name");
 		expect(T_COLON, ":");
 		u32 ty = parse_type();
-		vpush(scratch, mk(N_FIELD, name, ty, NONE));
+		vpush(scratch, mkf(N_FIELD, name, ty, NONE, pub ? F_PUB : 0, 0));
 		if (!accept(T_COMMA)) { if (!at(T_NL) && !at(T_RBRACE)) { error_at(P, "expected , or newline after field"); break; } }
 		skip_nl();
 	}
@@ -185,7 +191,7 @@ static u32 parse_type_one(void) {
 		u32 el = parse_type_one();
 		return mk(N_TY_FIXED, t, el, cnt);
 	}
-	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c); return mk(N_TY_ANON, t, s, c); }
+	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c, 0); return mk(N_TY_ANON, t, s, c); }
 	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
 		adv(); u32 c; u32 s = parse_params(&c, 0, MAX_BLOCK_PARAMS);
 		u32 ret = NONE;
@@ -807,7 +813,7 @@ static u32 parse_decl(void) {
 		adv();
 		u32 name = expect(T_TIDENT, "struct name");
 		u32 tp = parse_tparams();
-		u32 s, c; parse_fields(&s, &c);
+		u32 s, c; parse_fields(&s, &c, 1);
 		u32 node = mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), 0);
 		if (tp != NONE) { vpush(generics, node); vpush(generics, tp); vpush(generics, decl_first); }
 		return node;
@@ -823,7 +829,7 @@ static u32 parse_decl(void) {
 			u32 vn = expect(T_TIDENT, "variant name");
 			u32 v;
 			if (accept(T_COLON)) v = mk(N_VARIANT, vn, parse_type(), NONE);
-			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
+			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c, 0); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
 			else v = mk(N_VARIANT, vn, NONE, NONE);
 			vpush(scratch, v);
 			accept(T_COMMA);
@@ -848,7 +854,7 @@ static u32 parse_decl(void) {
 			return mkf(N_ERRSET, name, s, c, fl, 0);
 		}
 		u32 s = 0, c = 0;
-		if (at(T_LBRACE)) parse_fields(&s, &c);
+		if (at(T_LBRACE)) parse_fields(&s, &c, 0);
 		return mkf(N_ERROR, name, s, c, fl, 0);
 	}
 	case T_STATIC: {

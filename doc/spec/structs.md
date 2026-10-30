@@ -10,8 +10,21 @@ own struct File { fd: int }
 - A struct literal names every field. There are no field defaults, and
   no positional form: `Point(x = 1, y = 2)`, never `Point(1, 2)`. A literal
   uses call syntax; `{` only ever opens a block.
-- Fields are visible wherever the struct is. There is no per-field
-  visibility; a private struct is private as a whole.
+- Fields are private to the module that declares the struct, unless marked
+  `pub`: `pub struct Ship { pub hp: int, name: Str }`. Outside the module `hp`
+  reads and writes like any field (the mutation rules still apply), and `name`
+  does not exist: reading it, writing it, `&s.name` and naming it in a literal
+  are errors. Inside the declaring module every field is open. For a generic
+  struct the module that declares the generic decides, wherever the instance
+  is made.
+- A literal from another module is allowed only when every field is `pub`;
+  otherwise it is `Ship has private fields (name), build it with a function
+  from its module`. A module that wants outsiders to make its struct gives
+  them a function, as `Str.from_ptr` does for `Str`.
+- Only `struct` fields have this rule. Union variant payloads (`Welcome { id:
+  int, nick: Str }`), error fields and the fields of an anonymous struct are
+  always public, and `pub` on them is an error. Compiler-internal walks
+  (`copy`, printing, the arena depth check) do not look at visibility.
 - No embedding, no inheritance, no promotion. A shared part is a field:
   `struct Dog { animal: Animal, breed: Str }`, accessed as `dog.animal.name`.
   A function that works on the shared part takes `*Animal` and is called
@@ -73,6 +86,9 @@ keep them small, or put them in a `static` or a struct in an arena.
 |-------------------------------------------|---------|
 | `Point literal is missing y`              | 1       |
 | `Point has no field z`                    | 1       |
+| `name is private to module ships`         | 1       |
+| `Ship has private fields (name), build it with a function from its module` | 1 |
+| `pub on a field is only for struct declarations, ...` | 1 |
 | `own field in plain struct`               | 1       |
 | `a fixed array needs a length greater than 0` | 4   |
 | `[3]int needs exactly 3 elements, got 2`  | 4       |

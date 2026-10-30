@@ -36,7 +36,8 @@ typedef struct {
 	u32 targs;        /* an instance of a generic type: extra[n, TypeId...] */
 } Type;
 
-typedef struct { StrId name; TypeId type; u32 offset; u32 tok; } TField;
+/* priv: a field of a struct declaration without pub, visible only inside the declaring module */
+typedef struct { StrId name; TypeId type; u32 offset; u32 tok; u8 priv; } TField;
 
 typedef VEC(Type) VecType;
 typedef VEC(TField) VecTField;

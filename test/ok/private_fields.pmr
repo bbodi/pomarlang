@@ -1,0 +1,49 @@
+// A field marked pub is open to every module; the rest are private to the module that declares the struct.
+import "lib/fields_lib"
+
+struct Mine { a: int, b: Str }          // same module: every field is open
+
+fn main() {
+    // pub fields: read, write, take the address
+    let mut s = fields_lib::make_ship("ann", 10)
+    println("{} {}", s.hp, fields_lib::name_of(&s))
+    set s.hp += 5
+    let mut hp = &mut s.hp
+    set *hp = *hp + 1
+    println("{}", s.hp)
+    fields_lib::rename(&mut s, "bea")
+    println("{} {}", fields_lib::name_of(&s), fields_lib::name_len(&s))
+
+    // every field pub: the literal is allowed from here
+    let p = fields_lib::Pos(x = 1, y = 2)
+    println("{} {}", p.x, p.y)
+
+    // a chain through pub fields
+    let o = fields_lib::Outer(mid = fields_lib::Inner(v = 7), tag = 1)
+    println("{} {}", o.mid.v, o.tag)
+
+    // a private field in the middle of a chain is read inside its module
+    let f = fields_lib::make_fleet("zed", 3)
+    println("{} {} {}", f.size, fields_lib::flagship_hp(&f), fields_lib::flagship_name(&f))
+
+    // a generic struct: visibility is the declaring module's, wherever the instance is made
+    let c = fields_lib::crate_of(42, "answer")
+    println("{} {}", c.item, fields_lib::label_of(&c))
+    let d = fields_lib::crate_of("x", "str")
+    println("{} {}", d.item, fields_lib::label_of(&d))
+
+    // union payload fields and error fields are public
+    let m = fields_lib::welcome(9, "kim")
+    if m as fields_lib::Msg.{
+        Welcome then println("{} {}", m.id, m.nick)
+        Quit then println("quit")
+    }
+    let r = fields_lib::missing("/x")
+    if let v = own r { println("ok") } else e { println("{}", e.path) }
+
+    // this module's own struct, and an anonymous struct
+    let mine = Mine(a = 1, b = "two")
+    println("{} {}", mine.a, mine.b)
+    let anon = struct(lo = 1, hi = 2)
+    println("{} {}", anon.lo, anon.hi)
+}

@@ -326,12 +326,13 @@ static TypeId resolve_type(u32 n) {
 	return T_BAD_ID;
 }
 
-static void fill_fields(TypeId t, u32 start, u32 count) {
+/* priv_default: the fields of a struct declaration are private unless marked pub; error and variant fields are public */
+static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 	types.v[t].fields = tfields.n; types.v[t].count = count;
 	for (u32 i = 0; i < count; i++) {
 		u32 f = extra.v[start + i];
 		for (u32 j = 0; j < i; j++) if (tfields.v[types.v[t].fields + j].name == TOKSTR(NT(f))) error_at(NT(f), "field %s declared twice", str_of(TOKSTR(NT(f))));
-		TField tf = {TOKSTR(NT(f)), T_BAD_ID, 0, NT(f)}; vpush(tfields, tf);
+		TField tf = {TOKSTR(NT(f)), T_BAD_ID, 0, NT(f), (u8)(priv_default && !(NF(f) & F_PUB))}; vpush(tfields, tf);
 	}
 	for (u32 i = 0; i < count; i++) { TypeId fty = resolve_type(NA(extra.v[start + i])); tfields.v[types.v[t].fields + i].type = fty; }   /* resolve_type may grow tfields */
 }
@@ -425,14 +426,15 @@ static void fill_type(u32 d, TypeId t) {
 		for (u32 i = 0; same && i < 2; i++) {
 			u32 f = extra.v[start + i];
 			TField want = tfields.v[types.v[T_STR_ID].fields + i];
-			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type;
+			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type && !(NF(f) & F_PUB);
 		}
-		if (!same) error_at(decls.v[d].tok, "Str is declared as struct Str { ptr: *u8, len: int }");
+		if (!same) error_at(decls.v[d].tok, "Str is declared as struct Str { ptr: *u8, len: int }, both fields private");
 		cur_mod = save_mod;
 		return;
 	}
 	switch (NK(n)) {
-	case N_STRUCT: case N_ERROR: fill_fields(t, NA(n), NB(n)); break;
+	case N_STRUCT: fill_fields(t, NA(n), NB(n), 1); break;
+	case N_ERROR: fill_fields(t, NA(n), NB(n), 0); break;
 	case N_UNION: {
 		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
 		for (u32 i = 0; i < NB(n); i++) {
@@ -445,7 +447,7 @@ static void fill_type(u32 d, TypeId t) {
 			TypeId vt = type_new(TY_STRUCT, TOKSTR(NT(v)));
 			types.v[vt].flags |= TF_VARIANT;
 			types.v[vt].a = t; types.v[vt].b = i; types.v[vt].decl = d;
-			if (NF(v) & F_HASFIELDS) fill_fields(vt, NB(v), NX(v));
+			if (NF(v) & F_HASFIELDS) fill_fields(vt, NB(v), NX(v), 0);
 			else if (NA(v) != NONE) {
 				types.v[vt].fields = tfields.n; types.v[vt].count = 1;
 				TField tf = {S_value, T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
@@ -1332,13 +1334,22 @@ static TypeId check_ident(u32 n, TypeId exp) {
 	return set_type(n, T_BAD_ID);
 }
 
+/* a private field of a struct is visible only in the module that declares the struct
+   (for a generic instance, the module of the generic declaration) */
+static int field_visible(TypeId t, int idx, u32 tok) {
+	TField *f = &tfields.v[types.v[t].fields + idx];
+	u32 d = types.v[t].decl;
+	if (!f->priv || d == NONE || decls.v[d].mod == cur_mod) return 1;
+	error_at(tok, "%s is private to module %s", str_of(f->name), str_of(mods.v[decls.v[d].mod].name));
+	return 0;
+}
+
 static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
 	int k = types.v[bt].kind;
-	if (k == TY_STR || k == TY_STRING || k == TY_ARRAY) {
-		/* an Array's or String's buffer is writable through a writable header; a Str's is not */
-		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, k != TY_STR); }
+	if (k == TY_STRING || k == TY_ARRAY) {
+		/* an Array's or String's buffer is writable through a writable header */
+		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, 1); }
 	}
-	if (k == TY_STR && f == S_len) { *off = 8; return T_INT_ID; }
 	return NONE;
 }
 
@@ -1359,8 +1370,11 @@ static TypeId check_field(u32 n) {
 	u32 off = 0;
 	TypeId ft = NONE;
 	Type *b = &types.v[bt];
-	if (b->kind == TY_STRUCT) ft = tfield_type(bt, f, &off, NULL);
-	else ft = builtin_field(bt, f, &off);
+	if (b->kind == TY_STRUCT || b->kind == TY_STR) {
+		int idx = -1;
+		ft = tfield_type(bt, f, &off, &idx);
+		if (ft != NONE && !field_visible(bt, idx, NT(n))) return set_type(n, T_BAD_ID);
+	} else ft = builtin_field(bt, f, &off);
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
 		if (b->kind == TY_UNION) error_at(NT(n), "%s is a union; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
@@ -2132,6 +2146,22 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	if (ty->kind != TY_STRUCT && ty->kind != TY_STR) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
+	if (types.v[t].decl != NONE && decls.v[types.v[t].decl].mod != cur_mod) {
+		/* from another module a literal needs every field pub */
+		char names[256]; size_t l = 0; names[0] = 0;
+		for (u32 i = 0; i < nf; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			if (f.priv && l < sizeof names - 64) l += (size_t)snprintf(names + l, sizeof names - l, "%s%s", l ? ", " : "", str_of(f.name));
+		}
+		if (l) {
+			error_at(NT(n), "%s has private fields (%s), build it with a function from its module", type_str(t), names);
+			u32 na = call_nargs, *c = xrealloc(NULL, (na + 1) * sizeof *c);   /* the values still get their own errors */
+			memcpy(c, call_args, na * sizeof *c);
+			for (u32 i = 0; i < na; i++) check_expr(NK(c[i]) == N_NAMED ? NA(c[i]) : c[i], NONE);
+			free(c);
+			return set_type(n, T_BAD_ID);
+		}
+	}
 	u32 res_small[64], *res = nf <= 64 ? res_small : xrealloc(NULL, nf * sizeof *res);   /* any number of fields */
 	for (u32 i = 0; i < nf; i++) res[i] = NONE;
 	int single = (types.v[t].flags & TF_VARIANT) && nf == 1 && tfields.v[types.v[t].fields].name == S_value;

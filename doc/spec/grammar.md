@@ -59,8 +59,8 @@ decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
 fn_decl     = [ "#unsafe" ] "fn" snake [ tparams ] "(" [ params ] ")" [ "->" type ] block
 params      = param { "," param } [ "," ]
 param       = [ "own" ] snake ":" type [ "=" expr ]
-struct_decl = [ "own" ] "struct" Camel "{" NL { field NL } "}"
-field       = snake ":" type
+struct_decl = [ "own" ] "struct" Camel "{" NL { [ "pub" ] field NL } "}"
+field       = snake ":" type          (* "pub" only on a struct declaration's fields *)
 union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
 variant     = Camel [ ":" type | "{" NL { field NL } "}" ]
 error_decl  = [ "own" ] "error" Camel [ "{" NL { field NL } "}" | "=" Camel { "|" Camel } ]
