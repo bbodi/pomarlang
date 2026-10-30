@@ -8,6 +8,13 @@
 | `Str`            | a plain slice of bytes, UTF-8, pointer plus length    |
 | `String(cap = n)` | a fixed-capacity byte builder in the current arena   |
 
+`Str` is a plain struct, `pub struct Str { ptr: *u8, len: int }`, declared in
+`std/str.pmr`. That module is the prelude: every program loads it without an
+import and `Str` is visible in every module, unqualified. The compiler takes
+that declaration as the Str type, so literals, printing and the operations below
+are built on it, and `std` can build a `Str` with a struct literal. The fields
+are public: `s.ptr` and `s.len` read them (`s.len()` is the same number).
+
 `Str` is 16 bytes and copies freely. `String` is plain too, and converts to
 `Str` by itself; pushing past `cap` panics like every container.
 
@@ -44,6 +51,21 @@ string::concat(a, b)          // a new String in the current arena
 `s == t` is the error `Str has no ==, use eq`. `==` stays for numbers,
 `bool`, bytes, and pointers.
 
+## 3a. Constructors
+
+The functions in `std/str.pmr`, called as `Str.fn(args)` (functions chapter, 3b):
+
+```
+#unsafe Str.from_ptr(p, n)    // n bytes at p; nothing copied or checked, p must outlive the Str
+Str.from_bytes(b)             // all of an Array(u8), sharing its bytes; slice(b, i, j) first for a part
+Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen bytes; a null p gives ""
+Str(ptr = p, len = n)         // the literal, a plain struct
+```
+
+`from_cstr` is safe in the sense that it never reads past `maxlen`; it still trusts
+that `maxlen` bytes at `p` are readable. `#str(p, n)` no longer exists; using it is
+the error `#str is gone: use #unsafe Str.from_ptr(p, n), Str.from_bytes(b) or Str.from_cstr(p, maxlen)`.
+
 ## 4. Iteration
 
 `for b in s` yields `u8`. `for cp in s.chars()` yields code points as
@@ -62,3 +84,5 @@ function in its module, found with the dot-call rule.
 | `write c'a' for a byte or "a" for a Str` | 2     |
 | `not a single byte`                    | 2       |
 | `Str has no ==, use eq`                | 3       |
+| `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
+| `#str is gone: use #unsafe Str.from_ptr(p, n), ...` | 3a |

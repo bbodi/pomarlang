@@ -203,12 +203,13 @@ a compile error.
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
-| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str` |
+| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; fields `s.ptr`, `s.len` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
-| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p)` |
+| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe Array(T).from_ptr(p, n)` |
+| Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
 
 ## Pools and index overloading
 
@@ -243,6 +244,25 @@ pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
 They are found like a dot-call's function: in the module that declares the type, or in the current
 module when it takes the type. `Array`, `Map` and `Str` index as before. `let mut` and `*mut` decide
 what may be written, as everywhere.
+
+## Str
+
+`Str` is a plain struct declared in `std/str.pmr`, which every program loads
+with no import: `pub struct Str { ptr: *u8, len: int }`. Literals, `{}`,
+`for b in s`, `s[i]`, `len(s)`, `split`, `chars` and the builtins above work on
+it; `s.ptr` and `s.len` read the fields (`s.len()` and `len(s)` stay). Build one
+from bytes you already have with the constructors in that file:
+
+```
+let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must stay valid
+let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
+let c = Str.from_bytes(slice(buf, 2, 6))   // a part of it
+let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
+let e = Str(ptr = p, len = n)         // the struct literal works too
+```
+
+`#str(p, n)` is gone. `#unsafe Array(T).from_ptr(p, n)` is the same for C memory
+as an `Array(T)`: `len` and `cap` are both `n`, nothing is copied. `#array(p, n)` is gone.
 
 ## Loops and blocks
 
@@ -284,7 +304,7 @@ offscreen `target` and `read_rgb` for headless frames.
 
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
-`std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`std/str` is the prelude (see Str). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
 wasm too, through the host in `rt/wasm/host.mjs`.
@@ -313,7 +333,8 @@ The values are library names, never flags; the compiler spells them for the
 linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.
 
-Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`.
+Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`. C memory comes back as
+`#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Limits
 

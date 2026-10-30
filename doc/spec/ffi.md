@@ -12,7 +12,11 @@ extern fn host_log(msg: *u8, n: usize)
 
 Only these types cross: numeric types, `bool`, pointers to them, and
 pointers to `#packed` structs of them. `Str`, `Array`, `Map`, `String`,
-unions, and own types do not. Pass a `Str` as `s.ptr` and `s.len()`.
+unions, and own types do not. Pass a `Str` as `s.ptr` and `s.len()`. C memory
+comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
+`Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
+pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
+`Array(u8, len = n)` and letting C fill it.
 
 On native an `extern` is a symbol from a linked library. On wasm it is an
 import from the host, module `env`, same name. `#link("name")` on the
@@ -85,6 +89,14 @@ checked as usual: a call to another unsafe function inside it needs its own
 mark. `for` and `x[i]` call `each` and `index` without a place for the mark,
 so those cannot be `#unsafe fn`.
 
+## 3b. Views of C memory
+
+`#unsafe Array(T).from_ptr(p, n)` is a builtin constructor of `Array`: `p` is a `*T` or
+`*mut T`, `n` an `int`, and the result is an `Array(T)` with `len = cap = n` over the memory at `p`.
+Nothing is copied or checked, so `p` must stay valid and hold `n` elements, and the mark is required
+(`Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)`). The `Str` equivalents are in the
+strings chapter. `#str` and `#array` are gone; using them is an error that names the replacement.
+
 ## 3. The other unchecked operations
 
 | Operation          | Does                                             |
@@ -93,6 +105,7 @@ so those cannot be `#unsafe fn`.
 | `#bitcast(T, v)`   | reinterpret bits, same size only                 |
 | `#unsafe forget(own x)` | marks an own value consumed and does nothing |
 | `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
+| `#unsafe Array(T).from_ptr(p, n)` | an `Array(T)` over C memory         |
 | `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
 
 Grepping for `#cast`, `#bitcast`, `forget`, `move_out`, and `#unsafe` finds every line
@@ -124,4 +137,6 @@ signature. On wasm it is an export; on native an exported symbol.
 | `Str cannot cross an extern boundary, pass ptr and len` | 1 |
 | `write is extern, write #unsafe write(…)`      | 2       |
 | `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
+| `Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)` | 3b |
+| `#array is gone: use #unsafe Array(T).from_ptr(p, n)` | 3b |
 | `#bitcast between sizes 8 and 4`               | 3       |

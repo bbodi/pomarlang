@@ -278,6 +278,14 @@ The first implementation follows this plan with these differences:
   case for either. The synthetic calls carry `C_USERIDX`, which selects the
   lookup that tries the type's own module first.
 - `Pool(T)` is `std/pool.pmr`, not a compiler type.
+- `Str` is declared in `std/str.pmr`, the prelude, which the driver loads after the main
+  module in every build (one more tiny module to parse). Collect binds that struct decl to
+  the fixed type id `T_STR_ID` (kind `TY_STR`, so the builtins and codegen are untouched);
+  `types_init` seeds its two fields, and `fill_type` only checks the declaration against them.
+  Struct literals, `s.len` and `Str.fn(...)` treat `TY_STR` like a struct. The module is named
+  `std_str` internally so symbols of a user's own `str` module do not collide.
+- `Array(T).from_ptr(p, n)` is a builtin (`BI_ARRAY_FROM_PTR`), reached from `check_type_call`
+  when the type is `Array`; `#str` and `#array` no longer exist.
 - wasm32 goes through tinygen's C output and clang. The runtime has a
   freestanding branch, and `rt/wasm/host.mjs` provides output, files, time
   and math.

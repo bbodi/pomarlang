@@ -71,8 +71,11 @@ inference works as for any call (arguments, expected type). The parser takes
 `.name(` follows the closing paren; a struct literal names its fields, so the
 two never meet.
 
-Builtin types have none yet: `Str.from_bytes(b)` is `Str has no constructor
-functions`.
+`Str` is declared in `std/str.pmr`, so its constructors are ordinary ones:
+`Str.from_bytes(buf)`, `Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)`
+(strings chapter, 3a). `Array` has one builtin constructor,
+`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b). `Map` and `String` have none:
+`Map.make()` is `Map has no constructor functions`.
 
 ## 3a. Index and loop overloading
 
@@ -192,7 +195,8 @@ is a statement. There is no other expression form of `if`, and no ternary.
 | `cannot iterate over Opaque: it has no each function` | 3a |
 | `Vec2 has no function nope in geom`         | 3b      |
 | `Vec2.len is not a constructor of Vec2: it returns f64; call it as v.len()` | 3b |
-| `Str has no constructor functions`          | 3b      |
+| `Str has no function nope in std_str`       | 3b      |
+| `Map has no constructor functions`          | 3b      |
 | `300 does not fit u8`                       | 5       |
 | `f64 to int loses precision, use #cast`     | 5       |
 | `mixed operators need parentheses`          | 6       |

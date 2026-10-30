@@ -144,7 +144,10 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
   `a + b orelse 0` needs parentheses.
 - `Camel { "." Camel } call_args` is a constructor or a variant with a
   payload: `Point(x = 1)`, `Packet.Ping(42)`. Without `call_args` it is a
-  payload-less variant: `Packet.Empty`.
+  payload-less variant: `Packet.Empty`. `Camel(types) "." snake call_args` is a
+  constructor call: `Pool(Ship).make(8)`, `Str.from_bytes(b)`,
+  `#unsafe Array(u8).from_ptr(p, n)`; `Array(` with a `=` among the arguments is
+  `Array(T, cap = n)` instead.
 - `snake "::" snake` is a module-qualified function or static.
   `snake "::" Camel` is a module-qualified type and lives in `type`.
 - A `block_expr` is only valid as an argument to a `#block` parameter;

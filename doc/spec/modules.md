@@ -52,7 +52,9 @@ fmt::dump(p)               // fmt is neither, stays qualified
 ```
 
 Builtin types count as declared in a builtin module that is always in
-scope, so `a.len()` works without an import.
+scope, so `a.len()` works without an import. `Str` is declared in `std/str.pmr`,
+the prelude: the one module every program loads without an import, with `Str` visible
+unqualified everywhere.
 
 `Type.f(args)` looks `f` up in the module that declares `Type` (functions
 chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.
