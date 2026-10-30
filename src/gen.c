@@ -5,22 +5,22 @@
 #include "tinygen.h"
 #include <math.h>
 
-static tyg_module *M;
+static __thread tyg_module *M;
 int gen_release;               /* --release: unchecked casts */
-static tyg_proc *P;
-static tyg_file *mod_file;
+static __thread tyg_proc *P;
+static __thread tyg_file *mod_file;
 
 /* ---- storage of declarations ---- */
 enum { ST_NONE, ST_LOCAL, ST_VAL, ST_SYM };
 typedef struct { u8 kind; i32 base; } Store;
-static Store *dstore;      /* per decl */
-static tyg_sym *dsym;      /* per decl: functions, statics, externs */
-static tyg_sig **sigcache; /* per sig */
-static u32 dcap;
+static __thread Store *dstore;      /* per decl */
+static __thread tyg_sym *dsym;      /* per decl: functions, statics, externs */
+static __thread tyg_sig **sigcache; /* per sig */
+static __thread u32 dcap;
 
 typedef struct { u32 body; u32 drec; u32 np; u32 frame; TypeId bt; } BlockBind;
-static VEC(BlockBind) binds;
-static u32 *dbind;         /* per decl: block binding index */
+static __thread VEC(BlockBind) binds;
+static __thread u32 *dbind;         /* per decl: block binding index */
 
 static tyg_addr store_addr(Store s) {
 	switch (s.kind) {
@@ -34,13 +34,13 @@ static tyg_addr store_addr(Store s) {
 
 /* ---- frames and loops ---- */
 typedef struct { int is_inline; tyg_block exit; tyg_addr result; int has_result; TypeId ret; u32 arena; } Frame;
-static VEC(Frame) frames;
-static u32 cur_frame;
-static u32 cur_arena;
+static __thread VEC(Frame) frames;
+static __thread u32 cur_frame;
+static __thread u32 cur_arena;
 enum { GL_LOOP, GL_BLOCKRUN };
 typedef struct { int kind; StrId label; u32 frame; tyg_block brk, cont; u32 arena; int inline_for; } GLoop;
-static VEC(GLoop) gloops;
-static u32 here_tok = NONE;
+static __thread VEC(GLoop) gloops;
+static __thread u32 here_tok = NONE;
 
 /* ---- types ---- */
 static tyg_scalar sc(TypeId t) {
@@ -58,12 +58,13 @@ static int is_scalar(TypeId t) { return type_is_scalar(t); }
 static u32 tsize(TypeId t) { type_layout(t, NONE); return types.v[t].size; }
 static u32 talign(TypeId t) { type_layout(t, NONE); return types.v[t].align ? types.v[t].align : 1; }
 
+static __thread const tyg_type **tgc;   /* per type: its tinygen type in this thread's module */
 static const tyg_type *tgrecord(TypeId t);
 
 /* the tinygen type of a value: scalars as themselves, everything else as a record */
 static const tyg_type *tgtype(TypeId t) {
 	Type *ty = &types.v[t];
-	if (ty->tg) return ty->tg;
+	if (tgc[t]) return tgc[t];
 	const tyg_type *r;
 	switch (ty->kind) {
 	case TY_BOOL: case TY_U8: r = tyg_type_int(M, TYG_I8, 0); break;
@@ -81,7 +82,7 @@ static const tyg_type *tgtype(TypeId t) {
 	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
 	default: r = tgrecord(t); break;
 	}
-	types.v[t].tg = r;
+	tgc[t] = r;
 	return r;
 }
 
@@ -179,7 +180,7 @@ static int terminated(void) { return tyg_block_terminated(P); }
 
 /* ---- runtime calls ---- */
 typedef struct { const char *name; tyg_sym sym; } RtFn;
-static RtFn rtfns[128]; static int nrt;
+static __thread RtFn rtfns[128]; static __thread int nrt;
 static tyg_sym rt_sym(const char *name) {
 	for (int i = 0; i < nrt; i++) if (!strcmp(rtfns[i].name, name)) return rtfns[i].sym;
 	rtfns[nrt].name = name;
@@ -205,7 +206,7 @@ static tyg_val rtcall(const char *name, char ret, const char *kinds, ...) {
 }
 
 /* string literals, NUL terminated so they double as C strings */
-static tyg_sym *strsyms; static u32 strsyms_cap;
+static __thread tyg_sym *strsyms; static __thread u32 strsyms_cap;
 static tyg_sym str_sym(StrId s) {
 	if (s >= strsyms_cap) {
 		u32 nc = s + 1024;
@@ -475,7 +476,7 @@ static tyg_cond cmp_cond(int op, TypeId t) {
 }
 
 static void panic_at(u32 tok, const char *msg);
-static u32 arith_tok = NONE;   /* the operator being generated, for division panics */
+static __thread u32 arith_tok = NONE;   /* the operator being generated, for division panics */
 
 /* integer division and remainder: zero panics; MIN / -1 wraps instead of trapping */
 static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
@@ -502,7 +503,7 @@ static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
 
 /* debug builds: + - * on integers panic on overflow; --release and the wrapping_
    builtins wrap. Each check runs at the operand width. */
-static int wrapping_now;
+static __thread int wrapping_now;
 
 static tyg_val checked(int op, tyg_val a, tyg_val b, TypeId t) {
 	tyg_scalar s = sc(t);
@@ -1595,7 +1596,7 @@ static void gen_block(u32 n) {
  * Builtins
  * ====================================================================== */
 
-static u32 bargs[16]; static u32 bnargs;
+static __thread u32 bargs[16]; static __thread u32 bnargs;
 
 
 /* a Str value from an argument that is a Str, a String, or a pointer to one */
@@ -2341,17 +2342,27 @@ static void gen_entry(void) {
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in entry)\n", tyg_error(M)); exit(1); }
 }
 
-int gen_program(const char *obj_path, int emit_c) {
+/* ---- the program, generated by worker threads: each owns a tinygen module and writes
+   one object (or C file) for its share of the functions; worker 0 also writes the
+   statics and the entry. ---- */
+#include <pthread.h>
+
+typedef struct { int index, count, emit_c; char path[4096]; u32 *fns; u32 nfns; int failed; } Worker;
+static u8 *fn_worker;   /* per decl: which worker defines the function */
+
+static void *gen_worker(void *arg) {
+	Worker *w = arg;
 	tyg_target tg = tyg_host_target();
 	tg.debug_info = TYG_DEBUG_DEFAULT;
-	if (emit_c) tg.output = TYG_OUTPUT_C;
+	if (w->emit_c) tg.output = TYG_OUTPUT_C;
 	M = tyg_module_new(tg, mods.v[0].path);
-	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); return 1; }
+	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); w->failed = 1; return NULL; }
 	dcap = decls.n + 1;
 	dstore = xcalloc(dcap * sizeof *dstore);
 	dsym = xcalloc(dcap * sizeof *dsym);
 	dbind = xcalloc(dcap * sizeof *dbind);
 	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
+	tgc = xcalloc((types.n + 1) * sizeof *tgc);
 	mod_file = xcalloc(mods.n * sizeof *mod_file);
 	for (u32 m = 0; m < mods.n; m++) mod_file[m] = tyg_debug_file(M, mods.v[m].path);
 	char name[512];
@@ -2362,20 +2373,72 @@ int gen_program(const char *obj_path, int emit_c) {
 		for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
 			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
-			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | ((dd->flags & DF_PUB) && 0 ? TYG_SYM_GLOBAL : TYG_SYM_GLOBAL));
+			/* defined here, or by another worker's object */
+			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
 		} else if (dd->kind == D_EXTERN) {
 			Sig *s = &sigs.v[dd->aux];
 			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
 		} else if (dd->kind == D_STATIC) {
 			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
-			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL);
+			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 			TypeId t = dd->type;
-			tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
+			if (w->index == 0) tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
 		}
 	}
-	for (u32 i = 0; i < fn_order.n; i++) gen_fn(fn_order.v[i]);
-	gen_entry();
-	if (tyg_module_write(M, obj_path)) { fprintf(stderr, "tinygen: %s\n", tyg_error(M)); return 1; }
+	for (u32 i = 0; i < w->nfns; i++) gen_fn(w->fns[i]);
+	if (w->index == 0) gen_entry();
+	if (tyg_module_write(M, w->path)) { fprintf(stderr, "tinygen: %s\n", tyg_error(M)); w->failed = 1; }
 	tyg_module_free(M);
-	return 0;
+	return NULL;
+}
+
+/* Writes the program as `count` objects (or C files) base.0.o, base.1.o, ...; their
+   paths go into `objs`. One worker for a small program, more as it grows. */
+int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap) {
+	/* everything the workers read is settled first: layouts, line tables */
+	for (u32 t = 0; t < types.n; t++) type_layout(t, NONE);
+	prepare_line_starts();
+	u64 work = 0;
+	for (u32 i = 0; i < fn_order.n; i++) work += decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
+	int count = threads;
+	/* ~40k nodes per tinygen worker before splitting pays; C compiles are ~50x slower, so the
+	   C paths split much finer */
+	if (count <= 0) count = (int)(work / (emit_c ? 4000 : 40000)) + 1;
+	if (count > 16) count = 16;
+	if ((u32)count > fn_order.n) count = fn_order.n ? (int)fn_order.n : 1;
+	fn_worker = xcalloc(decls.n + 1);
+	Worker *ws = xcalloc(sizeof(Worker) * (size_t)count);
+	for (int k = 0; k < count; k++) {
+		ws[k].index = k; ws[k].count = count; ws[k].emit_c = emit_c;
+		ws[k].fns = xcalloc(sizeof(u32) * (fn_order.n + 1));
+		snprintf(ws[k].path, sizeof ws[k].path, "%s.%d.%s", base, k, emit_c ? "c" : "o");
+	}
+	/* deal the functions out by size, largest first, to the lightest worker */
+	u32 *order = xcalloc(sizeof(u32) * (fn_order.n + 1));
+	u64 *size = xcalloc(sizeof(u64) * (fn_order.n + 1));
+	for (u32 i = 0; i < fn_order.n; i++) { order[i] = i; size[i] = decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0); }
+	for (u32 i = 1; i < fn_order.n; i++) { u32 x = order[i], j = i; while (j > 0 && size[order[j - 1]] < size[x]) { order[j] = order[j - 1]; j--; } order[j] = x; }
+	u64 *load = xcalloc(sizeof(u64) * (size_t)count);
+	for (u32 i = 0; i < fn_order.n; i++) {
+		int best = 0;
+		for (int k = 1; k < count; k++) if (load[k] < load[best]) best = k;
+		u32 d = fn_order.v[order[i]];
+		ws[best].fns[ws[best].nfns++] = d;
+		load[best] += size[order[i]];
+		fn_worker[d] = (u8)best;
+	}
+	if (count == 1) gen_worker(&ws[0]);
+	else {
+		pthread_t th[16];
+		for (int k = 0; k < count; k++) pthread_create(&th[k], NULL, gen_worker, &ws[k]);
+		for (int k = 0; k < count; k++) pthread_join(th[k], NULL);
+	}
+	int failed = 0;
+	objs[0] = 0;
+	for (int k = 0; k < count; k++) {
+		failed |= ws[k].failed;
+		size_t l = strlen(objs);
+		snprintf(objs + l, cap - l, "%s%s", k ? " " : "", ws[k].path);
+	}
+	return failed;
 }

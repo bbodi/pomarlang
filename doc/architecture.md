@@ -252,10 +252,17 @@ third_party/tinygen/   as a git submodule
 
 The first implementation follows this plan with these differences:
 
-- All modules share one node array and one token array, and the program is
-  one tinygen module written as one object. Per-module objects and the
-  module cache come later.
-- Everything runs on one thread.
+- All modules share one node array and one token array. Parsing and checking
+  run on one thread; together they take about 25 ms for 50,000 lines.
+- Code generation runs on worker threads. The functions are dealt out by
+  size, largest first, to the least loaded worker; each worker owns a
+  tinygen module and writes one object (or one C file), and worker 0 also
+  writes the statics and the entry. Small programs use one worker. The C
+  paths split much finer, since a C compile is about 50 times slower than
+  tinygen, and the C files compile in parallel. Linking uses mold or lld
+  when one is on PATH.
+- The string interner is the only shared structure the workers write; it
+  takes a lock, and its id table is chunked so reads need none.
 - Loops use tinygen blocks and jumps, not the structured calls, so `break`
   and `continue` across inline expansions are plain jumps.
 - Inline functions are expanded by re-walking the callee's nodes with its

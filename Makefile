@@ -12,7 +12,7 @@ build/tinygen.o: $(TINYGEN)/src/*.c $(TINYGEN)/src/*.h $(TINYGEN)/include/tinyge
 
 build/pomar: $(SRC) src/*.h build/tinygen.o
 	@mkdir -p build
-	$(CC) $(CFLAGS) -I$(TINYGEN)/include $(SRC) build/tinygen.o -o $@.tmp && mv $@.tmp $@
+	$(CC) $(CFLAGS) -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
 
 build/rt.o: rt/rt.c
 	@mkdir -p build

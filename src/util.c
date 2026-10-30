@@ -19,36 +19,44 @@ char *xfmt(const char *f, ...) {
 	return xstrdup(buf);
 }
 
-/* ---- interner: open addressing; the bytes live in blocks that never move, so a
-   pointer from str_of stays valid for the whole run ---- */
-static VecU32 slen;
-typedef VEC(const char *) VecPtr;
-static VecPtr sptr;
+/* ---- interner: open addressing; the bytes live in blocks that never move, and the
+   id -> pointer table is chunked so it never moves either: str_of needs no lock while
+   code generator threads intern under the mutex ---- */
+#include <pthread.h>
+#define SCHUNK 4096
+#define SCHUNKS 8192
+static const char **sptr_chunks[SCHUNKS];
+static u32 *slen_chunks[SCHUNKS];
+static u32 nstr;
 static char *blk; static size_t blk_left;
 static u32 *stab; static u32 stab_cap;
+static pthread_mutex_t intern_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static u32 hash_bytes(const char *s, u32 n) {
 	u32 h = 2166136261u;
 	for (u32 i = 0; i < n; i++) { h ^= (u8)s[i]; h *= 16777619u; }
 	return h;
 }
+const char *str_of(StrId id) { return sptr_chunks[id / SCHUNK][id % SCHUNK]; }
+u32 str_len(StrId id) { return slen_chunks[id / SCHUNK][id % SCHUNK]; }
 static void stab_grow(void) {
 	u32 ncap = stab_cap ? stab_cap * 2 : 4096;
 	u32 *nt = xrealloc(NULL, ncap * sizeof *nt);
 	memset(nt, 0xff, ncap * sizeof *nt);
-	for (u32 i = 0; i < sptr.n; i++) {
-		u32 h = hash_bytes(sptr.v[i], slen.v[i]) & (ncap - 1);
+	for (u32 i = 0; i < nstr; i++) {
+		u32 h = hash_bytes(str_of(i), str_len(i)) & (ncap - 1);
 		while (nt[h] != NONE) h = (h + 1) & (ncap - 1);
 		nt[h] = i;
 	}
 	free(stab); stab = nt; stab_cap = ncap;
 }
 StrId intern(const char *s, u32 len) {
-	if ((sptr.n + 1) * 2 >= stab_cap) stab_grow();
+	pthread_mutex_lock(&intern_lock);
+	if ((nstr + 1) * 2 >= stab_cap) stab_grow();
 	u32 h = hash_bytes(s, len) & (stab_cap - 1);
 	while (stab[h] != NONE) {
 		u32 id = stab[h];
-		if (slen.v[id] == len && memcmp(sptr.v[id], s, len) == 0) return id;
+		if (str_len(id) == len && memcmp(str_of(id), s, len) == 0) { pthread_mutex_unlock(&intern_lock); return id; }
 		h = (h + 1) & (stab_cap - 1);
 	}
 	if (blk_left < (size_t)len + 1) {
@@ -57,29 +65,38 @@ StrId intern(const char *s, u32 len) {
 	}
 	memcpy(blk, s, len);
 	blk[len] = 0;
-	u32 id = sptr.n;
-	vpush(sptr, (const char *)blk);
-	vpush(slen, len);
+	u32 id = nstr;
+	if (id / SCHUNK >= SCHUNKS) { fprintf(stderr, "too many names\n"); exit(2); }
+	if (!sptr_chunks[id / SCHUNK]) {
+		slen_chunks[id / SCHUNK] = xrealloc(NULL, SCHUNK * sizeof(u32));
+		sptr_chunks[id / SCHUNK] = xrealloc(NULL, SCHUNK * sizeof(char *));
+	}
+	sptr_chunks[id / SCHUNK][id % SCHUNK] = blk;
+	slen_chunks[id / SCHUNK][id % SCHUNK] = len;
+	nstr++;
 	blk += len + 1; blk_left -= len + 1;
 	stab[h] = id;
+	pthread_mutex_unlock(&intern_lock);
 	return id;
 }
 StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
-const char *str_of(StrId id) { return sptr.v[id]; }
-u32 str_len(StrId id) { return slen.v[id]; }
 
 /* ---- diagnostics ---- */
 int n_errors;
 
-void tok_pos(u32 tok, u32 *line, u32 *col) {
-	Module *m = &mods.v[toks.v[tok].mod];
-	u32 off = toks.v[tok].off;
+static void line_starts(Module *m) {
 	if (!m->line_start) {
 		VecU32 ls = {0};
 		vpush(ls, 0);
 		for (u32 i = 0; i < m->src_len; i++) if (m->src[i] == '\n') vpush(ls, i + 1);
 		m->line_start = ls.v; m->nlines = ls.n;
 	}
+}
+void prepare_line_starts(void) { for (u32 i = 0; i < mods.n; i++) line_starts(&mods.v[i]); }
+void tok_pos(u32 tok, u32 *line, u32 *col) {
+	Module *m = &mods.v[toks.v[tok].mod];
+	u32 off = toks.v[tok].off;
+	line_starts(m);
 	u32 lo = 0, hi = m->nlines;
 	while (hi - lo > 1) { u32 mid = (lo + hi) / 2; if (m->line_start[mid] <= off) lo = mid; else hi = mid; }
 	*line = lo + 1; *col = off - m->line_start[lo] + 1;

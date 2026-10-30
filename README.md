@@ -61,11 +61,15 @@ the repository; copy it from the Goose samples.
 
 ## Speed
 
-On a generated 50,000-line program:
+On a generated 50,000-line program, on a 24-core machine:
 
 | Phase | Time |
 |---|---|
-| parse | 18 ms |
-| check | 8 ms |
-| code generation (tinygen) | 69 ms |
-| link (system cc) | 38 ms |
+| parse | 19 ms |
+| check | 5 ms |
+| code generation (tinygen, 8 threads) | 60 ms |
+| link (mold) | 31 ms |
+| **total, debug build** | **122 ms** |
+| total, `--release` (C at -O2, 16 files in parallel) | 4.5 s |
+
+`-j n` sets the number of code generator threads.

@@ -12,7 +12,7 @@
 VecModule mods;
 VecU32 module_init_order;
 
-int gen_program(const char *obj_path, int emit_c);
+int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
 
 static char exe_dir[4096];
@@ -97,13 +97,28 @@ static u32 total_lines(void) {
 }
 
 /* The C compiler and linker, and how it spells things. */
-typedef struct { char cc[512]; int msvc; } Toolchain;
+typedef struct { char cc[512]; int msvc; char ld[64]; } Toolchain;
 
 static Toolchain toolchain(const char *name) {
 	Toolchain t; memset(&t, 0, sizeof t);
 	snprintf(t.cc, sizeof t.cc, "%s", name && *name ? name : "cc");
 	const char *base = strrchr(t.cc, '/'); base = base ? base + 1 : t.cc;
 	t.msvc = !strcmp(base, "cl") || !strcmp(base, "cl.exe");
+	/* the fastest linker on PATH; mold, then lld, else the compiler's default */
+	if (!t.msvc && !getenv("POMAR_NO_FAST_LD")) {
+		const char *path = getenv("PATH");
+		const char *cands[2] = {"mold", "ld.lld"};
+		const char *flags[2] = {" -fuse-ld=mold", " -fuse-ld=lld"};
+		for (int c = 0; c < 2 && !t.ld[0] && path; c++) {
+			char dir[PATH_MAX]; const char *p = path;
+			while (*p && !t.ld[0]) {
+				const char *e = strchr(p, ':'); size_t n = e ? (size_t)(e - p) : strlen(p);
+				snprintf(dir, sizeof dir, "%.*s/%s", (int)n, p, cands[c]);
+				if (access(dir, X_OK) == 0) snprintf(t.ld, sizeof t.ld, "%s", flags[c]);
+				p = e ? e + 1 : p + n;
+			}
+		}
+	}
 	return t;
 }
 
@@ -287,6 +302,7 @@ static void usage(void) {
 		"         --release      tinygen's C through the C compiler at -O2\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
+		"         -j n           code generator threads (default: by program size)\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar check file.pmr\n");
 	exit(2);
@@ -313,7 +329,7 @@ int main(int argc, char **argv) {
 		file = find_main(file);
 	}
 	const char *out = NULL;
-	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0;
+	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0, jobs = 0;
 	const char *cc_name = getenv("CC");
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -321,6 +337,7 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--time")) timing = 1;
 		else if (!strcmp(argv[i], "--quiet")) timing = 0;
 		else if (!strcmp(argv[i], "--release")) release = 1;
+		else if (!strcmp(argv[i], "-j") && i + 1 < argc) jobs = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--cc")) use_cc = 1;
 		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; }
 		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; i++; }
@@ -359,11 +376,11 @@ int main(int argc, char **argv) {
 		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");
 		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, wasm ? ".wasm" : "");
 	}
-	/* the object comes from tinygen directly, or from tinygen's C through a C compiler */
+	/* the objects come from tinygen directly, or from tinygen's C through a C compiler */
 	int via_c = use_cc || release || emit_c || wasm;
-	snprintf(obj, sizeof obj, "%s.%s", exe, via_c ? "c" : "o");
+	char gen_out[16384];
 	gen_release = release;
-	if (gen_program(obj, via_c)) return 1;
+	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;
 	double t3 = now_ms();
 
 	Toolchain tc = toolchain(cc_name);
@@ -375,33 +392,53 @@ int main(int argc, char **argv) {
 	double tc1 = now_ms();
 	/* the module's C objects link before the libraries they may need */
 	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); snprintf(libs, sizeof libs, "%s", both); }
-	char cmdline[16384];
-	if (wasm) {
+
+	/* the generated files, one per code generator thread */
+	char *gfiles[16]; int ngf = 0;
+	for (char *p = strtok(gen_out, " "); p && ngf < 16; p = strtok(NULL, " ")) gfiles[ngf++] = xstrdup(p);
+	char objs[16384] = "";
+	int rc = 0;
+	if (via_c && !wasm) {
+		/* compile the C files in parallel, then link */
+		pid_t pids[16];
+		for (int k = 0; k < ngf; k++) {
+			char cmd[16384];
+			if (tc.msvc) snprintf(cmd, sizeof cmd, "%s /nologo /c /w %s '%s' /Fo'%s.o'", tc.cc, release ? "/O2" : "/Od /Zi", gfiles[k], gfiles[k]);
+			else snprintf(cmd, sizeof cmd, "%s -c -w %s '%s' -o '%s.o'", tc.cc, release ? "-O2" : "-O0 -g", gfiles[k], gfiles[k]);
+			pids[k] = fork();
+			if (pids[k] == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127); }
+			size_t l = strlen(objs);
+			snprintf(objs + l, sizeof objs - l, " '%s.o'", gfiles[k]);
+		}
+		for (int k = 0; k < ngf; k++) { int st = 0; waitpid(pids[k], &st, 0); if (!WIFEXITED(st) || WEXITSTATUS(st)) rc = 1; }
+	} else for (int k = 0; k < ngf; k++) { size_t l = strlen(objs); snprintf(objs + l, sizeof objs - l, " '%s'", gfiles[k]); }
+	char cmdline[32768];
+	if (rc) snprintf(cmdline, sizeof cmdline, "(C compile of the generated files)");
+	else if (wasm) {
 		/* tinygen writes x86-64 C; the code only assumes 8-byte pointer slots, which wasm32 code reads as uintptr_t */
 		snprintf(cmdline, sizeof cmdline,
 			"clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -D__x86_64__ -I%s/../rt/wasm/include -c %s -o %s.o && "
 			"clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -Wl,--export=pmr_start -Wl,--max-memory=4294967296 "
 			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o%s -o %s && rm -f %s.o",
-			exe_dir, obj, obj, obj, exe_dir, cobjs, exe, obj);
-	} else if (release) {
-		/* optimised: the program and the runtime compiled together */
-		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo /O2 /w %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
-		else snprintf(cmdline, sizeof cmdline, "%s -O2 -w %s %s/../rt/rt.c -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
-	} else if (via_c) {
-		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo /Od /Zi /w %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
-		else snprintf(cmdline, sizeof cmdline, "%s -O0 -g -w %s %s/rt.o -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
+			exe_dir, gfiles[0], gfiles[0], gfiles[0], exe_dir, cobjs, exe, gfiles[0]);
+		rc = system(cmdline);
 	} else {
-		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
-		else snprintf(cmdline, sizeof cmdline, "%s %s %s/rt.o -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
+		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
+		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
+		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
+		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
+		rc = system(cmdline);
 	}
-	int rc = system(cmdline);
 	double t4 = now_ms();
 	if (timing && tc1 - tc0 > 0.5) fprintf(stderr, "pomar: C sources %.1f ms\n", tc1 - tc0);
-	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms, %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
-		t1 - t0, t2 - t1, t3 - t2, via_c ? "c compile and link" : "link", t4 - t3, t4 - t0, total_lines(), mods.n,
+	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms (%d thread%s), %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
+		t1 - t0, t2 - t1, t3 - t2, ngf, ngf == 1 ? "" : "s", via_c ? "c compile and link" : "link", t4 - t3, t4 - t0, total_lines(), mods.n,
 		release ? ", release" : via_c && !wasm ? ", via C" : "");
 	if (rc != 0) { fprintf(stderr, "pomar: %s failed:\n  %s\n", via_c ? "the C compile or link" : "link", cmdline); return 1; }
-	if (!emit_c) remove(obj);
+	for (int k = 0; k < ngf; k++) {
+		if (!emit_c) remove(gfiles[k]);
+		if (via_c && !wasm) { char o[4200]; snprintf(o, sizeof o, "%s.o", gfiles[k]); remove(o); }
+	}
 	if (is_run) {
 		char **av = xcalloc(sizeof(char *) * (size_t)(argc + 2));
 		int k = 0;

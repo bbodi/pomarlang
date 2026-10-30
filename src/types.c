@@ -243,7 +243,7 @@ void type_layout(TypeId id, u32 tok) {
 }
 
 const char *type_str(TypeId id) {
-	static char bufs[8][256]; static int bi;
+	static __thread char bufs[8][256]; static __thread int bi;
 	char *b = bufs[bi++ & 7];
 	Type *t = &types.v[id];
 	switch (t->kind) {
