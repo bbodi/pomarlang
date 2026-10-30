@@ -63,7 +63,7 @@ int module_lookup(u32 mod, StrId name) {
 
 static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 	Decl d = {0};
-	d.kind = (u8)kind; d.mod = (u16)mod; d.name = name; d.node = node; d.type = T_BAD_ID; d.aux = NONE; d.aux2 = 0; d.tok = tok;
+	d.kind = (u8)kind; d.mod = (u16)mod; d.name = name; d.node = node; d.type = T_BAD_ID; d.aux = NONE; d.aux2 = 0; d.vdepth = 0; d.tok = tok;
 	vpush(decls, d);
 	return decls.n - 1;
 }
@@ -557,7 +557,6 @@ static void resolve_sigs(void) {
 		}
 		if (dd->kind == D_FN) {
 			u32 rec = NA(n);
-			if (extra.v[rec + 4]) error_at(extra.v[rec + 5], "where clauses are only for builtin generics; user generics do not exist yet");
 			sig_from(d, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 0);
 			if (decls.v[d].name == S_main && decls.v[d].mod == 0) main_decl = d;
 		} else if (dd->kind == D_EXTERN) {
@@ -740,7 +739,7 @@ static u32 declare_local(int kind, StrId name, TypeId type, u32 tok, int flags) 
 	u32 d = new_decl(kind, cur_mod, name, NONE, tok);
 	decls.v[d].type = type;
 	decls.v[d].flags = (u16)flags;
-	decls.v[d].aux2 = arena_depth;
+	decls.v[d].aux2 = decls.v[d].vdepth = arena_depth;
 	if (type_is_own(type) && !(flags & DF_BORROW)) decls.v[d].aux = add_path(NONE, type, name, d);
 	Local l = {name, d};
 	vpush(locals, l);
@@ -806,10 +805,26 @@ static TypeId set_type(u32 n, TypeId t) { node_type[n] = t; return t; }
 /* a variant value used where no type is expected is a value of its union */
 static TypeId decay(TypeId t) { return (types.v[t].flags & TF_VARIANT) ? types.v[t].a : t; }
 
+/* an untyped constant: number literals joined by arithmetic. It takes its type from
+   the context, like a Go constant, and is folded to one value (fold_const) */
 static int is_lit(u32 n) {
-	int k = NK(n);
-	if (k == N_INT || k == N_FLOAT) return 1;
-	if (k == N_UN && NX(n) == T_MINUS) return is_lit(NA(n));
+	switch (NK(n)) {
+	case N_INT: case N_FLOAT: return 1;
+	case N_UN: return (NX(n) == T_MINUS || NX(n) == T_TILDE) && is_lit(NA(n));
+	case N_BIN:
+		switch (NX(n)) {
+		case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT:
+		case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: return is_lit(NA(n)) && is_lit(NB(n));
+		}
+	}
+	return 0;
+}
+static int lit_has_float(u32 n) {
+	switch (NK(n)) {
+	case N_FLOAT: return 1;
+	case N_UN: return lit_has_float(NA(n));
+	case N_BIN: return lit_has_float(NA(n)) || lit_has_float(NB(n));
+	}
 	return 0;
 }
 
@@ -889,29 +904,44 @@ static u32 place_path(u32 n, int *exact) {
 	return NONE;
 }
 
-static int place_root_depth(u32 n) {
+/* the arena depth of the binding a place is rooted in; as_value: of the value the
+   binding holds, which a let of an outer value keeps below the binding's own depth */
+static int place_root_depth_of(u32 n, int as_value) {
 	switch (NK(n)) {
-	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)decls.v[d].aux2 : 0; }
-	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth(NA(n));
-	case N_MARK: return place_root_depth(NA(n));
+	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)(as_value ? decls.v[d].vdepth : decls.v[d].aux2) : 0; }
+	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth_of(NA(n), as_value);
+	case N_MARK: return place_root_depth_of(NA(n), as_value);
 	case N_DEREF:
 		if (node_cfl[n] & C_USERIDX) {   /* x[i] through index: as deep as x */
 			u32 r = NA(NA(n));
 			while (NK(r) == N_ADDR || NK(r) == N_MARK) r = NA(r);
-			return place_root_depth(r);
+			return place_root_depth_of(r, as_value);
 		}
 		return 0;
 	}
 	return 0;
 }
+static int place_root_depth(u32 n) { return place_root_depth_of(n, 0); }
 /* the arena depth a value's memory may belong to */
 static int value_depth(u32 n) {
 	switch (NK(n)) {
-	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth(n);
+	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth_of(n, 1);
 	case N_MARK: return value_depth(NA(n));
 	case N_STR: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
 	case N_TYPEREF: return 0;
 	case N_CALL: case N_DOTCALL:
+		/* a struct, union or variant constructor allocates nothing: it is as inner as
+		   its innermost memory-holding field (fields of plain data do not count) */
+		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && node_type[n] != T_BAD_ID && types.v[node_type[n]].kind == TY_STRUCT) {
+			TypeId t = node_type[n];
+			int d = 0;
+			for (u32 i = 0; i < types.v[t].count; i++) {
+				if (!(types.v[tfields.v[types.v[t].fields + i].type].flags & TF_HOLDS_MEM)) continue;
+				int fd = value_depth(extra.v[node_aux[n] + i]);
+				if (fd > d) d = fd;
+			}
+			return d;
+		}
 		if (node_cfl[n] & C_BUILTIN) {
 			u32 b = node_ref[n], rec = node_aux[n];
 			/* copy allocates in the enclosing arena; some/ok/err only wrap their argument */
@@ -998,6 +1028,126 @@ static TypeId check_int_lit(u32 n, TypeId exp, int neg) {
 	if (t == NONE) t = T_INT_ID;
 	if (!fits(v, t, neg)) error_at(NT(n), "%s%llu does not fit %s", neg ? "-" : "", (unsigned long long)v, type_str(t));
 	return set_type(n, t);
+}
+
+/* ---- folding untyped constants ---- */
+
+__extension__ typedef __int128 i128;
+typedef struct { double d; i128 i; } CVal;
+
+static int cint_ok(i128 v) { return v >= -((i128)1 << 63) && v <= (((i128)1 << 64) - 1); }
+static void cprint(char *buf, i128 v) {
+	u64 m = (u64)(v < 0 ? -v : v);
+	snprintf(buf, 32, "%s%llu", v < 0 ? "-" : "", (unsigned long long)m);
+}
+/* a float constant must be finite and fit its type */
+static int float_fits(double d, TypeId t) {
+	if (d != d || d > 1.7976931348623157e308 || d < -1.7976931348623157e308) return 0;
+	/* 3.4028235677973366e38 is the midpoint past the largest f32: it and beyond round to infinity */
+	return types.v[t].kind != TY_F32 || (d < 3.4028235677973366e38 && d > -3.4028235677973366e38);
+}
+
+/* Evaluate an untyped constant in the domain of its type: floats (fl) or integers.
+   Returns 0 ok, 1 not foldable (the ordinary check reports it), 2 error reported. */
+static int const_eval(u32 n, int fl, TypeId t, CVal *r) {
+	switch (NK(n)) {
+	case N_INT: {
+		u64 v = nums.v[NA(n)];
+		if (fl) r->d = (double)v; else r->i = (i128)v;
+		return 0;
+	}
+	case N_FLOAT:
+		if (!fl) return 1;
+		memcpy(&r->d, &nums.v[NA(n)], 8);
+		return 0;
+	case N_UN: {
+		CVal a;
+		int s = const_eval(NA(n), fl, t, &a);
+		if (s) return s;
+		if (NX(n) == T_MINUS) { if (fl) r->d = -a.d; else r->i = -a.i; return 0; }
+		if (fl) return 1;
+		/* ~ keeps the width of an unsigned type: ~0 is the largest u8 for u8 */
+		r->i = type_is_signed(t) ? ~a.i : (~a.i & (type_bits(t) == 64 ? (i128)UINT64_MAX : (((i128)1 << type_bits(t)) - 1)));
+		return 0;
+	}
+	case N_BIN: {
+		int op = NX(n);
+		CVal a, b;
+		int s = const_eval(NA(n), fl, t, &a);
+		if (s) return s;
+		s = const_eval(NB(n), op == T_SHL || op == T_SHR ? 0 : fl, t, &b);
+		if (s) return s;
+		if (fl) {
+			switch (op) {
+			case T_PLUS: r->d = a.d + b.d; break;
+			case T_MINUS: r->d = a.d - b.d; break;
+			case T_STAR: r->d = a.d * b.d; break;
+			case T_SLASH: r->d = a.d / b.d; break;
+			default: return 1;
+			}
+			/* 1.0 / 0.0 is infinity at run time, as it always was: not folded */
+			return float_fits(r->d, T_F64_ID) ? 0 : 1;
+		}
+		i128 v = 0;
+		switch (op) {
+		case T_PLUS: v = a.i + b.i; break;
+		case T_MINUS: v = a.i - b.i; break;
+		case T_STAR: {
+			u64 ua = (u64)(a.i < 0 ? -a.i : a.i), ub = (u64)(b.i < 0 ? -b.i : b.i);
+			if (ua && ub > UINT64_MAX / ua) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
+			v = a.i * b.i; break;
+		}
+		case T_SLASH: case T_PERCENT:
+			if (b.i == 0) { error_at(NT(n), "division by zero in a constant"); return 2; }
+			v = op == T_SLASH ? a.i / b.i : a.i % b.i; break;
+		case T_AMP: v = a.i & b.i; break;
+		case T_PIPE: v = a.i | b.i; break;
+		case T_CARET: v = a.i ^ b.i; break;
+		case T_SHL: case T_SHR:
+			if (b.i < 0 || b.i > 63) { error_at(NT(n), "a shift count must be 0 to 63"); return 2; }
+			v = op == T_SHL ? a.i * ((i128)1 << (int)b.i) : a.i >> (int)b.i;
+			if (op == T_SHL && a.i != 0 && (v / ((i128)1 << (int)b.i)) != a.i) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
+			break;
+		}
+		if (!cint_ok(v)) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
+		r->i = v;
+		return 0;
+	}
+	}
+	return 1;
+}
+
+/* A constant expression made only of literals folds to one value of the type its context
+   asks for (a number type), else f64 if it has a float literal, else int. The value must
+   fit that type. gen emits the folded value instead of the operations. */
+static int fold_const(u32 n, TypeId exp, TypeId *out) {
+	if (!is_lit(n)) return 0;
+	if (NK(n) == N_UN && NX(n) == T_MINUS && (NK(NA(n)) == N_INT || NK(NA(n)) == N_FLOAT)) return 0;
+	TypeId t = lit_target(exp);
+	int has_float = lit_has_float(n);
+	if (t == NONE || (has_float && !type_is_float(t))) t = has_float ? T_F64_ID : T_INT_ID;
+	int fl = type_is_float(t);
+	CVal v;
+	int s = const_eval(n, fl, t, &v);
+	if (s == 1) return 0;
+	if (s == 0) {
+		char buf[32];
+		if (fl) {
+			if (!float_fits(v.d, t)) { snprintf(buf, sizeof buf, "%g", v.d); error_at(NT(n), "%s does not fit %s", buf, type_str(t)); s = 2; }
+			else if (types.v[t].kind == TY_F32) v.d = (double)(float)v.d;
+		} else if (!fits((u64)(v.i < 0 ? -v.i : v.i), t, v.i < 0)) {
+			cprint(buf, v.i);
+			error_at(NT(n), "%s does not fit %s", buf, type_str(t));
+			s = 2;
+		}
+	}
+	u64 bits = 0;
+	if (s == 0) { if (fl) memcpy(&bits, &v.d, 8); else bits = (u64)(i64)v.i; }
+	vpush(nums, bits);
+	node_aux[n] = nums.n - 1;
+	node_cfl[n] |= C_FOLD;
+	*out = set_type(n, t);
+	return 1;
 }
 
 static void narrow_lookup(u32 n) {
@@ -1466,7 +1616,7 @@ static TypeId peek_arg_w(u32 a, int w) {
 	case N_FLOAT: return T_F64_ID;
 	case N_BLOCKEXPR: return NONE;
 	}
-	if (is_lit(a)) return NK(NA(a)) == N_FLOAT ? T_F64_ID : T_INT_ID;
+	if (is_lit(a)) return lit_has_float(a) ? T_F64_ID : T_INT_ID;
 	int sup = suppress_use; suppress_use = 1;
 	write_ctx = w;
 	TypeId t = check_expr(a, NONE);
@@ -2223,19 +2373,54 @@ static TypeId check_branch(u32 b, TypeId exp, int as_value) {
 	return reach ? T_NOTHING_ID : T_NEVER_ID;
 }
 
+/* a branch value that is an untyped constant, or an if/match all of whose branches are: it
+   takes the type of a typed sibling branch (see check_if, check_match) */
+static int is_untyped(u32 b) {
+	switch (NK(b)) {
+	case N_BLOCK: {
+		if (NB(b) != 1) return 0;
+		u32 s = extra.v[NA(b)];
+		return NK(s) == N_EXPRSTMT && is_untyped(NA(s));
+	}
+	case N_IF: {
+		u32 t = extra.v[NB(b)], e = extra.v[NB(b) + 1];
+		return e != NONE && is_untyped(t) && is_untyped(e);
+	}
+	case N_MATCH: {
+		u32 rec = NB(b), narms = extra.v[rec + 1];
+		if (!narms) return 0;
+		for (u32 i = 0; i < narms; i++) if (!is_untyped(NA(extra.v[rec + 2 + i]))) return 0;
+		return 1;
+	}
+	}
+	return is_lit(b);
+}
+
 static TypeId check_if(u32 n, TypeId exp, int as_value) {
 	check_value(NA(n), T_BOOL_ID, MV_BORROW);
 	u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
 	Acc acc = {0};
-	TypeId tt = check_branch(then, exp, as_value);
-	acc_add(&acc, limit, NT(n), "the then-branch");
-	snap_restore(s0); reach = r0;
-	TypeId te = T_NOTHING_ID;
-	if (els != NONE) te = check_branch(els, exp, as_value);
-	else if (as_value) error_at(NT(n), "if used as a value needs an else");
-	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), els != NONE ? "the else-branch" : "the missing else");
+	/* with no type asked for, an untyped constant branch is checked second and takes the
+	   other branch's number type; if only the then-branch is untyped the order swaps */
+	int free_ty = as_value && els != NONE && lit_target(exp) == NONE;
+	int swap = free_ty && is_untyped(then) && !is_untyped(els);
+	TypeId tt, te = T_NOTHING_ID;
+	if (!swap) {
+		tt = check_branch(then, exp, as_value);
+		acc_add(&acc, limit, NT(n), "the then-branch");
+		snap_restore(s0); reach = r0;
+		if (els != NONE) te = check_branch(els, free_ty && is_untyped(els) && !is_untyped(then) && type_is_num(tt) ? tt : exp, as_value);
+		else if (as_value) error_at(NT(n), "if used as a value needs an else");
+		acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), els != NONE ? "the else-branch" : "the missing else");
+	} else {
+		te = check_branch(els, exp, as_value);
+		acc_add(&acc, limit, NT(els), "the else-branch");
+		snap_restore(s0); reach = r0;
+		tt = check_branch(then, type_is_num(te) ? te : exp, as_value);
+		acc_add(&acc, limit, NT(n), "the then-branch");
+	}
 	snap_free(&s0);
 	acc_finish(&acc);
 	if (!as_value) return set_type(n, reach ? T_NOTHING_ID : T_NEVER_ID);
@@ -2301,6 +2486,8 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	Snap s0 = snap_take(); int r0 = reach;
 	Acc acc = {0};
 	TypeId rt = NONE; u32 rt_node = NONE;
+	/* untyped constant arms wait until the typed arms have set the type (see check_if) */
+	u32 *deferred = xcalloc((narms + 1) * 4); u32 ndef = 0;
 	for (u32 i = 0; i < narms; i++) {
 		u32 arm = extra.v[rec + 2 + i];
 		snap_restore(s0); reach = r0;
@@ -2324,8 +2511,10 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 				if (is_place(scrut)) vpush(narrows, w);
 			}
 		}
-		TypeId bt = check_branch(NA(arm), exp, as_value);
-		if (as_value) {
+		int defer = as_value && lit_target(exp) == NONE && is_untyped(NA(arm));
+		TypeId bt = defer ? NONE : check_branch(NA(arm), exp, as_value);
+		if (defer) deferred[ndef++] = arm;
+		else if (as_value) {
 			if (rt == NONE || types.v[rt].kind == TY_NEVER) { rt = bt; rt_node = NA(arm); }
 			else if (exp == NONE) rt = unify_branches(rt_node, rt, NA(arm), bt, NT(arm));
 		}
@@ -2337,6 +2526,13 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	free(seen);
 	snap_free(&s0);
 	acc_finish(&acc);
+	for (u32 i = 0; i < ndef; i++) {
+		u32 arm = deferred[i];
+		TypeId bt = check_branch(NA(arm), rt != NONE && type_is_num(rt) ? rt : exp, as_value);
+		if (rt == NONE || types.v[rt].kind == TY_NEVER) { rt = bt; rt_node = NA(arm); }
+		else if (exp == NONE) rt = unify_branches(rt_node, rt, NA(arm), bt, NT(arm));
+	}
+	free(deferred);
 	if (!as_value) return set_type(n, reach ? T_NOTHING_ID : T_NEVER_ID);
 	if (exp != NONE) rt = exp;
 	return set_type(n, rt == NONE ? T_BAD_ID : rt);
@@ -2649,7 +2845,13 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	TypeId t = T_BAD_ID;
 	switch (k) {
 	case N_INT: t = check_int_lit(n, exp, 0); break;
-	case N_FLOAT: { TypeId lt = lit_target(exp); t = set_type(n, lt != NONE && type_is_float(lt) ? lt : T_F64_ID); break; }
+	case N_FLOAT: {
+		TypeId lt = lit_target(exp);
+		t = set_type(n, lt != NONE && type_is_float(lt) ? lt : T_F64_ID);
+		double d; memcpy(&d, &nums.v[NA(n)], 8);
+		if (!float_fits(d, t)) { char b[32]; snprintf(b, sizeof b, "%g", d); error_at(NT(n), "%s does not fit %s", b, type_str(t)); }
+		break;
+	}
 	case N_CHAR: t = set_type(n, T_U8_ID); break;
 	case N_STR: t = set_type(n, T_STR_ID); break;
 	case N_BOOL: t = set_type(n, T_BOOL_ID); break;
@@ -2723,6 +2925,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	}
 	case N_UN: {
 		int op = NX(n);
+		if (fold_const(n, exp, &t)) break;
 		if (op == T_MINUS) {
 			if (NK(NA(n)) == N_INT) { t = check_int_lit(NA(n), exp, 1); if (!type_is_signed(t)) error_at(NT(n), "-%llu does not fit %s", (unsigned long long)nums.v[NA(NA(n))], type_str(t)); }
 			else t = check_value(NA(n), lit_target(exp), MV_BORROW);
@@ -2733,7 +2936,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		t = set_type(n, t);
 		break;
 	}
-	case N_BIN: t = check_bin(n, exp); break;
+	case N_BIN: if (!fold_const(n, exp, &t)) t = check_bin(n, exp); break;
 	case N_CALL: case N_DOTCALL: t = check_call(n, exp); break;
 	case N_TYPEREF: {
 		TypeId save_hint = generic_hint;
@@ -2853,6 +3056,8 @@ static void check_let(u32 n) {
 	int mut = (NF(n) & F_MUT) != 0;
 	if (mut) check_launder(NA(n), t, NT(NA(n)));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
+	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
+	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	node_type[n] = dt;
 }
 

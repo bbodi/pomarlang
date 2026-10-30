@@ -23,7 +23,7 @@ make wasm                             # also builds the wasm32 runtime
 ## Names and lines
 
 - `CamelCase` is a type or a variant. `snake_case` is a value, function, field
-  or module. `ALL_CAPS` of two or more characters is a value, for constants (`MAX`, `N2`). A single capital (`T`) is a type name, kept for type parameters.
+  or module. A name with no lowercase letter and at least two capital letters is a value, for constants (`MAX`, `KEY_F1`, `GL_TRIANGLES`). Digits and underscores do not count as letters, so `T`, `F1`, `V2`, `A4` are type names (type parameters, variants).
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
   `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
@@ -40,8 +40,9 @@ make wasm                             # also builds the wasm32 runtime
   operator are fine: `a + b + c`. `x % 2 == 0` needs `(x % 2) == 0`.
 - `and or not` for booleans. `& | ^ << >> ~` for bits. No `==` on `Str` (use
   `a.eq(b)`) or on structs. Enum-like unions (no payloads) compare with `==`.
-- Integer literals take the type the context asks for: `let x: u8 = 200`.
-  `u8 + 100` stays `u8`. Lossless widening is implicit (`u8` to
+- Number literals take the type the context asks for: `let x: u8 = 200`.
+  `u8 + 100` stays `u8`. Literals joined by operators (`2 * 3`, `10.0 * 0.69`)
+  fold into one constant that takes the type of what it meets, and must fit. Lossless widening is implicit (`u8` to
   `int`, any int to `f64`, `f32` to `f64`); everything else is written out.
 - `+ - *` on integers panic on overflow in a debug build and wrap in
   `--release`. Hashes and random generators wrap on purpose with

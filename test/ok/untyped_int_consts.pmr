@@ -1,0 +1,64 @@
+// Untyped integer constants take the type of the value they meet; chains of literals fold
+// first. Every width, mixed chains, if/else both orders, comparisons, unary minus.
+struct Pix { r: u8, g: i8, w: u16, h: i16 }
+
+fn take_u8(v: u8) -> u8 { return v }
+fn ret_i16() -> i16 { return 100 * 300 }
+fn ret_u64() -> u64 { return 4294967296 * 4294967295 }
+fn pick(c: bool, v: u8) -> u8 { return if c then v else 2 * 100 }
+fn pick2(c: bool, v: u8) -> u8 { return if c then 5 * 5 else v }
+fn deep(a: bool, b: bool, v: i16) -> i16 { return if a then v else if b then 100 * 100 else -(100 * 100) }
+
+fn main() {
+    let b: u8 = 10
+    let s: i8 = 3
+    let h: u16 = 7
+    let i: i16 = 7
+    let w: u32 = 7
+    let l: i32 = 7
+    let q: u64 = 7
+    let k: i64 = 7
+    let n: int = 7
+    let un: uint = 7
+    println("{} {} {}", 2 * 3 * b, b * 2 * 3, (2 * 3) + b)
+    println("{} {} {}", (10 * 2) + s, 2 * 3 * s, (60 - 100) * s)
+    println("{} {} {}", ((200 * 200) - 40000) + h, i + (100 * 300), i - (100 * 300))
+    println("{} {} {}", w * 1000 * 1000, l * 1000 * -1000, q * 1000000 * 1000000)
+    println("{} {} {}", k * (1 << 40), n * 1000000 * 1000000, un * 3 * 7)
+    println("{} {} {}", (7 / 2) * b, (7 % 4) * b, (7 / 2) * (7 / 2) * b)
+    println("{} {} {}", (6 & 3) | 8, 1 << 3, 255 >> 4)
+
+    // expected types
+    let v: u8 = 20 * 12
+    let t: i8 = -(10 * 12)
+    println("{} {} {} {}", v, t, take_u8(5 * 50), ret_i16())
+    println("{}", ret_u64())
+    let p = Pix(r = 25 * 10, g = -(2 * 64), w = 200 * 300, h = -200 * 100)
+    println("{} {} {} {}", p.r, p.g, p.w, p.h)
+    let mut arr = Array(u8, cap = 2)
+    push(&mut arr, 15 * 17)
+    push(&mut arr, 255 - (5 * 5))
+    println("{} {}", arr[0], arr[1])
+    let nt: u8 = ~0
+    let nt2 = ~(1 << 3)
+    println("{} {}", nt, nt2)
+
+    // comparisons
+    println("{} {} {}", b < (2 * 6), b >= (2 * 5), (4 * 4) > b)
+    println("{} {}", s == (6 - (1 * 3)), s < (100 * 1))
+
+    // no context: int
+    let u = 3 * 4 * 5
+    let z = -(3 * 4)
+    println("{} {}", u, z)
+
+    // if/else both orders, nested
+    println("{} {} {} {}", pick(true, b), pick(false, b), pick2(true, b), pick2(false, b))
+    println("{} {} {}", deep(true, true, i), deep(false, true, i), deep(false, false, i))
+    let mix = if b > 5 then b else 255
+    let mix2 = if b > 50 then 255 else b
+    println("{} {}", mix, mix2)
+    let kind = 2
+    let mv = if kind == 2 then b else 3 * 80
+    println("{}", mv)
+}

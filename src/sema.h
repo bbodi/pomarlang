@@ -85,7 +85,8 @@ typedef struct {
 	u32 node;
 	TypeId type;
 	u32 aux;    /* fn/extern: sig; import: module; local: path root */
-	u32 aux2;   /* local: arena depth */
+	u32 aux2;   /* local: arena depth of the binding itself */
+	u32 vdepth; /* local: arena depth the bound value belongs to, <= aux2 */
 	u32 tok;
 } Decl;
 typedef VEC(Decl) VecDecl;
@@ -142,6 +143,7 @@ enum {
 	C_UNSAFE = 2048,
 	/* 4096 is the checker's "already checked" mark */
 	C_USERIDX = 8192, /* a deref the checker made from x[i] on a user type: *index(x, i) */
+	C_FOLD = 1 << 20, /* an untyped constant expression folded to one value: aux = index into nums */
 };
 extern u32 *node_type;    /* type of the expression */
 extern u32 *node_ref;     /* resolved decl, or builtin id */

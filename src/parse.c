@@ -24,7 +24,7 @@ static u32 expect(int k, const char *what) {
 static u32 expect_value_name(void) {
 	if (at(T_TIDENT)) {
 		const char *n = str_of(TOKSTR(P));
-		error_at(P, "%s names a type; a value name is snake_case, or two or more capitals for a constant", n);
+		error_at(P, "%s names a type; a value name is snake_case, or two or more capital letters for a constant", n);
 		return adv();
 	}
 	return expect(T_IDENT, "name");
@@ -757,10 +757,8 @@ static u32 parse_decl(void) {
 		u32 np; u32 ps = parse_params(&np, 1);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
-		u32 wk = 0, wt = NONE;
-		if (accept(T_WHERE)) { wk = accept(T_OWN) ? 1 : (expect(T_PLAIN, "own or plain"), 2); wt = expect(T_TIDENT, "type parameter"); }
 		u32 body = parse_block();
-		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body); xput(wk); xput(wt);
+		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body);
 		u32 fnode = mkf(N_FN, name, rec, 0, fl, 0);
 		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
 		return fnode;

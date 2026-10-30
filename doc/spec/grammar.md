@@ -9,9 +9,11 @@ table.
 
 **Casing.** `CamelCase` (a capital letter and at least one lowercase letter)
 is a type, a union variant, or an error name. `snake_case` is a value,
-function, field, module, or label. A name of two or more characters with no
-lowercase letter, such as `MAX_LAMPS`, is a value too, for constants. A
-single capital letter (`T`) is a type name, kept for type parameters. The numeric
+function, field, module, or label. A name with no lowercase letter and at
+least two capital letters, such as `MAX_LAMPS` or `KEY_F1`, is a value too,
+for constants. Digits and underscores do not count as letters, so a name
+with one capital letter (`T`, `F1`, `F12`, `V2`, `A4`) is a type name, usable
+for type parameters, variants and short struct names. The numeric
 type names are keywords. A `CamelCase` name followed by `(` is a
 constructor, by `.CamelCase` a nested type, by `.{` a match table.
 
@@ -54,10 +56,9 @@ decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
 ## 3. Declarations
 
 ```
-fn_decl     = "fn" snake "(" [ params ] ")" [ "->" type ] [ where ] block
+fn_decl     = "fn" snake "(" [ params ] ")" [ "->" type ] block
 params      = param { "," param } [ "," ]
 param       = [ "own" ] snake ":" type [ "=" expr ]
-where       = "where" ( "own" | "plain" ) Camel
 struct_decl = [ "own" ] "struct" Camel "{" NL { field NL } "}"
 field       = snake ":" type
 union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
