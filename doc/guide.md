@@ -125,10 +125,11 @@ let a = Array(int, cap = 100)    // fixed capacity, push past it panics
 let g = Array(u8, len = 1000)    // len = n: n zeroed elements
 let m = Map(Str, int, cap = 64)
 let s = String(cap = 256)
+let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
-    let tmp = fmt("{}", 1)
-    set kept = copy(tmp)         // copy allocates in the enclosing arena
-}
+    let tmp = fmt("{}", 1)       // allocated in the temporary arena
+    set kept = copy(tmp)         // copy allocates in the enclosing arena, so kept survives
+}                                // `set kept = tmp` here is an error: tmp dies with the block
 ```
 
 ## Builtins

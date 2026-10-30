@@ -22,6 +22,20 @@ own struct Lookup {
 
 fn same_type(a: ?int) -> Maybe(int) { return a }
 
+// Nested optionals: the outer none and the inner none are different values.
+struct Cache {
+    hit: ??int                     // none: never looked up; some(none): looked up, nothing there
+    also: Maybe(Maybe(int))        // the same type, spelled out
+}
+
+fn show(c: ??int) -> Str {
+    if let inner = c {
+        if let v = inner { return fmt("value {}", v) }
+        return "looked up, empty"
+    }
+    return "never looked up"
+}
+
 fn describe(s: *Settings) {
     let w = s.width orelse -1
     let h = s.height orelse -1
@@ -71,6 +85,18 @@ fn main() {
     push(&mut list, none)
     let z: Maybe(int) = list[0]
     println("x {} y {} z {} list[1] {}", x orelse 0, y orelse 0, z orelse 0, list[1] orelse 0)
+
+    let never: ??int = none
+    let empty: ??int = some(none)
+    let full: Maybe(Maybe(int)) = 5          // lifts through both levels
+    println("{} | {} | {}", show(never), show(empty), show(full))
+    let mut cache = Cache(hit = none, also = some(some(9)))
+    println("{} | {}", show(cache.hit), show(cache.also))
+    set cache.hit = some(none)
+    set cache.also = cache.hit               // ??int and Maybe(Maybe(int)) are one type
+    println("{} | {}", show(cache.hit), show(cache.also))
+    let flat = cache.also orelse some(1) orelse 2
+    println("flat {}", flat)
 
     report(Lookup(key = "answer", found = find("answer"), file = some(File(fd = 3))))
     report(Lookup(key = "missing", found = find("missing"), file = none))
