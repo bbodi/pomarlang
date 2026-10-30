@@ -1,0 +1,28 @@
+// Str, the string slice, and its constructors. This module is the prelude: it
+// is in every program with no import, and Str is visible in every module.
+// The compiler takes this declaration as THE Str type, so literals, printing,
+// indexing and the builtins (eq, find, trim, ...) all work on it.
+
+pub struct Str { ptr: *u8, len: int }
+
+// A Str over n bytes at p. Nothing is copied or checked: p must stay valid.
+pub #unsafe fn from_ptr(p: *u8, n: int) -> Str {
+    return Str(ptr = p, len = n)
+}
+
+// A Str over all of b, sharing its bytes. Use slice(b, from, to) first for a part.
+pub fn from_bytes(b: Array(u8)) -> Str {
+    return Str(ptr = b.ptr, len = len(b))
+}
+
+// The bytes at p up to the first nul, looking at no more than maxlen of them.
+// A null p gives "".
+pub fn from_cstr(p: *u8, maxlen: int) -> Str {
+    if p == #cast(*u8, 0) then return ""
+    let mut n = 0
+    while n < maxlen {
+        if *#cast(*u8, #cast(int, p) + n) == 0 then break
+        set n += 1
+    }
+    return Str(ptr = p, len = n)
+}

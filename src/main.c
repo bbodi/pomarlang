@@ -351,6 +351,12 @@ int main(int argc, char **argv) {
 	types_init();
 	char *root_dir = dir_of(file);
 	load_module(file, NONE, NONE);
+	{	/* the prelude: std/str.pmr declares Str and is in every program; one more small module to parse */
+		char path[8192]; snprintf(path, sizeof path, "%s/str.pmr", std_dir);
+		prelude_mod = load_module(path, NONE, NONE);
+		/* not named str: the symbols of a user's own str module must not collide with it */
+		mods.v[prelude_mod].name = intern("std_str", 7);
+	}
 	load_imports(root_dir);
 	double t1 = now_ms();
 	if (n_errors) return 1;

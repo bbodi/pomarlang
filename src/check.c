@@ -5,6 +5,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
+u32 prelude_mod = NONE;
 VecU32 fn_order;
 VecU32 static_order;
 
@@ -361,7 +362,8 @@ static void collect_module(u32 mi) {
 			continue;
 		}
 		if (module_lookup(mi, name) >= 0) { error_at(NT(n), "%s already declared", str_of(name)); continue; }
-		if (kind == D_TYPE && is_builtin_type_name(name)) error_at(NT(n), "%s is a builtin type", str_of(name));
+		int is_prelude_str = mi == prelude_mod && kind == D_TYPE && name == S_Str;
+		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str) error_at(NT(n), "%s is a builtin type", str_of(name));
 		u32 d = new_decl(kind, mi, name, n, NT(n));
 		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
 		if (kind == D_STATIC && (NF(n) & F_MUT)) decls.v[d].flags |= DF_MUT;
@@ -374,7 +376,11 @@ static void collect_module(u32 mi) {
 			decls.v[d].flags |= DF_GENERIC;
 			continue;
 		}
-		if (kind == D_TYPE) {
+		if (is_prelude_str) {
+			/* the declaration of Str is THE Str: the builtin type id stands for this struct */
+			if (NK(n) != N_STRUCT) error_at(NT(n), "Str in the prelude must be a struct");
+			decls.v[d].type = T_STR_ID; types.v[T_STR_ID].decl = d;
+		} else if (kind == D_TYPE) {
 			int tk = NK(n) == N_STRUCT || NK(n) == N_ERROR ? TY_STRUCT : NK(n) == N_UNION ? TY_UNION : TY_ERRSET;
 			TypeId t = type_new(tk, name);
 			types.v[t].decl = d;
@@ -411,6 +417,19 @@ static void fill_type(u32 d, TypeId t) {
 	u32 n = decls.v[d].node;
 	u32 save_mod = cur_mod;
 	cur_mod = decls.v[d].mod;
+	if (t == T_STR_ID) {
+		/* the fields were seeded by types_init: the declaration must say the same */
+		u32 start = NA(n), count = NB(n);
+		int same = NK(n) == N_STRUCT && count == 2;
+		for (u32 i = 0; same && i < 2; i++) {
+			u32 f = extra.v[start + i];
+			TField want = tfields.v[types.v[T_STR_ID].fields + i];
+			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type;
+		}
+		if (!same) error_at(decls.v[d].tok, "Str is declared as struct Str { ptr: *u8, len: int }");
+		cur_mod = save_mod;
+		return;
+	}
 	switch (NK(n)) {
 	case N_STRUCT: case N_ERROR: fill_fields(t, NA(n), NB(n)); break;
 	case N_UNION: {
@@ -1318,6 +1337,7 @@ static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
 		/* an Array's or String's buffer is writable through a writable header; a Str's is not */
 		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, k != TY_STR); }
 	}
+	if (k == TY_STR && f == S_len) { *off = 8; return T_INT_ID; }
 	return NONE;
 }
 
@@ -1940,7 +1960,7 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
@@ -1961,6 +1981,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	int td = module_lookup(mod, first);
+	if (td < 0 && first == S_Str && NA(tyname) == NONE && prelude_mod != NONE) { td = module_lookup(prelude_mod, S_Str); mod = prelude_mod; }   /* Str is in every module */
 	if (td < 0 || decls.v[td].kind != D_TYPE) {
 		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
 		else error_at(NT(tyname), "unknown type %s", str_of(first));
@@ -2092,7 +2113,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
-	if (ty->kind != TY_STRUCT) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
+	if (ty->kind != TY_STRUCT && ty->kind != TY_STR) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
 	u32 res_small[64], *res = nf <= 64 ? res_small : xrealloc(NULL, nf * sizeof *res);   /* any number of fields */

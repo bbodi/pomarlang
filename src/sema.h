@@ -155,6 +155,7 @@ void sema_tables_grow(void);
 
 /* the program */
 extern u32 main_decl;
+extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

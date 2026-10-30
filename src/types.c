@@ -83,6 +83,11 @@ void types_init(void) {
 	vpush(tfields, f1); vpush(tfields, f2);
 	sl = &types.v[T_SOURCELOC];
 	sl->size = 24; sl->align = 8; sl->flags = TF_DONE | TF_HOLDS_MEM;
+	/* Str { ptr: *u8, len: int }: std/str.pmr declares it, and the checker only verifies the declaration against these */
+	Type *st = &types.v[T_STR_ID];
+	st->fields = tfields.n; st->count = 2;
+	TField g1 = {intern_c("ptr"), type_ptr(T_U8_ID, 0), 0, NONE}, g2 = {intern_c("len"), T_INT_ID, 8, NONE};
+	vpush(tfields, g1); vpush(tfields, g2);
 }
 
 int type_is_int(TypeId t) { int k = types.v[t].kind; return k >= TY_I8 && k <= TY_U64; }
