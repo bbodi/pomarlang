@@ -8,7 +8,10 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar run file.pmr -- args    # build and run
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
-./build/pomar build file.pmr --emit-c # go through C (for wasm or debugging)
+./build/pomar build file.pmr --emit-c # go through C, for debugging
+make wasm                             # also builds the wasm32 runtime
+./build/pomar run file.pmr --target wasm   # wasm32, run under node
+./build/pomar build file.pmr --target wasm -o prog.wasm
 ```
 
 ## Names and lines
@@ -161,8 +164,9 @@ private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 
 `std/os`: `args() -> Array(Str)`, `read_file(path) -> Result(Array(u8), IoError)`,
-`write_file(path, data: Str)`, `read_stdin() -> Str`, `now() -> f64`,
-`sleep(s)`, `exit(code)`.
+`write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
+`now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
+wasm too, through the host in `rt/wasm/host.mjs`.
 
 ## FFI
 

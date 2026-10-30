@@ -1737,7 +1737,7 @@ static GV gen_builtin(u32 n, int bi) {
 			GV v = gen_value(A[2]);
 			tyg_addr vm = to_mem(v, vt);
 			tyg_local fresh = tyg_local_new(P, 8, 8);
-			tyg_val slot = rtcall("rt_map_insert", 'l', "pppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
+			tyg_val slot = rtcall("rt_map_insert", 'l', "ppppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
 				tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(tok)), ic(line_of(tok)));
 			tyg_local sl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
 			tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));

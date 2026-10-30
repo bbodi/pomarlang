@@ -2340,16 +2340,6 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
 
-static int builtin_iter_name(u32 call, StrId *name, int *is_dot) {
-	if (NK(call) == N_CALL && NK(NA(call)) == N_IDENT) {
-		StrId nm = NA(NA(call));
-		if (lookup_local(nm) >= 0 || module_lookup(cur_mod, nm) >= 0) return 0;
-		*name = nm; *is_dot = 0; return 1;
-	}
-	if (NK(call) == N_DOTCALL) { *name = TOKSTR(NT(call)); *is_dot = 1; return 1; }
-	return 0;
-}
-
 /* is the for's iterator a builtin iteration or a call of an inline function? */
 static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 	*is_dot = NK(call) == N_DOTCALL;

@@ -18,10 +18,17 @@ build/rt.o: rt/rt.c
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -g -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
 
+# the wasm32 runtime, for --target wasm (needs clang with the wasm32 target)
+build/rt_wasm.o: rt/rt.c rt/wasm/include/*.h
+	@mkdir -p build
+	clang --target=wasm32 -O2 -ffreestanding -nostdlibinc -Irt/wasm/include -c rt/rt.c -o $@
+
+wasm: all build/rt_wasm.o
+
 test: all
 	./test/run.sh
 
 clean:
 	rm -rf build
 
-.PHONY: all test clean
+.PHONY: all test clean wasm

@@ -5,6 +5,7 @@
 #link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
 #link("rt_read_file") extern fn rt_read_file(path: *u8, plen: int, out: *mut *u8) -> int
 #link("rt_write_file") extern fn rt_write_file(path: *u8, plen: int, data: *u8, n: int) -> int
+#link("rt_remove_file") extern fn rt_remove_file(path: *u8, plen: int) -> int
 #link("rt_read_stdin") extern fn rt_read_stdin(out: *mut *u8) -> int
 #link("rt_now") extern fn rt_now() -> f64
 #link("rt_exit") extern fn rt_exit(code: int)
@@ -37,6 +38,11 @@ pub fn write_file(path: Str, data: Str) -> Result(Nothing, IoError) {
     let okay = #unsafe rt_write_file(path.ptr, path.len(), data.ptr, data.len())
     if okay == 0 then return err(WriteFailed(path = path))
     return ok()
+}
+
+// Deletes a file; false when it could not.
+pub fn remove_file(path: Str) -> bool {
+    return (#unsafe rt_remove_file(path.ptr, path.len())) != 0
 }
 
 pub fn read_stdin() -> Str {

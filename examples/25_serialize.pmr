@@ -25,7 +25,6 @@
 //   ../build/pomar run 25_serialize.pmr
 import "std/os"
 
-#link("remove") extern fn c_remove(path: *u8) -> i32
 
 static NODE = 37           // bytes per node
 static WORD_AT = 1
@@ -535,9 +534,6 @@ fn main() {
     println("message {} bytes, tag {}, reload {} {}", msg.len(), word_str(&msg, 0, 4),
             accepted(wire), nodes_of(wire) == nodes)
 
-    let mut zpath = Array(u8, cap = 16)
-    for b in "index.gsx" { push(&mut zpath, b) }
-    push(&mut zpath, 0)
-    let removed = #unsafe c_remove(zpath.ptr)
+    os::remove_file("index.gsx")
     eprintln("verify+copy of {} bytes: {.3} ms", image.len(), (t1 - t0) * 1000.0)
 }

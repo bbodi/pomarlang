@@ -28,6 +28,7 @@ HOST(host_argc) i64 host_argc(void);
 HOST(host_arg_len) i64 host_arg_len(i64 i);
 HOST(host_arg_copy) void host_arg_copy(i64 i, u8 *dst);
 HOST(host_now) double host_now(void);
+HOST(host_file_remove) i64 host_file_remove(const u8 *path, i64 plen);
 
 /* freestanding: the C the compiler and clang emit call these */
 void *memcpy(void *d, const void *s, size_t n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
@@ -352,6 +353,7 @@ i64 rt_read_file(const u8 *path, i64 plen, u8 **out) {
 	return n;
 }
 i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) { return host_file_write(path, plen, data, n); }
+i64 rt_remove_file(const u8 *path, i64 plen) { return host_file_remove(path, plen); }
 double rt_now(void) { return host_now(); }
 void rt_exit(i64 code) { oflush(); plat_exit((int)code); }
 void rt_sleep(double s) { (void)s; }
@@ -388,6 +390,11 @@ i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) {
 	size_t w = fwrite(data, 1, (size_t)n, f);
 	fclose(f);
 	return w == (size_t)n;
+}
+i64 rt_remove_file(const u8 *path, i64 plen) {
+	char p[4096]; if (plen >= (i64)sizeof p) return 0;
+	memcpy(p, path, (size_t)plen); p[plen] = 0;
+	return remove(p) == 0;
 }
 double rt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
 void rt_exit(i64 code) { oflush(); plat_exit((int)code); }

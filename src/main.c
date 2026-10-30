@@ -89,7 +89,7 @@ static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return 
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr [-o out] [--emit-c] [--time]\n"
+		"usage: pomar build file.pmr [-o out] [--emit-c] [--target wasm] [--time]\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar check file.pmr\n");
 	exit(2);
@@ -106,11 +106,12 @@ int main(int argc, char **argv) {
 	const char *cmd = argv[1];
 	const char *file = argv[2];
 	const char *out = NULL;
-	int emit_c = 0, timing = 0, run_args = argc;
+	int emit_c = 0, timing = 0, run_args = argc, wasm = 0;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
 		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
 		else if (!strcmp(argv[i], "--time")) timing = 1;
+		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; emit_c = 1; i++; }
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
@@ -140,8 +141,8 @@ int main(int argc, char **argv) {
 	else {
 		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
 		const char *dot = strrchr(base, '.');
-		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base);
-		else snprintf(exe, sizeof exe, "%.*s", dot ? (int)(dot - file) : (int)strlen(file), file);
+		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");
+		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, wasm ? ".wasm" : "");
 	}
 	snprintf(obj, sizeof obj, "%s.%s", exe, emit_c ? "c" : "o");
 	if (gen_program(obj, emit_c)) return 1;
@@ -149,6 +150,14 @@ int main(int argc, char **argv) {
 	char cmdline[16384];
 	snprintf(cmdline, sizeof cmdline, "cc %s%s %s %s/rt.o -lm -o %s", emit_c ? "-O1 -w -I" : "", emit_c ? exe_dir : "", obj, exe_dir, exe);
 	if (emit_c) snprintf(cmdline, sizeof cmdline, "cc -O1 -w %s %s/rt.o -lm -o %s", obj, exe_dir, exe);
+	if (wasm) {
+		/* tinygen writes x86-64 C; the code only assumes 8-byte pointer slots, which wasm32 code reads as uintptr_t */
+		snprintf(cmdline, sizeof cmdline,
+			"clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -D__x86_64__ -I%s/../rt/wasm/include -c %s -o %s.o && "
+			"clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -Wl,--export=pmr_start -Wl,--max-memory=4294967296 "
+			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o -o %s && rm -f %s.o",
+			exe_dir, obj, obj, obj, exe_dir, exe, obj);
+	}
 	int rc = system(cmdline);
 	double t4 = now_ms();
 	if (timing) fprintf(stderr, "parse %.1fms, check %.1fms, gen %.1fms, link %.1fms; %u tokens, %u nodes, %u modules\n",
@@ -163,6 +172,13 @@ int main(int argc, char **argv) {
 		av[k] = NULL;
 		fflush(stdout);
 		pid_t pid = fork();
+		if (pid == 0 && wasm) {
+			char host[4200]; snprintf(host, sizeof host, "%s/../rt/wasm/host.mjs", exe_dir);
+			char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 4));
+			int j = 0; nav[j++] = "node"; nav[j++] = host;
+			for (int i = 0; av[i]; i++) nav[j++] = av[i];
+			execvp("node", nav); perror("exec node"); _exit(127);
+		}
 		if (pid == 0) { execv(exe, av); perror("exec"); _exit(127); }
 		int status = 0;
 		waitpid(pid, &status, 0);
