@@ -1,0 +1,82 @@
+// if let through a pointer to an optional: the binding points at the payload, writes land in the original.
+import "std/pool"
+
+struct Ship { hp: int }
+struct Fleet { elems: Array(?Ship), spare: ?Ship }
+
+fn hit(p: *mut ?Ship) -> bool {
+    if let mut s = p {
+        set s.hp -= 1
+        return true
+    } else {
+        return false
+    }
+}
+
+fn peek(p: *?Ship) -> int {
+    if let s = p { return s.hp }
+    return -1
+}
+
+fn heal(f: *mut Fleet, i: int) {
+    if let mut s = &mut f.elems[i] { set s.hp = 100 } else { println("slot {} empty", i) }
+}
+
+fn first_hp(o: *mut ?int) -> int {
+    if let mut n = o { set *n += 5; return *n }
+    return 0
+}
+
+own struct Conn { id: int }
+
+fn bump_conn(c: *mut ?Conn) {
+    if let mut x = c { set x.id += 10 }
+}
+
+fn reset[T](p: *mut ?T, v: T) {
+    if let mut s = p { set *s = v }
+}
+
+fn main() {
+    let mut g: ?int = some(3)
+    reset(&mut g, 9)
+    if let x = g { println("g {}", x) }
+    let mut gs: ?Str = some("a")
+    reset(&mut gs, "b")
+    if let x = gs { println("gs {}", x) }
+
+    let mut a: ?Ship = some(Ship(hp = 5))
+    if let mut s = &mut a { set s.hp = 1 }
+    println("{}", peek(&a))
+    println("{}", hit(&mut a))
+    println("{}", peek(&a))
+    let mut none_ship: ?Ship = none
+    println("{}", hit(&mut none_ship))
+    if let s = &none_ship { println("no {}", s.hp) } else { println("else ran") }
+
+    // without mut on the binding: a read-only *Ship
+    if let s = &a { println("read {}", s.hp) }
+
+    // a copy is still a copy
+    if let mut c = a { set c.hp = 77 }
+    println("{}", peek(&a))
+
+    let mut f = Fleet(elems = [some(Ship(hp = 1)), none], spare = none)
+    heal(&mut f, 0)
+    heal(&mut f, 1)
+    println("{}", peek(&f.elems[0]))
+    if let mut s = &mut f.spare { set s.hp = 1 } else { println("spare is none") }
+    set f.spare = some(Ship(hp = 2))
+    if let mut s = &mut f.spare { set s.hp += 40 }
+    println("{}", peek(&f.spare))
+
+    let mut n: ?int = some(1)
+    println("{}", first_hp(&mut n))
+    if let k = n { println("n {}", k) }
+
+    // an own payload is borrowed in place, not moved
+    let mut c: ?Conn = some(Conn(id = 1))
+    bump_conn(&mut c)
+    if let x = &c { println("conn {}", x.id) }
+    if let k = own c { println("close {}", k.id); #unsafe forget(own k) }
+}

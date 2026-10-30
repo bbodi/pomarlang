@@ -70,6 +70,7 @@ it; an `own` parameter belongs to the function and is writable.
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in arr`, `{ mut a => ... }`,
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
+`if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
 ## Pointers and call-site marks
 

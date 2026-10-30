@@ -2800,8 +2800,17 @@ static void check_iflet(u32 n) {
 	TypeId t = own ? check_value(val, NONE, MV_RET) : check_expr(val, NONE);
 	int consumed = own || (type_is_own(t) && !is_place(val));
 	TypeId T = T_BAD_ID, E = NONE;
-	if (types.v[t].kind == TY_OPT) T = types.v[t].a;
+	int via_ptr = types.v[t].kind == TY_PTR && types.v[types.v[t].a].kind == TY_OPT;
+	if (via_ptr) {
+		/* through a pointer to an optional the binding points at the payload: *mut T when written `mut` */
+		int pmut = types.v[t].b != 0, bmut = (NF(n) & F_MUT) != 0;
+		if (own) error_at(NT(val), "own does not apply to a pointer: if let through %s borrows", type_str(t));
+		if (bmut && !pmut) error_at(NT(n), "mut needs a *mut ?T: %s is read-only", type_str(t));
+		T = type_ptr(types.v[types.v[t].a].a, bmut && pmut);
+	}
+	else if (types.v[t].kind == TY_OPT) T = types.v[t].a;
 	else if (types.v[t].kind == TY_RESULT) { T = types.v[t].a; E = types.v[t].b; }
+	else if (types.v[t].kind == TY_PTR && types.v[types.v[t].a].kind == TY_RESULT) error_at(NT(val), "if let through a pointer needs an optional, not %s", type_str(t));
 	else if (types.v[t].kind != TY_BAD) error_at(NT(val), "if let needs an optional or a Result, not %s", type_str(t));
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
@@ -2810,6 +2819,7 @@ static void check_iflet(u32 n) {
 	/* like let: read-only unless written `if let mut x` or handed over with own */
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
+	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	check_block(then);
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");
