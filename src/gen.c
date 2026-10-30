@@ -695,6 +695,11 @@ static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
 }
 
 static GV gen_expr(u32 n) {
+	if (node_cfl[n] & C_FOLD) {
+		TypeId t = node_type[n];
+		if (type_is_float(t)) { double d; memcpy(&d, &nums.v[node_aux[n]], 8); return gv_val(tyg_fconst(P, sc(t), d)); }
+		return gv_val(tyg_iconst(P, sc(t), (i64)nums.v[node_aux[n]]));
+	}
 	switch (NK(n)) {
 	case N_INT: {
 		u64 v = nums.v[NA(n)];

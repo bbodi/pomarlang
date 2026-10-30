@@ -141,6 +141,7 @@ enum {
 	C_RO = 512,       /* a read-only value */
 	C_TEMP = 1024,    /* an implicit address of a temporary */
 	C_UNSAFE = 2048,
+	C_FOLD = 1 << 20, /* an untyped constant expression folded to one value: aux = index into nums */
 };
 extern u32 *node_type;    /* type of the expression */
 extern u32 *node_ref;     /* resolved decl, or builtin id */

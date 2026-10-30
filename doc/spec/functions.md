@@ -58,9 +58,16 @@ ownership join rule.
 Types: `int` and `uint` are 64-bit, plus `i8 i16 i32 i64 u8 u16 u32 u64
 f32 f64`. `usize` exists for FFI only.
 
-- Integer literals are untyped and take the type the context asks for:
+- Number literals are untyped and take the type the context asks for:
   `let x: u8 = 200`. A literal that does not fit is a compile error:
   `300 does not fit u8`.
+- An expression made only of literals (`+ - * / % & | ^ << >> ~`, unary `-`)
+  is one untyped constant. It is folded exactly, then takes the type of the
+  typed value beside it or of the expected type: `10.0 * 0.69 * x` with
+  `x: f32` is `6.9 * x`, and `if c then x else 0.0` is `f32`. A folded value
+  that does not fit the type is a compile error (`600 does not fit u8`),
+  never a wrap. With no context a constant is `f64` if it has a float
+  literal, else `int`.
 - Lossless widening is implicit: `u8` to `int`, `i32` to `i64`, any
   integer to `f64` when it fits exactly, `f32` to `f64`.
 - Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
