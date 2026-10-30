@@ -116,6 +116,23 @@ let maybe: ?int = none
 let v: ?int = some(3)
 ```
 
+## Fixed-size arrays
+
+```
+let a = [3]int[1, 2, 3]       // [N]T: N values stored inline, copied like a struct
+let z = [64]int(fill = 0)     // every element set to the value
+let g: [3]int = [4, 5, 6]     // an untyped list fits when [3]int is expected
+let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
+set grid[2][3] = Cell.Wall    // bounds-checked in debug; needs let mut
+for x in a { }                // for i, x in a; for mut p in a: *mut T
+fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
+static SIZE = 16              // N: an integer literal or an ALL_CAPS constant
+struct Board { cells: [SIZE]int }
+```
+
+No allocation, no `==`, no own elements. Element indexes past `N` panic in a
+debug build; a constant one is a compile error.
+
 ## Generics
 
 ```
@@ -166,6 +183,11 @@ arena {                          // a temporary arena, reset at the end
     set kept = copy(tmp)         // copy allocates in the enclosing arena, so kept survives
 }                                // `set kept = tmp` here is an error: tmp dies with the block
 ```
+
+Debug builds also check, at run time, every store of memory into a static or
+an outer place: a function that puts an inner arena's `Array` into a static
+panics with `value from arena depth 1 stored into depth 0 (a static), use
+copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
 ## Builtins
 

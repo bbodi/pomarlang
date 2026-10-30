@@ -26,6 +26,7 @@ enum {
 	N_TY_ANON,   /* a,b = fields */
 	N_TY_BLOCK,  /* a=extra[params_start, params_n, ret] */
 	N_TY_RESULT, /* T or E: a=ok type, b=error type */
+	N_TY_FIXED,  /* [N]T: a=element type, b=count expression (integer literal or ALL_CAPS name) */
 	N_LIBRARY,   /* #library, #framework (aux 1) or #c_source (aux 2): a=name StrId, b=extra[n, key, value...] */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */
@@ -74,6 +75,7 @@ enum {
 	N_LIST,      /* a,b = items (module top level) */
 	N_SIZEOF,    /* a=type */
 	N_RAWVIEW,   /* #str(p, n) or #array(p, n): aux 0 str, 1 array; a=ptr, b=len */
+	N_FIXEDLIT,  /* [N]T(fill = x) or [N]T[a, b, c]: a=N_TY_FIXED node, b=extra[kind 0 fill/1 list, n, items...] */
 	N_COUNT
 };
 

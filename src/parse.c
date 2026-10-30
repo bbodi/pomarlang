@@ -105,6 +105,22 @@ static u32 parse_params(u32 *count, int allow_default) {
 	return list_end(mark, count);
 }
 
+/* [N]T: a count that is one integer literal or ALL_CAPS name, then ] */
+static int is_caps_tok(u32 p) {
+	if (K(p) != T_IDENT) return 0;
+	const char *s = str_of(TOKSTR(p)); int letter = 0;
+	for (; *s; s++) { if (*s >= 'A' && *s <= 'Z') letter = 1; else if (!((*s >= '0' && *s <= '9') || *s == '_')) return 0; }
+	return letter;
+}
+static int fixed_count_at(u32 p) { return (K(p) == T_INT || is_caps_tok(p)) && K(p + 1) == T_RBRACK; }
+/* in an expression, [N] starts a fixed-array type only when a type follows */
+static int fixed_type_in_expr(void) {
+	if (!at(T_LBRACK) || !fixed_count_at(P + 1)) return 0;
+	int k = K(P + 3);
+	return is_numeric_kw(k) || k == T_TIDENT || k == T_LBRACK || k == T_STAR || k == T_QUESTION;
+}
+static int no_fill_args;   /* parsing the element type of [N]T(fill = x): the ( is not type arguments */
+
 /* Camel { . Camel } [ ( type, ... ) ]; qualifier already consumed */
 static u32 parse_type_name(u32 qual, int with_args) {
 	u32 first = expect(T_TIDENT, "type name");
@@ -115,7 +131,7 @@ static u32 parse_type_name(u32 qual, int with_args) {
 	u32 names[16]; for (u32 i = 0; i < nnames && i < 16; i++) names[i] = scratch.v[mark + i];
 	scratch.n = mark;
 	u32 args[16]; u32 nargs = 0;
-	if (with_args && at(T_LPAREN)) {
+	if (with_args && at(T_LPAREN) && !(no_fill_args && K(P + 1) == T_IDENT && K(P + 2) == T_EQ && !strcmp(str_of(TOKSTR(P + 1)), "fill"))) {
 		adv();
 		while (!at(T_RPAREN) && !at(T_EOF)) {
 			u32 t = parse_type();
@@ -133,6 +149,7 @@ static u32 parse_type_name(u32 qual, int with_args) {
 }
 
 static u32 parse_type_one(void);
+static u32 parse_primary(void);
 
 /* `T or E` is sugar for Result(T, E); it binds looser than * and ? */
 static u32 parse_type(void) {
@@ -150,6 +167,11 @@ static u32 parse_type_one(void) {
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
 	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type_one(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
 	if (accept(T_QUESTION)) { u32 in = parse_type_one(); return mk(N_TY_OPT, t, in, 0); }
+	if (at(T_LBRACK) && fixed_count_at(P + 1)) {
+		adv(); u32 cnt = parse_primary(); expect(T_RBRACK, "]");
+		u32 el = parse_type_one();
+		return mk(N_TY_FIXED, t, el, cnt);
+	}
 	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c); return mk(N_TY_ANON, t, s, c); }
 	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
 		adv(); u32 c; u32 s = parse_params(&c, 0);
@@ -298,6 +320,29 @@ static u32 parse_primary(void) {
 		return e;
 	}
 	case T_LBRACK: {
+		if (fixed_type_in_expr()) {
+			/* [N]T(fill = x) or [N]T[a, b, c] */
+			int save = no_fill_args; no_fill_args = 1;
+			u32 ty = parse_type_one();
+			no_fill_args = save;
+			u32 mark = list_begin();
+			u32 kind;
+			if (at(T_LPAREN)) {
+				adv(); kind = 0;
+				if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "fill") && K(P + 1) == T_EQ) { adv(); adv(); }
+				else error_at(P, "a fixed array takes (fill = x) or [elements]");
+				vpush(scratch, parse_expr());
+				expect(T_RPAREN, ")");
+			} else if (at(T_LBRACK)) {
+				adv(); kind = 1;
+				while (!at(T_RBRACK) && !at(T_EOF)) { vpush(scratch, parse_expr()); if (!accept(T_COMMA)) break; }
+				expect(T_RBRACK, "]");
+			} else { kind = 1; error_at(P, "a fixed array takes (fill = x) or [elements]"); }
+			u32 c; u32 s = list_end(mark, &c);
+			u32 rec = extra.n; xput(kind); xput(c);
+			for (u32 i = 0; i < c; i++) xput(extra.v[s + i]);
+			return mk(N_FIXEDLIT, t, ty, rec);
+		}
 		adv();
 		u32 mark = list_begin();
 		while (!at(T_RBRACK) && !at(T_EOF)) { vpush(scratch, parse_expr()); if (!accept(T_COMMA)) break; }

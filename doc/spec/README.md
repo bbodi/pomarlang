@@ -14,7 +14,7 @@ the call site, no implicit anything.
 | functions.md   | declarations, named args, dot-call sugar, numbers, operators  |
 | modules.md     | file = module, `::`, `pub`, dot-call lookup, parallel compile |
 | strings.md     | `Str`, `String`, `c'a'`, no `==` on `Str`                     |
-| structs.md     | every field named, no defaults, no embedding, no tuples       |
+| structs.md     | every field named, no defaults, no embedding, no tuples, `[N]T` fixed arrays |
 | blocks.md      | `#block` inline functions, `for` sugar, control flow in blocks |
 | grammar.md     | tokens, newline rule, the whole grammar, why it is context free |
 | generics.md    | `[T]` on functions, structs, unions; inference; per-instance checking |

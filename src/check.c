@@ -256,9 +256,34 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 	return t;
 }
 
+/* the value of a fixed array's length: an integer literal, or an ALL_CAPS constant
+   (a non-mut static whose initializer is itself one); -1 after an error */
+static i64 fixed_len(u32 n, int depth) {
+	if (NK(n) == N_INT) {
+		u64 v = nums.v[NA(n)];
+		if (v > 0x7fffffffull) { error_at(NT(n), "the length %llu is too large", (unsigned long long)v); return -1; }
+		return (i64)v;
+	}
+	if (NK(n) == N_IDENT && depth < 8) {
+		int d = module_lookup(cur_mod, NA(n));
+		if (d >= 0 && decls.v[d].kind == D_STATIC && !(NF(decls.v[d].node) & F_MUT)) return fixed_len(NA(decls.v[d].node), depth + 1);
+		error_at(NT(n), "%s is not an integer constant", str_of(NA(n)));
+		return -1;
+	}
+	error_at(NT(n), "the length of a fixed array is an integer literal or an ALL_CAPS constant");
+	return -1;
+}
+
 static TypeId resolve_type(u32 n) {
 	switch (NK(n)) {
 	case N_TY_NUM: return num_type_of_kw(NX(n));
+	case N_TY_FIXED: {
+		i64 len = fixed_len(NB(n), 0);
+		TypeId e = resolve_type(NA(n));
+		if (len < 0) return T_BAD_ID;
+		if (len == 0) { error_at(NT(NB(n)), "a fixed array needs a length greater than 0"); return T_BAD_ID; }
+		return type_fixed(e, (u32)len, NT(n));
+	}
 	case N_TY_PTR: return type_ptr(resolve_type(NA(n)), NF(n) & F_MUT);
 	case N_TY_OPT: return type_opt(resolve_type(NA(n)));
 	case N_TY_RESULT: {
@@ -1108,6 +1133,11 @@ static TypeId check_index(u32 n) {
 	TypeId et;
 	switch (types.v[bt].kind) {
 	case TY_ARRAY: et = types.v[bt].a; break;
+	case TY_FIXED:
+		et = types.v[bt].a;
+		/* a constant index is checked now */
+		if (NK(NB(n)) == N_INT && nums.v[NA(NB(n))] >= types.v[bt].b) error_at(NT(NB(n)), "index %llu is out of range for %s", (unsigned long long)nums.v[NA(NB(n))], type_str(bt));
+		break;
 	case TY_STR: case TY_STRING: et = T_U8_ID; break;
 	case TY_BAD: return set_type(n, T_BAD_ID);
 	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
@@ -1346,6 +1376,7 @@ static void unify(TypeId p, TypeId a, TypeId *bound) {
 	case TY_OPT: unify(pt->a, at->kind == TY_OPT ? at->a : a, bound); return;   /* a T lifts into ?T */
 	case TY_ARRAY: case TY_POOL: case TY_HANDLE: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
 	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
+	case TY_FIXED: if (at->kind == TY_FIXED && at->b == pt->b) unify(pt->a, at->a, bound); return;
 	case TY_STRUCT: case TY_UNION: {
 		if (pt->targs == NONE) return;
 		TypeId ai = (at->flags & TF_VARIANT) ? at->a : a;
@@ -1760,7 +1791,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
 		int k = types.v[c].kind;
-		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && !(k == TY_STR && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
+		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && !(k == TY_STR && bi == BI_LEN) && !(k == TY_FIXED && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
 		r = T_INT_ID;
 		break;
 	}
@@ -2358,7 +2389,27 @@ static TypeId check_newcont(u32 n) {
 	return set_type(n, t);
 }
 
+/* [N]T(fill = x) and [N]T[a, b, c], and a plain [a, b, c] where a [N]T is expected */
+static TypeId check_fixedlit(u32 n) {
+	TypeId t = resolve_type(NA(n));
+	u32 rec = NB(n), kind = extra.v[rec], cnt = extra.v[rec + 1];
+	TypeId et = types.v[t].kind == TY_FIXED ? types.v[t].a : NONE;
+	if (kind == 0) { check_value(extra.v[rec + 2], et, MV_MOVE); }
+	else {
+		if (et != NONE && cnt != types.v[t].b) error_at(NT(n), "%s needs exactly %u elements, got %u", type_str(t), types.v[t].b, cnt);
+		for (u32 i = 0; i < cnt; i++) check_value(extra.v[rec + 2 + i], et, MV_MOVE);
+	}
+	node_aux[n] = 0;
+	return set_type(n, t);
+}
+
 static TypeId check_arraylit(u32 n, TypeId exp) {
+	if (exp != NONE && types.v[exp].kind == TY_FIXED) {
+		TypeId fe = types.v[exp].a;
+		if (NB(n) != types.v[exp].b) error_at(NT(n), "%s needs exactly %u elements, got %u", type_str(exp), types.v[exp].b, NB(n));
+		for (u32 i = 0; i < NB(n); i++) check_value(extra.v[NA(n) + i], fe, MV_MOVE);
+		return set_type(n, exp);
+	}
 	TypeId et = NONE;
 	if (exp != NONE && types.v[exp].kind == TY_ARRAY) et = types.v[exp].a;
 	for (u32 i = 0; i < NB(n); i++) {
@@ -2489,7 +2540,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 static TypeId check_expr(u32 n, TypeId exp) {
 	sema_tables_grow();
 	int k = NK(n);
-	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_NEWCONT || k == N_ARRAYLIT || k == N_ANONLIT ||
+	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_NEWCONT || k == N_ARRAYLIT || k == N_FIXEDLIT || k == N_ANONLIT ||
 		k == N_IF || k == N_MATCH || k == N_ORELSE || k == N_CAST || k == N_UNSAFE || k == N_BIN))
 		return node_type[n];
 	int sup = suppress_use;
@@ -2597,6 +2648,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_ORELSE: t = check_orelse(n, exp); break;
 	case N_NEWCONT: t = check_newcont(n); break;
 	case N_ARRAYLIT: t = check_arraylit(n, exp); break;
+	case N_FIXEDLIT: t = check_fixedlit(n); break;
 	case N_ANONLIT: t = check_anonlit(n, exp); break;
 	case N_CAST: t = check_cast(n); break;
 	case N_HERE: t = set_type(n, T_SOURCELOC); break;
@@ -2823,6 +2875,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 }
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS, FK_POOL, FK_POOL_PTR, FK_POOL_FREE };
+enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
 static int iter_is_special(u32 call, StrId *name, int *is_dot) {
@@ -2960,6 +3013,7 @@ static void check_for(u32 n) {
 			TypeId pt = check_expr(iter, NONE);
 			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+			else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 			else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
@@ -2978,11 +3032,13 @@ static void check_for(u32 n) {
 				mutp = 1;
 				if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
 				if (types.v[c].kind == TY_POOL) kind = FK_POOL;
 				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 			}
@@ -2996,10 +3052,10 @@ static void check_for(u32 n) {
 			TypeId vt = kind == FK_POOL_PTR ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = type_handle(et); vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for over a Pool gives x or h, x"); }
-		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR) {
+		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
 			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
-			TypeId vt = kind == FK_ARRAY_PTR ? type_ptr(et, mutp) : et;
+			TypeId vt = (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
 		} else {

@@ -1,0 +1,17 @@
+// A store through a pointer into an outer arena's memory: the Holder lives in depth 0.
+struct Holder { items: Array(int) }
+
+fn put_in(h: *mut Holder, a: Array(int)) {
+    set h.items = a
+}
+
+fn main() {
+    println("start")
+    let mut hs = Array(Holder, len = 1)
+    arena {
+        let tmp = Array(int, cap = 2)
+        let mut p = at_mut(&mut hs, 0)
+        put_in(mut p, tmp)
+    }
+    println("unreachable")
+}
