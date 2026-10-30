@@ -24,7 +24,7 @@ static u32 expect(int k, const char *what) {
 static u32 expect_value_name(void) {
 	if (at(T_TIDENT)) {
 		const char *n = str_of(TOKSTR(P));
-		error_at(P, "%s names a type; a value name is snake_case, or two or more capitals for a constant", n);
+		error_at(P, "%s names a type; a value name is snake_case, or two or more capital letters for a constant", n);
 		return adv();
 	}
 	return expect(T_IDENT, "name");

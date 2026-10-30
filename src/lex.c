@@ -100,13 +100,14 @@ int lex_module(u32 mi) {
 			}
 			while (i < n && is_ident(s[i])) i++;
 			StrId id = intern(s + start, i - start);
-			/* CamelCase and single capitals (T) name types; ALL_CAPS of two or more
-			   characters with no lowercase letter names constants */
+			/* A capital start names a type, unless there is no lowercase letter and at
+			   least two capital letters: that is a constant. Digits and underscores do
+			   not count, so T, F1, A4 and V2 are types and MAX, KEY_F1 are constants. */
 			int kind = T_IDENT;
 			if (c >= 'A' && c <= 'Z') {
-				int lower = 0;
-				for (u32 k = start; k < i; k++) if (s[k] >= 'a' && s[k] <= 'z') { lower = 1; break; }
-				kind = (lower || i - start < 2) ? T_TIDENT : T_IDENT;
+				int lower = 0, caps = 0;
+				for (u32 k = start; k < i; k++) { if (s[k] >= 'a' && s[k] <= 'z') lower = 1; else if (s[k] >= 'A' && s[k] <= 'Z') caps++; }
+				kind = (lower || caps < 2) ? T_TIDENT : T_IDENT;
 			}
 			if (kind == T_IDENT) for (int k = 0; k < T_COUNT - T_KW_FIRST; k++) if (kw_ids[k] == id) { kind = T_KW_FIRST + k; break; }
 			EMIT(kind, start, id);
