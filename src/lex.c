@@ -144,6 +144,18 @@ int lex_module(u32 mi) {
 			EMIT(is_float ? T_FLOAT : T_INT, start, nums.n - 1);
 			continue;
 		}
+		if (c == '"' && i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"') {
+			/* a raw string: verbatim up to the closing triple quote, newlines included,
+			   without the newline right after the opening quotes */
+			i += 3;
+			if (i < n && s[i] == '\n') i++;
+			u32 from = i;
+			while (i + 2 < n && !(s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"')) i++;
+			if (i + 2 >= n) { Tok t_ = {T_STR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "unterminated raw string, close it with \"\"\""); toks.n--; tok_val.n--; i = n; continue; }
+			EMIT(T_STR, start, intern(s + from, i - from));
+			i += 3;
+			continue;
+		}
 		if (c == '"') {
 			i++;
 			sb.n = 0;

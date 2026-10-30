@@ -20,10 +20,24 @@
 #link("SDL_GetRelativeMouseState") extern fn sdl_get_relative_mouse_state(x: *mut i32, y: *mut i32) -> u32
 #link("SDL_SetWindowTitle") extern fn sdl_set_window_title(w: *u8, title: *u8)
 #link("SDL_GetError") extern fn sdl_get_error() -> *u8
+#link("SDL_GL_SetAttribute") extern fn sdl_gl_set_attribute(attr: i32, value: i32) -> i32
+#link("SDL_GL_CreateContext") extern fn sdl_gl_create_context(w: *u8) -> *u8
+#link("SDL_GL_DeleteContext") extern fn sdl_gl_delete_context(c: *u8)
+#link("SDL_GL_SwapWindow") extern fn sdl_gl_swap_window(w: *u8)
+#link("SDL_GL_SetSwapInterval") extern fn sdl_gl_set_swap_interval(n: i32) -> i32
+#link("SDL_GL_GetDrawableSize") extern fn sdl_gl_get_drawable_size(w: *u8, x: *mut i32, y: *mut i32)
 #link("rt_strlen") extern fn c_strlen(p: *u8) -> int
 
 static INIT_VIDEO: u32 = 0x20
 static WINDOW_RESIZABLE: u32 = 0x20
+static WINDOW_OPENGL: u32 = 0x2
+static WINDOW_HIDDEN: u32 = 0x8
+static GL_DOUBLEBUFFER: i32 = 5
+static GL_DEPTH_SIZE: i32 = 6
+static GL_CONTEXT_MAJOR_VERSION: i32 = 17
+static GL_CONTEXT_MINOR_VERSION: i32 = 18
+static GL_CONTEXT_PROFILE_MASK: i32 = 21
+static GL_CONTEXT_PROFILE_CORE: i32 = 1
 static WINDOWPOS_CENTERED: i32 = 0x2FFF0000
 static RENDERER_PRESENTVSYNC: u32 = 4
 static PIXELFORMAT_RGB24: u32 = 0x17101803
@@ -96,8 +110,9 @@ pub error OpenFailed { reason: Str }
 
 pub own struct Window {
     win: *u8
-    ren: *u8
+    ren: *u8              // the 2D path: a renderer and a streaming texture
     tex: *u8
+    ctx: *u8              // the OpenGL path: a GL context, from open_gl
     w: int
     h: int
     keys: Array(u8)       // the keyboard state, by scancode, owned by SDL
@@ -142,14 +157,49 @@ pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
     if #cast(int, tex) == 0 then return err(OpenFailed(reason = sdl_error()))
     let mut n: i32 = 0
     let keys = #unsafe sdl_get_keyboard_state(&mut n)
-    return ok(Window(win = win, ren = ren, tex = tex, w = w, h = h, keys = #array(keys, #cast(int, n)),
+    return ok(Window(win = win, ren = ren, tex = tex, ctx = #cast(*u8, 0), w = w, h = h, keys = #array(keys, #cast(int, n)),
         pressed = Array(int, cap = 64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
         focus_lost = false, event = Array(u8, len = 64)))
 }
 
+// A window with an OpenGL 3.3 core context, w x h pixels. hidden: no window on screen,
+// for rendering offscreen into a gl::Target; it still needs a display.
+pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> Window or OpenFailed {
+    if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
+    #unsafe sdl_gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 3)
+    #unsafe sdl_gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 3)
+    #unsafe sdl_gl_set_attribute(GL_CONTEXT_PROFILE_MASK, GL_CONTEXT_PROFILE_CORE)
+    #unsafe sdl_gl_set_attribute(GL_DOUBLEBUFFER, 1)
+    #unsafe sdl_gl_set_attribute(GL_DEPTH_SIZE, 24)
+    let flags = WINDOW_OPENGL | (if hidden then WINDOW_HIDDEN else WINDOW_RESIZABLE)
+    let win = #unsafe sdl_create_window(cstr(title), WINDOWPOS_CENTERED, WINDOWPOS_CENTERED, #cast(i32, w), #cast(i32, h), flags)
+    if #cast(int, win) == 0 then return err(OpenFailed(reason = sdl_error()))
+    let ctx = #unsafe sdl_gl_create_context(win)
+    if #cast(int, ctx) == 0 then return err(OpenFailed(reason = sdl_error()))
+    #unsafe sdl_gl_set_swap_interval(if vsync then 1 else 0)
+    let mut n: i32 = 0
+    let keys = #unsafe sdl_get_keyboard_state(&mut n)
+    let null: *u8 = #cast(*u8, 0)
+    return ok(Window(win = win, ren = null, tex = null, ctx = ctx, w = w, h = h, keys = #array(keys, #cast(int, n)),
+        pressed = Array(int, cap = 64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
+        focus_lost = false, event = Array(u8, len = 64)))
+}
+
+// Shows what was drawn with OpenGL this frame.
+pub fn swap(w: *Window) { #unsafe sdl_gl_swap_window(w.win) }
+
+// The window's size in pixels now, for gl::viewport after a resize.
+pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    #unsafe sdl_gl_get_drawable_size(w.win, &mut x, &mut y)
+    return struct(w = #cast(int, x), h = #cast(int, y))
+}
+
 pub fn close(own w: Window) {
-    #unsafe sdl_destroy_texture(w.tex)
-    #unsafe sdl_destroy_renderer(w.ren)
+    if #cast(int, w.ctx) != 0 then #unsafe sdl_gl_delete_context(w.ctx)
+    if #cast(int, w.tex) != 0 then #unsafe sdl_destroy_texture(w.tex)
+    if #cast(int, w.ren) != 0 then #unsafe sdl_destroy_renderer(w.ren)
     #unsafe sdl_destroy_window(w.win)
     #unsafe sdl_quit()
     #unsafe forget(own w)

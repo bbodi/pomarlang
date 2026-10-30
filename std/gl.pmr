@@ -1,0 +1,277 @@
+// OpenGL 3.3 core, the calls a renderer needs, plus helpers for shaders,
+// buffers, textures and reading a frame back. Open the context with
+// sdl::open_gl first.
+#library("GL")
+
+pub static TRIANGLES: u32 = 4
+pub static LINES: u32 = 1
+pub static TRIANGLE_STRIP: u32 = 5
+pub static ARRAY_BUFFER: u32 = 0x8892
+pub static ELEMENT_ARRAY_BUFFER: u32 = 0x8893
+pub static STATIC_DRAW: u32 = 0x88E4
+pub static DYNAMIC_DRAW: u32 = 0x88E8
+pub static STREAM_DRAW: u32 = 0x88E0
+pub static BYTE: u32 = 0x1400
+pub static UNSIGNED_BYTE: u32 = 0x1401
+pub static SHORT: u32 = 0x1402
+pub static UNSIGNED_SHORT: u32 = 0x1403
+pub static INT: u32 = 0x1404
+pub static UNSIGNED_INT: u32 = 0x1405
+pub static FLOAT: u32 = 0x1406
+pub static VERTEX_SHADER: u32 = 0x8B31
+pub static FRAGMENT_SHADER: u32 = 0x8B30
+pub static COMPILE_STATUS: u32 = 0x8B81
+pub static LINK_STATUS: u32 = 0x8B82
+pub static TEXTURE_2D: u32 = 0x0DE1
+pub static TEXTURE_2D_ARRAY: u32 = 0x8C1A
+pub static TEXTURE0: u32 = 0x84C0
+pub static TEXTURE_MIN_FILTER: u32 = 0x2801
+pub static TEXTURE_MAG_FILTER: u32 = 0x2800
+pub static TEXTURE_WRAP_S: u32 = 0x2802
+pub static TEXTURE_WRAP_T: u32 = 0x2803
+pub static NEAREST: i32 = 0x2600
+pub static LINEAR: i32 = 0x2601
+pub static NEAREST_MIPMAP_LINEAR: i32 = 0x2702
+pub static LINEAR_MIPMAP_LINEAR: i32 = 0x2703
+pub static REPEAT: i32 = 0x2901
+pub static CLAMP_TO_EDGE: i32 = 0x812F
+pub static RED: u32 = 0x1903
+pub static RGB: u32 = 0x1907
+pub static RGBA: u32 = 0x1908
+pub static R8: i32 = 0x8229
+pub static RGB8: i32 = 0x8051
+pub static RGBA8: i32 = 0x8058
+pub static DEPTH_TEST: u32 = 0x0B71
+pub static CULL_FACE: u32 = 0x0B44
+pub static BLEND: u32 = 0x0BE2
+pub static SCISSOR_TEST: u32 = 0x0C11
+pub static SRC_ALPHA: u32 = 0x0302
+pub static ONE_MINUS_SRC_ALPHA: u32 = 0x0303
+pub static COLOR_BUFFER_BIT: u32 = 0x4000
+pub static DEPTH_BUFFER_BIT: u32 = 0x0100
+pub static LESS: u32 = 0x0201
+pub static LEQUAL: u32 = 0x0203
+pub static BACK: u32 = 0x0405
+pub static FRONT: u32 = 0x0404
+pub static CCW: u32 = 0x0901
+pub static CW: u32 = 0x0900
+pub static FRAMEBUFFER: u32 = 0x8D40
+pub static RENDERBUFFER: u32 = 0x8D41
+pub static COLOR_ATTACHMENT0: u32 = 0x8CE0
+pub static DEPTH_ATTACHMENT: u32 = 0x8D00
+pub static DEPTH_COMPONENT24: u32 = 0x81A6
+pub static FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
+pub static PACK_ALIGNMENT: u32 = 0x0D05
+pub static UNPACK_ALIGNMENT: u32 = 0x0CF5
+
+#link("glGetError") extern fn get_error_raw() -> u32
+#link("glViewport") pub extern fn viewport(x: i32, y: i32, w: i32, h: i32)
+#link("glScissor") pub extern fn scissor(x: i32, y: i32, w: i32, h: i32)
+#link("glClearColor") pub extern fn clear_color(r: f32, g: f32, b: f32, a: f32)
+#link("glClear") pub extern fn clear(mask: u32)
+#link("glEnable") pub extern fn enable(cap: u32)
+#link("glDisable") pub extern fn disable(cap: u32)
+#link("glBlendFunc") pub extern fn blend_func(src: u32, dst: u32)
+#link("glDepthFunc") pub extern fn depth_func(f: u32)
+#link("glDepthMask") pub extern fn depth_mask(on: u8)
+#link("glCullFace") pub extern fn cull_face(mode: u32)
+#link("glFrontFace") pub extern fn front_face(mode: u32)
+#link("glPixelStorei") pub extern fn pixel_store(name: u32, v: i32)
+#link("glCreateShader") pub extern fn create_shader(kind: u32) -> u32
+#link("glShaderSource") pub extern fn shader_source(s: u32, count: i32, strs: *mut *u8, lens: *i32)
+#link("glCompileShader") pub extern fn compile_shader(s: u32)
+#link("glGetShaderiv") pub extern fn get_shader_iv(s: u32, name: u32, out: *mut i32)
+#link("glGetShaderInfoLog") pub extern fn get_shader_info_log(s: u32, cap: i32, len: *mut i32, buf: *mut u8)
+#link("glDeleteShader") pub extern fn delete_shader(s: u32)
+#link("glCreateProgram") pub extern fn create_program() -> u32
+#link("glAttachShader") pub extern fn attach_shader(p: u32, s: u32)
+#link("glLinkProgram") pub extern fn link_program(p: u32)
+#link("glGetProgramiv") pub extern fn get_program_iv(p: u32, name: u32, out: *mut i32)
+#link("glGetProgramInfoLog") pub extern fn get_program_info_log(p: u32, cap: i32, len: *mut i32, buf: *mut u8)
+#link("glUseProgram") pub extern fn use_program(p: u32)
+#link("glDeleteProgram") pub extern fn delete_program(p: u32)
+#link("glGetUniformLocation") pub extern fn get_uniform_location(p: u32, name: *u8) -> i32
+#link("glUniform1i") pub extern fn uniform1i(loc: i32, v: i32)
+#link("glUniform1f") pub extern fn uniform1f(loc: i32, v: f32)
+#link("glUniform2f") pub extern fn uniform2f(loc: i32, x: f32, y: f32)
+#link("glUniform3f") pub extern fn uniform3f(loc: i32, x: f32, y: f32, z: f32)
+#link("glUniform4f") pub extern fn uniform4f(loc: i32, x: f32, y: f32, z: f32, w: f32)
+#link("glUniformMatrix4fv") pub extern fn uniform_matrix4fv(loc: i32, count: i32, transpose: u8, m: *f32)
+#link("glGenVertexArrays") pub extern fn gen_vertex_arrays(n: i32, out: *mut u32)
+#link("glBindVertexArray") pub extern fn bind_vertex_array(v: u32)
+#link("glDeleteVertexArrays") pub extern fn delete_vertex_arrays(n: i32, v: *u32)
+#link("glGenBuffers") pub extern fn gen_buffers(n: i32, out: *mut u32)
+#link("glBindBuffer") pub extern fn bind_buffer(target: u32, b: u32)
+#link("glBufferData") pub extern fn buffer_data(target: u32, size: i64, data: *u8, usage: u32)
+#link("glBufferSubData") pub extern fn buffer_sub_data(target: u32, offset: i64, size: i64, data: *u8)
+#link("glDeleteBuffers") pub extern fn delete_buffers(n: i32, b: *u32)
+#link("glVertexAttribPointer") pub extern fn vertex_attrib_pointer(index: u32, size: i32, kind: u32, normalized: u8, stride: i32, offset: *u8)
+#link("glVertexAttribIPointer") pub extern fn vertex_attrib_i_pointer(index: u32, size: i32, kind: u32, stride: i32, offset: *u8)
+#link("glEnableVertexAttribArray") pub extern fn enable_vertex_attrib_array(index: u32)
+#link("glDrawArrays") pub extern fn draw_arrays(mode: u32, first: i32, count: i32)
+#link("glDrawElements") pub extern fn draw_elements(mode: u32, count: i32, kind: u32, offset: *u8)
+#link("glGenTextures") pub extern fn gen_textures(n: i32, out: *mut u32)
+#link("glBindTexture") pub extern fn bind_texture(target: u32, t: u32)
+#link("glActiveTexture") pub extern fn active_texture(unit: u32)
+#link("glTexImage2D") pub extern fn tex_image_2d(target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, format: u32, kind: u32, data: *u8)
+#link("glTexSubImage2D") pub extern fn tex_sub_image_2d(target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, data: *u8)
+#link("glTexImage3D") pub extern fn tex_image_3d(target: u32, level: i32, internal: i32, w: i32, h: i32, d: i32, border: i32, format: u32, kind: u32, data: *u8)
+#link("glTexParameteri") pub extern fn tex_parameter(target: u32, name: u32, v: i32)
+#link("glGenerateMipmap") pub extern fn generate_mipmap(target: u32)
+#link("glDeleteTextures") pub extern fn delete_textures(n: i32, t: *u32)
+#link("glGenFramebuffers") pub extern fn gen_framebuffers(n: i32, out: *mut u32)
+#link("glBindFramebuffer") pub extern fn bind_framebuffer(target: u32, f: u32)
+#link("glFramebufferTexture2D") pub extern fn framebuffer_texture_2d(target: u32, attach: u32, textarget: u32, tex: u32, level: i32)
+#link("glGenRenderbuffers") pub extern fn gen_renderbuffers(n: i32, out: *mut u32)
+#link("glBindRenderbuffer") pub extern fn bind_renderbuffer(target: u32, r: u32)
+#link("glRenderbufferStorage") pub extern fn renderbuffer_storage(target: u32, format: u32, w: i32, h: i32)
+#link("glFramebufferRenderbuffer") pub extern fn framebuffer_renderbuffer(target: u32, attach: u32, rbtarget: u32, r: u32)
+#link("glCheckFramebufferStatus") pub extern fn check_framebuffer_status(target: u32) -> u32
+#link("glReadPixels") pub extern fn read_pixels_raw(x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, out: *mut u8)
+#link("glFinish") pub extern fn finish()
+
+pub error ShaderFailed { log: String }
+
+fn zstr(s: Str) -> Array(u8) {
+    let mut b = Array(u8, cap = s.len() + 1)
+    for c in s { push(&mut b, c) }
+    push(&mut b, 0)
+    return b
+}
+
+fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
+    let s = #unsafe create_shader(kind)
+    let mut p: *u8 = src.ptr
+    let mut n: i32 = #cast(i32, src.len())
+    #unsafe shader_source(s, 1, &mut p, &n)
+    #unsafe compile_shader(s)
+    let mut status: i32 = 0
+    #unsafe get_shader_iv(s, COMPILE_STATUS, &mut status)
+    if status == 0 {
+        let mut log = Array(u8, len = 4096)
+        let mut len: i32 = 0
+        #unsafe get_shader_info_log(s, 4096, &mut len, mut log.ptr)
+        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #str(log.ptr, #cast(int, len)))))
+    }
+    return ok(s)
+}
+
+// A program from GLSL 330 vertex and fragment sources.
+pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
+    let vs = compile_stage(VERTEX_SHADER, vertex) orelse e { return err(e) }
+    let fs = compile_stage(FRAGMENT_SHADER, fragment) orelse e { return err(e) }
+    let p = #unsafe create_program()
+    #unsafe attach_shader(p, vs)
+    #unsafe attach_shader(p, fs)
+    #unsafe link_program(p)
+    #unsafe delete_shader(vs)
+    #unsafe delete_shader(fs)
+    let mut status: i32 = 0
+    #unsafe get_program_iv(p, LINK_STATUS, &mut status)
+    if status == 0 {
+        let mut log = Array(u8, len = 4096)
+        let mut len: i32 = 0
+        #unsafe get_program_info_log(p, 4096, &mut len, mut log.ptr)
+        return err(ShaderFailed(log = fmt("link: {}", #str(log.ptr, #cast(int, len)))))
+    }
+    return ok(p)
+}
+
+pub fn uniform(p: u32, name: Str) -> i32 {
+    let z = zstr(name)
+    return #unsafe get_uniform_location(p, z.ptr)
+}
+
+pub fn gen_vertex_array() -> u32 { let mut v: u32 = 0; #unsafe gen_vertex_arrays(1, &mut v); return v }
+pub fn gen_buffer() -> u32 { let mut b: u32 = 0; #unsafe gen_buffers(1, &mut b); return b }
+pub fn gen_texture() -> u32 { let mut t: u32 = 0; #unsafe gen_textures(1, &mut t); return t }
+
+// Uploads floats to the bound buffer of `target`.
+pub fn buffer_f32(target: u32, data: *Array(f32), usage: u32) {
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr), usage)
+}
+pub fn buffer_u32(target: u32, data: *Array(u32), usage: u32) {
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr), usage)
+}
+pub fn buffer_u8(target: u32, data: *Array(u8), usage: u32) {
+    #unsafe buffer_data(target, data.len(), data.ptr, usage)
+}
+
+// Float vertex attribute `index`: `size` floats at byte `offset` within a `stride`-byte vertex.
+pub fn attrib_f32(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), FLOAT, 0, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+// Normalized unsigned bytes, read as floats 0..1.
+pub fn attrib_u8n(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), UNSIGNED_BYTE, 1, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+
+pub fn draw(mode: u32, first: int, count: int) { #unsafe draw_arrays(mode, #cast(i32, first), #cast(i32, count)) }
+
+pub fn uniform_mat4(loc: i32, m: *Array(f32)) { #unsafe uniform_matrix4fv(loc, 1, 0, m.ptr) }
+
+// An RGBA texture from w*h*4 bytes, nearest filtering, repeating.
+pub fn texture_rgba(w: int, h: int, data: *Array(u8), mipmaps: bool) -> u32 {
+    let t = gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, t)
+    #unsafe pixel_store(UNPACK_ALIGNMENT, 1)
+    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, data.ptr)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, if mipmaps then NEAREST_MIPMAP_LINEAR else NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_S, REPEAT)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_T, REPEAT)
+    if mipmaps then #unsafe generate_mipmap(TEXTURE_2D)
+    return t
+}
+
+// The current framebuffer's pixels as w*h*3 RGB bytes, rows top to bottom (what lib/png wants).
+pub fn read_rgb(w: int, h: int) -> Array(u8) {
+    let mut raw = Array(u8, len = w * h * 3)
+    #unsafe pixel_store(PACK_ALIGNMENT, 1)
+    #unsafe finish()
+    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, mut raw.ptr)
+    // GL rows run bottom to top
+    let mut out = Array(u8, len = w * h * 3)
+    let row = w * 3
+    for y in 0..h {
+        let src = (h - 1 - y) * row
+        for x in 0..row { set out[(y * row) + x] = raw[src + x] }
+    }
+    return out
+}
+
+// An offscreen framebuffer with a colour texture and a depth buffer, for headless rendering.
+pub struct Target { fbo: u32, color: u32, depth: u32, w: int, h: int }
+
+pub fn target(w: int, h: int) -> Target {
+    let mut fbo: u32 = 0
+    #unsafe gen_framebuffers(1, &mut fbo)
+    #unsafe bind_framebuffer(FRAMEBUFFER, fbo)
+    let color = gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, color)
+    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, #cast(*u8, 0))
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe framebuffer_texture_2d(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, color, 0)
+    let mut depth: u32 = 0
+    #unsafe gen_renderbuffers(1, &mut depth)
+    #unsafe bind_renderbuffer(RENDERBUFFER, depth)
+    #unsafe renderbuffer_storage(RENDERBUFFER, DEPTH_COMPONENT24, #cast(i32, w), #cast(i32, h))
+    #unsafe framebuffer_renderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, depth)
+    return Target(fbo = fbo, color = color, depth = depth, w = w, h = h)
+}
+
+pub fn bind_target(t: *Target) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, t.fbo)
+    #unsafe viewport(0, 0, #cast(i32, t.w), #cast(i32, t.h))
+}
+
+pub fn bind_screen(w: int, h: int) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, 0)
+    #unsafe viewport(0, 0, #cast(i32, w), #cast(i32, h))
+}
+
+// 0 when all is well, else the GL error code.
+pub fn error_code() -> u32 { return #unsafe get_error_raw() }

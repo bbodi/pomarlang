@@ -31,6 +31,8 @@ make wasm                             # also builds the wasm32 runtime
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
 - `//` comments only.
+- `"""..."""` is a raw string: verbatim, no escapes, may span lines (the
+  newline right after the opening quotes is dropped). Shaders are written so.
 
 ## Operators
 
@@ -180,6 +182,11 @@ declares `fn main`, and names the output after the folder. Libraries a module
 needs are declared in it with `#library`. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
+
+`std/sdl`: a window showing RGB frames (`open`, `present`) or an OpenGL 3.3
+context (`open_gl`, `swap`), with keyboard, mouse and quit. `std/gl`: the
+OpenGL calls a renderer needs, plus `program(vs, fs)`, buffers, textures, an
+offscreen `target` and `read_rgb` for headless frames.
 
 `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,

@@ -61,7 +61,11 @@ assembly.
 
 ## 4. Exports
 
-`pub extern fn` in the other direction: a function with that marking is
+`pub` on an `extern fn` declaration only makes the declaration visible to
+other modules, like any `pub`. Exports to the host are not implemented yet;
+they will need their own spelling.
+
+An export in the other direction: a function with that marking is
 callable from the host, by name, with the same type restrictions on its
 signature. On wasm it is an export; on native an exported symbol.
 
