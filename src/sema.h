@@ -99,7 +99,7 @@ typedef struct {
 	TypeId ret;
 	u32 node, decl;
 	u32 local_first, local_end;   /* decl range of params and locals, for inline expansion */
-	u8 is_inline, is_extern;
+	u8 is_inline, is_extern, is_unsafe;
 	StrId link;
 	u32 block_in_loop;            /* bit i: #block param i is called inside a loop of the body */
 } Sig;

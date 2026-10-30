@@ -463,6 +463,7 @@ static void resolve_errset(u32 d) {
 static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 	Sig s = {0};
 	s.pstart = sparams.n; s.np = np; s.node = decls.v[d].node; s.decl = d; s.is_extern = (u8)is_extern;
+	s.is_unsafe = NK(decls.v[d].node) == N_FN && (NF(decls.v[d].node) & F_UNSAFEFN) != 0;
 	s.local_first = s.local_end = NONE; s.link = NONE;
 	for (u32 i = 0; i < np; i++) {
 		u32 p = extra.v[ps + i];
@@ -1878,6 +1879,8 @@ static u32 generic_type_decl(u32 tyname) {
 }
 
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	int marked = in_unsafe;   /* the #unsafe mark, taken before inference peeks at nested calls */
+	in_unsafe = 0;
 	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
 		error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(decls.v[d].name));
 		check_args_loose(0, 1);
@@ -1892,8 +1895,8 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
 	Sig *s = &sigs.v[decls.v[d].aux];
 	const char *fname = str_of(decls.v[d].name);
-	if (s->is_extern && !in_unsafe) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
-	in_unsafe = 0;
+	if (s->is_extern && !marked) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
+	if (s->is_unsafe && !marked) error_at(NT(n), "%s is unsafe, write #unsafe %s(...)", fname, fname);
 	if (s->is_inline) node_cfl[n] |= C_INLINE;
 	int from_for = for_node_cur != NONE;
 	if (s->is_inline && !from_for) {
@@ -1911,6 +1914,8 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 }
 
 static TypeId check_call(u32 n, TypeId exp) {
+	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
+	in_unsafe = 0;
 	if (NK(n) == N_DOTCALL) {
 		StrId name = TOKSTR(NT(n));
 		u32 recv = NA(n);
@@ -1918,10 +1923,10 @@ static TypeId check_call(u32 n, TypeId exp) {
 		u32 d = lookup_for_call(n, name, rt);
 		gather_args(n, recv);
 		if (d != NONE) {
-			/* reset types the peek computed, the real check follows */
+			in_unsafe = mark;
 			return finish_user_call(n, d, exp);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
 		check_args_loose(1, 0);
 		return set_type(n, T_BAD_ID);
@@ -1954,12 +1959,12 @@ static TypeId check_call(u32 n, TypeId exp) {
 		if (d < 0) d = module_lookup(cur_mod, name);
 		if (d >= 0) {
 			Decl *dd = &decls.v[d];
-			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; return finish_user_call(n, (u32)d, exp); }
+			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
 			error_at(NT(callee), "%s is not a function", str_of(name));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
@@ -1974,6 +1979,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		}
 		visible((u32)d, NT(callee));
 		node_ref[callee] = (u32)d;
+		in_unsafe = mark;
 		return finish_user_call(n, (u32)d, exp);
 	}
 	error_at(NT(n), "this cannot be called");
@@ -3083,7 +3089,8 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
 		int is_forget = (node_cfl[in] & C_BUILTIN) && node_ref[in] == BI_FORGET;
-		if (!is_forget && !(node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && decls.v[node_ref[in]].kind == D_EXTERN)) error_at(NT(n), "#unsafe marks a call to an extern or forget");
+		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
+		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn or forget");
 		t = set_type(n, t);
 		break;
 	}

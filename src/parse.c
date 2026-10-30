@@ -727,10 +727,11 @@ static u32 parse_decl(void) {
 	u32 decl_first = P;
 	int fl = 0;
 	u32 link = NONE;
-	int packed = 0;
+	int packed = 0, unsafefn = 0;
 	for (;;) {
 		if (at(T_DIRECTIVE)) {
 			const char *d = str_of(TOKSTR(P));
+			if (!strcmp(d, "#unsafe")) { adv(); unsafefn = 1; continue; }
 			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
 			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
 			if (!strcmp(d, "#library") || !strcmp(d, "#framework") || !strcmp(d, "#c_source")) {
@@ -762,6 +763,7 @@ static u32 parse_decl(void) {
 	}
 	if (at(T_OWN) && (K(P + 1) == T_STRUCT || K(P + 1) == T_UNION || K(P + 1) == T_ERROR)) { adv(); fl |= F_OWN; }
 	u32 t = P;
+	if (unsafefn && !at(T_FN)) error_at(P, "#unsafe before a declaration marks a fn: #unsafe fn name(...)");
 	switch (cur()) {
 	case T_FN: {
 		adv();
@@ -772,7 +774,7 @@ static u32 parse_decl(void) {
 		if (accept(T_ARROW)) ret = parse_type();
 		u32 body = parse_block();
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body);
-		u32 fnode = mkf(N_FN, name, rec, 0, fl, 0);
+		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), 0);
 		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
 		return fnode;
 	}

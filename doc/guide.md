@@ -291,6 +291,7 @@ wasm too, through the host in `rt/wasm/host.mjs`.
 ```
 #link("abs") extern fn c_abs(x: i32) -> i32
 let y = #unsafe c_abs(-3)
+#unsafe fn raw(p: *u8) -> int { return int(*p) }   // callers vouch for it: #unsafe raw(p)
 
 #library("SDL2")                         // links SDL2 for every program that imports this module
 #library("SDL2", windows = "SDL2.lib")   // a different name on one OS: linux, macos, windows
