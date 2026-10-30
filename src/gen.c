@@ -2468,6 +2468,12 @@ static GV gen_builtin(u32 n, int bi) {
 		}
 		return load(r, rt);
 	}
+	case BI_MOVE_OUT: {
+		tyg_val p = gen_value(A[0]).v;
+		tyg_addr r = temp(rt);
+		if (tsize(rt)) tyg_copy(P, r, tyg_at_val(p, 0), tsize(rt));
+		return load(r, rt);
+	}
 	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {
 		tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;
 		wrapping_now = 1;

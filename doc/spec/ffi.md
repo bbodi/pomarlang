@@ -80,7 +80,7 @@ let u = #unsafe q.next()                // dot-call
 
 It may be `pub`, generic, and in any module. A call without the mark is the
 error `f is unsafe, write #unsafe f(...)`; the mark on a safe function is
-`#unsafe marks a call to an extern, an #unsafe fn or forget`. The body is
+`#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out`. The body is
 checked as usual: a call to another unsafe function inside it needs its own
 mark. `for` and `x[i]` call `each` and `index` without a place for the mark,
 so those cannot be `#unsafe fn`.
@@ -93,10 +93,19 @@ so those cannot be `#unsafe fn`.
 | `#bitcast(T, v)`   | reinterpret bits, same size only                 |
 | `#unsafe forget(own x)` | marks an own value consumed and does nothing |
 | `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
+| `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
 
-Grepping for `#cast`, `#bitcast`, `forget`, and `#unsafe` finds every line
+Grepping for `#cast`, `#bitcast`, `forget`, `move_out`, and `#unsafe` finds every line
 the checker does not vouch for. There is no inline C and no inline
 assembly.
+
+`mem::move_out(p)` is a builtin in the `mem::` namespace, which needs no
+import. `p` is a `*mut T` and the result is a fresh `T`, own if `T` is own: the
+checker treats it like any returned value. The memory at `p` is left as it is
+and the caller promises never to use it as a value again (write a new one
+over it, or leave it). This is how a container takes an element out of raw
+storage; `std/pool` uses it. Without the mark it is the error `mem::move_out
+moves a value out without checks, write #unsafe mem::move_out(p)`.
 
 ## 4. Exports
 

@@ -63,11 +63,7 @@ fn release[T](p: *mut Pool(T), i: int) {
 
 // the value in slot i, moved out. The slot is left as it was: release it next.
 fn take_slot[T](p: *mut Pool(T), i: int) -> T {
-    // a one-element view of the slot is how an own value leaves raw storage
-    let mut one = #array(slot_ptr(p, i), 1)
-    let x = pop(&mut one) orelse panic("Pool slot is empty")
-    #unsafe forget(own one)
-    return x
+    return #unsafe mem::move_out(slot_ptr(p, i))
 }
 
 pub fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T) {

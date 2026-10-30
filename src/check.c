@@ -24,7 +24,7 @@ const char *bi_names[] = {
 	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "parse_int", "parse_float",
 	"trim", "bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
-	"some", "none", "ok", "err", "replace", "take",
+	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "fmod", "sort",
@@ -32,6 +32,7 @@ const char *bi_names[] = {
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
+static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
 
 /* ---- module scope: (module, name) -> decl ---- */
 static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
@@ -1280,7 +1281,7 @@ static TypeId check_ident(u32 n, TypeId exp) {
 			if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
 			return set_type(n, T_NONELIT_ID);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
 		error_at(NT(n), "unknown name %s", str_of(name));
 		return set_type(n, T_BAD_ID);
 	}
@@ -2014,7 +2015,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			in_unsafe = mark;
 			return finish_user_call(n, d, exp);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
 		check_args_loose(1, 0);
 		return set_type(n, T_BAD_ID);
@@ -2052,10 +2053,20 @@ static TypeId check_call(u32 n, TypeId exp) {
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
+	}
+	if (NK(callee) == N_QUAL && NA(callee) == bi_mem_ns && module_lookup(cur_mod, NA(callee)) < 0) {
+		/* the builtin namespace mem::, no import needed; an imported module named mem wins */
+		if (NB(callee) != bi_ids[BI_MOVE_OUT]) {
+			error_at(NT(callee), "mem has no function %s", str_of(NB(callee)));
+			check_args_loose(0, 0);
+			return set_type(n, T_BAD_ID);
+		}
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_MOVE_OUT; in_unsafe = mark;
+		return check_builtin(n, BI_MOVE_OUT, exp);
 	}
 	if (NK(callee) == N_QUAL) {
 		u32 m = lookup_import(cur_mod, NA(callee), NT(callee));
@@ -2439,6 +2450,15 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
+	}
+	case BI_MOVE_OUT: {
+		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
+		if (!unsafe_here) error_at(NT(n), "mem::move_out moves a value out without checks, write #unsafe mem::move_out(p)");
+		if (!argc_is(n, 1, "mem::move_out")) return set_type(n, T_BAD_ID);
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind == TY_PTR && types.v[pt].b) r = types.v[pt].a;
+		else { if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::move_out takes a *mut T, not %s", type_str(pt)); r = T_BAD_ID; }
+		break;
 	}
 	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {
 		/* arithmetic that wraps on purpose, in every build */
@@ -3186,9 +3206,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && node_ref[in] == BI_FORGET;
+		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
-		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn or forget");
+		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
 		t = set_type(n, t);
 		break;
 	}
@@ -3796,6 +3816,7 @@ void check_program(void) {
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
+	bi_mem_ns = intern_c("mem");
 	for (u32 m = 0; m < mods.n; m++) collect_module(m);
 	u32 nd = decls.n;
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
