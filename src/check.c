@@ -1016,6 +1016,22 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		}
 		u32 a = res[j];
 		if (types.v[pt].kind == TY_BLOCK) {
+			/* a #block parameter passed on to another inline function */
+			if (NK(a) == N_IDENT) {
+				int bd = lookup_local(NA(a));
+				if (bd >= 0 && types.v[decls.v[bd].type].kind == TY_BLOCK) {
+					TypeId have = decls.v[bd].type;
+					int same = types.v[have].count == types.v[pt].count && types.v[have].b == types.v[pt].b;
+					for (u32 k = 0; same && k < types.v[pt].count; k++) {
+						TField x = tfields.v[types.v[have].fields + k], y = tfields.v[types.v[pt].fields + k];
+						same = x.type == y.type && x.offset == y.offset;
+					}
+					if (!same) error_at(NT(a), "%s is a #block of a different shape than %s takes", str_of(NA(a)), fname);
+					node_ref[a] = (u32)bd;
+					set_type(a, pt);
+					continue;
+				}
+			}
 			if (NK(a) != N_BLOCKEXPR) { error_at(NT(a), "%s takes a block here: { x => ... }", fname); check_expr(a, NONE); continue; }
 			u32 rec = NA(a);
 			u32 bnp = extra.v[rec];

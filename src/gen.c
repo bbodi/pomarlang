@@ -715,6 +715,8 @@ static GV gen_inline(u32 call, u32 for_node) {
 	for (u32 i = 0; i < np; i++) {
 		u32 pd = sparams.v[s->pstart + i].decl;
 		if (!isblock[i]) { dstore[pd] = vals[i]; continue; }
+		u32 a0 = (for_node != NONE && i == np - 1) ? NONE : extra.v[rec + i];
+		if (a0 != NONE && NK(a0) == N_IDENT) { dbind[pd] = dbind[node_ref[a0]]; continue; }  /* a block passed on */
 		BlockBind b;
 		b.frame = cur_frame; b.bt = sparams.v[s->pstart + i].type;
 		if (for_node != NONE && i == np - 1) {
