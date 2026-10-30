@@ -112,7 +112,7 @@ int lex_module(u32 mi) {
 			continue;
 		}
 		if (c >= '0' && c <= '9') {
-			int is_float = 0;
+			int is_float = 0, too_big = 0;
 			u64 v = 0;
 			if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'b')) {
 				int base = s[i + 1] == 'x' ? 16 : 2;
@@ -122,6 +122,7 @@ int lex_module(u32 mi) {
 					if (h == '_') { i++; continue; }
 					int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 99;
 					if (d >= base) break;
+					if (v > (UINT64_MAX - (u64)d) / (u64)base) too_big = 1;
 					v = v * base + d; i++;
 				}
 			} else {
@@ -138,10 +139,18 @@ int lex_module(u32 mi) {
 				}
 				buf[bl] = 0;
 				if (is_float) { double d = strtod(buf, NULL); memcpy(&v, &d, 8); }
-				else v = strtoull(buf, NULL, 10);
+				else {
+					/* digit by digit, so a literal past u64 is caught instead of saturated */
+					for (int k = 0; buf[k]; k++) {
+						u64 d = (u64)(buf[k] - '0');
+						if (v > (UINT64_MAX - d) / 10) too_big = 1;
+						v = v * 10 + d;
+					}
+				}
 			}
 			vpush(nums, v);
 			EMIT(is_float ? T_FLOAT : T_INT, start, nums.n - 1);
+			if (too_big) error_at(toks.n - 1, "%.*s does not fit u64", (int)(i - start), s + start);
 			continue;
 		}
 		if (c == '"' && i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"') {

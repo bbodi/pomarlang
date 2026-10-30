@@ -1,0 +1,55 @@
+// Never-typed branches (panic, return, break, continue) fit any expected type and are skipped by the join.
+fn first_positive(xs: *Array(int)) -> int {
+    for x in xs {
+        if x > 0 then return x
+    }
+    return -1
+}
+
+fn checked(x: int) -> int {
+    let v = if x >= 0 then x else panic("negative")
+    return v
+}
+
+fn lookup(xs: *Array(int), want: int) -> int {
+    let mut found = 0
+    for i, x in xs {
+        let hit: ?int = if x == want then some(i) else none
+        let at = hit orelse continue
+        set found = at + 1
+        break
+    }
+    return found
+}
+
+fn parse_all(items: *Array(Str)) -> int {
+    let mut total = 0
+    for s in items {
+        let n = parse_int(s) orelse continue
+        set total += n
+    }
+    return total
+}
+
+fn until_bad(items: *Array(Str)) -> int {
+    let mut total = 0
+    for s in items {
+        let n = parse_int(s) orelse break
+        set total += n
+    }
+    return total
+}
+
+fn early(x: ?int) -> int {
+    let v = x orelse return -5
+    return v * 2
+}
+
+fn main() {
+    println("{} {}", first_positive(&[-1, 0, 4, 5]), first_positive(&[-1]))
+    println("{}", checked(3))
+    println("{} {}", lookup(&[7, 8, 9], 9), lookup(&[7, 8, 9], 1))
+    let items = ["1", "x", "20", "", "300"]
+    println("{} {}", parse_all(&items), until_bad(&items))
+    println("{} {}", early(some(4)), early(none))
+}

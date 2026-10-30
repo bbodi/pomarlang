@@ -273,6 +273,12 @@ static u32 parse_primary(void) {
 			return mk(N_NEWCONT, t, rec, 0);
 		}
 		u32 ty = parse_type_name(NONE, 0);
+		if (at(T_LBRACE) && K(P + 1) == T_IDENT && K(P + 2) == T_EQ) {
+			/* Point { x = 1 }: a literal written the C way */
+			error_at(P, "struct literal uses parentheses: %s(%s = ...)", str_of(TOKSTR(t)), str_of(TOKSTR(P + 1)));
+			int depth = 0;
+			do { if (at(T_LBRACE)) depth++; else if (at(T_RBRACE)) depth--; adv(); } while (depth > 0 && !at(T_EOF));
+		}
 		return mk(N_TYPEREF, t, ty, 0);
 	}
 	case T_LPAREN: {

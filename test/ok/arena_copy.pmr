@@ -1,0 +1,42 @@
+// arena blocks reset their memory; copy() carries a value out; nested arenas; values declared outside survive.
+fn build(n: int) -> Array(int) {
+    let mut a = Array(int, cap = n)
+    for i in 0..n { push(&mut a, i * i) }
+    return a
+}
+
+fn main() {
+    let mut kept = Array(int, cap = 0)
+    let mut name: Str = ""
+    let mut total = 0
+    for round in 0..3 {
+        arena {
+            let tmp = build(5 + round)
+            for x in tmp { set total += x }
+            if round == 1 {
+                set kept = copy(tmp)
+                set name = copy(fmt("round {}", round))
+            }
+        }
+    }
+    println("total {}", total)
+    println("kept {} last {} name {}", kept.len(), kept[kept.len() - 1], name)
+    let mut outer_sum = 0
+    arena {
+        let outer = build(4)
+        arena {
+            let inner = build(3)
+            for x in inner { set outer_sum += x }
+        }
+        for x in outer { set outer_sum += x }
+    }
+    println("outer_sum {}", outer_sum)
+    let mut checks = 0
+    for i in 0..1000 {
+        arena {
+            let big = Array(int, len = 10000)
+            if big[9999] == 0 then set checks += 1
+        }
+    }
+    println("checks {}", checks)
+}

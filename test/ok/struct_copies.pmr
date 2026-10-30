@@ -1,0 +1,35 @@
+// Plain structs copy by value: changing the copy never changes the original, also through arrays and nesting.
+struct Inner { a: int, b: int }
+struct Outer { name: Str, inner: Inner, tag: u8 }
+
+fn bump(o: Outer) -> Outer {
+    let mut c = o
+    set c.inner.a += 100
+    set c.tag += 1
+    return c
+}
+
+fn main() {
+    let first = Outer(name = "x", inner = Inner(a = 1, b = 2), tag = 7)
+    let mut second = first
+    set second.inner.a = 50
+    set second.name = "y"
+    println("{} {} {}", first.inner.a, second.inner.a, first.name)
+    let third = bump(first)
+    println("{} {} {} {}", first.inner.a, third.inner.a, first.tag, third.tag)
+    let mut arr = [first, second]
+    let mut picked = arr[0]
+    set picked.inner.b = -1
+    set arr[1].inner.b = 99
+    println("{} {} {} {}", arr[0].inner.b, picked.inner.b, arr[1].inner.b, second.inner.b)
+    let mut inner = first.inner
+    set inner.a = 1000
+    println("{} {}", first.inner.a, inner.a)
+    for mut p in arr { set p.tag = 0 }
+    println("{} {} {}", arr[0].tag, first.tag, second.tag)
+    for o in arr {
+        let mut local = o
+        set local.tag = 55
+    }
+    println("{} {}", arr[0].tag, arr[1].tag)
+}

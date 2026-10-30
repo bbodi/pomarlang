@@ -19,10 +19,12 @@ char *xfmt(const char *f, ...) {
 	return xstrdup(buf);
 }
 
-/* ---- interner: open addressing over (offset, length) into one byte buffer ---- */
-static VEC(char) sbytes;
-static VEC(u32) soff;
-static VEC(u32) slen;
+/* ---- interner: open addressing; the bytes live in blocks that never move, so a
+   pointer from str_of stays valid for the whole run ---- */
+static VecU32 slen;
+typedef VEC(const char *) VecPtr;
+static VecPtr sptr;
+static char *blk; static size_t blk_left;
 static u32 *stab; static u32 stab_cap;
 
 static u32 hash_bytes(const char *s, u32 n) {
@@ -34,33 +36,36 @@ static void stab_grow(void) {
 	u32 ncap = stab_cap ? stab_cap * 2 : 4096;
 	u32 *nt = xrealloc(NULL, ncap * sizeof *nt);
 	memset(nt, 0xff, ncap * sizeof *nt);
-	for (u32 i = 0; i < soff.n; i++) {
-		u32 h = hash_bytes(sbytes.v + soff.v[i], slen.v[i]) & (ncap - 1);
+	for (u32 i = 0; i < sptr.n; i++) {
+		u32 h = hash_bytes(sptr.v[i], slen.v[i]) & (ncap - 1);
 		while (nt[h] != NONE) h = (h + 1) & (ncap - 1);
 		nt[h] = i;
 	}
 	free(stab); stab = nt; stab_cap = ncap;
 }
 StrId intern(const char *s, u32 len) {
-	if ((soff.n + 1) * 2 >= stab_cap) stab_grow();
+	if ((sptr.n + 1) * 2 >= stab_cap) stab_grow();
 	u32 h = hash_bytes(s, len) & (stab_cap - 1);
 	while (stab[h] != NONE) {
 		u32 id = stab[h];
-		if (slen.v[id] == len && memcmp(sbytes.v + soff.v[id], s, len) == 0) return id;
+		if (slen.v[id] == len && memcmp(sptr.v[id], s, len) == 0) return id;
 		h = (h + 1) & (stab_cap - 1);
 	}
-	u32 id = soff.n;
-	vgrow(sbytes, len + 1);
-	memcpy(sbytes.v + sbytes.n, s, len);
-	sbytes.v[sbytes.n + len] = 0;
-	vpush(soff, sbytes.n);
+	if (blk_left < (size_t)len + 1) {
+		size_t want = len + 1 > (1u << 20) ? (size_t)len + 1 : (1u << 20);
+		blk = xrealloc(NULL, want); blk_left = want;
+	}
+	memcpy(blk, s, len);
+	blk[len] = 0;
+	u32 id = sptr.n;
+	vpush(sptr, (const char *)blk);
 	vpush(slen, len);
-	sbytes.n += len + 1;
+	blk += len + 1; blk_left -= len + 1;
 	stab[h] = id;
 	return id;
 }
 StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
-const char *str_of(StrId id) { return sbytes.v + soff.v[id]; }
+const char *str_of(StrId id) { return sptr.v[id]; }
 u32 str_len(StrId id) { return slen.v[id]; }
 
 /* ---- diagnostics ---- */

@@ -1,0 +1,63 @@
+// Large structs passed and returned by value, many arguments of mixed widths, anonymous struct results.
+struct Big {
+    a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int
+    i: int, j: int, k: int, l: int, m: int, n: int, o: int, p: int
+    tag: u8
+    ratio: f64
+    name: Str
+}
+
+fn make(seed: int) -> Big {
+    return Big(a = seed, b = seed + 1, c = seed + 2, d = seed + 3, e = seed + 4, f = seed + 5, g = seed + 6, h = seed + 7,
+               i = seed + 8, j = seed + 9, k = seed + 10, l = seed + 11, m = seed + 12, n = seed + 13, o = seed + 14, p = seed + 15,
+               tag = 9, ratio = 0.5, name = "big")
+}
+
+fn sum(x: Big) -> int {
+    return x.a + x.b + x.c + x.d + x.e + x.f + x.g + x.h + x.i + x.j + x.k + x.l + x.m + x.n + x.o + x.p
+}
+
+fn modify(x: Big) -> Big {
+    let mut y = x
+    set y.a = -1
+    set y.p = -2
+    set y.tag = 200
+    return y
+}
+
+fn through(x: Big, y: Big) -> Big {
+    return modify(if x.a > y.a then x else y)
+}
+
+fn many(a: int, b: u8, c: i16, d: f64, e: bool, f: i32, g: Str, h: u64, i: f32, j: int, k: u16, l: i8) -> int {
+    let mut r = a + b + c + f + j + k + l
+    if e then set r += 1000
+    set r += #cast(int, d)
+    set r += g.len()
+    set r += #cast(int, h)
+    set r += #cast(int, i)
+    return r
+}
+
+fn bounds(xs: *Array(int)) -> struct { lo: int, hi: int } {
+    let mut lo = xs[0]
+    let mut hi = xs[0]
+    for x in xs {
+        if x < lo then set lo = x
+        if x > hi then set hi = x
+    }
+    return struct(lo = lo, hi = hi)
+}
+
+fn main() {
+    let x = make(1)
+    let y = make(100)
+    println("{} {}", sum(x), sum(y))
+    let z = through(x, y)
+    println("{} {} {} {} {}", z.a, z.b, z.p, z.tag, z.name)
+    println("{} {} {}", x.a, y.a, y.tag)
+    println("{}", sum(modify(x)))
+    println("{}", many(1, 2, -3, 4.9, true, 5, "abcdef", 7, 8.5, 9, 10, -11))
+    let bs = bounds(&[5, -2, 9, 3])
+    println("{} {}", bs.lo, bs.hi)
+}

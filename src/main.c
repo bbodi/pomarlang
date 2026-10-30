@@ -11,6 +11,7 @@ VecModule mods;
 VecU32 module_init_order;
 
 int gen_program(const char *obj_path, int emit_c);
+extern int gen_release;
 
 static char exe_dir[4096];
 static char std_dir[4096];
@@ -275,6 +276,7 @@ int main(int argc, char **argv) {
 	/* the object comes from tinygen directly, or from tinygen's C through a C compiler */
 	int via_c = use_cc || release || emit_c || wasm;
 	snprintf(obj, sizeof obj, "%s.%s", exe, via_c ? "c" : "o");
+	gen_release = release;
 	if (gen_program(obj, via_c)) return 1;
 	double t3 = now_ms();
 

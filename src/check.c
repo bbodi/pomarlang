@@ -830,7 +830,7 @@ static TypeId check_ident(u32 n, TypeId exp) {
 	Decl *dd = &decls.v[d];
 	switch (dd->kind) {
 	case D_LOCAL: case D_PARAM: {
-		if (types.v[dd->type].kind == TY_BLOCK) { error_at(NT(n), "%s is a #block and cannot be used as a value", str_of(name)); return set_type(n, T_BAD_ID); }
+		if (types.v[dd->type].kind == TY_BLOCK) { error_at(NT(n), "%s is a #block and cannot be stored", str_of(name)); return set_type(n, T_BAD_ID); }
 		TypeId t = dd->type;
 		if (dd->flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
 		set_type(n, t);
@@ -964,7 +964,11 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
 		TypeId t = check_expr(NA(a), NONE);
 		set_type(a, t);
-		if (types.v[t].kind != TY_PTR) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a pointer, write &mut %s", type_str(t), "x"); return; }
+		if (types.v[t].kind != TY_PTR) {
+			const char *nm = NK(NA(a)) == N_IDENT ? str_of(NA(NA(a))) : "x";
+			if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a pointer, write &mut %s", nm, nm);
+			return;
+		}
 		if (!m) { error_at(NT(a), "nothing to mutate"); return; }
 		if (!types.v[t].b) { error_at(NT(a), "%s is read-only; declare it let mut, or take *mut", type_str(t)); return; }
 		coerce(a, t, pt, NT(a));
@@ -1108,7 +1112,11 @@ static TypeId recv_type_peek(u32 r) {
 	return t;
 }
 
+/* calls between inline functions, to reject cycles: they would expand forever */
+static VecU32 inline_edges;   /* pairs: caller decl, callee decl */
+
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
 	(void)exp;
 	Sig *s = &sigs.v[decls.v[d].aux];
 	const char *fname = str_of(decls.v[d].name);
@@ -1353,7 +1361,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
 		} else if (types.v[c].kind == TY_STRING) {
 			check_value(A[1], T_U8_ID, MV_BORROW);
-		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "push needs an Array or a String, not %s", type_str(c));
+		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "no push for %s: push takes an Array or a String", type_str(node_type[A[0]]));
 		break;
 	}
 	case BI_POP: {
@@ -2781,6 +2789,25 @@ void check_program(void) {
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN) {
 		check_fn(d);
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
+	}
+	/* inline functions may not reach themselves */
+	for (u32 d = 0; d < nd; d++) {
+		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_INLINE)) continue;
+		u8 *seen = xcalloc(nd);
+		VecU32 stack = {0};
+		vpush(stack, d);
+		int cyc = 0; u32 at_tok = NONE;
+		while (stack.n && !cyc) {
+			u32 x = stack.v[--stack.n];
+			for (u32 e = 0; e + 2 < inline_edges.n; e += 3) {
+				if (inline_edges.v[e] != x) continue;
+				u32 y = inline_edges.v[e + 1];
+				if (y == d) { cyc = 1; at_tok = inline_edges.v[e + 2]; break; }
+				if (!seen[y]) { seen[y] = 1; vpush(stack, y); }
+			}
+		}
+		if (cyc) error_at(at_tok, "inline function %s calls itself", str_of(decls.v[d].name));
+		free(seen); free(stack.v);
 	}
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {

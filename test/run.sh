@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs every test: test/ok/*.pmr must compile, run, and print their .out file;
 # test/err/*.pmr must fail to compile with every "// error: text" they list.
+# If test/ok/<name>.aborts exists, the program must exit nonzero, its stdout must
+# match <name>.out, and every nonblank line of <name>.stderr must be in its stderr.
 cd "$(dirname "$0")/.."
 POMAR="./build/pomar"
 pass=0; fail=0
@@ -10,6 +12,26 @@ for f in test/ok/*.pmr; do
 	exp="test/ok/$name.out"
 	if ! $POMAR build "$f" --quiet -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
+	fi
+	if [ -f "test/ok/$name.aborts" ]; then
+		"$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
+		code=$?
+		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; fail=$((fail+1)); continue; fi
+		if [ -f "$exp" ] && ! cmp -s "$exp" "$tmp/$name.got"; then
+			echo "FAIL $f: stdout differs"; diff "$exp" "$tmp/$name.got" | head -20; fail=$((fail+1)); continue
+		fi
+		bad=0
+		if [ -f "test/ok/$name.stderr" ]; then
+			while IFS= read -r want; do
+				case "$want" in *[![:space:]]*) ;; *) continue ;; esac
+				if ! grep -qF -- "$want" "$tmp/$name.stderr"; then
+					echo "FAIL $f: stderr lacks: $want"; sed 's/^/    /' "$tmp/$name.stderr" | head -5; bad=1
+				fi
+			done < "test/ok/$name.stderr"
+		fi
+		if [ $bad = 1 ]; then fail=$((fail+1)); continue; fi
+		pass=$((pass+1))
+		continue
 	fi
 	"$tmp/$name" > "$tmp/$name.got" 2>&1
 	if [ -f "$exp" ] && ! cmp -s "$exp" "$tmp/$name.got"; then

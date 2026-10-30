@@ -1,0 +1,40 @@
+// Errors from the blocks, ownership and containers chapters that no other test covers.
+own struct File { fd: int }
+error Bad { why: Str }
+own error Locked { f: File }
+
+struct Plain { f: File } // error: own field in plain struct
+union Mixed {
+    Empty
+    Held: File // error: own payload in plain union
+}
+
+fn close(own f: File) { #unsafe forget(own f) }
+
+fn each_twice(n: int, body: #block(i: int)) {
+    body(n)
+    body(n)
+}
+
+fn stray(n: int, body: #block(i: int)) {
+    let saved = body // error: body is a #block and cannot be
+}
+
+fn stray_break(n: int) {
+    for i in each_twice(n) {
+        break // error: nothing to break
+    }
+}
+
+fn own_elements(files: *mut Array(File)) {
+    for f in files { } // error: elements are own, use
+}
+
+fn unbound() -> int {
+    let r = fails() orelse 0 // error: e not consumed, bind it
+    return r
+}
+
+fn fails() -> int or Locked { return ok(1) }
+
+fn main() {}

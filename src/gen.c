@@ -3,8 +3,10 @@
  * address. Inline functions (with #block parameters) are expanded at every call. */
 #include "sema.h"
 #include "tinygen.h"
+#include <math.h>
 
 static tyg_module *M;
+int gen_release;               /* --release: unchecked casts */
 static tyg_proc *P;
 static tyg_file *mod_file;
 
@@ -200,7 +202,11 @@ static tyg_sym str_sym(StrId s) {
 	if (strsyms[s] != TYG_NO_SYM) return strsyms[s];
 	char name[32]; snprintf(name, sizeof name, ".Lstr%u", s);
 	tyg_sym sym = tyg_symbol(M, name, 0);
-	tyg_data(M, sym, TYG_SECTION_RODATA, str_of(s), str_len(s) + 1, 1);
+	/* tinygen keeps the pointer until the module is written, and the interner may move its
+	   bytes when it grows: hand it a copy that stays put */
+	char *bytes = xrealloc(NULL, str_len(s) + 1);
+	memcpy(bytes, str_of(s), str_len(s) + 1);
+	tyg_data(M, sym, TYG_SECTION_RODATA, bytes, str_len(s) + 1, 1);
 	strsyms[s] = sym;
 	return sym;
 }
@@ -239,6 +245,15 @@ static void gen_block(u32 n);
 static GV convert(GV g, TypeId from, TypeId to, u32 tok);
 
 /* ---- conversions ---- */
+/* every value of `from` fits `to` */
+static int widen_fits(TypeId from, TypeId to) {
+	if (type_is_float(from) || !type_is_int(from)) return 0;
+	int sf = type_is_signed(from), st2 = type_is_signed(to);
+	if (sf == st2) return type_bits(to) >= type_bits(from);
+	if (!sf && st2) return type_bits(to) > type_bits(from);
+	return 0;
+}
+
 static tyg_val num_convert(tyg_val v, TypeId from, TypeId to) {
 	if (from == to) return v;
 	tyg_scalar fs = sc(from), ts = sc(to);
@@ -433,8 +448,35 @@ static tyg_cond cmp_cond(int op, TypeId t) {
 	}
 }
 
+static void panic_at(u32 tok, const char *msg);
+static u32 arith_tok = NONE;   /* the operator being generated, for division panics */
+
+/* integer division and remainder: zero panics; MIN / -1 wraps instead of trapping */
+static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
+	tyg_scalar s = sc(t);
+	int sg = type_is_signed(t);
+	tyg_block bad = tyg_block_new(P), ok = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, b, tyg_iconst(P, s, 0)), bad, ok);
+	tyg_block_set(P, bad);
+	panic_at(arith_tok, op == T_SLASH ? "division by zero" : "remainder by zero");
+	tyg_block_set(P, ok);
+	if (!sg) return tyg_bin(P, op == T_SLASH ? TYG_UDIV : TYG_UREM, a, b);
+	tyg_local r = tyg_local_new(P, 8, 8);
+	tyg_block neg1 = tyg_block_new(P), plain = tyg_block_new(P), done = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, b, tyg_iconst(P, s, -1)), neg1, plain);
+	tyg_block_set(P, neg1);
+	tyg_store(P, s, tyg_at_local(r, 0), op == T_SLASH ? tyg_un(P, TYG_NEG, a) : tyg_iconst(P, s, 0), 0);
+	tyg_jump(P, done);
+	tyg_block_set(P, plain);
+	tyg_store(P, s, tyg_at_local(r, 0), tyg_bin(P, op == T_SLASH ? TYG_SDIV : TYG_SREM, a, b), 0);
+	tyg_jump(P, done);
+	tyg_block_set(P, done);
+	return tyg_load(P, s, tyg_at_local(r, 0), 0);
+}
+
 static tyg_val arith(int op, tyg_val a, tyg_val b, TypeId t) {
 	int f = type_is_float(t), s = type_is_signed(t);
+	if (!f && (op == T_SLASH || op == T_PERCENT)) return int_divide(op, a, b, t);
 	switch (op) {
 	case T_PLUS: return tyg_bin(P, f ? TYG_FADD : TYG_ADD, a, b);
 	case T_MINUS: return tyg_bin(P, f ? TYG_FSUB : TYG_SUB, a, b);
@@ -467,6 +509,7 @@ static GV gen_bin(u32 n) {
 	}
 	GV a = gen_value(NA(n));
 	GV b = gen_value(NB(n));
+	arith_tok = NT(n);
 	if (op == T_SHL || op == T_SHR) return gv_val(arith(op, a.v, num_convert(b.v, vtype(NB(n)), node_type[n]), node_type[n]));
 	if (op == T_EQEQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
 		TypeId t = vtype(NA(n));
@@ -501,6 +544,37 @@ static GV gen_strlit(StrId s) {
 	tyg_store(P, TYG_I64, a, str_ptr(s), 0);
 	tyg_store(P, TYG_I64, addr_off(a, 8), ic(str_len(s)), 0);
 	return gv_mem(a);
+}
+
+/* debug builds: a #cast to an integer type panics when the value does not fit */
+static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
+	if (widen_fits(from, to)) return;
+	int tb = type_bits(to), ts = type_is_signed(to);
+	char msg[96]; snprintf(msg, sizeof msg, "#cast: the value does not fit %s", type_str(to));
+	if (type_is_float(from)) {
+		/* in range, and not NaN: lo <= x < hi */
+		double lo = ts ? -ldexp(1.0, tb - 1) : 0.0, hi = ts ? ldexp(1.0, tb - 1) : ldexp(1.0, tb);
+		tyg_scalar fs = sc(from);
+		tyg_val x = v;
+		tyg_val c1 = tyg_cmp(P, TYG_FGE, x, tyg_fconst(P, fs, lo));
+		tyg_val c2 = tyg_cmp(P, TYG_FLT, x, tyg_fconst(P, fs, hi));
+		check_or_panic(tyg_bin(P, TYG_AND, c1, c2), tok, msg);
+		return;
+	}
+	/* integers: widen to 64 bits with the source's sign, compare against the target's range */
+	tyg_val x = num_convert(v, from, type_is_signed(from) ? T_INT_ID : T_U64_ID);
+	int fs = type_is_signed(from);
+	tyg_val ok;
+	if (ts) {
+		i64 lo = tb == 64 ? INT64_MIN : -(1ll << (tb - 1)), hi = tb == 64 ? INT64_MAX : (1ll << (tb - 1)) - 1;
+		if (fs) ok = tyg_bin(P, TYG_AND, tyg_cmp(P, TYG_SGE, x, ic(lo)), tyg_cmp(P, TYG_SLE, x, ic(hi)));
+		else ok = tyg_cmp(P, TYG_ULE, x, ic(hi));
+	} else {
+		u64 hi = tb == 64 ? UINT64_MAX : (1ull << tb) - 1;
+		if (fs) ok = tyg_bin(P, TYG_AND, tyg_cmp(P, TYG_SGE, x, ic(0)), tyg_cmp(P, TYG_ULE, x, ic((i64)hi)));
+		else ok = tyg_cmp(P, TYG_ULE, x, ic((i64)hi));
+	}
+	check_or_panic(ok, tok, msg);
 }
 
 static GV gen_expr(u32 n) {
@@ -616,6 +690,7 @@ static GV gen_expr(u32 n) {
 			return v;
 		}
 		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
+		if (!gen_release && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
 		return gv_val(num_convert(v.v, from, to));
 	}
 	case N_HERE: {
@@ -1250,6 +1325,7 @@ static void gen_set(u32 n) {
 	tyg_addr pa = tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), 0);
 	tyg_val cur = tyg_load(P, sc(pt), pa, 0);
 	int bop = op == T_PLUSEQ ? T_PLUS : op == T_MINUSEQ ? T_MINUS : op == T_STAREQ ? T_STAR : T_SLASH;
+	arith_tok = NT(n);
 	tyg_store(P, sc(pt), pa, arith(bop, cur, rhs, pt), 0);
 }
 
@@ -1400,7 +1476,10 @@ static void gen_fmt_args(u32 first) {
 		return;
 	}
 	StrId ps = NA(pat);
-	const char *p = str_of(ps); u32 len = str_len(ps);
+	/* FLUSH interns the pieces, which may move the interner's bytes: work on a copy */
+	u32 len = str_len(ps);
+	char *p = xrealloc(NULL, len + 1);
+	memcpy(p, str_of(ps), len + 1);
 	u32 argi = first + 1;
 	char buf[4096]; u32 bl = 0;
 #define FLUSH() do { if (bl) { StrId ss = intern(buf, bl); rtcall("rt_put_str", 'v', "pl", str_ptr(ss), ic(bl)); bl = 0; } } while (0)
@@ -1419,6 +1498,7 @@ static void gen_fmt_args(u32 first) {
 		if (bl == sizeof buf) FLUSH();
 	}
 	FLUSH();
+	free(p);
 #undef FLUSH
 }
 
