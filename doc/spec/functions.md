@@ -64,6 +64,8 @@ f32 f64`. `usize` exists for FFI only.
 - Lossless widening is implicit: `u8` to `int`, `i32` to `i64`, any
   integer to `f64` when it fits exactly, `f32` to `f64`.
 - Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
+- A shift takes the type of its left operand; the count may be any
+  integer. `1 << d` with `d: u8` is an `int`.
 - Everything lossy needs `#cast(T, v)`: narrowing, signed to unsigned,
   float to integer. `#cast` panics in debug builds if the value does not
   fit, and truncates otherwise.

@@ -45,6 +45,10 @@ fn make_welcome(id: int) -> Packet.Welcome { return Packet.Welcome(id = id, nick
 let p: Packet = make_welcome(1)
 ```
 
+Where no type is expected, a variant value has the type of its union:
+`let d = Dir.North` declares `d: Dir`, and `[Event.Key(1), Event.Quit]` is an
+`Array(Event)`. Payload-less unions compare with `==`.
+
 A plain `int` does not convert to `Packet`, `Packet.Ping(42)` is required.
 The one exception is `?T`: `let n: ?int = 5` converts, there is nothing to
 confuse.

@@ -7,8 +7,10 @@ table.
 
 ## 1. Lexical
 
-**Casing.** `CamelCase` is a type, a union variant, or an error name.
-`snake_case` is a value, function, field, module, or label. The numeric
+**Casing.** `CamelCase` (a capital letter and at least one lowercase letter)
+is a type, a union variant, or an error name. `snake_case` is a value,
+function, field, module, or label. A name with no lowercase letter, such as
+`N` or `MAX_LAMPS`, is a value too, for constants. The numeric
 type names are keywords. A `CamelCase` name followed by `(` is a
 constructor, by `.CamelCase` a nested type, by `.{` a match table.
 
@@ -36,7 +38,8 @@ builtin functions, not keywords.
 of: a binary operator, `,`, `(`, `[`, `{`, `=>`, `=`, `.`, `::`, or the
 keywords `then`, `else`, `in`, `as`, `orelse`. The lexer emits a `NL`
 token in every other case, and the parser treats `NL` as the statement
-terminator. `;` is not a token.
+terminator. `;` is accepted as an explicit separator, for short one-line
+blocks.
 
 ## 2. Module
 
@@ -120,7 +123,7 @@ arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
 primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
             | "(" expr ")" | "struct" call_args | block_expr | if_expr
             | directive | "[" [ expr { "," expr } ] "]"
-block_expr  = "{" [ snake { "," snake } "=>" ] { stmt NL } "}"
+block_expr  = "{" [ [ snake { "," snake } ] "=>" ] { stmt NL } "}"
 if_expr     = "if" expr "then" expr "else" expr
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
             | "#here" | "#unsafe" postfix

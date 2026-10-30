@@ -112,7 +112,10 @@ Each path is in state **live** or **consumed**.
    is not a path: nothing behind it can be consumed. To take an own value out
    through `*mut`, use `replace(&mut r.field, own new) -> old` or
    `take(&mut r.maybe) -> ?T`.
-8. **No implicit drop anywhere.** Not at scope end, not on reassignment, not
+8. **A leaf own value ends with `forget`.** A type like `own struct File {
+   fd: int }` has no own parts to consume, so the function that releases the
+   resource ends with `forget(own f)` after the extern call that closes it.
+9. **No implicit drop anywhere.** Not at scope end, not on reassignment, not
    on panic. The only escape hatch is the intrinsic `forget(own x)`, which
    marks the path consumed and does nothing. It exists for FFI and is
    greppable.

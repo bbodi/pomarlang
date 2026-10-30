@@ -123,11 +123,11 @@ arena {                          // a temporary arena, reset at the end
 
 ## Builtins
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice` |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str` |
-| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex |
+| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
 | Math | `min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Unchecked | `#cast(T, v) #bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...)` |
@@ -147,7 +147,8 @@ fn each_even(n: int, body: #block(i: int)) {   // a #block function is expanded 
     for i in 0..n { if (i % 2) == 0 then body(i) }
 }
 for i in each_even(10) { println("{}", i) }
-sort(&mut xs, { a, b => a < b })               // a block argument
+sort(&mut xs, { a, b => a > b })               // a block argument to a builtin
+find_first(&xs, { x => x > 8 })                // or to your own #block function
 ```
 
 `return` inside a block returns from the function the block is written in.

@@ -55,6 +55,11 @@ fn fill(s: *mut Slice, v: u8) {
 }
 ```
 
+A pattern binding (`if let x = ...`, a `for` variable, a block parameter) is
+read like a parameter: a plain value is read-only, a `*mut` pointer keeps
+its `mut`. The mark for that pointer was written where it was made, for
+example `get_ptr(&mut map, k)`.
+
 A by-value parameter of an own type belongs to the callee. It is a writable
 root, as if declared `let mut`: `set` works, `&mut` may be taken of it, and
 its `*mut` fields keep `mut`. The caller marked it `own`, so it gave up

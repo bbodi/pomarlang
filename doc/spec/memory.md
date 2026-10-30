@@ -66,7 +66,8 @@ arena {
 }
 ```
 
-`copy(x)` deep-copies `x` and everything it holds memory for. It is an error
+`copy(x)` deep-copies `x` and everything it holds memory for, into the
+enclosing arena (the global arena when there is none). It is an error
 for types holding a `*mut` or an own value: the former would alias, the
 latter would duplicate a resource.
 
