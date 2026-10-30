@@ -1658,13 +1658,31 @@ static void gen_put_value(GV g, TypeId t, const char *spec, u32 speclen) {
 	}
 }
 
-static void gen_fmt_args(u32 first) {
+/* The arguments of print/fmt/panic, evaluated into temps before the sink is chosen: an
+   argument may itself be a fmt (which switches the runtime's sink) or allocate a String
+   (which would land on the one being built). */
+typedef struct { u32 first, n; u32 args[16]; tyg_addr held[16]; TypeId held_t[16]; tyg_addr pat_s; } FmtPrep;
+
+static void fmt_eval(FmtPrep *fp, u32 first) {
 	/* nested builtins reuse bargs, so work on a copy */
-	u32 bargs_l[16]; u32 bn = bnargs; memcpy(bargs_l, bargs, sizeof bargs_l);
-	u32 *bargs = bargs_l; u32 bnargs = bn;
-	u32 pat = bargs[first];
+	fp->first = first; fp->n = bnargs;
+	memcpy(fp->args, bargs, sizeof fp->args);
+	u32 pat = fp->args[first];
+	if (NK(pat) != N_STR) { fp->pat_s = str_arg(pat); return; }
+	/* every argument is evaluated, left to right, before anything is printed, so a
+	   panicking argument never leaves half a line behind */
+	for (u32 k = first + 1; k < fp->n && k < 16; k++) {
+		fp->held_t[k] = vtype(fp->args[k]);
+		fp->held[k] = temp(fp->held_t[k]);
+		store(fp->held[k], gen_value(fp->args[k]), fp->held_t[k]);
+	}
+}
+
+static void fmt_emit(FmtPrep *fp) {
+	u32 first = fp->first, bnargs = fp->n;
+	u32 pat = fp->args[first];
 	if (NK(pat) != N_STR) {
-		tyg_addr s = str_arg(pat);
+		tyg_addr s = fp->pat_s;
 		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
 		return;
 	}
@@ -1672,14 +1690,7 @@ static void gen_fmt_args(u32 first) {
 	u32 len = str_len(ps);
 	char *p = xrealloc(NULL, len + 1);
 	memcpy(p, str_of(ps), len + 1);
-	/* every argument is evaluated, left to right, before anything is printed, so a
-	   panicking argument never leaves half a line behind */
-	tyg_addr held[16]; TypeId held_t[16];
-	for (u32 k = first + 1; k < bnargs && k < 16; k++) {
-		held_t[k] = vtype(bargs[k]);
-		held[k] = temp(held_t[k]);
-		store(held[k], gen_value(bargs[k]), held_t[k]);
-	}
+	tyg_addr *held = fp->held; TypeId *held_t = fp->held_t;
 	u32 argi = first + 1;
 	char buf[4096]; u32 bl = 0;
 #define FLUSH() do { if (bl) { StrId ss = intern(buf, bl); rtcall("rt_put_str", 'v', "pl", str_ptr(ss), ic(bl)); bl = 0; } } while (0)
@@ -1704,7 +1715,6 @@ static void gen_fmt_args(u32 first) {
 	free(p);
 #undef FLUSH
 }
-
 
 static const char *math_fn(int bi, int f32) {
 	static const char *d[] = {"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log", "asin", "acos", "atan", "fmod"};
@@ -2166,16 +2176,19 @@ static GV gen_builtin(u32 n, int bi) {
 		rtcall("rt_str_trim", 'v', "p", rp);
 		return gv_mem(r);
 	}
-	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN:
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: {
+		FmtPrep fp; fmt_eval(&fp, 0);
 		if (bi == BI_EPRINTLN) rtcall("rt_sink_stderr", 'v', "");
-		gen_fmt_args(0);
+		fmt_emit(&fp);
 		if (bi != BI_PRINT) rtcall("rt_put_str", 'v', "pl", cstr("\n"), ic(1));
 		rtcall("rt_sink_end", 'v', "");
 		return gv_val(0);
+	}
 	case BI_FMT: case BI_PANIC: {
+		FmtPrep fp; fmt_eval(&fp, 0);
 		tyg_addr s = temp(T_STRING_ID);
 		rtcall("rt_sink_string", 'v', "p", tyg_addr_of(P, s));
-		gen_fmt_args(0);
+		fmt_emit(&fp);
 		rtcall("rt_sink_end", 'v', "");
 		if (bi == BI_FMT) return gv_mem(s);
 		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
