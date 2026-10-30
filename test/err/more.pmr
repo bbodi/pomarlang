@@ -1,0 +1,70 @@
+import "lib/hidden"
+
+own struct File { fd: int }
+own union Msg { Data: File, Ping }
+error Bad
+fn open() -> File { return File(fd = 1) }
+fn close(own f: File) { forget(own f) }
+fn may_fail() -> Result(int, Bad) { return ok(1) }
+
+fn escape() -> Array(int) {
+    let mut keep = Array(int, cap = 1)
+    arena {
+        let tmp = Array(int, cap = 10)
+        set keep = tmp // error: this value holds memory of an inner arena block and cannot leave it, use copy
+    }
+    return keep
+}
+
+fn escape_ret() -> Str {
+    arena {
+        let s = fmt("{}", 1)
+        return s // error: holds memory of an inner arena block
+    }
+    return "x"
+}
+
+fn private_use() -> int {
+    return hidden::secret() // error: secret is private to module hidden
+}
+
+fn no_return(x: int) -> int { // error: missing return at the end of no_return
+    if x > 0 then return 1
+}
+
+fn ignored() {
+    may_fail() // error: result not consumed
+}
+
+fn arms(own m: Msg) {
+    if own m as Msg.{
+        Data then close(own m.value)
+        Ping then {}
+    }
+}
+
+fn arms_bad(own m: Msg) {
+    if own m as Msg.{
+        Data then {} // error: m.value not consumed at end of scope
+        Ping then {}
+    }
+}
+
+fn while_body() {
+    let f = open()
+    let mut i = 0
+    while i < 3 {
+        if i == 1 then close(own f) // error: f consumed in the then-branch but not in the missing else
+        set i += 1
+    }
+    close(own f)
+}
+
+fn ret_strand(own fs: Array(File)) -> int {
+    for f in free(own fs) {
+        return 1 // error: return would leave the remaining own values unconsumed
+    }
+    return 0
+}
+
+fn main() {}
