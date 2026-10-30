@@ -509,6 +509,33 @@ static void path_assign(u32 p, u32 tok) {
 	for (u32 q = paths.v[p].parent; q != NONE; q = paths.v[q].parent) setbit(q, 0);
 }
 
+/* after "x not consumed": the functions that take x's type as an own parameter */
+static void list_consumers(TypeId t, u32 tok) {
+	char buf[1024]; size_t l = 0; int shown = 0, more = 0;
+	buf[0] = 0;
+	for (u32 s = 0; s < sigs.n; s++) {
+		Sig *sg = &sigs.v[s];
+		if (sg->decl == NONE || decls.v[sg->decl].kind != D_FN) continue;
+		for (u32 i = 0; i < sg->np; i++) {
+			SigParam *sp = &sparams.v[sg->pstart + i];
+			if (sp->type != t || !sp->own) continue;
+			if (shown < 6) {
+				const char *mn = decls.v[sg->decl].mod != cur_mod ? str_of(mods.v[decls.v[sg->decl].mod].name) : NULL;
+				l += (size_t)snprintf(buf + l, sizeof buf - l, "%s%s%s%s(own %s)", shown ? ", " : "", mn ? mn : "", mn ? "::" : "",
+					str_of(decls.v[sg->decl].name), str_of(sp->name));
+				shown++;
+			} else more++;
+			break;
+		}
+	}
+	int k = types.v[t].kind;
+	if ((k == TY_ARRAY || k == TY_POOL) && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
+	if (k == TY_RESULT || k == TY_OPT) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sif let x = own ... or orelse", shown++ ? ", " : "");
+	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str(t)); return; }
+	if (more) snprintf(buf + l, sizeof buf - l, ", and %d more", more);
+	note_at(tok, "%s is consumed by: %s", type_str(t), buf);
+}
+
 /* own bindings of the scopes from `mark` up must be consumed */
 static void check_consumed_from(u32 mark, u32 tok, const char *where) {
 	if (!reach) return;
@@ -520,6 +547,7 @@ static void check_consumed_from(u32 mark, u32 tok, const char *where) {
 				u32 l = first_live(p);
 				error_at(tok, "%s not consumed %s", path_name(l), where);
 				note_at(d->tok, "%s is declared here", str_of(d->name));
+				list_consumers(paths.v[l].type, tok);
 			}
 		}
 	}
