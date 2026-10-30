@@ -28,6 +28,7 @@ const char *bi_names[] = {
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "fmod", "sort",
+	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
@@ -1567,6 +1568,13 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
+	}
+	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {
+		/* arithmetic that wraps on purpose, in every build */
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		r = check_pair(A[0], A[1], exp, NT(n));
+		if (!type_is_int(r) && types.v[r].kind != TY_BAD) error_at(NT(n), "%s needs integers, not %s", nm, type_str(r));
+		break;
 	}
 	case BI_MIN: case BI_MAX: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);

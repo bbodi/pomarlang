@@ -290,12 +290,12 @@ fn is_letter(c: u8) -> bool { return ((c >= c'a') and (c <= c'z')) or (c == c'\'
 
 // The Goose string hash for a key of up to 24 bytes.
 fn hash(s: *Array(u8), at: int, n: int) -> u64 {
-    let mut h: u64 = #cast(u64, n) * HK
+    let mut h: u64 = wrapping_mul(#cast(u64, n), HK)
     let mut w: u64 = 0
     if n > 8 {
         let mut i = 0
         while i < (n - 8) {
-            set h = (h ^ get_le(s, at + i, 8)) * HK
+            set h = wrapping_mul(h ^ get_le(s, at + i, 8), HK)
             set h = (h << 29) | (h >> 35)
             set i += 8
         }
@@ -307,8 +307,8 @@ fn hash(s: *Array(u8), at: int, n: int) -> u64 {
     if (n > 0) and (n < 4) {
         set w = #cast(u64, s[at]) | (#cast(u64, s[at + (n / 2)]) << 8) | (#cast(u64, s[(at + n) - 1]) << 16)
     }
-    set h = (h ^ w) * HK
-    set h = (h ^ (h >> 32)) * HK2
+    set h = wrapping_mul(h ^ w, HK)
+    set h = wrapping_mul(h ^ (h >> 32), HK2)
     return h ^ (h >> 32)
 }
 

@@ -474,9 +474,71 @@ static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
 	return tyg_load(P, s, tyg_at_local(r, 0), 0);
 }
 
+/* debug builds: + - * on integers panic on overflow; --release and the wrapping_
+   builtins wrap. Each check runs at the operand width. */
+static int wrapping_now;
+
+static tyg_val checked(int op, tyg_val a, tyg_val b, TypeId t) {
+	tyg_scalar s = sc(t);
+	int sg = type_is_signed(t), bits = type_bits(t);
+	tyg_val r, bad;
+	tyg_val zero = tyg_iconst(P, s, 0);
+	if (op == T_PLUS) {
+		r = tyg_bin(P, TYG_ADD, a, b);
+		/* signed: the result's sign differs from both operands'; unsigned: it got smaller */
+		bad = sg ? tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_AND, tyg_bin(P, TYG_XOR, a, r), tyg_bin(P, TYG_XOR, b, r)), zero)
+		         : tyg_cmp(P, TYG_ULT, r, a);
+	} else if (op == T_MINUS) {
+		r = tyg_bin(P, TYG_SUB, a, b);
+		bad = sg ? tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_AND, tyg_bin(P, TYG_XOR, a, b), tyg_bin(P, TYG_XOR, a, r)), zero)
+		         : tyg_cmp(P, TYG_ULT, a, b);
+	} else if (bits < 64) {
+		/* multiply in 64 bits, then the product must fit the width */
+		tyg_val wa = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, a), wb = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, b);
+		tyg_val wr = tyg_bin(P, TYG_MUL, wa, wb);
+		r = tyg_convert(P, TYG_TRUNC, s, wr);
+		tyg_val back = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, r);
+		bad = tyg_cmp(P, TYG_NE, back, wr);
+	} else {
+		/* 64 bits: the product divided by a must give b back; a = 0 never overflows */
+		tyg_local rl = tyg_local_new(P, 8, 8), bl = tyg_local_new(P, 1, 1);
+		r = tyg_bin(P, TYG_MUL, a, b);
+		tyg_store(P, TYG_I64, tyg_at_local(rl, 0), r, 0);
+		tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_iconst(P, TYG_I8, 0), 0);
+		tyg_block nz = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_NE, a, zero), nz, done);
+		tyg_block_set(P, nz);
+		tyg_val q;
+		if (sg) {
+			/* MIN * -1 also overflows, and MIN / -1 would trap: test a == -1 first */
+			tyg_block m1 = tyg_block_new(P), div = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_EQ, a, ic(-1)), m1, div);
+			tyg_block_set(P, m1);
+			tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_cmp(P, TYG_EQ, b, ic(INT64_MIN)), 0);
+			tyg_jump(P, done);
+			tyg_block_set(P, div);
+			q = tyg_bin(P, TYG_SDIV, tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), a);
+		} else q = tyg_bin(P, TYG_UDIV, tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), a);
+		tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_cmp(P, TYG_NE, q, b), 0);
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		r = tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0);
+		bad = tyg_load(P, TYG_I8, tyg_at_local(bl, 0), 0);
+	}
+	tyg_local keep = tyg_local_new(P, 8, 8);
+	tyg_store(P, s, tyg_at_local(keep, 0), r, 0);
+	tyg_block over = tyg_block_new(P), fine = tyg_block_new(P);
+	tyg_branch(P, bad, over, fine);
+	tyg_block_set(P, over);
+	panic_at(arith_tok, "integer overflow");
+	tyg_block_set(P, fine);
+	return tyg_load(P, s, tyg_at_local(keep, 0), 0);
+}
+
 static tyg_val arith(int op, tyg_val a, tyg_val b, TypeId t) {
 	int f = type_is_float(t), s = type_is_signed(t);
 	if (!f && (op == T_SLASH || op == T_PERCENT)) return int_divide(op, a, b, t);
+	if (!f && !gen_release && !wrapping_now && arith_tok != NONE && (op == T_PLUS || op == T_MINUS || op == T_STAR)) return checked(op, a, b, t);
 	switch (op) {
 	case T_PLUS: return tyg_bin(P, f ? TYG_FADD : TYG_ADD, a, b);
 	case T_MINUS: return tyg_bin(P, f ? TYG_FSUB : TYG_SUB, a, b);
@@ -635,9 +697,19 @@ static GV gen_expr(u32 n) {
 	}
 	case N_MARK: return gen_value(NA(n));
 	case N_UN: {
-		GV a = gen_value(NA(n));
 		TypeId t = node_type[n];
-		if (NX(n) == T_MINUS) return gv_val(tyg_un(P, type_is_float(t) ? TYG_FNEG : TYG_NEG, a.v));
+		/* a negative literal is a constant, so -128 as i8 never goes through -MIN */
+		if (NX(n) == T_MINUS && NK(NA(n)) == N_INT && type_is_int(t) && node_conv[NA(n)] == NONE)
+			return gv_val(tyg_iconst(P, sc(t), (i64)(0 - nums.v[NA(NA(n))])));
+		GV a = gen_value(NA(n));
+		if (NX(n) == T_MINUS) {
+			if (type_is_int(t) && type_is_signed(t) && !gen_release) {
+				/* -MIN does not fit */
+				i64 min = type_bits(t) == 64 ? INT64_MIN : -(1ll << (type_bits(t) - 1));
+				check_or_panic(tyg_cmp(P, TYG_NE, a.v, tyg_iconst(P, sc(t), min)), NT(n), "integer overflow");
+			}
+			return gv_val(tyg_un(P, type_is_float(t) ? TYG_FNEG : TYG_NEG, a.v));
+		}
 		if (NX(n) == T_NOT) return gv_val(tyg_bin(P, TYG_XOR, a.v, tyg_iconst(P, TYG_I8, 1)));
 		return gv_val(tyg_un(P, TYG_NOT, a.v));
 	}
@@ -2058,6 +2130,13 @@ static GV gen_builtin(u32 n, int bi) {
 			store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), v, rt);
 		}
 		return load(r, rt);
+	}
+	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {
+		tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;
+		wrapping_now = 1;
+		tyg_val r = arith(bi == BI_WRAPPING_ADD ? T_PLUS : bi == BI_WRAPPING_SUB ? T_MINUS : T_STAR, a, b, rt);
+		wrapping_now = 0;
+		return gv_val(r);
 	}
 	case BI_MIN: case BI_MAX: {
 		tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;

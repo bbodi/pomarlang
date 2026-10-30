@@ -77,8 +77,13 @@ f32 f64`. `usize` exists for FFI only.
     maths, angle wrapping.
   - `#bitcast(f32, x)` keeps the bits and changes only the type, between
     types of the same size.
-- Overflow of a typed integer panics in debug builds and wraps otherwise.
-  `wrapping_add` and friends exist for code that means it.
+- Integer `+ - *` and unary `-` panic with `integer overflow` in a debug
+  build, signed and unsigned alike, and wrap in `--release`. Code that wraps
+  on purpose (hashes, random number generators, checksums) says so in every
+  build with `wrapping_add(a, b)`, `wrapping_sub(a, b)` and
+  `wrapping_mul(a, b)`.
+- Integer division and remainder by zero always panic. `MIN / -1` wraps to
+  `MIN`, and `MIN % -1` is 0.
 
 ## 5a. Evaluation order
 
