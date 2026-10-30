@@ -56,6 +56,14 @@ and `set`, `return`, and `push` compare depths. No flow analysis. It is
 conservative: a value that merely passes through an inner binding counts as
 inner. The fix is to declare the binding outside the block.
 
+Three kinds of value are outer, that is, they belong to the enclosing arena:
+the result of `copy`, a value declared outside the block, and plain data. A
+struct, union, or `some`/`ok`/`err` constructor is outer when every field that
+holds memory is outer, so `Font(name = copy(s), size = 12)` may leave the
+block. An immutable `let` of an outer value stays outer, so
+`let name = copy(s)` followed by `Font(name = name, size = 12)` works too. A
+`let mut` binding is always inner: it could be set to an inner value later.
+
 To take a value out, copy it into the enclosing arena:
 
 ```

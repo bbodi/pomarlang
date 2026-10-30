@@ -63,7 +63,7 @@ int module_lookup(u32 mod, StrId name) {
 
 static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 	Decl d = {0};
-	d.kind = (u8)kind; d.mod = (u16)mod; d.name = name; d.node = node; d.type = T_BAD_ID; d.aux = NONE; d.aux2 = 0; d.tok = tok;
+	d.kind = (u8)kind; d.mod = (u16)mod; d.name = name; d.node = node; d.type = T_BAD_ID; d.aux = NONE; d.aux2 = 0; d.vdepth = 0; d.tok = tok;
 	vpush(decls, d);
 	return decls.n - 1;
 }
@@ -718,7 +718,7 @@ static u32 declare_local(int kind, StrId name, TypeId type, u32 tok, int flags) 
 	u32 d = new_decl(kind, cur_mod, name, NONE, tok);
 	decls.v[d].type = type;
 	decls.v[d].flags = (u16)flags;
-	decls.v[d].aux2 = arena_depth;
+	decls.v[d].aux2 = decls.v[d].vdepth = arena_depth;
 	if (type_is_own(type) && !(flags & DF_BORROW)) decls.v[d].aux = add_path(NONE, type, name, d);
 	Local l = {name, d};
 	vpush(locals, l);
@@ -867,22 +867,37 @@ static u32 place_path(u32 n, int *exact) {
 	return NONE;
 }
 
-static int place_root_depth(u32 n) {
+/* the arena depth of the binding a place is rooted in; as_value: of the value the
+   binding holds, which a let of an outer value keeps below the binding's own depth */
+static int place_root_depth_of(u32 n, int as_value) {
 	switch (NK(n)) {
-	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)decls.v[d].aux2 : 0; }
-	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth(NA(n));
-	case N_MARK: return place_root_depth(NA(n));
+	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)(as_value ? decls.v[d].vdepth : decls.v[d].aux2) : 0; }
+	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth_of(NA(n), as_value);
+	case N_MARK: return place_root_depth_of(NA(n), as_value);
 	}
 	return 0;
 }
+static int place_root_depth(u32 n) { return place_root_depth_of(n, 0); }
 /* the arena depth a value's memory may belong to */
 static int value_depth(u32 n) {
 	switch (NK(n)) {
-	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth(n);
+	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth_of(n, 1);
 	case N_MARK: return value_depth(NA(n));
 	case N_STR: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
 	case N_TYPEREF: return 0;
 	case N_CALL: case N_DOTCALL:
+		/* a struct, union or variant constructor allocates nothing: it is as inner as
+		   its innermost memory-holding field (fields of plain data do not count) */
+		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && node_type[n] != T_BAD_ID && types.v[node_type[n]].kind == TY_STRUCT) {
+			TypeId t = node_type[n];
+			int d = 0;
+			for (u32 i = 0; i < types.v[t].count; i++) {
+				if (!(types.v[tfields.v[types.v[t].fields + i].type].flags & TF_HOLDS_MEM)) continue;
+				int fd = value_depth(extra.v[node_aux[n] + i]);
+				if (fd > d) d = fd;
+			}
+			return d;
+		}
 		if (node_cfl[n] & C_BUILTIN) {
 			u32 b = node_ref[n], rec = node_aux[n];
 			/* copy allocates in the enclosing arena; some/ok/err only wrap their argument */
@@ -2695,6 +2710,8 @@ static void check_let(u32 n) {
 	int mut = (NF(n) & F_MUT) != 0;
 	if (mut) check_launder(NA(n), t, NT(NA(n)));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
+	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
+	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	node_type[n] = dt;
 }
 

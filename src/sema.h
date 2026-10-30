@@ -85,7 +85,8 @@ typedef struct {
 	u32 node;
 	TypeId type;
 	u32 aux;    /* fn/extern: sig; import: module; local: path root */
-	u32 aux2;   /* local: arena depth */
+	u32 aux2;   /* local: arena depth of the binding itself */
+	u32 vdepth; /* local: arena depth the bound value belongs to, <= aux2 */
 	u32 tok;
 } Decl;
 typedef VEC(Decl) VecDecl;
