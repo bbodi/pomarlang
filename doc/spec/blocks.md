@@ -54,7 +54,7 @@ forms are the same sugar:
 |--------------------|----------------------|----------------|
 | `for x in arr`     | `each(arr)`          | `T`, a copy, plain `T` only |
 | `for x in &arr`    | `each(&arr)`         | `*T`           |
-| `for x in &mut arr`| `each(&mut arr)`     | `*mut T`       |
+| `for mut x in arr` | `each(&mut arr)`     | `*mut T`; `arr` is let mut or a `*mut Array` |
 | `for i, x in arr`  | `each_indexed(arr)`  | `int`, `T`     |
 | `for k, v in map`  | `each(map)`          | `K`, `V`       |
 | `for b in s`       | `each(s)`, `s: Str`  | `u8`           |

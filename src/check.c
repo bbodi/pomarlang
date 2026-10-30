@@ -2501,38 +2501,55 @@ static void check_for(u32 n) {
 	} else {
 	plain_iter:;
 		TypeId c;
+		/* `for mut p in a` is the one way to get writable element pointers: the mut on the
+		   variable is the mark, so the container takes no second one */
+		int want_mut = nv >= 1 && (vtoks[nv - 1] & MUT_BIT);
 		if (NK(iter) == N_MARK && NX(iter) == MARK_MUT) {
-			TypeId pt = check_expr(NA(iter), NONE);
-			set_type(iter, pt);
-			if (types.v[pt].kind != TY_PTR || !types.v[pt].b) { if (types.v[pt].kind != TY_BAD) error_at(NT(iter), "mut needs a *mut pointer here, not %s", type_str(pt)); }
-			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
-			mutp = 1;
-			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
-			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
-			else if (types.v[c].kind == TY_STRING) kind = FK_STR;
-		} else if (NK(iter) == N_ADDR) {
+			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "a");
+			iter = NA(iter);
+		} else if (NK(iter) == N_ADDR && (NF(iter) & F_MUT)) {
+			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "arr");
+			iter = NA(iter);
+		}
+		if (NK(iter) == N_ADDR) {
+			/* read-only element pointers */
 			TypeId pt = check_expr(iter, NONE);
 			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
-			mutp = (NF(iter) & F_MUT) != 0;
 			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+			if (want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
 		} else {
 			c = check_container_arg(iter, 0, "for");
-			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
-			else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
-			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+			TypeId it = node_type[iter];
+			if (want_mut) {
+				int ok = types.v[it].kind == TY_PTR ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
+				if (!ok && types.v[c].kind != TY_BAD) {
+					u32 r = place_root(iter);
+					if (types.v[it].kind == TY_PTR) error_at(NT(iter), "for mut needs a *mut, this is %s", type_str(it));
+					else if (r != NONE) error_at(NT(iter), "for mut writes into %s: it must be let mut", str_of(decls.v[r].name));
+					else error_at(NT(iter), "for mut needs a writable container");
+				}
+				mutp = 1;
+				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
+				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
+			} else {
+				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
+				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+			}
 		}
 		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
 		if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
-			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use &arr, &mut arr, or free");
+			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
 			TypeId vt = kind == FK_ARRAY_PTR ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
 		} else {
-			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use &map or &mut map");
+			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use for k, v in &map or for k, mut v in map");
 			vtypes[0] = ct->a;
 			vtypes[1] = kind == FK_MAP_PTR ? type_ptr(ct->b, mutp) : ct->b;
 			if (nv < 1 || nv > 2) error_at(NT(n), "for over a Map gives k or k, v");

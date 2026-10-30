@@ -35,7 +35,15 @@ fn narrow(p: *mut Packet) {
 }
 
 fn pattern(xs: *mut Array(int)) {
-    for p in mut xs { set *p = 0 } // error: read-only: p needs mut to write through it
+    for p in xs { set p = 0 } // error: p is not let mut
+}
+
+fn iter_forms(xs: *mut Array(int)) {
+    let fixed = [1, 2]
+    for mut p in fixed { set *p = 0 } // error: for mut writes into fixed: it must be let mut
+    let mut ys = [1, 2]
+    for mut p in &mut ys { set *p = 0 } // error: write for mut p in ys: the mut on the variable is the mark
+    for mut p in mut xs { set *p = 0 } // error: write for mut p in xs: the mut on the variable is the mark
 }
 
 fn main() {}

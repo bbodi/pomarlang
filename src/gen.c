@@ -1099,14 +1099,9 @@ static void gen_for(u32 n) {
 		break;
 	}
 	case FK_ARRAY: case FK_ARRAY_PTR: case FK_STR: case FK_FREE: case FK_DRAIN: {
-		if (kind == FK_ARRAY_PTR || (kind == FK_STR && (NK(cont_node) == N_ADDR || NK(cont_node) == N_MARK))) {
-			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), gen_value(cont_node).v, 0);
-			ct = types.v[node_type[cont_node]].a;
-		} else {
-			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), container_ptr(cont_node), 0);
-			ct = node_type[NK(cont_node) == N_MARK ? NA(cont_node) : cont_node];
-			if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
-		}
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), container_ptr(cont_node), 0);
+		ct = node_type[NK(cont_node) == N_MARK ? NA(cont_node) : cont_node];
+		if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 		if (kind == FK_FREE) {
 			/* the array is consumed: copy its header so later code cannot see it */
 			tyg_addr h = temp(ct);
@@ -1134,8 +1129,7 @@ static void gen_for(u32 n) {
 	}
 	case FK_MAP: case FK_MAP_PTR: {
 		tyg_val mp;
-		if (kind == FK_MAP_PTR) mp = tyg_load(P, TYG_I64, tyg_at_val(gen_value(cont_node).v, 0), 0);
-		else mp = tyg_load(P, TYG_I64, tyg_at_val(container_ptr(cont_node), 0), 0);
+		mp = tyg_load(P, TYG_I64, tyg_at_val(container_ptr(cont_node), 0), 0);
 		ct = node_type[cont_node]; if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), mp, 0);
 		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);

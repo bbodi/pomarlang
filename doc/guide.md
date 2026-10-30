@@ -52,7 +52,7 @@ Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
-`if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,
+`if let mut p = get_ptr(&mut m, k)`, `for mut p in arr`, `{ mut a => ... }`,
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 
 ## Pointers and call-site marks
@@ -146,8 +146,9 @@ arena {                          // a temporary arena, reset at the end
 ```
 for i in 0..n { }            // range
 for x in arr { }             // copies; for i, x in arr gives the index too
-for mut p in &mut arr { }    // p: *mut T; `for mut p in mut ptr_to_arr` when you hold a *mut Array
-for k, v in map { }
+for mut p in arr { }         // p: *mut T into arr; arr is let mut, or a *mut Array
+for p in &arr { }            // p: *T, read-only pointers
+for k, v in map { }          // for k, mut v in map gives v: *mut V
 for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
 outer: for ... { break outer }
 loop { } while c { }
