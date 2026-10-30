@@ -20,6 +20,16 @@ static u32 expect(int k, const char *what) {
 	}
 	return adv();
 }
+/* a value name; a capital here is the common mistake of naming a constant like a type */
+static u32 expect_value_name(void) {
+	if (at(T_TIDENT)) {
+		const char *n = str_of(TOKSTR(P));
+		error_at(P, "%s names a type; a value name is snake_case, or two or more capitals for a constant", n);
+		return adv();
+	}
+	return expect(T_IDENT, "name");
+}
+
 static void skip_nl(void) { while (at(T_NL) || at(T_SEMI)) adv(); }
 /* `else` may start the next line. */
 static int peek_past_nl(int k) {
@@ -546,7 +556,7 @@ static u32 parse_stmt(void) {
 	case T_LET: {
 		adv();
 		int fl = accept(T_MUT) ? F_MUT : 0;
-		u32 name = expect(T_IDENT, "name");
+		u32 name = expect_value_name();
 		u32 ty = NONE;
 		if (accept(T_COLON)) ty = parse_type();
 		expect(T_EQ, "=");
@@ -684,7 +694,7 @@ static u32 parse_decl(void) {
 	case T_STATIC: {
 		adv();
 		int m = accept(T_MUT) ? F_MUT : 0;
-		u32 name = expect(T_IDENT, "name");
+		u32 name = expect_value_name();
 		u32 ty = NONE;
 		if (accept(T_COLON)) ty = parse_type();
 		expect(T_EQ, "=");
