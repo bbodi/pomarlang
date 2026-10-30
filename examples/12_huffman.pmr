@@ -1,0 +1,160 @@
+// Huffman coding, end to end: count byte frequencies, build the code tree
+// with a priority queue, read the codes off the tree, pack the text into
+// bits, and decode it again. The tree lives in one array of nodes that link
+// to each other by index (a node is 10 bytes of fields: 4 + 2 + 2 + 2), and
+// the priority queue is an array of node indices heap-ordered by weight.
+
+static TEXT = "it was the best of times, it was the worst of times, it was the age of wisdom, it was the age of foolishness, it was the epoch of belief, it was the epoch of incredulity, it was the season of light, it was the season of darkness, it was the spring of hope, it was the winter of despair, we had everything before us, we had nothing before us, we were all going direct to heaven, we were all going direct the other way"
+
+static NONE: u16 = 65535
+
+// A leaf has a symbol; an inner node has two children, as indices into the
+// array the node is stored in. A sym of -1 marks an inner node.
+struct Node { weight: i32, sym: i16, left: u16, right: u16 }
+struct Code { bits: u32, len: u8 }
+
+// The heap of node indices, smaller weight first. Same sift scheme as a
+// textbook binary heap: pop walks the hole down, then sifts the last up.
+fn heap_push(h: *mut Array(i32), nodes: *Array(Node), v: i32) {
+    push(mut h, v)
+    let mut i = h.len() - 1
+    while i > 0 {
+        let p = (i - 1) / 2
+        if not (nodes[v].weight < nodes[h[p]].weight) then break
+        set h[i] = h[p]
+        set i = p
+    }
+    set h[i] = v
+}
+
+fn heap_pop(h: *mut Array(i32), nodes: *Array(Node)) -> i32 {
+    let top = h[0]
+    let n = h.len() - 1
+    if n > 0 {
+        let x = h[n]
+        let mut i = 0
+        let mut c = 1
+        while c < (n - 1) {
+            if nodes[h[c + 1]].weight < nodes[h[c]].weight then set c += 1
+            set h[i] = h[c]
+            set i = c
+            set c = (2 * c) + 1
+        }
+        if c == (n - 1) {
+            set h[i] = h[c]
+            set i = c
+        }
+        while i > 0 {
+            let p = (i - 1) / 2
+            if nodes[h[p]].weight < nodes[x].weight then break
+            set h[i] = h[p]
+            set i = p
+        }
+        set h[i] = x
+    }
+    pop(mut h)
+    return top
+}
+
+// Walks the tree, recording the path to each leaf as its code. Recursion
+// passes the table down by pointer.
+fn assign(nodes: *Array(Node), n: int, bits: u32, len: int, codes: *mut Array(Code)) {
+    let node = nodes[n]
+    if node.sym >= 0 {
+        set codes[#cast(int, node.sym)] = Code(bits = bits, len = #cast(u8, len))
+        return
+    }
+    assert(node.left != NONE)
+    assert(node.right != NONE)
+    assign(nodes, #cast(int, node.left), bits << 1, len + 1, mut codes)
+    assign(nodes, #cast(int, node.right), (bits << 1) | 1, len + 1, mut codes)
+}
+
+fn same(a: *Array(u8), b: Str) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() {
+        if a[i] != b[i] then return false
+    }
+    return true
+}
+
+fn main() {
+    // 1. Frequencies.
+    let mut freq = Array(int, len = 256)
+    for c in TEXT { set freq[#cast(int, c)] += 1 }
+
+    // 2. One leaf per used symbol, all in the priority queue.
+    let mut nodes = Array(Node, cap = 512)
+    let mut heap = Array(i32, cap = 512)
+    for c, f in freq {
+        if f > 0 {
+            push(&mut nodes, Node(weight = #cast(i32, f), sym = #cast(i16, c), left = NONE, right = NONE))
+            heap_push(&mut heap, &nodes, #cast(i32, nodes.len() - 1))
+        }
+    }
+    println("{} distinct symbols in {} bytes", heap.len(), TEXT.len())
+
+    // 3. Merge the two lightest until one tree remains. The new node links
+    //    to its children by index within the same array it is pushed into.
+    while heap.len() > 1 {
+        let a = heap_pop(&mut heap, &nodes)
+        let b = heap_pop(&mut heap, &nodes)
+        push(&mut nodes, Node(weight = nodes[a].weight + nodes[b].weight, sym = -1,
+                              left = #cast(u16, a), right = #cast(u16, b)))
+        heap_push(&mut heap, &nodes, #cast(i32, nodes.len() - 1))
+    }
+    let root = #cast(int, pop(&mut heap) orelse 0)
+    println("{} nodes, {} bytes of tree", nodes.len(), nodes.len() * 10)
+
+    // 4. Codes.
+    let mut codes = Array(Code, len = 256)
+    assign(&nodes, root, 0, 0, &mut codes)
+    for c in "aeiost ," {
+        let mut line = String(cap = 64)
+        push(&mut line, c'\'')
+        if c == c' ' then push_str(&mut line, "space") else push(&mut line, c)
+        push_str(&mut line, fmt("' x{}: ", freq[#cast(int, c)]))
+        let code = codes[#cast(int, c)]
+        let mut k = #cast(int, code.len)
+        while k > 0 {
+            set k -= 1
+            if ((code.bits >> #cast(u32, k)) & 1) == 1 then push(&mut line, c'1') else push(&mut line, c'0')
+        }
+        println("{}", line)
+    }
+
+    // 5. Encode: append each code's bits, most significant first, into a
+    //    byte array; `nbits` is the real length.
+    let mut packed = Array(u8, cap = 1024)
+    let mut nbits = 0
+    for c in TEXT {
+        let code = codes[#cast(int, c)]
+        let mut k = #cast(int, code.len)
+        while k > 0 {
+            set k -= 1
+            if (nbits % 8) == 0 then push(&mut packed, 0)
+            if ((code.bits >> #cast(u32, k)) & 1) == 1 {
+                let m: u8 = 128
+                set packed[nbits / 8] = packed[nbits / 8] | (m >> #cast(u8, nbits % 8))
+            }
+            set nbits += 1
+        }
+    }
+    println("{} bits = {} bytes; {}% of the original", nbits, packed.len(), (packed.len() * 100) / TEXT.len())
+
+    // 6. Decode: walk from the root, one bit per step, emitting at leaves.
+    let mut out = Array(u8, cap = 1024)
+    let mut cur = root
+    for i in 0..nbits {
+        let bit = (packed[i / 8] >> #cast(u8, 7 - (i % 8))) & 1
+        let next = if bit == 0 then nodes[cur].left else nodes[cur].right
+        assert(next != NONE)
+        set cur = #cast(int, next)
+        if nodes[cur].sym >= 0 {
+            push(&mut out, #cast(u8, nodes[cur].sym))
+            set cur = root
+        }
+    }
+    println("round trip ok: {}", same(&out, TEXT))
+    println("{}", #str(&out[0], 40))
+}

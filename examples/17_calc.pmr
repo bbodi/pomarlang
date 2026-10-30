@@ -1,0 +1,209 @@
+// A calculator: reads lines from stdin, tokenizes each one, parses it by
+// recursive descent straight to a value, and prints the result. Variables
+// live in a map, so `x = 3 * (2 + y)` works. The parser state is a struct
+// passed as a `*mut` pointer. Errors are the interesting part: a bad token,
+// a missing parenthesis or a division by zero can happen deep inside the
+// recursion, and each one is an `err(...)` that every parse function hands
+// up with `orelse e { return err(e) }` until it lands where it is reported.
+//
+// Run it from this directory:  pomar run 17_calc.pmr < data/calc.stdin
+import "std/os"
+
+error CalcError { msg: Str }
+
+union Token { Num: f64, Name { at: int, n: int }, Op: u8, End }
+
+struct Parser { line: Str, tokens: Array(Token), pos: int }
+
+static mut vars = Map(Str, f64, cap = 64)
+
+fn fail(msg: Str) -> CalcError { return CalcError(msg = msg) }
+
+fn is_digit(c: u8) -> bool { return ((c >= c'0') and (c <= c'9')) or (c == c'.') }
+
+fn is_alpha(c: u8) -> bool {
+    return ((c >= c'a') and (c <= c'z')) or ((c >= c'A') and (c <= c'Z'))
+}
+
+fn tokenize(p: *mut Parser) -> Result(Nothing, CalcError) {
+    let line = p.line
+    let mut i = 0
+    while i < line.len() {
+        let c = line[i]
+        if (c == c' ') or (c == c'\t') {
+            set i += 1
+            continue
+        }
+        if is_digit(c) {
+            let start = i
+            while (i < line.len()) and is_digit(line[i]) { set i += 1 }
+            let text = line.slice(start, i)
+            let v = parse_float(text) orelse {
+                return err(fail(fmt("bad number '{}'", text)))
+            }
+            push(&mut p.tokens, Token.Num(v))
+            continue
+        }
+        if is_alpha(c) {
+            let start = i
+            while (i < line.len()) and is_alpha(line[i]) { set i += 1 }
+            if (i - start) > 16 then return err(fail("name too long"))
+            push(&mut p.tokens, Token.Name(at = start, n = i - start))
+            continue
+        }
+        if ("+-*/()=^".find(line.slice(i, i + 1)) orelse -1) < 0 {
+            return err(fail(fmt("unexpected character '{}'", line.slice(i, i + 1))))
+        }
+        push(&mut p.tokens, Token.Op(c))
+        set i += 1
+    }
+    push(&mut p.tokens, Token.End)
+    return ok()
+}
+
+// Tests on the token under the cursor, or at position i.
+fn op_at(p: *Parser, i: int, c: u8) -> bool {
+    let t = p.tokens[i]
+    if t as Token.Op { return t.value == c }
+    return false
+}
+
+fn peek_op(p: *Parser, c: u8) -> bool { return op_at(p, p.pos, c) }
+
+fn peek_end(p: *Parser) -> bool {
+    let t = p.tokens[p.pos]
+    if t as Token.End { return true }
+    return false
+}
+
+fn name_of(p: *Parser, t: Token.Name) -> Str { return p.line.slice(t.at, t.at + t.n) }
+
+// expr := term (('+' | '-') term)*
+fn parse_expr(p: *mut Parser) -> Result(f64, CalcError) {
+    let mut v = parse_term(mut p) orelse e { return err(e) }
+    loop {
+        if peek_op(p, c'+') {
+            set p.pos += 1
+            let r = parse_term(mut p) orelse e { return err(e) }
+            set v += r
+        } else if peek_op(p, c'-') {
+            set p.pos += 1
+            let r = parse_term(mut p) orelse e { return err(e) }
+            set v -= r
+        } else {
+            break
+        }
+    }
+    return ok(v)
+}
+
+// term := power (('*' | '/') power)*
+fn parse_term(p: *mut Parser) -> Result(f64, CalcError) {
+    let mut v = parse_power(mut p) orelse e { return err(e) }
+    loop {
+        if peek_op(p, c'*') {
+            set p.pos += 1
+            let r = parse_power(mut p) orelse e { return err(e) }
+            set v *= r
+        } else if peek_op(p, c'/') {
+            set p.pos += 1
+            let d = parse_power(mut p) orelse e { return err(e) }
+            if d == 0.0 then return err(fail("division by zero"))
+            set v /= d
+        } else {
+            break
+        }
+    }
+    return ok(v)
+}
+
+// power := unary ('^' power)?     (right associative)
+fn parse_power(p: *mut Parser) -> Result(f64, CalcError) {
+    let base = parse_unary(mut p) orelse e { return err(e) }
+    if peek_op(p, c'^') {
+        set p.pos += 1
+        let ex = parse_power(mut p) orelse e { return err(e) }
+        return ok(pow(base, ex))
+    }
+    return ok(base)
+}
+
+// unary := '-' unary | '(' expr ')' | number | name
+fn parse_unary(p: *mut Parser) -> Result(f64, CalcError) {
+    if peek_op(p, c'-') {
+        set p.pos += 1
+        let v = parse_unary(mut p) orelse e { return err(e) }
+        return ok(0.0 - v)
+    }
+    if peek_op(p, c'(') {
+        set p.pos += 1
+        let v = parse_expr(mut p) orelse e { return err(e) }
+        if not peek_op(p, c')') then return err(fail("expected ')'"))
+        set p.pos += 1
+        return ok(v)
+    }
+    let t = p.tokens[p.pos]
+    set p.pos += 1
+    if t as Token.{
+        Num then return ok(t.value)
+        Name then {
+            let key = name_of(p, t)
+            let v = get(vars, key) orelse {
+                return err(fail(fmt("unknown variable '{}'", key)))
+            }
+            return ok(v)
+        }
+        Op then {
+            let mut s = String(cap = 8)
+            push(&mut s, t.value)
+            return err(fail(fmt("unexpected '{}'", s)))
+        }
+        End then return err(fail("unexpected end of input"))
+    }
+}
+
+// One line: `name = expr` or `expr`. Every deep failure comes back here.
+fn evaluate(line: Str) -> Result(f64, CalcError) {
+    let mut p = Parser(line = line, tokens = Array(Token, cap = line.len() + 2), pos = 0)
+    tokenize(&mut p) orelse e { return err(e) }
+    // An assignment is a name followed by '='.
+    if p.tokens.len() > 2 {
+        let t0 = p.tokens[0]
+        if t0 as Token.Name {
+            if op_at(&p, 1, c'=') {
+                set p.pos = 2
+                let v = parse_expr(&mut p) orelse e { return err(e) }
+                if not peek_end(&p) then return err(fail("trailing input"))
+                put(&mut vars, name_of(&p, t0), v)
+                return ok(v)
+            }
+        }
+    }
+    let v = parse_expr(&mut p) orelse e { return err(e) }
+    if not peek_end(&p) then return err(fail("trailing input"))
+    return ok(v)
+}
+
+fn main() {
+    put(&mut vars, "pi", 3.141592653589793)
+    put(&mut vars, "e", 2.718281828459045)
+    println("calc: expressions, `name = expr`, `quit`")
+    let input = os::read_stdin()
+    for line in split(input, c'\n') {
+        print("> ")
+        let t = trim(line)
+        if t.len() == 0 then continue
+        if t.eq("quit") then break
+        if let v = evaluate(line) {
+            // Trim trailing zeros and a dangling point, so 3 prints as 3.
+            let s = fmt("{.6}", v)
+            let mut end = s.len()
+            while (end > 1) and (s[end - 1] == c'0') { set end -= 1 }
+            if s[end - 1] == c'.' then set end -= 1
+            println("{}", s.slice(0, end))
+        } else e {
+            println("error: {}", e.msg)
+        }
+    }
+    println("bye")
+}

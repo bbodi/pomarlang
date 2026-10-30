@@ -126,7 +126,7 @@ static tyg_sig *sig_of(u32 s) {
 }
 
 /* ---- small helpers ---- */
-typedef struct { tyg_val v; tyg_addr a; int mem; } GV;
+typedef struct { tyg_val v; tyg_addr a; int mem; int dead; } GV;
 
 static tyg_val ic(i64 v) { return tyg_iconst(P, TYG_I64, v); }
 static tyg_addr addr_off(tyg_addr a, i64 off) { a.offset += off; return a; }
@@ -139,6 +139,7 @@ static GV load(tyg_addr a, TypeId t) {
 	return gv_mem(a);
 }
 static void store(tyg_addr dst, GV g, TypeId t) {
+	if (g.dead) return;  /* the value of code that never finished */
 	if (is_scalar(t)) { tyg_store(P, sc(t), dst, g.v, 0); return; }
 	u32 s = tsize(t);
 	if (s) tyg_move(P, dst, g.a, s);
@@ -150,9 +151,13 @@ static tyg_addr to_mem(GV g, TypeId t) {
 	return a;
 }
 static GV dummy(TypeId t) {
-	if (is_scalar(t)) { tyg_scalar s = sc(t); return gv_val(s == TYG_F32 || s == TYG_F64 ? tyg_fconst(P, s, 0) : tyg_iconst(P, s, 0)); }
-	tyg_addr a = temp(t);
-	return gv_mem(a);
+	/* after a Never call the block is terminated: continue in a dead block */
+	if (tyg_block_terminated(P)) tyg_block_set(P, tyg_block_new(P));
+	GV g;
+	if (is_scalar(t)) { tyg_scalar s = sc(t); g = gv_val(s == TYG_F32 || s == TYG_F64 ? tyg_fconst(P, s, 0) : tyg_iconst(P, s, 0)); }
+	else g = gv_mem(temp(t));
+	g.dead = 1;
+	return g;
 }
 static int terminated(void) { return tyg_block_terminated(P); }
 
@@ -462,6 +467,7 @@ static GV gen_bin(u32 n) {
 	}
 	GV a = gen_value(NA(n));
 	GV b = gen_value(NB(n));
+	if (op == T_SHL || op == T_SHR) return gv_val(arith(op, a.v, num_convert(b.v, vtype(NB(n)), node_type[n]), node_type[n]));
 	if (op == T_EQEQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
 		TypeId t = vtype(NA(n));
 		if (!is_scalar(t)) {
@@ -745,6 +751,7 @@ static GV gen_inline(u32 call, u32 for_node) {
 	return gv_val(0);
 }
 
+static GV run_block(BlockBind b, Store *vals, u32 cnt);
 static GV gen_block_run(u32 call) {
 	u32 pd = node_ref[call];
 	BlockBind b = binds.v[dbind[pd]];
@@ -760,6 +767,11 @@ static GV gen_block_run(u32 call) {
 		else store(tyg_at_local(l, 0), gen_value(a), pt);
 		vals[i].kind = ST_LOCAL; vals[i].base = l;
 	}
+	return run_block(b, vals, cnt);
+}
+
+/* one run of a block, its parameters already in locals */
+static GV run_block(BlockBind b, Store *vals, u32 cnt) {
 	for (u32 i = 0; i < cnt && i < b.np; i++) { u32 bd = extra.v[b.drec + i]; if (bd != NONE) dstore[bd] = vals[i]; }
 	GLoop g; memset(&g, 0, sizeof g);
 	g.kind = GL_BLOCKRUN; g.label = NONE; g.frame = b.frame; g.cont = tyg_block_new(P); g.brk = -1; g.arena = cur_arena;
@@ -1060,7 +1072,8 @@ static void gen_for(u32 n) {
 		tyg_block_set(P, after);
 		return;
 	}
-	u32 *vd = &extra.v[drec + 2];
+	u32 vd[8];
+	for (u32 k = 0; k < nv && k < 8; k++) vd[k] = extra.v[drec + 2 + k];
 	u32 cont_node = extra.v[drec + 2 + nv];
 	tyg_block head = tyg_block_new(P), bodyb = tyg_block_new(P), step = tyg_block_new(P), done = tyg_block_new(P);
 	tyg_local i = tyg_local_new(P, 8, 8);
@@ -1425,6 +1438,99 @@ static const char *math_fn(int bi, int f32) {
 	case BI_ACOS: i = 12; break; case BI_ATAN: i = 13; break; default: i = 14; break;
 	}
 	return f32 ? f[i] : d[i];
+}
+
+/* a < b for sort: the block, or the natural order of numbers and Str */
+static tyg_val sort_less(u32 blk, TypeId et, tyg_val pa, tyg_val pb) {
+	if (blk == NONE) {
+		if (types.v[et].kind == TY_STR) {
+			tyg_val c = rtcall("rt_str_cmp", 'l', "pp", pa, pb);
+			return tyg_cmp(P, TYG_SLT, c, ic(0));
+		}
+		tyg_val a = tyg_load(P, sc(et), tyg_at_val(pa, 0), 0), b = tyg_load(P, sc(et), tyg_at_val(pb, 0), 0);
+		return tyg_cmp(P, cmp_cond(T_LT, et), a, b);
+	}
+	BlockBind b; b.frame = cur_frame; b.bt = node_type[blk]; b.np = 2; b.drec = node_aux[blk];
+	u32 rec = NA(blk); b.body = extra.v[rec + 1 + extra.v[rec]];
+	Store vals[2];
+	tyg_val ps[2] = {pa, pb};
+	for (int i = 0; i < 2; i++) {
+		tyg_local l = tyg_local_new(P, tsize(et) ? tsize(et) : 1, talign(et));
+		if (tsize(et)) tyg_copy(P, tyg_at_local(l, 0), tyg_at_val(ps[i], 0), tsize(et));
+		vals[i].kind = ST_LOCAL; vals[i].base = l;
+	}
+	return run_block(b, vals, 2).v;
+}
+
+/* heapsort in place: the build and extract phases share one sift loop */
+static GV gen_sort(u32 *A, u32 na, u32 tok) {
+	(void)tok;
+	TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+	TypeId et = types.v[ct].a;
+	u32 es = tsize(et);
+	u32 blk = na == 2 ? A[1] : NONE;
+	tyg_local hl = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
+	tyg_local startl = tyg_local_new(P, 8, 8), endl = tyg_local_new(P, 8, 8), rootl = tyg_local_new(P, 8, 8), childl = tyg_local_new(P, 8, 8);
+	tyg_addr tmp = temp(et);
+#define LD(l) tyg_load(P, TYG_I64, tyg_at_local(l, 0), 0)
+#define ST(l, v) tyg_store(P, TYG_I64, tyg_at_local(l, 0), (v), 0)
+#define ELEM(i) tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(LD(hl), 0), 0), tyg_bin(P, TYG_MUL, (i), ic(es)))
+	tyg_val n = tyg_load(P, TYG_I64, tyg_at_val(LD(hl), 8), 0);
+	ST(endl, n);
+	ST(startl, tyg_bin(P, TYG_SDIV, n, ic(2)));
+	tyg_block head = tyg_block_new(P), build = tyg_block_new(P), extract = tyg_block_new(P), sift = tyg_block_new(P), done = tyg_block_new(P);
+	tyg_jump(P, head);
+	tyg_block_set(P, head);
+	tyg_branch(P, tyg_cmp(P, TYG_SGT, LD(startl), ic(0)), build, extract);
+	tyg_block_set(P, build);
+	ST(startl, tyg_bin(P, TYG_SUB, LD(startl), ic(1)));
+	ST(rootl, LD(startl));
+	tyg_jump(P, sift);
+	tyg_block_set(P, extract);
+	ST(endl, tyg_bin(P, TYG_SUB, LD(endl), ic(1)));
+	tyg_block swap0 = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_SLE, LD(endl), ic(0)), done, swap0);
+	tyg_block_set(P, swap0);
+	if (es) {
+		tyg_copy(P, tmp, tyg_at_val(ELEM(ic(0)), 0), es);
+		tyg_move(P, tyg_at_val(ELEM(ic(0)), 0), tyg_at_val(ELEM(LD(endl)), 0), es);
+		tyg_copy(P, tyg_at_val(ELEM(LD(endl)), 0), tmp, es);
+	}
+	ST(rootl, ic(0));
+	tyg_jump(P, sift);
+	/* sift root down within [0, end) */
+	tyg_block_set(P, sift);
+	tyg_block s1 = tyg_block_new(P), s2 = tyg_block_new(P), s3 = tyg_block_new(P), s4 = tyg_block_new(P), s5 = tyg_block_new(P);
+	ST(childl, tyg_bin(P, TYG_ADD, tyg_bin(P, TYG_MUL, LD(rootl), ic(2)), ic(1)));
+	tyg_branch(P, tyg_cmp(P, TYG_SGE, LD(childl), LD(endl)), head, s1);
+	tyg_block_set(P, s1);
+	tyg_branch(P, tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_ADD, LD(childl), ic(1)), LD(endl)), s2, s3);
+	tyg_block_set(P, s2);
+	tyg_val lt = sort_less(blk, et, ELEM(LD(childl)), ELEM(tyg_bin(P, TYG_ADD, LD(childl), ic(1))));
+	tyg_block s2b = tyg_block_new(P);
+	tyg_branch(P, lt, s2b, s3);
+	tyg_block_set(P, s2b);
+	ST(childl, tyg_bin(P, TYG_ADD, LD(childl), ic(1)));
+	tyg_jump(P, s3);
+	tyg_block_set(P, s3);
+	tyg_val lt2 = sort_less(blk, et, ELEM(LD(rootl)), ELEM(LD(childl)));
+	tyg_branch(P, lt2, s4, s5);
+	tyg_block_set(P, s4);
+	if (es) {
+		tyg_copy(P, tmp, tyg_at_val(ELEM(LD(rootl)), 0), es);
+		tyg_move(P, tyg_at_val(ELEM(LD(rootl)), 0), tyg_at_val(ELEM(LD(childl)), 0), es);
+		tyg_copy(P, tyg_at_val(ELEM(LD(childl)), 0), tmp, es);
+	}
+	ST(rootl, LD(childl));
+	tyg_jump(P, sift);
+	tyg_block_set(P, s5);
+	tyg_jump(P, head);
+	tyg_block_set(P, done);
+#undef LD
+#undef ST
+#undef ELEM
+	return gv_val(0);
 }
 
 static GV gen_builtin(u32 n, int bi) {
@@ -1845,6 +1951,7 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val c2 = tyg_cmp(P, cmp_cond(T_GT, rt), y, hi);
 		return gv_val(tyg_select(P, c2, hi, y));
 	}
+	case BI_SORT: return gen_sort(A, na, tok);
 	default:
 		if (bi >= BI_SQRT && bi <= BI_FMOD) {
 			int f32 = sc(rt) == TYG_F32;
@@ -1937,7 +2044,9 @@ int gen_program(const char *obj_path, int emit_c) {
 	char name[512];
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
-		const char *mn = str_of(mods.v[dd->mod].name);
+		char mn[256];
+		snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
+		for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
 			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | ((dd->flags & DF_PUB) && 0 ? TYG_SYM_GLOBAL : TYG_SYM_GLOBAL));

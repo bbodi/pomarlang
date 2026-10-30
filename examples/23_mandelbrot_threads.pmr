@@ -1,0 +1,74 @@
+// The Mandelbrot set as ASCII art. The Goose sample renders it with a pool of
+// worker threads that take one row each and send the rows back in whatever
+// order they finish. pomarlang has no threads, so this port is single-threaded
+// and computes the same image and the same numbers: it renders every row once
+// in order, then renders them again in a scrambled order, as an arriving pool
+// would deliver them, files each row by its index, prints the rows in order
+// and checks that both renders agree. The timings go to stderr.
+//
+// Build and run (from this directory):
+//   ../build/pomar run 23_mandelbrot_threads.pmr
+import "std/os"
+
+static W = 78
+static H = 36
+static MAXITER = 20000
+
+// Iterations until |z| > 2, or MAXITER.
+fn iterate(cx: f64, cy: f64) -> int {
+    let mut x = 0.0
+    let mut y = 0.0
+    let mut i = 0
+    while (i < MAXITER) and ((((x * x) + (y * y)) <= 4.0)) {
+        let nx = ((x * x) - (y * y)) + cx
+        set y = ((2.0 * x) * y) + cy
+        set x = nx
+        set i += 1
+    }
+    return i
+}
+
+// Renders row y into out, at out[at..at + W].
+fn render_row(y: int, out: *mut Array(u8), at: int) {
+    let ramp = " .:-=+*#%@"
+    for x in 0..W {
+        let cx = (-2.2) + ((3.0 * #cast(f64, x)) / W)
+        let cy = (-1.2) + ((2.4 * #cast(f64, y)) / H)
+        let n = iterate(cx, cy)
+        set out[at + x] = if n == MAXITER then 64 else ramp[(n * 3) % (ramp.len() - 1)]
+    }
+}
+
+fn main() {
+    // In order first.
+    let t0 = os::now()
+    let mut serial = Array(u8, len = W * H)
+    for y in 0..H { render_row(y, &mut serial, y * W) }
+    let t1 = os::now()
+
+    // Then rows in a scrambled order (stepping by 7, which shares no factor
+    // with 36), each landing in a buffer in arrival order; `order` maps a row
+    // index to where its bytes went.
+    let mut rows = Array(u8, len = W * H)
+    let mut order = Array(int, len = H)
+    for done in 0..H {
+        let y = (done * 7) % H
+        set order[y] = done * W
+        render_row(y, &mut rows, done * W)
+    }
+    let t2 = os::now()
+
+    // Rows arrived in a scrambled order; print them in order.
+    let mut same = true
+    for y in 0..H {
+        let k = order[y]
+        let mut line = String(cap = W + 1)
+        for x in 0..W {
+            push(&mut line, rows[k + x])
+            if rows[k + x] != serial[(y * W) + x] then set same = false
+        }
+        println("{}", line)
+    }
+    println("rows match the serial render: {}", same)
+    eprintln("serial {.1} ms, scrambled {.1} ms", (t1 - t0) * 1000.0, (t2 - t1) * 1000.0)
+}

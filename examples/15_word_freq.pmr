@@ -1,0 +1,95 @@
+// Word frequencies of a text file: the program every language's tutorial
+// writes, with one pomarlang twist. The counting map is keyed by Str slices
+// into the text itself, so no word is ever copied -- the text is read once
+// into one buffer, lowercased in place, and every key, every table row and
+// the final report point into it.
+import "std/os"
+
+struct Entry { word: Str, count: int }
+
+fn is_letter(c: u8) -> bool {
+    return ((c >= c'a') and (c <= c'z')) or (c == c'\'')
+}
+
+// Byte order, shorter first when one is a prefix of the other.
+fn less_str(a: Str, b: Str) -> bool {
+    let n = min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] then return a[i] < b[i]
+    }
+    return a.len() < b.len()
+}
+
+fn before(a: Entry, b: Entry) -> bool {
+    return (a.count > b.count) or ((a.count == b.count) and less_str(a.word, b.word))
+}
+
+// Insertion sort (the language has no sort builtin yet).
+fn sort_rows(rows: *mut Array(Entry)) {
+    for i in 1..rows.len() {
+        let x = rows[i]
+        let mut j = i
+        while (j > 0) and before(x, rows[j - 1]) {
+            set rows[j] = rows[j - 1]
+            set j -= 1
+        }
+        set rows[j] = x
+    }
+}
+
+fn main() {
+    // The file to read: the first argument, or the bundled text.
+    let argv = os::args()
+    let mut path = "data/alice.txt"
+    if argv.len() > 0 then set path = argv[0]
+    let mut data = os::read_file(path) orelse e {
+        panic("cannot read {}", path)
+    }
+    for k in 0..data.len() {
+        if (data[k] >= c'A') and (data[k] <= c'Z') then set data[k] = data[k] + 32
+    }
+    let text: Str = as_str(data)
+
+    // Count. One map lookup per word; the key is a slice of `text`.
+    let mut counts = Map(Str, int, cap = 4096)
+    let mut total = 0
+    let mut longest = text.slice(0, 0)
+    let mut i = 0
+    while i < text.len() {
+        while (i < text.len()) and (not is_letter(text[i])) { set i += 1 }
+        let start = i
+        while (i < text.len()) and is_letter(text[i]) { set i += 1 }
+        if i == start then continue
+        let word = text.slice(start, i)
+        if let p = get_ptr(&mut counts, word) {
+            set *p += 1
+        } else {
+            put(&mut counts, word, 1)
+        }
+        set total += 1
+        if word.len() > longest.len() then set longest = word
+    }
+
+    // Into an array of rows, sorted by count and then alphabetically.
+    let mut rows = Array(Entry, cap = counts.len())
+    for w, n in counts { push(&mut rows, Entry(word = w, count = n)) }
+    sort_rows(&mut rows)
+
+    println("{}: {} bytes, {} words, {} distinct", path, text.len(), total, rows.len())
+    println("longest word: {}", longest)
+    let mut once = 0
+    for r in rows { if r.count == 1 then set once += 1 }
+    println("{} words appear once", once)
+    println("")
+    println("  count  word")
+    for k in 0..15 {
+        let r = rows[k]
+        let num = fmt("{}", r.count)
+        let mut line = String(cap = 64)
+        for pad in 0..(7 - num.len()) { push(&mut line, c' ') }
+        push_str(&mut line, num)
+        push_str(&mut line, "  ")
+        push_str(&mut line, r.word)
+        println("{}", line)
+    }
+}

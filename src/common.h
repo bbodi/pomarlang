@@ -19,8 +19,9 @@ typedef uint64_t u64;
 
 /* Growable arrays: a pointer, a length and a capacity next to it. */
 #define VEC(T) struct { T *v; u32 n, cap; }
-#define vpush(a, x) do { if ((a).n == (a).cap) { (a).cap = (a).cap ? (a).cap * 2 : 64; \
-	(a).v = xrealloc((a).v, (size_t)(a).cap * sizeof *(a).v); } (a).v[(a).n++] = (x); } while (0)
+/* x is evaluated first: it may itself push to the same array */
+#define vpush(a, x) do { __typeof__(*(a).v) vp_x_ = (x); if ((a).n == (a).cap) { (a).cap = (a).cap ? (a).cap * 2 : 64; \
+	(a).v = xrealloc((a).v, (size_t)(a).cap * sizeof *(a).v); } (a).v[(a).n++] = vp_x_; } while (0)
 #define vgrow(a, k) do { while ((a).n + (k) > (a).cap) { (a).cap = (a).cap ? (a).cap * 2 : 64; \
 	(a).v = xrealloc((a).v, (size_t)(a).cap * sizeof *(a).v); } } while (0)
 

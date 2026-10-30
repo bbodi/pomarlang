@@ -1,0 +1,74 @@
+// Reading a Doom WAD: little-endian fields, the lump directory, lump lookup.
+// The whole file sits in `wad`; a lump is a (start, size) window into it.
+import "std/os"
+
+pub struct Lump { name: Str, start: int, size: int }
+
+pub static mut wad = Array(u8, cap = 0)
+pub static mut lumps = Array(Lump, cap = 0)
+
+fn byte(at: int) -> int {
+    if (at < 0) or (at >= wad.len()) then panic("mini doom: read past the end of the WAD at byte {}", at)
+    return wad[at]
+}
+
+pub fn u16le(at: int) -> int {
+    return byte(at) | (byte(at + 1) << 8)
+}
+
+pub fn i16le(at: int) -> int {
+    let v = u16le(at)
+    return if v >= 32768 then v - 65536 else v
+}
+
+pub fn u32le(at: int) -> int {
+    return (u16le(at)) | (u16le(at + 2) << 16)
+}
+
+// An 8-byte name field, cut at the first zero byte. The Str points into the WAD.
+pub fn name_at(at: int) -> Str {
+    let all = as_str(wad)
+    let mut n = 0
+    while (n < 8) and (byte(at + n) != 0) { set n += 1 }
+    return all.slice(at, at + n)
+}
+
+// Last definition wins, as in a normal WAD directory. -1 when missing.
+pub fn find_lump(name: Str) -> int {
+    let mut i = lumps.len()
+    while i > 0 {
+        set i -= 1
+        if lumps[i].name.eq(name) then return i
+    }
+    return -1
+}
+
+pub fn lump(name: Str) -> int {
+    let i = find_lump(name)
+    if i < 0 then panic("mini doom: missing lump {}", name)
+    return i
+}
+
+// The start offset of a lump's data.
+pub fn start_of(name: Str) -> int {
+    return lumps[lump(name)].start
+}
+
+pub fn load(path: Str) {
+    set wad = os::read_file(path) orelse e { panic("mini doom: cannot read {}", path) }
+    if wad.len() < 12 then panic("mini doom: truncated WAD header")
+    let sig = as_str(wad).slice(0, 4)
+    if not (sig.eq("IWAD") or sig.eq("PWAD")) then panic("mini doom: expected a Doom WAD")
+    let count = u32le(4)
+    let dir = u32le(8)
+    if (count > 100000) or ((dir + (count * 16)) > wad.len()) then panic("mini doom: bad WAD directory")
+    set lumps = Array(Lump, cap = count)
+    for i in 0..count {
+        let at = dir + (i * 16)
+        let start = u32le(at)
+        let size = u32le(at + 4)
+        if (start + size) > wad.len() then panic("mini doom: lump extends past end of WAD")
+        push(&mut lumps, Lump(name = name_at(at + 8), start = start, size = size))
+    }
+    if find_lump("E1M1") < 0 then panic("mini doom: this sample needs the supplied E1M1 WAD")
+}

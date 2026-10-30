@@ -27,7 +27,7 @@ const char *bi_names[] = {
 	"some", "none", "ok", "err", "replace", "take",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
-	"asin", "acos", "atan", "fmod",
+	"asin", "acos", "atan", "fmod", "sort",
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
@@ -100,7 +100,8 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 	u32 nn = extra.v[rec];
 	StrId first = extra.v[rec + 1];
 	u32 na = extra.v[rec + 1 + nn];
-	u32 *args = &extra.v[rec + 2 + nn];
+	u32 args[8];
+	for (u32 i = 0; i < na && i < 8; i++) args[i] = extra.v[rec + 2 + nn + i];
 	u32 tok = NT(n);
 	TypeId t = NONE;
 	u32 mod = cur_mod;
@@ -569,6 +570,7 @@ static TypeId check_block(u32 n);
 static TypeId check_block_value(u32 n, TypeId exp);
 static TypeId check_if(u32 n, TypeId exp, int as_value);
 static TypeId check_match(u32 n, TypeId exp, int as_value);
+static void check_ifas(u32 n);
 static TypeId check_call(u32 n, TypeId exp);
 static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out);
 
@@ -1539,6 +1541,33 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = arith_unify(A[0], a, A[1], b, NT(n));
 		break;
 	}
+	case BI_SORT: {
+		if (cn < 1 || cn > 2) { error_at(NT(n), "sort(&mut arr) or sort(&mut arr, { a, b => a < b })"); r = T_BAD_ID; break; }
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "sort needs an Array"); r = T_BAD_ID; break; }
+		TypeId et = types.v[c].a;
+		if (type_is_own(et)) error_at(NT(n), "sort of own elements is not supported");
+		if (cn == 1) {
+			if (!type_is_num(et) && types.v[et].kind != TY_STR) error_at(NT(n), "sort without a comparator needs numbers or Str, not %s; pass { a, b => ... }", type_str(et));
+			break;
+		}
+		u32 blk = A[1];
+		if (NK(blk) != N_BLOCKEXPR) { error_at(NT(blk), "sort takes a block: { a, b => a < b }"); check_expr(blk, NONE); break; }
+		TypeId bt = type_new(TY_BLOCK, NONE);
+		types.v[bt].fields = tfields.n; types.v[bt].count = 2;
+		TField f1 = {intern_c("a"), et, 0, NT(blk)}, f2 = {intern_c("b"), et, 0, NT(blk)};
+		vpush(tfields, f1); vpush(tfields, f2);
+		types.v[bt].b = T_BOOL_ID; types.v[bt].flags |= TF_DONE;
+		u32 rec = NA(blk);
+		u32 bnp = extra.v[rec];
+		if (bnp != 2) error_at(NT(blk), "the comparator takes two parameters: { a, b => ... }");
+		u32 ptoks[2] = { bnp > 0 ? extra.v[rec + 1] : NT(blk), bnp > 1 ? extra.v[rec + 2] : NT(blk) };
+		u32 drec = extra.n; vpush(extra, NONE); vpush(extra, NONE);
+		check_block_body(ptoks, 2, extra.v[rec + 1 + bnp], bt, 1, 0, 0, NT(blk), drec);
+		node_aux[blk] = drec;
+		set_type(blk, bt);
+		break;
+	}
 	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:
 		error_at(NT(n), "%s is only for for loops: for x in %s(...)", nm, nm);
 		for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
@@ -1597,6 +1626,9 @@ static TypeId check_branch(u32 b, TypeId exp, int as_value) {
 	if (NK(b) == N_BLOCK) return as_value ? check_block_value(b, exp) : check_block(b);
 	if (is_stmt_kind(b)) { check_stmt(b); return reach ? T_NOTHING_ID : T_NEVER_ID; }
 	if (as_value) return check_value(b, exp, MV_MOVE);
+	if (NK(b) == N_IF) { check_if(b, NONE, 0); node_cfl[b] |= 4096; return reach ? T_NOTHING_ID : T_NEVER_ID; }
+	if (NK(b) == N_MATCH) { check_match(b, NONE, 0); node_cfl[b] |= 4096; return reach ? T_NOTHING_ID : T_NEVER_ID; }
+	if (NK(b) == N_IFAS) { check_ifas(b); return reach ? T_NOTHING_ID : T_NEVER_ID; }
 	TypeId t = check_expr(b, NONE);
 	if (reach && type_is_own(t) && !is_place(b) && NK(b) != N_MARK && NK(b) != N_IF && NK(b) != N_MATCH) error_at(NT(b), "result not consumed");
 	return reach ? T_NOTHING_ID : T_NEVER_ID;
@@ -1958,6 +1990,14 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
 		return set_type(n, T_BOOL_ID);
 	}
+	case T_SHL: case T_SHR: {
+		/* the left operand decides the type; the count is any integer */
+		TypeId t = check_value(a, lit_target(exp), MV_BORROW);
+		TypeId ct = check_value(b, NONE, MV_BORROW);
+		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "%s needs integers, not %s", tok_name(op), type_str(t));
+		if (!type_is_int(ct) && types.v[ct].kind != TY_BAD) error_at(NT(b), "a shift count must be an integer");
+		return set_type(n, t);
+	}
 	default: {
 		TypeId t = check_pair(a, b, exp, NT(n));
 		int bitwise = op == T_AMP || op == T_PIPE || op == T_CARET || op == T_SHL || op == T_SHR;
@@ -2267,7 +2307,10 @@ static void pop_loop(u32 tok, int is_while) {
 	loops.n--;
 }
 
-static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out) {
+static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out) {
+	/* ptoks_in may point into extra, which grows below */
+	u32 ptoks[16];
+	for (u32 i = 0; i < np && i < 16; i++) ptoks[i] = ptoks_in[i];
 	push_loop(kind_block ? LK_BLOCK : LK_LOOP, NONE, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	l->own_block = own_block; l->block_breakable = breakable;
@@ -2329,7 +2372,8 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 static void check_for(u32 n) {
 	u32 rec = NA(n);
 	u32 nv = extra.v[rec];
-	u32 *vtoks = &extra.v[rec + 1];
+	u32 vtoks[8];
+	for (u32 i = 0; i < nv && i < 8; i++) vtoks[i] = extra.v[rec + 1 + i];
 	u32 iter = extra.v[rec + 1 + nv], body = extra.v[rec + 2 + nv];
 	StrId label = extra.v[rec + 3 + nv];
 	int kind = -1;

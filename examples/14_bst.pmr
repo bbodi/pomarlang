@@ -1,0 +1,166 @@
+// A binary search tree in one array of nodes. Children are 4-byte indices
+// into the array, and 0 means "no child": slot 0 is the root, so no child
+// can ever point at it. Insertion walks down with one index, and the
+// recursive walks pass their output array down by pointer, since pushing
+// into a fixed-capacity array needs a `*mut` all the way down.
+//
+// The random keys come from splitmix64, the same generator the Goose sample
+// uses, so both programs build the same tree.
+
+struct Node { key: i32, count: i32, left: u32, right: u32 }
+
+struct Rng { s: u64 }
+
+fn rand_u64(r: *mut Rng) -> u64 {
+    set r.s = r.s + 11400714819323198485
+    let mut z = r.s
+    set z = (z ^ (z >> 30)) * 13787848793156543929
+    set z = (z ^ (z >> 27)) * 10723151780598845931
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n): draws again while below 2^64 % n.
+fn rand_int(r: *mut Rng, n: int) -> int {
+    let m: u64 = #cast(u64, n)
+    let mut x = rand_u64(mut r)
+    if x < m {
+        let t = ((~m) + 1) % m
+        while x < t { set x = rand_u64(mut r) }
+    }
+    return #cast(int, x % m)
+}
+
+fn new_node(key: i32) -> Node { return Node(key = key, count = 1, left = 0, right = 0) }
+
+// The tree is the pool plus the convention that slot 0 is the root.
+fn insert(pool: *mut Array(Node), key: i32) {
+    if pool.len() == 0 {
+        push(mut pool, new_node(key))
+        return
+    }
+    let mut cur = 0
+    // The walk moves one index down; a null child is 0.
+    loop {
+        if key == pool[cur].key {
+            set pool[cur].count += 1
+            return
+        }
+        if key < pool[cur].key {
+            let l = pool[cur].left
+            if l != 0 {
+                set cur = #cast(int, l)
+                continue
+            }
+            set pool[cur].left = #cast(u32, pool.len())
+            push(mut pool, new_node(key))
+            return
+        }
+        let r = pool[cur].right
+        if r != 0 {
+            set cur = #cast(int, r)
+            continue
+        }
+        set pool[cur].right = #cast(u32, pool.len())
+        push(mut pool, new_node(key))
+        return
+    }
+}
+
+// The slot holding key, if any.
+fn find(pool: *Array(Node), key: i32) -> ?int {
+    if pool.len() == 0 then return none
+    let mut cur = 0
+    loop {
+        if key == pool[cur].key then return some(cur)
+        let next = if key < pool[cur].key then pool[cur].left else pool[cur].right
+        if next == 0 then return none
+        set cur = #cast(int, next)
+    }
+}
+
+fn min_key(pool: *Array(Node)) -> i32 {
+    let mut cur = 0
+    while pool[cur].left != 0 { set cur = #cast(int, pool[cur].left) }
+    return pool[cur].key
+}
+
+fn max_key(pool: *Array(Node)) -> i32 {
+    let mut cur = 0
+    while pool[cur].right != 0 { set cur = #cast(int, pool[cur].right) }
+    return pool[cur].key
+}
+
+fn in_order(pool: *Array(Node), n: int, out: *mut Array(i32)) {
+    let l = pool[n].left
+    if l != 0 then in_order(pool, #cast(int, l), mut out)
+    for i in 0..pool[n].count { push(mut out, pool[n].key) }
+    let r = pool[n].right
+    if r != 0 then in_order(pool, #cast(int, r), mut out)
+}
+
+fn height(pool: *Array(Node), n: int) -> int {
+    let mut h = 0
+    let l = pool[n].left
+    if l != 0 then set h = height(pool, #cast(int, l))
+    let r = pool[n].right
+    if r != 0 then set h = max(h, height(pool, #cast(int, r)))
+    return h + 1
+}
+
+// The keys in [lo, hi], in order, pruning subtrees that cannot contain any.
+fn range(pool: *Array(Node), n: int, lo: i32, hi: i32, out: *mut Array(i32)) {
+    let l = pool[n].left
+    if (l != 0) and (pool[n].key > lo) then range(pool, #cast(int, l), lo, hi, mut out)
+    if (pool[n].key >= lo) and (pool[n].key <= hi) then push(mut out, pool[n].key)
+    let r = pool[n].right
+    if (r != 0) and (pool[n].key < hi) then range(pool, #cast(int, r), lo, hi, mut out)
+}
+
+fn show(xs: *Array(i32), n: int) {
+    print("[")
+    for i in 0..min(n, xs.len()) {
+        if i > 0 then print(", ")
+        print("{}", xs[i])
+    }
+    println("]")
+}
+
+fn main() {
+    let mut pool = Array(Node, cap = 1000)
+    let mut r = Rng(s = 7)
+    let mut inserted = 0
+    for i in 0..1000 {
+        insert(&mut pool, #cast(i32, rand_int(&mut r, 500)))
+        set inserted += 1
+    }
+    println("{} inserts, {} distinct keys, {} bytes of tree", inserted, pool.len(), pool.len() * #sizeof(Node))
+    println("height {}, min {}, max {}", height(&pool, 0), min_key(&pool), max_key(&pool))
+
+    let mut sorted = Array(i32, cap = 1000)
+    in_order(&pool, 0, &mut sorted)
+    print("{} keys in order, first ten ", sorted.len())
+    show(&sorted, 10)
+    let mut ok = true
+    for i in 1..sorted.len() {
+        if sorted[i - 1] > sorted[i] then set ok = false
+    }
+    println("sorted: {}", ok)
+
+    for k in [17, 42, 250, 499] {
+        if let slot = find(&pool, #cast(i32, k)) {
+            println("{} present, seen {} times", k, pool[slot].count)
+        } else {
+            println("{} absent", k)
+        }
+    }
+    let mut mid = Array(i32, cap = 1000)
+    range(&pool, 0, 240, 260, &mut mid)
+    print("keys in 240..260: ")
+    show(&mid, mid.len())
+
+    // A second tree from sorted input degenerates into a list; the height
+    // shows why balanced trees exist.
+    let mut chain = Array(Node, cap = 100)
+    for i in 0..100 { insert(&mut chain, #cast(i32, i)) }
+    println("100 sorted inserts: height {}", height(&chain, 0))
+}

@@ -1,0 +1,175 @@
+// Arbitrary-precision integers on an array of 32-bit limbs, least
+// significant first. Multiplying two limbs needs a 64-bit product and a
+// carry: `u32 * u32` would wrap at 32 bits, so the code widens to `u64`
+// where it wants the wide one, and the carries are visible instead of
+// accidental. Computes 100!, the 500th Fibonacci number and 2^1000, and
+// prints them in decimal with repeated division. Arrays have a fixed
+// capacity here, so every number is created with room to spare.
+
+static BASE: u64 = 4294967296        // 2^32
+static MASK: u64 = 4294967295
+static CAP = 64
+
+// A number is its limbs; the value 0 is an empty array.
+fn from_int(v: u64) -> Array(u32) {
+    let mut n = Array(u32, cap = CAP)
+    let mut x = v
+    while x > 0 {
+        push(&mut n, #cast(u32, x & MASK))
+        set x = x >> 32
+    }
+    return n
+}
+
+// n = n * m + a, in place: one pass over the limbs with a running carry.
+fn mul_add_small(n: *mut Array(u32), m: u32, a: u32) {
+    let mut carry: u64 = a
+    for i in 0..n.len() {
+        let limb: u64 = n[i]
+        let t: u64 = (limb * m) + carry     // a 64-bit multiply
+        set n[i] = #cast(u32, t & MASK)     // the low half stays, the rest carries
+        set carry = t >> 32
+    }
+    if carry > 0 then push(mut n, #cast(u32, carry))
+}
+
+fn add(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
+    let mut r = Array(u32, cap = CAP)
+    let mut carry: u64 = 0
+    for i in 0..max(a.len(), b.len()) {
+        let mut x: u64 = 0
+        let mut y: u64 = 0
+        if i < a.len() then set x = a[i]
+        if i < b.len() then set y = b[i]
+        let t = x + y + carry
+        push(&mut r, #cast(u32, t & MASK))
+        set carry = t >> 32
+    }
+    if carry > 0 then push(&mut r, #cast(u32, carry))
+    return r
+}
+
+// Schoolbook multiplication: r[i + j] accumulates a[i] * b[j].
+fn mul(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
+    let mut r = Array(u32, len = a.len() + b.len())
+    for i in 0..a.len() {
+        let mut carry: u64 = 0
+        let ai: u64 = a[i]
+        for j in 0..b.len() {
+            let rij: u64 = r[i + j]
+            let bj: u64 = b[j]
+            let t = (rij + (ai * bj)) + carry
+            set r[i + j] = #cast(u32, t & MASK)
+            set carry = t >> 32
+        }
+        set r[i + b.len()] = #cast(u32, carry)
+    }
+    while (r.len() > 0) and (r[r.len() - 1] == 0) { pop(&mut r) }   // drop leading zeros
+    return r
+}
+
+// n / d in place, returning the remainder: the step decimal printing needs.
+fn div_small(n: *mut Array(u32), d: u32) -> u32 {
+    let mut rem: u64 = 0
+    let mut i = n.len()
+    while i > 0 {
+        set i -= 1
+        let limb: u64 = n[i]
+        let cur = (rem << 32) | limb
+        set n[i] = #cast(u32, cur / d)
+        set rem = cur % d
+    }
+    while (n.len() > 0) and (n[n.len() - 1] == 0) { pop(mut n) }
+    return #cast(u32, rem)
+}
+
+fn eq(a: *Array(u32), b: *Array(u32)) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() {
+        if a[i] != b[i] then return false
+    }
+    return true
+}
+
+// A working copy, since division consumes its input.
+fn dup(n: *Array(u32)) -> Array(u32) {
+    let mut r = Array(u32, cap = CAP)
+    for i in 0..n.len() { push(&mut r, n[i]) }
+    return r
+}
+
+// Decimal text: peel off nine digits at a time from a working copy, then
+// write the chunks out most significant first, the rest padded to nine.
+fn format(n: *Array(u32)) -> String {
+    let mut out = String(cap = 1024)
+    if n.len() == 0 {
+        push(&mut out, c'0')
+        return out
+    }
+    let mut work = dup(n)
+    let mut chunks = Array(u32, cap = 256)
+    while work.len() > 0 {
+        push(&mut chunks, div_small(&mut work, 1000000000))
+    }
+    let mut first = true
+    let mut k = chunks.len()
+    while k > 0 {
+        set k -= 1
+        let c = chunks[k]
+        let s = fmt("{}", c)
+        if first {
+            push_str(&mut out, s)
+            set first = false
+        } else {
+            for p in s.len()..9 { push(&mut out, c'0') }
+            push_str(&mut out, s)
+        }
+    }
+    return out
+}
+
+fn factorial(k: int) -> Array(u32) {
+    let mut n = from_int(1)
+    for i in 2..(k + 1) { mul_add_small(&mut n, #cast(u32, i), 0) }
+    return n
+}
+
+fn fib(k: int) -> Array(u32) {
+    let mut a = from_int(0)
+    let mut b = from_int(1)
+    for i in 0..k {
+        let c = add(&a, &b)
+        set a = b
+        set b = c
+    }
+    return a
+}
+
+fn pow2(k: int) -> Array(u32) {
+    let mut n = from_int(1)
+    for i in 0..k { mul_add_small(&mut n, 2, 0) }
+    return n
+}
+
+fn digits(n: *Array(u32)) -> int { return format(n).len() }
+
+fn main() {
+    let f100 = factorial(100)
+    println("100! = {}", format(&f100))
+    println("  {} limbs, {} digits", f100.len(), digits(&f100))
+    let f500 = fib(500)
+    println("fib(500) = {}", format(&f500))
+    let p = pow2(1000)
+    let ps = format(&p)
+    println("2^1000 has {} digits and ends in ...{}", ps.len(), ps.slice(ps.len() - 12, ps.len()))
+    // (2^500)^2 == 2^1000, through the general multiply.
+    let h = pow2(500)
+    let sq = mul(&h, &h)
+    println("2^500 squared matches: {}", eq(&sq, &p))
+    // 100! / (99 * 100) == 98!
+    let mut q = dup(&f100)
+    div_small(&mut q, 99)
+    div_small(&mut q, 100)
+    let f98 = factorial(98)
+    println("100! / 9900 == 98!: {}", eq(&q, &f98))
+}

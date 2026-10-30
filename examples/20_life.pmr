@@ -1,0 +1,114 @@
+// Conway's Game of Life on a torus. Two byte grids, one for the current
+// generation and one for the next, and a step function that reads one and
+// writes the other; the grids swap roles by swapping which one is passed
+// where, so no cell is ever copied. Wrapping at the edges adds the size
+// before the `%`, so a step left of column 0 lands on the last column. Prints
+// a few generations of a glider and a blinker, then runs a larger random
+// grid (seeded splitmix64) for a while and counts what is left.
+
+// splitmix64: one word of state, which is also the seed.
+struct Rng { s: u64 }
+
+fn rand_u64(r: *mut Rng) -> u64 {
+    set r.s = r.s + 11400714819323198485
+    let mut z = r.s
+    set z = (z ^ (z >> 30)) * 13787848793156543929
+    set z = (z ^ (z >> 27)) * 10723151780598845931
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n), n > 0; draws again while x is below 2^64 % n so every
+// result is equally likely.
+fn rand_int(r: *mut Rng, n: int) -> int {
+    let m: u64 = #cast(u64, n)
+    let mut x = rand_u64(mut r)
+    if x < m {
+        let t = ((~m) + 1) % m
+        while x < t { set x = rand_u64(mut r) }
+    }
+    return #cast(int, x % m)
+}
+
+fn neighbours(g: *Array(u8), w: int, h: int, x: int, y: int) -> int {
+    let mut n = 0
+    for dy in 0..3 {
+        for dx in 0..3 {
+            if (dx == 1) and (dy == 1) then continue
+            let nx = ((x + dx) + (w - 1)) % w
+            let ny = ((y + dy) + (h - 1)) % h
+            set n += g[(ny * w) + nx]
+        }
+    }
+    return n
+}
+
+// One generation: `src` is read, `dst` written, both w*h cells.
+fn step(src: *Array(u8), dst: *mut Array(u8), w: int, h: int) {
+    for y in 0..h {
+        for x in 0..w {
+            let n = neighbours(src, w, h, x, y)
+            let alive = src[(y * w) + x] == 1
+            if (n == 3) or (alive and (n == 2)) {
+                set dst[(y * w) + x] = 1
+            } else {
+                set dst[(y * w) + x] = 0
+            }
+        }
+    }
+}
+
+fn show(g: *Array(u8), w: int, h: int) {
+    for y in 0..h {
+        let mut line = String(cap = 128)
+        for x in 0..w {
+            if g[(y * w) + x] == 1 then push(&mut line, c'#') else push(&mut line, c'.')
+        }
+        println("{}", line)
+    }
+    println("")
+}
+
+fn population(g: *Array(u8)) -> int {
+    let mut n = 0
+    for c in g { set n += c }
+    return n
+}
+
+fn main() {
+    // A glider and a blinker on a small grid.
+    let w = 12
+    let h = 8
+    let mut a = Array(u8, len = w * h)
+    let mut b = Array(u8, len = w * h)
+    set a[1] = 1                          // glider
+    set a[(1 * w) + 2] = 1
+    set a[(2 * w) + 0] = 1
+    set a[(2 * w) + 1] = 1
+    set a[(2 * w) + 2] = 1
+    for x in 8..11 { set a[(5 * w) + x] = 1 }   // blinker
+    for round in 0..3 {
+        println("generation {}, population {}", round * 2, population(&a))
+        show(&a, w, h)
+        step(&a, &mut b, w, h)            // a -> b
+        println("generation {}, population {}", (round * 2) + 1, population(&b))
+        show(&b, w, h)
+        step(&b, &mut a, w, h)            // b -> a: the roles swap, nothing is copied
+    }
+
+    // A random 64x32 soup, 200 generations.
+    let W = 64
+    let H = 32
+    let mut r = Rng(s = 2024)
+    let mut cur = Array(u8, len = W * H)
+    let mut next = Array(u8, len = W * H)
+    for i in 0..(W * H) {
+        if rand_int(&mut r, 4) == 0 then set cur[i] = 1
+    }
+    println("soup: {} cells alive at start", population(&cur))
+    for gen in 0..100 {
+        step(&cur, &mut next, W, H)
+        step(&next, &mut cur, W, H)
+    }
+    println("soup: {} cells alive after 200 generations", population(&cur))
+    show(&cur, W, H)
+}

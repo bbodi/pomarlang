@@ -1,0 +1,197 @@
+// Shortest paths through a maze, two ways: breadth-first search for the
+// fewest steps, then Dijkstra for the cheapest route once water costs three
+// steps a square. The maze is a string literal, the grid a flat byte array
+// indexed by y * W + x, the BFS queue an array with a read head, and the
+// priority queue an array used as a binary heap, with sift loops written out.
+
+static MAZE = "####################\n#S.....#...........#\n#.####.#.#########.#\n#.#....#.#.......#.#\n#.#.####.#.#####.#.#\n#.#....~~~~~.....#.#\n#.####.~~~~~.#####.#\n#......~~~~~.......#\n#.#####.####.#####.#\n#..................#\n#.#########.####.#E#\n####################"
+
+struct Entry { cost: i32, at: i32 }    // heap entries: cost first
+
+// Grid state, filled in by main and read by the searches.
+static mut grid = Array(u8, cap = 1024)
+static mut W = 0
+static mut H = 0
+
+fn at(x: int, y: int) -> u8 { return grid[(y * W) + x] }
+fn passable(x: int, y: int) -> bool {
+    return (x >= 0) and (y >= 0) and (x < W) and (y < H) and (at(x, y) != c'#')
+}
+fn step_cost(x: int, y: int) -> i32 {
+    if at(x, y) == c'~' then return 3
+    return 1
+}
+
+fn find_char(c: u8) -> int {
+    for i, g in grid {
+        if g == c then return i
+    }
+    panic("maze has no such cell")
+}
+
+// Breadth-first: every edge costs one, so the first visit is the shortest.
+// `parent` records how each cell was reached, for drawing the path.
+fn bfs(start: int, goal: int, parent: *mut Array(i32)) -> int {
+    let mut queue = Array(i32, cap = grid.len())
+    push(&mut queue, #cast(i32, start))
+    set parent[start] = #cast(i32, start)
+    let mut head = 0
+    while head < queue.len() {
+        let i = #cast(int, queue[head])
+        set head += 1
+        if i == goal then break
+        for d in 0..4 {
+            let n = neighbour(i, d)
+            if passable(n % W, n / W) and (parent[n] < 0) {
+                set parent[n] = #cast(i32, i)
+                push(&mut queue, #cast(i32, n))
+            }
+        }
+    }
+    // Count the steps back to the start.
+    let mut steps = 0
+    let mut i = goal
+    while i != start {
+        set i = #cast(int, parent[i])
+        set steps += 1
+    }
+    return steps
+}
+
+// The four neighbours of a cell index: left, right, up, down.
+fn neighbour(i: int, d: int) -> int {
+    if d == 0 then return i - 1
+    if d == 1 then return i + 1
+    if d == 2 then return i - W
+    return i + W
+}
+
+// The heap: smaller cost goes first. Sifting follows the usual
+// "hole" scheme, so equal costs come out in the same order every time.
+fn heap_push(h: *mut Array(Entry), e: Entry) {
+    push(mut h, e)
+    let mut i = h.len() - 1
+    while i > 0 {
+        let p = (i - 1) / 2
+        if not (e.cost < h[p].cost) then break
+        set h[i] = h[p]
+        set i = p
+    }
+    set h[i] = e
+}
+
+fn heap_pop(h: *mut Array(Entry)) -> Entry {
+    let top = h[0]
+    let n = h.len() - 1
+    if n > 0 {
+        let x = h[n]
+        let mut i = 0
+        let mut c = 1
+        // The hole at the root walks down along the child that goes first...
+        while c < (n - 1) {
+            if h[c + 1].cost < h[c].cost then set c += 1
+            set h[i] = h[c]
+            set i = c
+            set c = (2 * c) + 1
+        }
+        if c == (n - 1) {
+            set h[i] = h[c]
+            set i = c
+        }
+        // ...and the last element sifts up from there.
+        while i > 0 {
+            let p = (i - 1) / 2
+            if h[p].cost < x.cost then break
+            set h[i] = h[p]
+            set i = p
+        }
+        set h[i] = x
+    }
+    pop(mut h)
+    return top
+}
+
+// Dijkstra: pop the cheapest frontier cell, relax its neighbours. Stale
+// heap entries (a cell reached again more cheaply) are skipped when popped.
+fn dijkstra(start: int, goal: int, parent: *mut Array(i32)) -> i32 {
+    let mut dist = Array(i32, len = grid.len())
+    for k in 0..dist.len() { set dist[k] = 1000000 }
+    let mut heap = Array(Entry, cap = 4096)
+    set dist[start] = 0
+    set parent[start] = #cast(i32, start)
+    heap_push(&mut heap, Entry(cost = 0, at = #cast(i32, start)))
+    while heap.len() > 0 {
+        let e = heap_pop(&mut heap)
+        let i = #cast(int, e.at)
+        if e.cost > dist[i] then continue
+        if i == goal then break
+        for d in 0..4 {
+            let n = neighbour(i, d)
+            if not passable(n % W, n / W) then continue
+            let c = e.cost + step_cost(n % W, n / W)
+            if c < dist[n] {
+                set dist[n] = c
+                set parent[n] = #cast(i32, i)
+                heap_push(&mut heap, Entry(cost = c, at = #cast(i32, n)))
+            }
+        }
+    }
+    return dist[goal]
+}
+
+// The cost of a found path, summed back along the parent links.
+fn path_cost(parent: *Array(i32), start: int, goal: int) -> i32 {
+    let mut cost: i32 = 0
+    let mut i = goal
+    while i != start {
+        set cost += step_cost(i % W, i / W)
+        set i = #cast(int, parent[i])
+    }
+    return cost
+}
+
+// The maze with the found path drawn onto a copy of the grid.
+fn show(parent: *Array(i32), start: int, goal: int) {
+    let mut pic = Array(u8, cap = grid.len())
+    for g in grid { push(&mut pic, g) }
+    let mut i = goal
+    while i != start {
+        set i = #cast(int, parent[i])
+        if i != start {
+            if grid[i] == c'~' then set pic[i] = c'o' else set pic[i] = c'*'
+        }
+    }
+    for y in 0..H {
+        let row = #str(&pic[y * W], W)
+        println("{}", row)
+    }
+}
+
+fn main() {
+    // Rows of the literal become the grid; the width is the first row's.
+    let mut row_start = 0
+    for i in 0..(MAZE.len() + 1) {
+        if (i == MAZE.len()) or (MAZE[i] == c'\n') {
+            let row = MAZE.slice(row_start, i)
+            if W == 0 then set W = row.len()
+            assert(row.len() == W)
+            for b in row { push(&mut grid, b) }
+            set H += 1
+            set row_start = i + 1
+        }
+    }
+    let start = find_char(c'S')
+    let goal = find_char(c'E')
+    println("{}x{} maze, start at {},{} goal at {},{}", W, H, start % W, start / W, goal % W, goal / W)
+
+    let mut parent = Array(i32, len = grid.len())
+    for k in 0..parent.len() { set parent[k] = -1 }
+    let steps = bfs(start, goal, &mut parent)
+    println("BFS: {} steps, cost {} with water at 3", steps, path_cost(&parent, start, goal))
+    show(&parent, start, goal)
+
+    for k in 0..parent.len() { set parent[k] = -1 }
+    let cost = dijkstra(start, goal, &mut parent)
+    println("Dijkstra: cost {}", cost)
+    show(&parent, start, goal)
+}

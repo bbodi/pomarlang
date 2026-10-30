@@ -1,0 +1,493 @@
+// The software renderer of the mini Minecraft: one voxel ray cast (DDA) per
+// pixel from the player's eye, procedural 16 x 16 block textures, per-face
+// shading, sky by time of day, lamp glow, fog, and a small HUD. It writes
+// RGB bytes into an Array(u8), rows top to bottom.
+import "lib/mc_world" as w
+
+pub static TILE_SIZE = 16
+pub static TILES = 16
+pub static WHITE_TILE = 14
+
+// The scene as seen from one frame: camera basis, sun and colors.
+struct Scene {
+    ex: f64, ey: f64, ez: f64,                  // eye
+    ax: f64, ay: f64, az: f64,                  // ahead
+    rx: f64, ry: f64, rz: f64,                  // right
+    ux: f64, uy: f64, uz: f64,                  // up
+    sunx: f64, suny: f64, sunz: f64,
+    day: f64,
+    hr: f64, hg: f64, hb: f64,                  // horizon
+    underwater: bool,
+    tx: int, ty: int, tz: int,                  // the targeted cell, if any
+    elapsed: f64,
+}
+
+static mut atlas = make_atlas()
+// The tallest solid block of every column: a cheap "open to the sky" test.
+static mut column_top = Array(int, len = 6400)
+
+fn mix(a: f64, b: f64, t: f64) -> f64 { return (a * (1.0 - t)) + (b * t) }
+fn smoothstep(lo: f64, hi: f64, x: f64) -> f64 {
+    let t = clamp((x - lo) / (hi - lo), 0.0, 1.0)
+    return t * t * (3.0 - (2.0 * t))
+}
+fn chan(i: int) -> f64 {
+    let v: int = atlas[i]
+    return w::fl(v) / 255.0
+}
+fn byte(f: f64) -> u8 { return #cast(u8, clamp(f * 255.0, 0.0, 255.0)) }
+
+// --- a 16 x 16 tile atlas, painted one pixel at a time ------------------------
+
+// Packed 0xRRGGBB.
+fn tile_color(t: int) -> int {
+    if t == 0 then return 0x65993a
+    if t == 1 then return 0x7e5937
+    if t == 2 then return 0x7e5937
+    if t == 3 then return 0x818482
+    if t == 4 then return 0xdccc96
+    if t == 5 then return 0x6a4c2b
+    if t == 6 then return 0xad8951
+    if t == 7 then return 0x417830
+    if t == 8 then return 0xb1874f
+    if t == 9 then return 0x7e8385
+    if t == 10 then return 0x797e80
+    if t == 11 then return 0x347eb0
+    if t == 12 then return 0x3d404a
+    if t == 13 then return 0xf4c65e
+    return 0xffffff
+}
+
+pub fn tile_for(b: u8, face: int) -> int {
+    if b == w::GRASS {
+        if face == 2 then return 0
+        if face == 3 then return 2
+        return 1
+    }
+    if b == w::WOOD { return if (face == 2) or (face == 3) then 6 else 5 }
+    if b == w::DIRT then return 2
+    if b == w::STONE then return 3
+    if b == w::SAND then return 4
+    if b == w::LEAVES then return 7
+    if b == w::PLANKS then return 8
+    if b == w::COBBLE then return 9
+    if b == w::COAL then return 10
+    if b == w::WATER then return 11
+    if b == w::BEDROCK then return 12
+    if b == w::LAMP then return 13
+    return WHITE_TILE
+}
+
+fn hmod(x: int, y: int, z: int, seed: int, n: int) -> int {
+    return #cast(int, w::hash(x, y, z, seed) % #cast(u32, n))
+}
+
+// One pixel of one tile, packed 0xRRGGBB.
+fn pixel(tile: int, x: int, y: int) -> int {
+    let mut color = tile_color(tile)
+    let mut grain = hmod(x, tile, y, 71, 27) - 13
+    if (tile == 1) and (y < (3 + hmod(x / 2, 0, 0, 8, 3))) then set color = tile_color(0)
+    if tile == 3 then set grain += if ((x + (y * 3)) % 11) == 0 then -20 else 0
+    if tile == 5 then set grain += if ((x + (y / 5)) % 4) == 0 then -30 else 9
+    if tile == 6 {
+        let ring = max(abs(x - 7), abs(y - 7))
+        set grain += if (ring % 3) == 0 then -30 else 12
+    }
+    if tile == 7 {
+        set grain += if hmod(x / 2, 0, y / 2, 17, 3) == 0 then -28 else 10
+    }
+    if tile == 8 {
+        if ((y % 4) == 0) or (((x + ((y / 4) * 7)) % 16) == 0) {
+            set grain = -42
+        } else {
+            set grain += if (y % 4) == 1 then 12 else 0
+        }
+    }
+    if tile == 9 {
+        let row = y / 5
+        if ((y % 5) == 0) or (((x + (row * 3)) % 7) == 0) {
+            set grain = -45
+        } else if (y % 5) == 1 {
+            set grain = 18
+        }
+    }
+    if (tile == 10) and (hmod(x / 2, 0, y / 2, 9, 5) == 0) then set color = 0x202227
+    if tile == 11 then set grain = if ((x + (y * 3)) % 13) < 2 then 20 else 0
+    if tile == 12 then set grain *= 2
+    if tile == 13 {
+        if (x < 2) or (x > 13) or (y < 2) or (y > 13) {
+            set color = 0x5e4227
+        } else {
+            set grain = if (x == 7) or (y == 7) then 25 else 0
+        }
+    }
+    if tile >= WHITE_TILE then set grain = 0
+    let r = clamp((color >> 16) + grain, 0, 255)
+    let g = clamp(((color >> 8) & 255) + grain, 0, 255)
+    let b = clamp((color & 255) + grain, 0, 255)
+    return (r << 16) | (g << 8) | b
+}
+
+// Layout: tile, row, column, rgb.
+fn make_atlas() -> Array(u8) {
+    let mut a = Array(u8, len = 16 * 16 * 16 * 3)
+    for tile in 0..TILES {
+        for y in 0..TILE_SIZE {
+            for x in 0..TILE_SIZE {
+                let p = pixel(tile, x, y)
+                let i = ((((tile * 16) + y) * 16) + x) * 3
+                set a[i] = #cast(u8, p >> 16)
+                set a[i + 1] = #cast(u8, (p >> 8) & 255)
+                set a[i + 2] = #cast(u8, p & 255)
+            }
+        }
+    }
+    return a
+}
+
+// --- the sky ------------------------------------------------------------------
+
+fn horizon_r(day: f64, dusk: f64) -> f64 { return (0.045 * (1.0 - day)) + (0.70 * day) + (0.30 * dusk) }
+fn horizon_g(day: f64, dusk: f64) -> f64 { return (0.065 * (1.0 - day)) + (0.82 * day) + (0.04 * dusk) }
+fn horizon_b(day: f64, dusk: f64) -> f64 { return (0.12 * (1.0 - day)) + (0.87 * day) }
+
+// The sky color along a unit ray; sets the three channels through `out`.
+fn sky(s: *Scene, dx: f64, dy: f64, dz: f64, out: *mut Array(f64)) {
+    let day = s.day
+    let zr = mix(0.008, 0.29, day)
+    let zg = mix(0.015, 0.57, day)
+    let zb = mix(0.045, 0.79, day)
+    let t = clamp(dy * 1.4, 0.0, 1.0)
+    let mut r = mix(s.hr, zr, t)
+    let mut g = mix(s.hg, zg, t)
+    let mut b = mix(s.hb, zb, t)
+    let along = (dx * s.sunx) + (dy * s.suny) + (dz * s.sunz)
+    let glow = pow(max(along, 0.0), 32.0)
+    set r += 0.18 * glow * day
+    set g += 0.14 * glow * day
+    set b += 0.05 * glow * day
+    if (dy > 0.0) and (along > 0.9975) {
+        set r = 1.0
+        set g = 0.95
+        set b = 0.72
+    }
+    if (dy > 0.0) and (along < -0.9985) {
+        set r = 0.72
+        set g = 0.79
+        set b = 0.9
+    }
+    if dy > 0.08 {
+        // Cloud cells on a plane, drifting slowly.
+        let px = (dx * (30.0 / dy)) + (s.elapsed * 0.22)
+        let pz = dz * (30.0 / dy)
+        let gx = floor(px / 5.0)
+        let gz = floor(pz / 5.0)
+        let n = sin((gx * 1.7) + sin(gz * 2.3)) + cos(gz * 1.2)
+        if n > 0.8 {
+            let k = smoothstep(0.08, 0.3, dy)
+            set r = mix(r, mix(0.09, 0.95, day), k)
+            set g = mix(g, mix(0.12, 0.96, day), k)
+            set b = mix(b, mix(0.20, 0.92, day), k)
+        }
+    }
+    if s.underwater {
+        set r = 0.08
+        set g = 0.28
+        set b = 0.38
+    }
+    set out[0] = r
+    set out[1] = g
+    set out[2] = b
+}
+
+// --- one ray ------------------------------------------------------------------
+
+// Casts a ray and writes the pixel's color (0..1 per channel) into `out`.
+fn trace(s: *Scene, dx: f64, dy: f64, dz: f64, out: *mut Array(f64)) {
+    let max_dist = 110.0
+    let mut at = w::floor_cell(w::v3(s.ex, s.ey, s.ez))
+    let step_x = if dx >= 0.0 then 1 else -1
+    let step_y = if dy >= 0.0 then 1 else -1
+    let step_z = if dz >= 0.0 then 1 else -1
+    let delta_x = if abs(dx) < 0.00001 then 1.0e8 else abs(1.0 / dx)
+    let delta_y = if abs(dy) < 0.00001 then 1.0e8 else abs(1.0 / dy)
+    let delta_z = if abs(dz) < 0.00001 then 1.0e8 else abs(1.0 / dz)
+    let mut next_x = (if step_x > 0 then (w::fl(at.x) + 1.0) - s.ex else s.ex - w::fl(at.x)) * delta_x
+    let mut next_y = (if step_y > 0 then (w::fl(at.y) + 1.0) - s.ey else s.ey - w::fl(at.y)) * delta_y
+    let mut next_z = (if step_z > 0 then (w::fl(at.z) + 1.0) - s.ez else s.ez - w::fl(at.z)) * delta_z
+    let mut travelled = 0.0
+    let mut axis = 1                // which plane we just crossed: 0 x, 1 y, 2 z
+    let mut water_seen = false
+    let mut wr = 0.0
+    let mut wg = 0.0
+    let mut wb = 0.0
+    let mut hit = false
+    while travelled <= max_dist {
+        // Leaving the grid sideways, up or down, never comes back.
+        if (((at.x < 0) and (step_x < 0)) or ((at.x >= w::WIDTH) and (step_x > 0))) { break }
+        if (((at.z < 0) and (step_z < 0)) or ((at.z >= w::DEPTH) and (step_z > 0))) { break }
+        if (((at.y < 0) and (step_y < 0)) or ((at.y >= w::HEIGHT) and (step_y > 0))) { break }
+        let b = w::block_at(at)
+        if (b != w::AIR) and ((b != w::WATER) or ((not s.underwater) and (not water_seen))) {
+            // Which face did we come through? 0 +x, 1 -x, 2 +y, 3 -y, 4 +z, 5 -z.
+            let mut face = 2
+            let mut nx = 0.0
+            let mut ny = 1.0
+            let mut nz = 0.0
+            if (axis == 0) and (step_x > 0) {
+                set face = 1
+                set nx = -1.0
+                set ny = 0.0
+            } else if axis == 0 {
+                set face = 0
+                set nx = 1.0
+                set ny = 0.0
+            } else if (axis == 1) and (step_y > 0) {
+                set face = 3
+                set ny = -1.0
+            } else if axis == 2 {
+                set ny = 0.0
+                if step_z > 0 {
+                    set face = 5
+                    set nz = -1.0
+                } else {
+                    set face = 4
+                    set nz = 1.0
+                }
+            }
+            let px = s.ex + (dx * travelled)
+            let py = s.ey + (dy * travelled)
+            let pz = s.ez + (dz * travelled)
+            // Texture coordinates inside the face.
+            let fx = px - floor(px)
+            let fy = py - floor(py)
+            let fz = pz - floor(pz)
+            let mut u = fx
+            let mut v = 1.0 - fy
+            if face < 2 {
+                set u = fz
+            } else if face < 4 {
+                set v = fz
+            }
+            let tu = clamp(#cast(int, u * 15.99), 0, 15)
+            let tv = clamp(#cast(int, v * 15.99), 0, 15)
+            let tile = tile_for(b, face)
+            let ai = ((((tile * 16) + tv) * 16) + tu) * 3
+            let mut r = chan(ai)
+            let mut g = chan(ai + 1)
+            let mut bl = chan(ai + 2)
+            // Sun, ambient light, and the "open to the sky" dimming.
+            let direct = max((nx * s.sunx) + (ny * s.suny) + (nz * s.sunz), 0.0) * s.day
+            let mut lr = mix(0.10, 0.64 * 0.48, s.day) + (0.66 * direct)
+            let mut lg = mix(0.14, 0.73 * 0.48, s.day) + (0.59 * direct)
+            let mut lb = mix(0.23, 0.82 * 0.48, s.day) + (0.43 * direct)
+            let ox = at.x + (if face == 0 then 1 else if face == 1 then -1 else 0)
+            let oy = at.y + (if face == 2 then 1 else if face == 3 then -1 else 0)
+            let oz = at.z + (if face == 4 then 1 else if face == 5 then -1 else 0)
+            let open = (ox < 0) or (ox >= w::WIDTH) or (oz < 0) or (oz >= w::DEPTH) or
+                (oy > column_top[(oz * w::WIDTH) + ox])
+            let shade = if open then 1.0 else 0.32
+            set lr *= shade
+            set lg *= shade
+            set lb *= shade
+            // Lamps glow within seven blocks.
+            for i in 0..w::lamp_count {
+                let lx = px - w::lamps[i].x
+                let ly = py - w::lamps[i].y
+                let lz = pz - w::lamps[i].z
+                let glow = max(0.0, 1.0 - (sqrt((lx * lx) + (ly * ly) + (lz * lz)) / 7.0))
+                set lr += 1.0 * glow * glow
+                set lg += 0.63 * glow * glow
+                set lb += 0.25 * glow * glow
+            }
+            if b == w::LAMP {
+                set lr = max(lr, 1.1)
+                set lg = max(lg, 0.96)
+                set lb = max(lb, 0.7)
+            }
+            if b == w::WATER {
+                let wave = sin((px * 2.7) + s.elapsed) * sin((pz * 3.1) - s.elapsed)
+                set r += 0.04 * wave
+                set g += 0.07 * wave
+                set bl += 0.08 * wave
+                let floor_light = mix(0.15, 0.72, s.day)
+                set lr = max(lr, floor_light)
+                set lg = max(lg, floor_light)
+                set lb = max(lb, floor_light)
+            }
+            set r *= lr
+            set g *= lg
+            set bl *= lb
+            // The aimed-at block gets a bright outline.
+            if (at.x == s.tx) and (at.y == s.ty) and (at.z == s.tz) {
+                let eu = min(fx, 1.0 - fx)
+                let ev = min(fy, 1.0 - fy)
+                let ew = min(fz, 1.0 - fz)
+                let border = if face < 2 then min(ev, ew) else if face < 4 then min(eu, ew) else min(eu, ev)
+                if border < 0.018 {
+                    set r = 1.0
+                    set g = 0.91
+                    set bl = 0.57
+                }
+            }
+            // Fog, thick under water.
+            let fog = if s.underwater then 1.0 - exp((0.0 - travelled) * 0.17) else smoothstep(34.0, 83.0, travelled)
+            let fr = if s.underwater then 0.08 else s.hr
+            let fg = if s.underwater then 0.28 else s.hg
+            let fb = if s.underwater then 0.38 else s.hb
+            set r = mix(r, fr, fog)
+            set g = mix(g, fg, fog)
+            set bl = mix(bl, fb, fog)
+            if b == w::WATER {
+                // The surface is see-through: remember it, keep going.
+                set water_seen = true
+                set wr = r
+                set wg = g
+                set wb = bl
+            } else {
+                set out[0] = r
+                set out[1] = g
+                set out[2] = bl
+                set hit = true
+                break
+            }
+        }
+        if (next_x <= next_y) and (next_x <= next_z) {
+            set travelled = next_x
+            set next_x += delta_x
+            set at.x += step_x
+            set axis = 0
+        } else if next_y <= next_z {
+            set travelled = next_y
+            set next_y += delta_y
+            set at.y += step_y
+            set axis = 1
+        } else {
+            set travelled = next_z
+            set next_z += delta_z
+            set at.z += step_z
+            set axis = 2
+        }
+    }
+    if not hit then sky(s, dx, dy, dz, mut out)
+    if water_seen {
+        set out[0] = mix(out[0], wr, 0.62)
+        set out[1] = mix(out[1], wg, 0.62)
+        set out[2] = mix(out[2], wb, 0.62)
+    }
+}
+
+// --- HUD ----------------------------------------------------------------------
+
+fn mixb(old: u8, new: int, alpha: int) -> u8 {
+    let o: int = old
+    return #cast(u8, ((o * (256 - alpha)) + (new * alpha)) / 256)
+}
+fn put_px(img: *mut Array(u8), width: int, x: int, y: int, r: int, g: int, b: int, alpha: int) {
+    let i = ((y * width) + x) * 3
+    // alpha 0..256 over what is already there
+    set img[i] = mixb(img[i], r, alpha)
+    set img[i + 1] = mixb(img[i + 1], g, alpha)
+    set img[i + 2] = mixb(img[i + 2], b, alpha)
+}
+fn rect(img: *mut Array(u8), width: int, height: int, x0: int, y0: int, rw: int, rh: int, rgb: int, alpha: int) {
+    for y in y0..(y0 + rh) {
+        for x in x0..(x0 + rw) {
+            if (x >= 0) and (x < width) and (y >= 0) and (y < height) {
+                put_px(mut img, width, x, y, rgb >> 16, (rgb >> 8) & 255, rgb & 255, alpha)
+            }
+        }
+    }
+}
+// The crosshair, the hotbar with one swatch per slot (dimmed when empty, a
+// bar for the count) and a gold frame on the selected slot.
+fn hud(img: *mut Array(u8), width: int, height: int) {
+    let cx = width / 2
+    let cy = height / 2
+    rect(mut img, width, height, cx - 5, cy - 1, 11, 3, 0x000000, 90)
+    rect(mut img, width, height, cx - 1, cy - 5, 3, 11, 0x000000, 90)
+    rect(mut img, width, height, cx - 4, cy, 9, 1, 0xffffff, 230)
+    rect(mut img, width, height, cx, cy - 4, 1, 9, 0xffffff, 230)
+    let slot_size = 22
+    let total = w::SLOTS * slot_size
+    let left = (width - total) / 2
+    let top = height - slot_size - 4
+    rect(mut img, width, height, left - 3, top - 3, total + 6, slot_size + 6, 0x16222a, 200)
+    for i in 0..w::SLOTS {
+        let x = left + (i * slot_size)
+        let n = w::bag[i]
+        let b = w::slot_block(i)
+        let tile = if b == w::AIR then 10 else tile_for(b, 4)
+        let selected = i == w::game.selected
+        rect(mut img, width, height, x, top, slot_size, slot_size, if selected then 0xfad174 else 0x3a4a52, 255)
+        let dim = if n == 0 then 90 else 255
+        // The swatch is the tile itself, magnified a little.
+        for ty in 0..14 {
+            for tx in 0..14 {
+                let ai = ((((tile * 16) + (ty + 1)) * 16) + (tx + 1)) * 3
+                put_px(mut img, width, x + 4 + tx, top + 4 + ty, atlas[ai], atlas[ai + 1], atlas[ai + 2], dim)
+            }
+        }
+        let bar = min(n, 20)
+        rect(mut img, width, height, x + 2, (top + slot_size) - 3, (bar * 18) / 20, 2, 0xffffff, 230)
+    }
+}
+
+// --- the frame ----------------------------------------------------------------
+
+// Refreshes the column heights after block edits.
+pub fn rebuild_dirty() {
+    let mut any = false
+    for d in w::chunk_dirty { set any = any or d }
+    if not any then return
+    for z in 0..w::DEPTH {
+        for x in 0..w::WIDTH { set column_top[(z * w::WIDTH) + x] = w::highest(x, z) }
+    }
+    for i in 0..25 { set w::chunk_dirty[i] = false }
+}
+
+pub fn render(img: *mut Array(u8), width: int, height: int, elapsed: f64) {
+    rebuild_dirty()
+    let eye = w::eye()
+    let ahead = w::forward()
+    // right = normalize(cross(ahead, world up)), up = cross(right, ahead)
+    let rl = sqrt((ahead.x * ahead.x) + (ahead.z * ahead.z))
+    let rx = 0.0 - (ahead.z / rl)
+    let rz = ahead.x / rl
+    let ux = 0.0 - (rz * ahead.y)
+    let uy = (rz * ahead.x) - (rx * ahead.z)
+    let uz = rx * ahead.y
+    let sun = w::sun_direction()
+    let day = w::daylight()
+    let dusk = 1.0 - abs((day * 2.0) - 1.0)
+    let reach = w::ray(eye, ahead, 6.0)
+    let s = Scene(
+        ex = eye.x, ey = eye.y, ez = eye.z, ax = ahead.x, ay = ahead.y, az = ahead.z,
+        rx = rx, ry = 0.0, rz = rz, ux = ux, uy = uy, uz = uz,
+        sunx = sun.x, suny = sun.y, sunz = sun.z, day = day,
+        hr = horizon_r(day, dusk), hg = horizon_g(day, dusk), hb = horizon_b(day, dusk),
+        underwater = w::block_at(w::floor_cell(eye)) == w::WATER,
+        tx = if reach.found then reach.at.x else -1000,
+        ty = if reach.found then reach.at.y else -1000,
+        tz = if reach.found then reach.at.z else -1000,
+        elapsed = elapsed)
+    let lens = tan(1.15 * 0.5)
+    let aspect = w::fl(width) / w::fl(height)
+    let mut c = Array(f64, len = 3)
+    for py in 0..height {
+        let sy = (1.0 - (((w::fl(py) + 0.5) / w::fl(height)) * 2.0)) * lens
+        for px in 0..width {
+            let sx = ((((w::fl(px) + 0.5) / w::fl(width)) * 2.0) - 1.0) * lens * aspect
+            let dx = ahead.x + (rx * sx) + (ux * sy)
+            let dy = ahead.y + (uy * sy)
+            let dz = ahead.z + (rz * sx) + (uz * sy)
+            let n = sqrt((dx * dx) + (dy * dy) + (dz * dz))
+            trace(&s, dx / n, dy / n, dz / n, &mut c)
+            let i = ((py * width) + px) * 3
+            set img[i] = byte(c[0])
+            set img[i + 1] = byte(c[1])
+            set img[i + 2] = byte(c[2])
+        }
+    }
+    hud(mut img, width, height)
+}

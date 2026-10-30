@@ -1,0 +1,156 @@
+// Records with variable-size parts. An order has a customer name and a list
+// of items, each with a SKU string. Here the strings are Str slices into the
+// CSV text (nothing is copied), each order owns a fixed-capacity array of
+// items, and the order book is one array of orders. The report groups totals
+// per customer and per SKU with maps keyed by slices into the orders.
+
+static CSV = "1001,alice,SKU-441:2:1999;SKU-7:1:500\n1002,bob,SKU-12:10:250\n1003,alice,SKU-7:3:500;SKU-900:1:12999;SKU-441:1:1999\n1004,carol,SKU-12:1:250;SKU-13:1:275\n1005,bob,SKU-900:2:12999\n1006,dave,SKU-1:1:99\n1007,carol,SKU-441:4:1999;SKU-7:2:500;SKU-12:2:250;SKU-13:2:275\n"
+
+struct Item { sku: Str, qty: int, cents: int }
+struct Order { id: int, customer: Str, items: Array(Item) }
+struct Row { name: Str, total: int, orders: int }
+
+// Money renders as dollars everywhere it is printed.
+fn money(cents: int) -> String {
+    let r = cents % 100
+    if r < 10 then return fmt("${}.0{}", cents / 100, r)
+    return fmt("${}.{}", cents / 100, r)
+}
+
+fn num(s: Str) -> int {
+    return parse_int(s) orelse panic("bad number {}", s)
+}
+
+// "SKU:qty:cents;..." into items.
+fn parse_items(field: Str) -> Array(Item) {
+    let mut items = Array(Item, cap = 8)
+    for it in split(field, c';') {
+        let mut parts = Array(Str, cap = 3)
+        for p in split(it, c':') { push(&mut parts, p) }
+        assert(parts.len() == 3)
+        push(&mut items, Item(sku = parts[0], qty = num(parts[1]), cents = num(parts[2])))
+    }
+    return items
+}
+
+fn order_total(o: *Order) -> int {
+    let mut t = 0
+    for item in o.items { set t += item.qty * item.cents }
+    return t
+}
+
+// Rows by total descending, then name ascending (insertion sort: no sort builtin).
+fn row_before(a: Row, b: Row) -> bool {
+    if a.total != b.total then return a.total > b.total
+    let n = min(a.name.len(), b.name.len())
+    for i in 0..n {
+        if a.name[i] != b.name[i] then return a.name[i] < b.name[i]
+    }
+    return a.name.len() < b.name.len()
+}
+
+fn sort_rows(rows: *mut Array(Row)) {
+    for i in 1..rows.len() {
+        let x = rows[i]
+        let mut j = i
+        while (j > 0) and row_before(x, rows[j - 1]) {
+            set rows[j] = rows[j - 1]
+            set j -= 1
+        }
+        set rows[j] = x
+    }
+}
+
+fn pad_left(s: Str, w: int) -> String {
+    let mut out = String(cap = 64)
+    for k in 0..(w - s.len()) { push(&mut out, c' ') }
+    push_str(&mut out, s)
+    return out
+}
+
+fn main() {
+    // Parse: one record per line, each pushed onto the book.
+    let mut book = Array(Order, cap = 32)
+    for line in split(CSV, c'\n') {
+        if line.len() == 0 then continue
+        let mut f = Array(Str, cap = 3)
+        for p in split(line, c',') { push(&mut f, p) }
+        assert(f.len() == 3)
+        push(&mut book, Order(id = num(f[0]), customer = f[1], items = parse_items(f[2])))
+    }
+
+    // Walk the book.
+    let mut grand = 0
+    let mut items = 0
+    let mut biggest = 0
+    let mut biggest_id = 0
+    for o in &book {
+        let t = order_total(o)
+        set grand += t
+        set items += o.items.len()
+        if t > biggest {
+            set biggest = t
+            set biggest_id = o.id
+        }
+    }
+    println("{} orders, {} items, {} in total", book.len(), items, money(grand))
+    println("biggest order #{} at {}", biggest_id, money(biggest))
+    for o in &book {
+        if o.id == biggest_id {
+            // Braces are placeholders in a format string, so the literal one is an argument.
+            print("Order {} {}, \"{}\", [", "{", o.id, o.customer)
+            for k, item in o.items {
+                if k > 0 then print(", ")
+                print("Item {} \"{}\", {}, {} {}", "{", item.sku, item.qty, item.cents, "}")
+            }
+            println("] {}", "}")
+        }
+    }
+
+    // Per customer. The keys are the customer strings inside the book.
+    let mut per = Map(Str, int, cap = 64)
+    for o in &book {
+        let t = order_total(o)
+        if let p = get_ptr(&mut per, o.customer) {
+            set *p += t
+        } else {
+            put(&mut per, o.customer, t)
+        }
+    }
+    let mut rows = Array(Row, cap = 64)
+    for name, total in per { push(&mut rows, Row(name = name, total = total, orders = 0)) }
+    for r in &mut rows {
+        for o in &book {
+            if o.customer.eq(r.name) then set r.orders += 1
+        }
+    }
+    sort_rows(&mut rows)
+    println("")
+    println("customer  orders  total")
+    for r in rows {
+        let mut line = String(cap = 64)
+        push_str(&mut line, r.name)
+        while line.len() < 10 { push(&mut line, c' ') }
+        push_str(&mut line, pad_left(fmt("{}", r.orders), 6))
+        push_str(&mut line, "  ")
+        push_str(&mut line, money(r.total))
+        println("{}", line)
+    }
+
+    // Per SKU: quantities sold.
+    let mut sold = Map(Str, int, cap = 64)
+    for o in &book {
+        for item in o.items {
+            if let p = get_ptr(&mut sold, item.sku) {
+                set *p += item.qty
+            } else {
+                put(&mut sold, item.sku, item.qty)
+            }
+        }
+    }
+    let mut skus = Array(Row, cap = 64)
+    for sku, qty in sold { push(&mut skus, Row(name = sku, total = qty, orders = 0)) }
+    sort_rows(&mut skus)
+    println("")
+    for s in skus { println("{}: {} sold", s.name, s.total) }
+}

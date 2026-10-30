@@ -1,0 +1,147 @@
+// A small ray tracer: a few spheres on a checkered floor, one light, hard
+// shadows and mirror reflections. `Vec3` is an ordinary struct of three f32s;
+// the vector math is a handful of small functions (pomarlang has no operator
+// overloading). The image is written as a binary PPM and as a PNG (open
+// either in any image viewer), and a coarse ASCII version is printed so the
+// run shows something without one.
+//
+// Build and run (from this directory):
+//   ../build/pomar run 21_raytrace.pmr
+import "std/os"
+import "lib/png"
+
+struct Vec3 { x: f32, y: f32, z: f32 }
+struct Sphere { center: Vec3, radius: f32, color: Vec3, shine: f32 }
+struct Hit { t: f32, point: Vec3, normal: Vec3, color: Vec3, shine: f32 }
+
+static W = 320
+static H = 200
+static LIGHT = Vec3(x = 5.0, y = 8.0, z = -3.0)
+static SKY = Vec3(x = 0.55, y = 0.7, z = 0.95)
+static ZERO = Vec3(x = 0.0, y = 0.0, z = 0.0)
+
+fn add(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x + b.x, y = a.y + b.y, z = a.z + b.z) }
+fn sub(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x - b.x, y = a.y - b.y, z = a.z - b.z) }
+fn scale(v: Vec3, k: f32) -> Vec3 { return Vec3(x = v.x * k, y = v.y * k, z = v.z * k) }
+fn dot(a: Vec3, b: Vec3) -> f32 { return ((a.x * b.x) + (a.y * b.y)) + (a.z * b.z) }
+fn length(v: Vec3) -> f32 { return sqrt(dot(v, v)) }
+fn normalize(v: Vec3) -> Vec3 {
+    let l = length(v)
+    return Vec3(x = v.x / l, y = v.y / l, z = v.z / l)
+}
+
+// The nearest intersection along the ray, if there is one.
+fn trace(spheres: *Array(Sphere), origin: Vec3, dir: Vec3) -> ?Hit {
+    let mut best = Hit(t = 1.0e30, point = ZERO, normal = ZERO, color = ZERO, shine = 0.0)
+    let mut found = false
+    for s in spheres {
+        // |origin + t*dir - center|^2 = r^2, a quadratic in t.
+        let oc = sub(origin, s.center)
+        let b = dot(oc, dir)
+        let c = dot(oc, oc) - (s.radius * s.radius)
+        let disc = (b * b) - c
+        if disc < 0.0 then continue
+        let t: f32 = (0.0 - b) - sqrt(disc)
+        if (t > 0.001) and (t < best.t) {
+            let p = add(origin, scale(dir, t))
+            set best = Hit(t = t, point = p, normal = normalize(sub(p, s.center)),
+                           color = s.color, shine = s.shine)
+            set found = true
+        }
+    }
+    // The floor: the plane y = -1, checkered in world space.
+    if dir.y < 0.0 {
+        let t: f32 = ((-1.0) - origin.y) / dir.y
+        if (t > 0.001) and (t < best.t) {
+            let p = add(origin, scale(dir, t))
+            let check = ((#cast(i64, floor(p.x)) + #cast(i64, floor(p.z))) % 2) == 0
+            let color = if check then Vec3(x = 0.9, y = 0.9, z = 0.9) else Vec3(x = 0.2, y = 0.25, z = 0.3)
+            set best = Hit(t = t, point = p, normal = Vec3(x = 0.0, y = 1.0, z = 0.0),
+                           color = color, shine = 0.15)
+            set found = true
+        }
+    }
+    if found then return some(best)
+    return none
+}
+
+fn shadowed(spheres: *Array(Sphere), p: Vec3) -> bool {
+    if let h = trace(spheres, p, normalize(sub(LIGHT, p))) { return true }
+    return false
+}
+
+// Diffuse light plus a reflection, up to `depth` bounces.
+fn shade(spheres: *Array(Sphere), origin: Vec3, dir: Vec3, depth: int) -> Vec3 {
+    let found = trace(spheres, origin, dir)
+    let h = found orelse { return SKY }
+    let to_light = normalize(sub(LIGHT, h.point))
+    let mut diffuse = max(dot(h.normal, to_light), 0.0)
+    if shadowed(spheres, h.point) then set diffuse = diffuse * 0.2
+    let mut color = scale(h.color, 0.15 + (0.85 * diffuse))
+    if (h.shine > 0.0) and (depth > 0) {
+        let reflected = sub(dir, scale(h.normal, 2.0 * dot(dir, h.normal)))
+        let bounce = shade(spheres, h.point, reflected, depth - 1)
+        set color = add(color, scale(sub(bounce, color), h.shine))
+    }
+    return color
+}
+
+fn to_byte(x: f32) -> u8 { return #cast(u8, clamp(x, 0.0, 1.0) * 255.0) }
+
+fn main() {
+    let mut spheres = Array(Sphere, cap = 4)
+    push(&mut spheres, Sphere(center = Vec3(x = 0.0, y = 0.0, z = 4.0), radius = 1.0,
+                              color = Vec3(x = 0.9, y = 0.2, z = 0.2), shine = 0.4))
+    push(&mut spheres, Sphere(center = Vec3(x = -2.2, y = -0.3, z = 5.0), radius = 0.7,
+                              color = Vec3(x = 0.2, y = 0.8, z = 0.3), shine = 0.1))
+    push(&mut spheres, Sphere(center = Vec3(x = 2.0, y = 0.2, z = 6.0), radius = 1.2,
+                              color = Vec3(x = 0.9, y = 0.85, z = 0.3), shine = 0.7))
+    push(&mut spheres, Sphere(center = Vec3(x = 0.6, y = -0.7, z = 2.6), radius = 0.3,
+                              color = Vec3(x = 0.3, y = 0.4, z = 0.95), shine = 0.0))
+
+    // The pixels, row by row.
+    let mut rgb = Array(u8, cap = (W * H) * 3)
+    let t0 = os::now()
+    let eye = Vec3(x = 0.0, y = 0.5, z = 0.0)
+    let wf = #cast(f32, W)
+    let hf = #cast(f32, H)
+    for y in 0..H {
+        for x in 0..W {
+            // A pixel's direction: the view plane at z = 1.
+            let px = (((#cast(f32, x) + 0.5) / wf) * 2.0) - 1.0
+            let py = 1.0 - (((#cast(f32, y) + 0.5) / hf) * 2.0)
+            let dir = normalize(Vec3(x = px * 1.6, y = py, z = 1.0))
+            let c = shade(&spheres, eye, dir, 3)
+            push(&mut rgb, to_byte(c.x))
+            push(&mut rgb, to_byte(c.y))
+            push(&mut rgb, to_byte(c.z))
+        }
+    }
+    let ms = (os::now() - t0) * 1000.0
+
+    // The same bytes as a PPM, with its header in front.
+    let header = fmt("P6 {} {} 255\n", W, H)
+    let mut ppm = Array(u8, cap = header.len() + rgb.len())
+    for b in header { push(&mut ppm, b) }
+    for b in rgb { push(&mut ppm, b) }
+    let mut ok = false
+    if let done = os::write_file("raytrace.ppm", as_str(ppm)) { set ok = true } else e { set ok = false }
+    println("wrote raytrace.ppm: {} ({} bytes)", ok, ppm.len())
+    let saved = png::save("raytrace.png", W, H, &rgb)
+    eprintln("wrote raytrace.png: {}", saved)
+    eprintln("traced {} pixels in {.1} ms", W * H, ms)
+
+    // The same scene, 80x25, as brightness characters.
+    let ramp = " .:-=+*#%@"
+    for cy in 0..25 {
+        let mut line = String(cap = 100)
+        for cx in 0..80 {
+            let x = (cx * W) / 80
+            let y = (cy * H) / 25
+            let i = ((y * W) + x) * 3
+            let lum = (((#cast(int, rgb[i]) * 3) + (#cast(int, rgb[i + 1]) * 6)) + #cast(int, rgb[i + 2])) / 10
+            push(&mut line, ramp[(lum * ramp.len()) / 256])
+        }
+        println("{}", line)
+    }
+}

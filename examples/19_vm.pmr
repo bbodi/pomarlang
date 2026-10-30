@@ -1,0 +1,153 @@
+// A stack-machine bytecode interpreter. The program is an array of
+// instructions, each a union value (a tag plus room for one operand), and
+// the dispatch loop is a match over it: no function pointers, and a jump
+// target is just an index into the same array. Two programs are assembled by
+// hand: a countdown loop and an iterative factorial.
+
+union Op {
+    Push: int,                           // push a constant
+    Load: int,                           // push local variable `slot`
+    Store: int,                          // pop into local `slot`
+    Add, Sub, Mul,                       // pop two, push the result
+    Dup,                                 // duplicate the top
+    Jump: int,                           // jump to instruction `to`
+    JumpIfZero: int,                     // pop; jump if it was zero
+    Print,                               // pop and print
+    Halt,
+}
+
+fn op_name(o: Op) -> Str {
+    if o as Op.{
+        Push then return "push"
+        Load then return "load"
+        Store then return "store"
+        Add then return "add"
+        Sub then return "sub"
+        Mul then return "mul"
+        Dup then return "dup"
+        Jump then return "jump"
+        JumpIfZero then return "jz"
+        Print then return "print"
+        Halt then return "halt"
+    }
+}
+
+// A listing: index, mnemonic, and the operand if there is one.
+fn disassemble(code: *Array(Op)) {
+    for i, o in code {
+        let mut l = String(cap = 64)
+        if i < 100 then push(&mut l, c' ')
+        if i < 10 then push(&mut l, c' ')
+        push_str(&mut l, fmt("{}  {}", i, op_name(o)))
+        if o as Op.{
+            Push then push_str(&mut l, fmt(" {}", o.value))
+            Load then push_str(&mut l, fmt(" {}", o.value))
+            Store then push_str(&mut l, fmt(" {}", o.value))
+            Jump then push_str(&mut l, fmt(" {}", o.value))
+            JumpIfZero then push_str(&mut l, fmt(" {}", o.value))
+            else {}
+        }
+        println("{}", l)
+    }
+}
+
+// Runs code from instruction 0 until Halt; returns the number of
+// instructions executed. The operand stack is a fixed-capacity array, the
+// locals a small zeroed one, and a jump is an index store.
+fn run(code: *Array(Op)) -> int {
+    let mut stack = Array(int, cap = 64)
+    let mut locals = Array(int, len = 8)
+    let mut pc = 0
+    let mut steps = 0
+    loop {
+        let op = code[pc]
+        set pc += 1
+        set steps += 1
+        if op as Op.{
+            Push then push(&mut stack, op.value)
+            Load then push(&mut stack, locals[op.value])
+            Store then set locals[op.value] = pop(&mut stack) orelse 0
+            Add then {
+                let b = pop(&mut stack) orelse 0
+                let a = pop(&mut stack) orelse 0
+                push(&mut stack, a + b)
+            }
+            Sub then {
+                let b = pop(&mut stack) orelse 0
+                let a = pop(&mut stack) orelse 0
+                push(&mut stack, a - b)
+            }
+            Mul then {
+                let b = pop(&mut stack) orelse 0
+                let a = pop(&mut stack) orelse 0
+                push(&mut stack, a * b)
+            }
+            Dup then {
+                let a = pop(&mut stack) orelse 0
+                push(&mut stack, a)
+                push(&mut stack, a)
+            }
+            Jump then set pc = op.value
+            JumpIfZero then {
+                let a = pop(&mut stack) orelse 0
+                if a == 0 then set pc = op.value
+            }
+            Print then {
+                let a = pop(&mut stack) orelse 0
+                println("  out: {}", a)
+            }
+            Halt then break
+        }
+    }
+    return steps
+}
+
+fn main() {
+    // countdown: n = 3; while n != 0 { print n; n = n - 1 }
+    let mut countdown = Array(Op, cap = 32)
+    push(&mut countdown, Op.Push(3))
+    push(&mut countdown, Op.Store(0))
+    push(&mut countdown, Op.Load(0))             // 2: loop head
+    push(&mut countdown, Op.JumpIfZero(10))
+    push(&mut countdown, Op.Load(0))
+    push(&mut countdown, Op.Print)
+    push(&mut countdown, Op.Load(0))
+    push(&mut countdown, Op.Push(1))
+    push(&mut countdown, Op.Sub)
+    push(&mut countdown, Op.Store(0))
+    push(&mut countdown, Op.Jump(2))             // 10 is past this: Halt below
+    push(&mut countdown, Op.Halt)
+    // A wrong target above: index 10 is the Jump, not the Halt. Patch it,
+    // as an assembler's second pass would.
+    set countdown[3] = Op.JumpIfZero(11)
+    println("countdown:")
+    disassemble(&countdown)
+    let steps = run(&countdown)
+    println("ran {} instructions", steps)
+
+    // factorial: acc = 1; n = 10; while n != 0 { acc = acc * n; n = n - 1 }; print acc
+    let mut fact = Array(Op, cap = 32)
+    push(&mut fact, Op.Push(1))
+    push(&mut fact, Op.Store(1))                 // acc
+    push(&mut fact, Op.Push(10))
+    push(&mut fact, Op.Store(0))                 // n
+    push(&mut fact, Op.Load(0))                  // 4: loop head
+    push(&mut fact, Op.JumpIfZero(15))
+    push(&mut fact, Op.Load(1))
+    push(&mut fact, Op.Load(0))
+    push(&mut fact, Op.Mul)
+    push(&mut fact, Op.Store(1))
+    push(&mut fact, Op.Load(0))
+    push(&mut fact, Op.Push(1))
+    push(&mut fact, Op.Sub)
+    push(&mut fact, Op.Store(0))
+    push(&mut fact, Op.Jump(4))
+    push(&mut fact, Op.Load(1))                  // 15
+    push(&mut fact, Op.Print)
+    push(&mut fact, Op.Halt)
+    println("factorial:")
+    disassemble(&fact)
+    let steps2 = run(&fact)
+    println("ran {} instructions", steps2)
+    println("an instruction is {} bytes: a tag and the largest operand", 1 + 8)
+}

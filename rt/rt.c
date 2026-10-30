@@ -285,3 +285,11 @@ void rt_str_trim(u8 *s) {
 	while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
 	memcpy(s, &p, 8); memcpy(s + 8, &n, 8);
 }
+i64 rt_str_cmp(const u8 *a, const u8 *b) {
+	const u8 *pa, *pb; i64 na, nb;
+	memcpy(&pa, a, 8); memcpy(&na, a + 8, 8); memcpy(&pb, b, 8); memcpy(&nb, b + 8, 8);
+	i64 n = na < nb ? na : nb;
+	int c = memcmp(pa, pb, (size_t)n);
+	if (c) return c;
+	return na < nb ? -1 : na > nb ? 1 : 0;
+}

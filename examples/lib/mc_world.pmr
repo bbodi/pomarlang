@@ -1,0 +1,764 @@
+// The game of the mini Minecraft: the block grid, terrain generation, walking
+// and swimming, the grid ray, mining, crafting, placing, and explicit saves.
+// Nothing here draws. State lives in module variables, as in the Goose sample:
+// the big block grid is never copied.
+import "std/os"
+
+pub static WIDTH = 80
+pub static HEIGHT = 40
+pub static DEPTH = 80
+pub static VOLUME = 256000      // WIDTH * HEIGHT * DEPTH
+pub static CHUNK = 16
+pub static CHUNKS_X = 5
+pub static CHUNKS_Z = 5
+pub static SEA = 12
+pub static SLOTS = 8
+pub static MAX_LAMPS = 16
+pub static DAY_LENGTH = 600.0
+pub static TAU = 6.283185307179586
+
+pub static AIR: u8 = 0
+pub static GRASS: u8 = 1
+pub static DIRT: u8 = 2
+pub static STONE: u8 = 3
+pub static SAND: u8 = 4
+pub static WOOD: u8 = 5
+pub static LEAVES: u8 = 6
+pub static PLANKS: u8 = 7
+pub static COBBLE: u8 = 8
+pub static COAL: u8 = 9
+pub static WATER: u8 = 10
+pub static BEDROCK: u8 = 11
+pub static LAMP: u8 = 12
+
+pub static RADIUS = 0.29
+pub static BODY_HEIGHT = 1.8
+pub static EYE_HEIGHT = 1.62
+pub static STEP = 0.008333333333333333     // 1 / 120
+
+// The save header is a fixed-size record: see put_header.
+static HEADER = 97
+
+pub struct Cell { x: int, y: int, z: int }
+pub struct Vec3 { x: f64, y: f64, z: f64 }
+pub struct Player {
+    x: f64, y: f64, z: f64,         // the feet
+    velocity: f64,
+    yaw: f64,
+    pitch: f64,
+    grounded: bool,
+}
+pub struct Game {
+    version: int,
+    seed: int,
+    player: Player,
+    tool: int,                      // 0: hands, 1: wooden pick, 2: stone pick
+    selected: int,
+}
+pub struct Hit { found: bool, at: Cell, before: Cell, distance: f64 }
+pub struct Debris { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, life: f64 }
+
+pub static mut game = new_game(1)
+// Inventory slots are separate from block IDs: stone drops cobblestone,
+// grass drops dirt, and coal is a crafting ingredient rather than a block.
+pub static mut bag = Array(int, len = 8)
+pub static mut blocks = Array(u8, len = 256000)
+pub static mut day_time = 90.0              // Morning; zero is sunrise.
+pub static mut chunk_dirty = Array(bool, len = 25)
+pub static mut lamps = Array(Vec3, len = 16)
+pub static mut lamp_count = 0
+pub static mut message: Str = ""
+pub static mut message_time = 0.0
+pub static MAX_DEBRIS = 48
+pub static mut debris = Array(Debris, len = 48)
+pub static mut next_debris = 0
+
+pub fn new_player() -> Player {
+    return Player(x = 0.0, y = 0.0, z = 0.0, velocity = 0.0, yaw = 0.0, pitch = 0.0, grounded = false)
+}
+pub fn new_game(seed: int) -> Game {
+    return Game(version = 1, seed = seed, player = new_player(), tool = 0, selected = 0)
+}
+
+pub fn fl(i: int) -> f64 { return i }
+pub fn to_int(f: f64) -> int { return #cast(int, floor(f)) }
+pub fn v3(x: f64, y: f64, z: f64) -> Vec3 { return Vec3(x = x, y = y, z = z) }
+pub fn slot_block(i: int) -> u8 {
+    if i == 0 then return DIRT
+    if i == 1 then return COBBLE
+    if i == 2 then return WOOD
+    if i == 3 then return PLANKS
+    if i == 4 then return LEAVES
+    if i == 5 then return SAND
+    if i == 6 then return LAMP
+    return AIR
+}
+
+// --- time ---------------------------------------------------------------------
+
+pub fn sun_direction() -> Vec3 {
+    let angle = (day_time / DAY_LENGTH) * TAU
+    let x = 0.0 - cos(angle)
+    let y = sin(angle)
+    let z = 0.3
+    let n = sqrt((x * x) + (y * y) + (z * z))
+    return Vec3(x = x / n, y = y / n, z = z / n)
+}
+pub fn daylight() -> f64 { return clamp((sun_direction().y * 3.0) + 0.35, 0.0, 1.0) }
+pub fn advance_time(dt: f64) { set day_time = fmod(day_time + dt, DAY_LENGTH) }
+
+pub fn say(text: Str) {
+    set message = text
+    set message_time = 4.0
+}
+
+// --- cells --------------------------------------------------------------------
+
+pub fn cell(x: int, y: int, z: int) -> Cell { return Cell(x = x, y = y, z = z) }
+pub fn same(a: Cell, b: Cell) -> bool {
+    return (a.x == b.x) and (a.y == b.y) and (a.z == b.z)
+}
+pub fn floor_cell(p: Vec3) -> Cell { return Cell(x = to_int(p.x), y = to_int(p.y), z = to_int(p.z)) }
+pub fn inside(c: Cell) -> bool {
+    return (c.x >= 0) and (c.x < WIDTH) and (c.y >= 0) and (c.y < HEIGHT) and (c.z >= 0) and (c.z < DEPTH)
+}
+pub fn index(c: Cell) -> int { return (((c.y * DEPTH) + c.z) * WIDTH) + c.x }
+pub fn block_at(c: Cell) -> u8 {
+    if not inside(c) then return AIR
+    return blocks[index(c)]
+}
+pub fn solid(b: u8) -> bool { return (b != AIR) and (b != WATER) }
+pub fn put(c: Cell, b: u8) {
+    if inside(c) then set blocks[index(c)] = b
+}
+pub fn highest(x: int, z: int) -> int {
+    let mut y = HEIGHT - 1
+    while (y > 0) and (not solid(block_at(cell(x, y, z)))) { set y -= 1 }
+    return y
+}
+
+// Chunks only track what changed since the renderer last looked.
+pub fn dirty_all() {
+    for i in 0..25 { set chunk_dirty[i] = true }
+}
+pub fn dirty_at(x: int, z: int) {
+    if (x >= 0) and (x < WIDTH) and (z >= 0) and (z < DEPTH) {
+        set chunk_dirty[((z / CHUNK) * CHUNKS_X) + (x / CHUNK)] = true
+    }
+}
+pub fn find_lamps() {
+    set lamp_count = 0
+    for y in 0..HEIGHT {
+        for z in 0..DEPTH {
+            for x in 0..WIDTH {
+                if (block_at(cell(x, y, z)) == LAMP) and (lamp_count < MAX_LAMPS) {
+                    set lamps[lamp_count] = Vec3(x = fl(x) + 0.5, y = fl(y) + 0.5, z = fl(z) + 0.5)
+                    set lamp_count += 1
+                }
+            }
+        }
+    }
+}
+pub fn edit(c: Cell, b: u8) {
+    let old = block_at(c)
+    put(c, b)
+    // Corner shading samples diagonal neighbours too: dirty a one-cell border.
+    for dz in -1..2 {
+        for dx in -1..2 { dirty_at(c.x + dx, c.z + dz) }
+    }
+    if (old == LAMP) or (b == LAMP) then find_lamps()
+}
+
+// Cosmetic fragments are a fixed pool: breaking another block reuses the
+// oldest slots. They never affect collisions, inventory, or saved games.
+fn byte_f(h: u32, shift: int) -> f64 {
+    let v: int = #cast(int, (h >> #cast(u32, shift)) & 255)
+    return v
+}
+pub fn scatter(c: Cell, b: u8) {
+    for i in 0..12 {
+        let h = hash(c.x + i, c.y, c.z, game.seed)
+        let vx = (byte_f(h, 0) / 64.0) - 2.0
+        let vy = 1.5 + (byte_f(h, 8) / 128.0)
+        let vz = (byte_f(h, 16) / 64.0) - 2.0
+        set debris[next_debris] = Debris(
+            x = fl(c.x) + 0.5 + (vx * 0.12), y = fl(c.y) + 0.5 + (vy * 0.12),
+            z = fl(c.z) + 0.5 + (vz * 0.12), vx = vx, vy = vy, vz = vz,
+            life = 0.45 + (fl(i) * 0.012))
+        set next_debris = (next_debris + 1) % MAX_DEBRIS
+    }
+}
+pub fn animate_debris(dt: f64) {
+    for i in 0..MAX_DEBRIS {
+        if debris[i].life <= 0.0 then continue
+        set debris[i].life -= dt
+        set debris[i].vy -= 10.0 * dt
+        set debris[i].x += debris[i].vx * dt
+        set debris[i].y += debris[i].vy * dt
+        set debris[i].z += debris[i].vz * dt
+    }
+}
+pub fn clear_debris() {
+    for i in 0..MAX_DEBRIS {
+        set debris[i] = Debris(x = 0.0, y = 0.0, z = 0.0, vx = 0.0, vy = 0.0, vz = 0.0, life = 0.0)
+    }
+}
+
+// --- deterministic terrain ----------------------------------------------------
+
+// Unsigned arithmetic wraps. A coordinate hash needs no mutable random
+// state, so adding a tree does not change the hills or texture patterns.
+pub fn hash(x: int, y: int, z: int, seed: int) -> u32 {
+    let mut h: u32 = (#cast(u32, x) * 374761393) + (#cast(u32, y) * 668265263)
+    set h += (#cast(u32, z) * 2246822519) + (#cast(u32, seed) * 3266489917)
+    set h = (h ^ (h >> 13)) * 1274126177
+    return h ^ (h >> 16)
+}
+fn noise_value(x: int, z: int) -> f64 {
+    let v: int = #cast(int, hash(x, 0, z, game.seed) & 65535)
+    return fl(v) / 65535.0
+}
+fn noise(x: f64, z: f64) -> f64 {
+    let ix = to_int(x)
+    let iz = to_int(z)
+    let fx = x - fl(ix)
+    let fz = z - fl(iz)
+    let u = fx * fx * (3.0 - (2.0 * fx))
+    let v = fz * fz * (3.0 - (2.0 * fz))
+    let a = (noise_value(ix, iz) * (1.0 - u)) + (noise_value(ix + 1, iz) * u)
+    let b = (noise_value(ix, iz + 1) * (1.0 - u)) + (noise_value(ix + 1, iz + 1) * u)
+    return (a * (1.0 - v)) + (b * v)
+}
+pub fn ground_height(x: int, z: int) -> int {
+    let fx = fl(x)
+    let fz = fl(z)
+    let broad = noise(fx / 24.0, fz / 24.0)
+    let detail = noise(fx / 8.0, fz / 8.0)
+    // A basin guarantees a lake; a broad ridge gives the cave a hillside.
+    let lake = max(0.0, 1.0 - (sqrt(((fx - 23.0) * (fx - 23.0)) + ((fz - 28.0) * (fz - 28.0))) / 18.0))
+    let ridge = max(0.0, 1.0 - (abs(fx - 58.0) / 15.0))
+    let terrain = (13.0 + (broad * 7.0) + (detail * 3.0) + (ridge * 7.0)) - (lake * 11.0)
+    let distance = sqrt(((fx - 40.0) * (fx - 40.0)) + ((fz - 40.0) * (fz - 40.0)))
+    let clearing = clamp((distance - 8.0) / 5.0, 0.0, 1.0)
+    return to_int((19.0 * (1.0 - clearing)) + (terrain * clearing))
+}
+fn tree(x: int, z: int) {
+    let base = ground_height(x, z) + 1
+    if block_at(cell(x, base - 1, z)) != GRASS then return
+    let height = 4 + #cast(int, hash(x, 1, z, game.seed) % 2)
+    for y in (base + 3)..(base + height + 2) {
+        let radius = if y == (base + height + 1) then 1 else 2
+        for dz in (0 - radius)..(radius + 1) {
+            for dx in (0 - radius)..(radius + 1) {
+                if (abs(dx) == 2) and (abs(dz) == 2) then continue
+                let c = cell(x + dx, y, z + dz)
+                if block_at(c) == AIR then put(c, LEAVES)
+            }
+        }
+    }
+    for y in base..(base + height) { put(cell(x, y, z), WOOD) }
+}
+pub fn respawn() {
+    // Search dry ground from the centre, without placing the player in a
+    // trunk, a leaf canopy, a saved building, or the lake.
+    for radius in 0..(WIDTH / 2) {
+        for z in max(1, 40 - radius)..min(DEPTH - 1, 41 + radius) {
+            for x in max(1, 40 - radius)..min(WIDTH - 1, 41 + radius) {
+                let y = highest(x, z)
+                let b = block_at(cell(x, y, z))
+                if ((b == GRASS) or (b == SAND) or (b == STONE)) and (y >= SEA) and (y < (HEIGHT - 3)) {
+                    set game.player = Player(x = fl(x) + 0.5, y = fl(y) + 1.001, z = fl(z) + 0.5,
+                        velocity = 0.0, yaw = -0.4, pitch = -0.12, grounded = false)
+                    return
+                }
+            }
+        }
+    }
+    set game.player = Player(x = 40.5, y = 41.0, z = 40.5,
+        velocity = 0.0, yaw = 0.0, pitch = 0.0, grounded = false)
+}
+pub fn generate(seed: int) {
+    set game = new_game(seed)
+    set day_time = 90.0
+    clear_debris()
+    set message_time = 0.0
+    for i in 0..8 { set bag[i] = 0 }
+    for i in 0..VOLUME { set blocks[i] = AIR }
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            let top = ground_height(x, z)
+            for y in 0..max(top + 1, SEA + 1) {
+                let mut b = STONE
+                if y == 0 {
+                    set b = BEDROCK
+                } else if y > top {
+                    set b = WATER
+                } else if y == top {
+                    set b = if top <= (SEA + 1) then SAND else GRASS
+                } else if y >= (top - 3) {
+                    set b = if top <= (SEA + 1) then SAND else DIRT
+                } else {
+                    // Coarse vein clusters with little ragged edges.
+                    let vein = (hash(x / 3, y / 3, z / 3, seed) % 13) == 0
+                    if vein and ((hash(x, y, z, seed) % 4) != 0) then set b = COAL
+                    let cave = sin(fl(x) * 0.24) + cos(fl(z) * 0.21) + sin((fl(y) * 0.55) + (fl(x) * 0.11))
+                    if (y > 2) and (y < (top - 4)) and (cave > 2.25) then set b = AIR
+                }
+                put(cell(x, y, z), b)
+            }
+        }
+    }
+    // A walk-in tunnel starts at the clearing and slopes into the ridge.
+    // Carving overlapping little spheres is easy to read and modify.
+    let entrance = ground_height(46, 40)
+    for step in 0..22 {
+        let cx = 45.0 + (fl(step) * 0.65)
+        let cy = (fl(entrance) + 1.3) - (fl(step) * 0.22)
+        let cz = 40.0 - (fl(step) * 0.38)
+        for y in 2..(HEIGHT - 1) {
+            for z in 28..44 {
+                for x in 43..63 {
+                    let dx = (fl(x) + 0.5) - cx
+                    let dy = (fl(y) + 0.5) - cy
+                    let dz = (fl(z) + 0.5) - cz
+                    if ((dx * dx) + (dy * dy) + (dz * dz)) < 3.2 then put(cell(x, y, z), AIR)
+                }
+            }
+        }
+    }
+    for z in 4..(DEPTH - 4) {
+        for x in 4..(WIDTH - 4) {
+            let clearing = (abs(x - 40) < 11) and (abs(z - 40) < 11)
+            if (not clearing) and ((x % 4) == 0) and ((z % 4) == 0) and ((hash(x, 5, z, seed) % 3) == 0) {
+                tree(x, z)
+            }
+        }
+    }
+    tree(38, 34)            // The first resource is always a few steps away.
+    respawn()
+    find_lamps()
+    dirty_all()
+}
+
+// --- walking, swimming, and a grid ray ---------------------------------------
+
+pub fn eye() -> Vec3 {
+    return Vec3(x = game.player.x, y = game.player.y + EYE_HEIGHT, z = game.player.z)
+}
+pub fn forward() -> Vec3 {
+    let yaw = game.player.yaw
+    let pitch = game.player.pitch
+    return Vec3(x = sin(yaw) * cos(pitch), y = sin(pitch), z = (0.0 - cos(yaw)) * cos(pitch))
+}
+pub fn overlaps(fx: f64, fy: f64, fz: f64, c: Cell) -> bool {
+    return ((fx + RADIUS) > c.x) and ((fx - RADIUS) < (c.x + 1)) and
+        ((fy + BODY_HEIGHT) > c.y) and (fy < (c.y + 1)) and
+        ((fz + RADIUS) > c.z) and ((fz - RADIUS) < (c.z + 1))
+}
+pub fn blocked(fx: f64, fy: f64, fz: f64) -> bool {
+    // The finite map's edges are walls, while its sky is open.
+    if (fx < RADIUS) or (fz < RADIUS) or (fx > (fl(WIDTH) - RADIUS)) or
+       (fz > (fl(DEPTH) - RADIUS)) or (fy < 1.0) { return true }
+    let lo = floor_cell(Vec3(x = fx - RADIUS, y = fy, z = fz - RADIUS))
+    let hi = floor_cell(Vec3(x = fx + RADIUS, y = fy + (BODY_HEIGHT - 0.001), z = fz + RADIUS))
+    for y in lo.y..(hi.y + 1) {
+        for z in lo.z..(hi.z + 1) {
+            for x in lo.x..(hi.x + 1) {
+                if solid(block_at(cell(x, y, z))) then return true
+            }
+        }
+    }
+    return false
+}
+pub fn blocked_at_feet() -> bool {
+    return blocked(game.player.x, game.player.y, game.player.z)
+}
+fn wet(fx: f64, fy: f64, fz: f64) -> bool {
+    return block_at(floor_cell(Vec3(x = fx, y = fy + 0.05, z = fz))) == WATER
+}
+pub fn supported(fx: f64, fy: f64, fz: f64) -> bool {
+    // Leave a little overlap with the floor when sneaking onto a ledge.
+    // Water does not count as support, and only the layer below the feet
+    // matters: a nearby wall must not let us walk off a roof.
+    let margin = RADIUS - 0.02
+    let lo = floor_cell(Vec3(x = fx - margin, y = fy - 0.05, z = fz - margin))
+    let hi = floor_cell(Vec3(x = fx + margin, y = fy - 0.05, z = fz + margin))
+    for z in lo.z..(hi.z + 1) {
+        for x in lo.x..(hi.x + 1) {
+            if solid(block_at(cell(x, lo.y, z))) then return true
+        }
+    }
+    return false
+}
+pub fn player_supported() -> bool {
+    return supported(game.player.x, game.player.y, game.player.z)
+}
+fn move_axis(dx: f64, dy: f64, dz: f64, keep_support: bool) -> bool {
+    let sx = game.player.x
+    let sy = game.player.y
+    let sz = game.player.z
+    let nx = sx + dx
+    let ny = sy + dy
+    let nz = sz + dz
+    if (not blocked(nx, ny, nz)) and ((not keep_support) or supported(nx, ny, nz)) {
+        set game.player.x = nx
+        set game.player.y = ny
+        set game.player.z = nz
+        return false
+    }
+    // Find the contact point. The fixed timestep bounds each move to less
+    // than a block, and bisection leaves the player just outside the wall.
+    let mut lo = 0.0
+    let mut hi = 1.0
+    for i in 0..10 {
+        let mid = (lo + hi) * 0.5
+        let cx = sx + (dx * mid)
+        let cy = sy + (dy * mid)
+        let cz = sz + (dz * mid)
+        if blocked(cx, cy, cz) or (keep_support and (not supported(cx, cy, cz))) {
+            set hi = mid
+        } else {
+            set lo = mid
+        }
+    }
+    set game.player.x = sx + (dx * lo)
+    set game.player.y = sy + (dy * lo)
+    set game.player.z = sz + (dz * lo)
+    return true
+}
+// One fixed STEP of movement. (in_x, in_y) is the wish: x right, y ahead.
+pub fn walk(in_x: f64, in_y: f64, jump: bool, run: bool, sneak: bool) {
+    let p = game.player
+    let swimming = wet(p.x, p.y, p.z)
+    let speed = if swimming then 2.6 else if sneak then 1.5 else if run then 6.0 else 4.2
+    let right_x = cos(p.yaw)
+    let right_z = sin(p.yaw)
+    let ahead_x = sin(p.yaw)
+    let ahead_z = 0.0 - cos(p.yaw)
+    let mut ix = in_x
+    let mut iy = in_y
+    if ((ix * ix) + (iy * iy)) > 1.0 {
+        let n = sqrt((ix * ix) + (iy * iy))
+        set ix = ix / n
+        set iy = iy / n
+    }
+    let dx = ((right_x * ix) + (ahead_x * iy)) * (speed * STEP)
+    let dz = ((right_z * ix) + (ahead_z * iy)) * (speed * STEP)
+    let keep_support = sneak and p.grounded and (not jump) and (not swimming)
+    move_axis(dx, 0.0, 0.0, keep_support)
+    move_axis(0.0, 0.0, dz, keep_support)
+    if swimming {
+        set game.player.velocity = max(game.player.velocity - (4.0 * STEP), -2.0)
+        if jump {
+            set game.player.velocity = 4.0
+            // A kick near the surface clears a one-block shore. Testing
+            // the feet for water keeps this active until we actually exit.
+            let above = floor_cell(Vec3(x = game.player.x, y = game.player.y + 1.0, z = game.player.z))
+            if block_at(above) != WATER then set game.player.velocity = 8.0
+        }
+    } else {
+        if jump and game.player.grounded then set game.player.velocity = 8.0
+        set game.player.velocity = max(game.player.velocity - (23.0 * STEP), -30.0)
+    }
+    let hit = move_axis(0.0, game.player.velocity * STEP, 0.0, false)
+    set game.player.grounded = hit and (game.player.velocity < 0.0)
+    if hit then set game.player.velocity = 0.0
+}
+
+pub fn no_hit() -> Hit {
+    return Hit(found = false, at = cell(0, 0, 0), before = cell(0, 0, 0), distance = 0.0)
+}
+pub fn ray(origin: Vec3, dir: Vec3, reach: f64) -> Hit {
+    // DDA: cross exactly one grid plane each step. This neither skips thin
+    // targets nor guesses the placement face from a small sampling step.
+    let mut at = floor_cell(origin)
+    let mut before = at
+    let step_x = if dir.x >= 0.0 then 1 else -1
+    let step_y = if dir.y >= 0.0 then 1 else -1
+    let step_z = if dir.z >= 0.0 then 1 else -1
+    let delta_x = if abs(dir.x) < 0.00001 then 1.0e8 else abs(1.0 / dir.x)
+    let delta_y = if abs(dir.y) < 0.00001 then 1.0e8 else abs(1.0 / dir.y)
+    let delta_z = if abs(dir.z) < 0.00001 then 1.0e8 else abs(1.0 / dir.z)
+    let mut next_x = (if step_x > 0 then (fl(at.x) + 1.0) - origin.x else origin.x - fl(at.x)) * delta_x
+    let mut next_y = (if step_y > 0 then (fl(at.y) + 1.0) - origin.y else origin.y - fl(at.y)) * delta_y
+    let mut next_z = (if step_z > 0 then (fl(at.z) + 1.0) - origin.z else origin.z - fl(at.z)) * delta_z
+    let mut travelled = 0.0
+    while travelled <= reach {
+        if solid(block_at(at)) {
+            return Hit(found = true, at = at, before = before, distance = travelled)
+        }
+        set before = at
+        if (next_x <= next_y) and (next_x <= next_z) {
+            set travelled = next_x
+            set next_x += delta_x
+            set at.x += step_x
+        } else if next_y <= next_z {
+            set travelled = next_y
+            set next_y += delta_y
+            set at.y += step_y
+        } else {
+            set travelled = next_z
+            set next_z += delta_z
+            set at.z += step_z
+        }
+    }
+    return no_hit()
+}
+
+// --- mining, building, and four recipes --------------------------------------
+
+pub fn drop_slot(b: u8) -> int {
+    if (b == GRASS) or (b == DIRT) then return 0
+    if (b == STONE) or (b == COBBLE) then return 1
+    if b == COAL then return 7
+    for i in 0..SLOTS {
+        if slot_block(i) == b then return i
+    }
+    return -1
+}
+pub fn pick_material(hit: Hit) {
+    if not hit.found then return
+    let slot = drop_slot(block_at(hit.at))
+    if (slot >= 0) and (slot_block(slot) != AIR) {
+        set game.selected = slot
+        if bag[slot] == 0 then say("MINE SOME OF THIS MATERIAL FIRST")
+    }
+}
+pub fn mining_seconds(b: u8) -> f64 {
+    if b == BEDROCK then return 0.0
+    if (b == STONE) or (b == COBBLE) or (b == COAL) {
+        if game.tool == 0 then return 0.0
+        return if game.tool == 1 then 1.15 else 0.45
+    }
+    if b == WOOD then return 1.0
+    if b == PLANKS then return 0.65
+    if (b == LEAVES) or (b == LAMP) then return 0.18
+    return 0.35
+}
+pub fn mine(c: Cell) -> bool {
+    let b = block_at(c)
+    let slot = drop_slot(b)
+    if (slot < 0) or (mining_seconds(b) <= 0.0) then return false
+    if bag[slot] >= 999 {
+        say("THAT STACK IS FULL (999)")
+        return false
+    }
+    set bag[slot] += 1
+    edit(c, AIR)
+    scatter(c, b)
+    return true
+}
+pub fn place(hit: Hit) -> bool {
+    if (not hit.found) or same(hit.at, hit.before) or (not inside(hit.before)) then return false
+    let slot = game.selected
+    let b = slot_block(slot)
+    if b == AIR {
+        say("COAL IS FOR CRAFTING LAMPS")
+        return false
+    }
+    if bag[slot] == 0 {
+        say("MINE OR CRAFT SOME FIRST")
+        return false
+    }
+    if solid(block_at(hit.before)) or overlaps(game.player.x, game.player.y, game.player.z, hit.before) {
+        return false
+    }
+    if (b == LAMP) and (lamp_count == MAX_LAMPS) {
+        say("SIXTEEN LIGHTS MAX - PICK ONE UP FIRST")
+        return false
+    }
+    edit(hit.before, b)
+    set bag[slot] -= 1
+    return true
+}
+pub fn can_craft(recipe: int) -> bool {
+    if recipe == 0 then return (bag[2] >= 1) and (bag[3] <= 995)
+    if recipe == 1 then return (game.tool == 0) and (bag[3] >= 5)
+    if recipe == 2 then return (game.tool == 1) and (bag[1] >= 3) and (bag[3] >= 2)
+    if recipe == 3 then return (bag[7] >= 1) and (bag[3] >= 1) and (bag[6] <= 995)
+    return false
+}
+pub fn craft(recipe: int) -> bool {
+    if not can_craft(recipe) {
+        say("NOT ENOUGH MATERIALS, OR UPGRADE ALREADY OWNED")
+        return false
+    }
+    if recipe == 0 {
+        set bag[2] -= 1
+        set bag[3] += 4
+        say("MADE FOUR PLANKS")
+        return true
+    }
+    if recipe == 1 {
+        set bag[3] -= 5
+        set game.tool = 1
+        say("WOODEN PICK - NOW YOU CAN MINE STONE")
+        return true
+    }
+    if recipe == 2 {
+        set bag[1] -= 3
+        set bag[3] -= 2
+        set game.tool = 2
+        say("STONE PICK - FASTER MINING")
+        return true
+    }
+    if recipe == 3 {
+        set bag[7] -= 1
+        set bag[3] -= 1
+        set bag[6] += 4
+        say("MADE FOUR LAMPS - SELECT SLOT 7 TO PLACE")
+        return true
+    }
+    return false
+}
+pub fn craft_batches(recipe: int, all: bool) -> int {
+    if not craft(recipe) then return 0
+    let mut batches = 1
+    // can_craft checks both ingredients and stack capacity. Tools become
+    // unavailable once owned, so even "craft all" makes only one upgrade.
+    while all and can_craft(recipe) {
+        craft(recipe)
+        set batches += 1
+    }
+    if batches > 1 {
+        let what = if recipe == 0 then "PLANKS" else "LAMPS"
+        say(fmt("MADE {} {}", batches * 4, what))
+    }
+    return batches
+}
+
+// --- explicit saves -----------------------------------------------------------
+
+// Checks a header and a grid of block IDs, which start `off` bytes into
+// `cells`, without touching the game. Positive tests reject NaNs as well.
+pub fn valid_save(g: *Game, inv: *Array(int), cells: *Array(u8), off: int) -> bool {
+    if (g.version != 1) or (g.tool < 0) or (g.tool > 2) or (g.selected < 0) or (g.selected >= SLOTS) {
+        return false
+    }
+    for n in inv {
+        if (n < 0) or (n > 999) then return false
+    }
+    let mut lights = 0
+    for i in 0..VOLUME {
+        let b = cells[off + i]
+        if b > LAMP then return false
+        if b == LAMP then set lights += 1
+    }
+    if lights > MAX_LAMPS then return false
+    let p = g.player
+    if not ((p.x >= RADIUS) and (p.x <= (fl(WIDTH) - RADIUS)) and
+            (p.z >= RADIUS) and (p.z <= (fl(DEPTH) - RADIUS)) and
+            (p.y >= 1.0) and (p.y <= (fl(HEIGHT) + 8.0)) and
+            (p.yaw >= -100.0) and (p.yaw <= 100.0) and (abs(p.pitch) <= 1.5) and
+            (abs(p.velocity) <= 30.0)) { return false }
+    for z in 0..DEPTH {
+        for x in 0..WIDTH {
+            if cells[off + (z * WIDTH) + x] != BEDROCK then return false
+        }
+    }
+    return true
+}
+pub fn valid_current() -> bool {
+    return valid_save(&game, &bag, &blocks, 0)
+}
+
+fn put32(out: *mut Array(u8), v: u32) {
+    for i in 0..4 { push(mut out, #cast(u8, (v >> #cast(u32, i * 8)) & 0xff)) }
+}
+fn put64(out: *mut Array(u8), v: u64) {
+    for i in 0..8 { push(mut out, #cast(u8, (v >> #cast(u64, i * 8)) & 0xff)) }
+}
+fn putf(out: *mut Array(u8), f: f64) { put64(mut out, #bitcast(u64, f)) }
+fn get64(img: *Array(u8), at: int) -> u64 {
+    let mut v: u64 = 0
+    for i in 0..8 { set v = v | (#cast(u64, img[at + i]) << #cast(u64, i * 8)) }
+    return v
+}
+fn get32(img: *Array(u8), at: int) -> u32 {
+    let mut v: u32 = 0
+    for i in 0..4 { set v = v | (#cast(u32, img[at + i]) << #cast(u32, i * 8)) }
+    return v
+}
+fn getf(img: *Array(u8), at: int) -> f64 { return #bitcast(f64, get64(img, at)) }
+
+// The image: "GSM2", a fixed header (HEADER bytes), the grid of block IDs,
+// and the clock. Little-endian, floats as raw bits.
+pub fn save_image() -> Array(u8) {
+    let mut out = Array(u8, cap = 4 + HEADER + VOLUME + 8)
+    for c in "GSM2" { push(&mut out, c) }
+    put32(&mut out, #cast(u32, game.version))
+    put32(&mut out, #cast(u32, game.seed))
+    putf(&mut out, game.player.x)
+    putf(&mut out, game.player.y)
+    putf(&mut out, game.player.z)
+    putf(&mut out, game.player.velocity)
+    putf(&mut out, game.player.yaw)
+    putf(&mut out, game.player.pitch)
+    push(&mut out, if game.player.grounded then 1 else 0)
+    put32(&mut out, #cast(u32, game.tool))
+    put32(&mut out, #cast(u32, game.selected))
+    for i in 0..8 { put32(&mut out, #cast(u32, bag[i])) }
+    for i in 0..VOLUME { push(&mut out, blocks[i]) }
+    putf(&mut out, day_time)
+    return out
+}
+pub fn header_size() -> int { return HEADER }
+
+fn magic(img: *Array(u8), version: u8) -> bool {
+    return (img[0] == c'G') and (img[1] == c'S') and (img[2] == c'M') and (img[3] == version)
+}
+// Loads the first `n` bytes of the image, or changes nothing and says false.
+pub fn restore(image: *Array(u8), n: int) -> bool {
+    // Validate everything before changing anything in the game.
+    let grid_end = 4 + HEADER + VOLUME
+    if n < 4 then return false
+    let legacy = magic(image, c'1')
+    if legacy and (n != grid_end) then return false
+    if (not legacy) and ((not magic(image, c'2')) or (n != (grid_end + 8))) then return false
+    let h = 4
+    let mut g = new_game(#cast(int, get32(image, h + 4)))
+    set g.version = #cast(int, get32(image, h))
+    set g.player = Player(x = getf(image, h + 8), y = getf(image, h + 16), z = getf(image, h + 24),
+        velocity = getf(image, h + 32), yaw = getf(image, h + 40), pitch = getf(image, h + 48),
+        grounded = image[h + 56] != 0)
+    set g.tool = #cast(int, #cast(i32, get32(image, h + 57)))
+    set g.selected = #cast(int, #cast(i32, get32(image, h + 61)))
+    let mut inv = Array(int, len = 8)
+    for i in 0..8 { set inv[i] = #cast(int, #cast(i32, get32(image, h + 65 + (i * 4)))) }
+    if not valid_save(&g, &inv, image, 4 + HEADER) then return false
+    // The first version had no clock. Old worlds resume in the morning.
+    let mut saved_time = 90.0
+    if not legacy {
+        let t = getf(image, grid_end)
+        if not ((t >= 0.0) and (t < DAY_LENGTH)) then return false
+        set saved_time = t
+    }
+    set game = g
+    for i in 0..8 { set bag[i] = inv[i] }
+    set day_time = saved_time
+    clear_debris()
+    for i in 0..VOLUME { set blocks[i] = image[4 + HEADER + i] }
+    if blocked_at_feet() then respawn()
+    find_lamps()
+    dirty_all()
+    return true
+}
+pub fn save_game() {
+    let image = save_image()
+    if let done = os::write_file("mini_minecraft.sav", as_str(image)) {
+        say("SAVED MINI_MINECRAFT.SAV")
+    } else e {
+        say("SAVE FAILED - CHECK THE WORKING DIRECTORY")
+    }
+}
+pub fn load_game() {
+    if let image = os::read_file("mini_minecraft.sav") {
+        if restore(&image, image.len()) {
+            say("WORLD LOADED")
+        } else {
+            say("SAVE FILE IS DAMAGED OR INCOMPATIBLE")
+        }
+    } else e {
+        say("NO READABLE MINI_MINECRAFT.SAV")
+    }
+}

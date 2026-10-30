@@ -1,0 +1,249 @@
+// Sorting and searching, written out: insertion sort, a recursive merge sort,
+// a quicksort and binary search, all over pointers to arrays and index ranges,
+// so they work on any sub-range of one. Timings on a million integers go to
+// stderr so stdout stays deterministic. The merge sort's scratch buffer belongs
+// to the caller and is passed in, so recursion allocates nothing. Struct sorting
+// takes its comparison as a #block parameter.
+import "std/os"
+
+// Splitmix64, one word of state: the generator the Goose sample uses, so
+// both programs sort the same numbers.
+struct Rng { s: u64 }
+
+fn rand_u64(r: *mut Rng) -> u64 {
+    set r.s = r.s + 11400714819323198485
+    let mut z = r.s
+    set z = (z ^ (z >> 30)) * 13787848793156543929
+    set z = (z ^ (z >> 27)) * 10723151780598845931
+    return z ^ (z >> 31)
+}
+
+// Uniform in [0, n): draws again while below 2^64 % n, so every result is
+// equally likely.
+fn rand_int(r: *mut Rng, n: int) -> int {
+    let m: u64 = #cast(u64, n)
+    let mut x = rand_u64(mut r)
+    if x < m {
+        let t = ((~m) + 1) % m
+        while x < t { set x = rand_u64(mut r) }
+    }
+    return #cast(int, x % m)
+}
+
+// Sorts xs[lo..hi] in place.
+fn insertion_sort(xs: *mut Array(i32), lo: int, hi: int) {
+    for i in (lo + 1)..hi {
+        let v = xs[i]
+        let mut j = i
+        while (j > lo) and (xs[j - 1] > v) {
+            set xs[j] = xs[j - 1]
+            set j -= 1
+        }
+        set xs[j] = v
+    }
+}
+
+// Quicksort on xs[lo..=hi], Hoare partition around the middle element.
+fn quick_sort(xs: *mut Array(i32), lo: int, hi: int) {
+    let mut l = lo
+    let mut h = hi
+    while l < h {
+        let pivot = xs[l + ((h - l) / 2)]
+        let mut i = l
+        let mut j = h
+        while i <= j {
+            while xs[i] < pivot { set i += 1 }
+            while xs[j] > pivot { set j -= 1 }
+            if i <= j {
+                let t = xs[i]
+                set xs[i] = xs[j]
+                set xs[j] = t
+                set i += 1
+                set j -= 1
+            }
+        }
+        // Recurse into the smaller side, loop on the larger.
+        if (j - l) < (h - i) {
+            quick_sort(mut xs, l, j)
+            set l = i
+        } else {
+            quick_sort(mut xs, i, h)
+            set h = j
+        }
+    }
+}
+
+// Sorts xs[lo..hi] using tmp (at least as long as xs) as scratch.
+fn merge_sort(xs: *mut Array(i32), tmp: *mut Array(i32), lo: int, hi: int) {
+    if (hi - lo) <= 16 {
+        insertion_sort(mut xs, lo, hi)
+        return
+    }
+    let mid = lo + ((hi - lo) / 2)
+    merge_sort(mut xs, mut tmp, lo, mid)
+    merge_sort(mut xs, mut tmp, mid, hi)
+    let mut i = lo
+    let mut j = mid
+    let mut k = lo
+    while (i < mid) and (j < hi) {
+        if xs[j] < xs[i] {
+            set tmp[k] = xs[j]
+            set j += 1
+        } else {
+            set tmp[k] = xs[i]
+            set i += 1
+        }
+        set k += 1
+    }
+    while i < mid {
+        set tmp[k] = xs[i]
+        set i += 1
+        set k += 1
+    }
+    while j < hi {
+        set tmp[k] = xs[j]
+        set j += 1
+        set k += 1
+    }
+    for q in lo..hi { set xs[q] = tmp[q] }
+}
+
+// The index of v in a sorted array, or -1.
+fn bsearch(xs: *Array(i32), v: i32) -> int {
+    let mut lo = 0
+    let mut hi = xs.len()
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if xs[m] < v then set lo = m + 1 else set hi = m
+    }
+    if (lo < xs.len()) and (xs[lo] == v) then return lo
+    return -1
+}
+
+// Membership by halving the range, written differently from bsearch.
+fn contains(xs: *Array(i32), v: i32) -> bool {
+    let mut lo = 0
+    let mut n = xs.len()
+    while n > 0 {
+        let half = n / 2
+        if xs[lo + half] < v {
+            set lo = (lo + half) + 1
+            set n = (n - half) - 1
+        } else {
+            set n = half
+        }
+    }
+    return (lo < xs.len()) and (xs[lo] == v)
+}
+
+fn is_sorted(xs: *Array(i32)) -> bool {
+    for i in 1..xs.len() {
+        if xs[i - 1] > xs[i] then return false
+    }
+    return true
+}
+
+fn random_ints(n: int, seed: u64) -> Array(i32) {
+    let mut r = Rng(s = seed)
+    let mut xs = Array(i32, cap = n)
+    for i in 0..n { push(&mut xs, #cast(i32, rand_int(&mut r, 1000000))) }
+    return xs
+}
+
+fn same(a: *Array(i32), b: *Array(i32)) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() {
+        if a[i] != b[i] then return false
+    }
+    return true
+}
+
+fn timed(label: Str, t0: f64) {
+    eprintln("{}: {.1} ms", label, (os::now() - t0) * 1000.0)
+}
+
+struct City { name: Str, pop: i32 }
+
+// A stable insertion sort with the comparison as a block.
+fn sort_cities(xs: *mut Array(City), before: #block(a: City, b: City) -> bool) {
+    for i in 1..xs.len() {
+        let v = xs[i]
+        let mut j = i
+        while (j > 0) and before(v, xs[j - 1]) {
+            set xs[j] = xs[j - 1]
+            set j -= 1
+        }
+        set xs[j] = v
+    }
+}
+
+fn show(xs: *Array(i32)) {
+    print("[")
+    for i, x in xs {
+        if i > 0 then print(", ")
+        print("{}", x)
+    }
+    print("]")
+}
+
+fn main() {
+    // A small array, by hand.
+    let mut small = Array(i32, cap = 7)
+    for v in [5, 2, 9, 1, 5, 6, 3] { push(&mut small, #cast(i32, v)) }
+    insertion_sort(&mut small, 0, small.len())
+    show(&small)
+    println(" {}", is_sorted(&small))
+    println("{} {} {}", bsearch(&small, 6), bsearch(&small, 4), bsearch(&small, 1))
+    // A sub-range: only the middle five are sorted.
+    let mut part = Array(i32, cap = 9)
+    for v in [9, 8, 7, 6, 5, 4, 3, 2, 1] { push(&mut part, #cast(i32, v)) }
+    insertion_sort(&mut part, 2, 7)
+    show(&part)
+    println("")
+
+    // A million ints, three ways. The scratch is one buffer for the whole
+    // recursion, made once.
+    let n = 1000000
+    let mut a = random_ints(n, 1)
+    let mut scratch = Array(i32, len = n)
+    let mut t = os::now()
+    merge_sort(&mut a, &mut scratch, 0, n)
+    timed("merge sort", t)
+    println("{} {} {} {}", is_sorted(&a), a[0], a[n / 2], a[n - 1])
+
+    let mut b = random_ints(n, 1)
+    set t = os::now()
+    quick_sort(&mut b, 0, n - 1)         // a second algorithm, to cross-check
+    timed("quick sort", t)
+    println("{}", same(&a, &b))
+
+    let mut c = random_ints(20000, 1)
+    set t = os::now()
+    insertion_sort(&mut c, 0, c.len())
+    timed("insertion sort (20000)", t)
+    println("{}", is_sorted(&c))
+
+    // Searching the sorted million: two searches agree, on hits and misses.
+    let mut hits = 0
+    let mut agree = true
+    for i in 0..1000 {
+        let v = #cast(i32, i * 997)
+        let k = bsearch(&a, v)
+        if k >= 0 then set hits += 1
+        if (k >= 0) != contains(&a, v) then set agree = false
+    }
+    println("{} hits, agree {}", hits, agree)
+
+    // Structs sort by a comparator block. The insertion sort is stable, so
+    // equal keys keep their order, which matters when sorting by one field.
+    let mut cities = Array(City, cap = 5)
+    push(&mut cities, City(name = "oslo", pop = 700))
+    push(&mut cities, City(name = "lima", pop = 9700))
+    push(&mut cities, City(name = "bern", pop = 130))
+    push(&mut cities, City(name = "rome", pop = 2800))
+    push(&mut cities, City(name = "riga", pop = 600))
+    sort_cities(&mut cities, { x, y => x.pop > y.pop })
+    for c in cities { println("  {} {}", c.name, c.pop) }
+    sort_cities(&mut cities, { x, y => x.name[0] < y.name[0] })   // by first letter only
+    for c in cities { println("  {} {}", c.name, c.pop) }
+}
