@@ -68,13 +68,13 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 }
 
 /* ---- names ---- */
-static StrId S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
+static StrId S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
 	S_main, S_ptr, S_len, S_cap, S_file, S_line;
 static u32 cur_mod;
 static u32 next_error_tag = 1;
 
 static int is_builtin_type_name(StrId s) {
-	return s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
+	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
 }
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
@@ -128,6 +128,10 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 			TypeId k = resolve_type(args[0]);
 			t = type_map(k, resolve_type(args[1]));
 			if (type_is_own(k)) error_at(tok, "Map keys must be plain");
+		} else if (first == S_Maybe) {
+			/* ?T is sugar for Maybe(T): both are the same type */
+			if (na != 1) { error_at(tok, "Maybe takes one type: Maybe(T)"); return T_BAD_ID; }
+			t = type_opt(resolve_type(args[0]));
 		} else if (first == S_Result) {
 			if (na != 2) { error_at(tok, "Result takes two types: Result(T, E)"); return T_BAD_ID; }
 			TypeId e = resolve_type(args[1]);
@@ -402,25 +406,32 @@ static VEC(Path) paths;
 static VEC(u64) st;             /* consumed bits of the current point */
 
 typedef struct { u64 *w; u32 n; } Snap;
+/* two bits per path: bit 2p says consumed, bit 2p+1 says consumed as a whole (moved
+   or released), not only through its own parts; plain fields stay readable in the
+   second case only */
 static Snap snap_take(void) {
-	Snap s; s.n = paths.n; u32 nw = (paths.n + 63) / 64;
+	Snap s; s.n = paths.n; u32 nw = (2 * paths.n + 63) / 64;
 	s.w = xrealloc(NULL, (nw ? nw : 1) * 8); memcpy(s.w, st.v, nw * 8); return s;
 }
 static void snap_restore(Snap s) {
-	u32 nw = (s.n + 63) / 64;
+	u32 nw = (2 * s.n + 63) / 64;
 	memcpy(st.v, s.w, nw * 8);
 	/* paths created after the snapshot keep their own bits; they are out of scope */
 }
 static void snap_free(Snap *s) { free(s->w); s->w = NULL; }
-static int bit(u32 p) { return (st.v[p / 64] >> (p % 64)) & 1; }
-static int snap_bit(Snap *s, u32 p) { return (s->w[p / 64] >> (p % 64)) & 1; }
-static void setbit(u32 p, int v) { if (v) st.v[p / 64] |= 1ull << (p % 64); else st.v[p / 64] &= ~(1ull << (p % 64)); }
+static int rawbit(u32 i) { return (st.v[i / 64] >> (i % 64)) & 1; }
+static void setraw(u32 i, int v) { if (v) st.v[i / 64] |= 1ull << (i % 64); else st.v[i / 64] &= ~(1ull << (i % 64)); }
+static int bit(u32 p) { return rawbit(2 * p); }
+static int whole(u32 p) { return rawbit(2 * p + 1); }
+static int snap_bit(Snap *s, u32 p) { return (s->w[(2 * p) / 64] >> ((2 * p) % 64)) & 1; }
+static void setbit(u32 p, int v) { setraw(2 * p, v); if (!v) setraw(2 * p + 1, 0); }
+static void setwhole(u32 p) { setraw(2 * p, 1); setraw(2 * p + 1, 1); }
 
 static u32 add_path(u32 parent, TypeId type, StrId name, u32 decl) {
 	Path p = {parent, 0, type, name, decl};
 	vpush(paths, p);
 	u32 id = paths.n - 1;
-	while (st.n * 64 < paths.n) vpush(st, 0);
+	while (st.n * 64 < 2 * paths.n) vpush(st, 0);
 	setbit(id, 0);
 	if (types.v[type].kind == TY_STRUCT) {
 		Type *t = &types.v[type];
@@ -467,11 +478,13 @@ static void path_consume(u32 p, u32 tok) {
 	if (!reach) return;
 	if (bit(p)) { error_at(tok, "use of consumed path %s", path_name(p)); return; }
 	if (any_consumed(p)) { error_at(tok, "%s is partially consumed", path_name(p)); return; }
-	for (u32 q = p; q < paths.v[p].end; q++) setbit(q, 1);
+	for (u32 q = p; q < paths.v[p].end; q++) setwhole(q);
 	propagate_up(p);
 }
 static void path_use(u32 p, int exact, u32 tok) {
 	if (!reach) return;
+	/* a plain field of a value whose own parts were all taken out is still readable */
+	if (!exact && bit(p) && !whole(p)) return;
 	if (bit(p)) { error_at(tok, "use of consumed path %s", path_name(p)); return; }
 	if (exact && any_consumed(p)) error_at(tok, "%s is partially consumed", path_name(p));
 }
@@ -842,9 +855,12 @@ static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
 }
 
 static TypeId check_field(u32 n) {
+	/* the base is not read as a whole: the field's own path decides what is checked */
 	int sup = suppress_use;
+	suppress_use = 1;
 	TypeId bt = check_expr(NA(n), NONE);
 	suppress_use = sup;
+	if (types.v[bt].kind == TY_PTR) use_place(NA(n));
 	int ro = (node_cfl[NA(n)] & C_RO) != 0;
 	if (types.v[bt].kind == TY_PTR) {
 		node_cfl[n] |= C_AUTODEREF;
@@ -2729,7 +2745,7 @@ static int scan_block_calls(u32 n, StrId name, int depth) {
 
 void check_program(void) {
 	sema_tables_grow();
-	S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
+	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");

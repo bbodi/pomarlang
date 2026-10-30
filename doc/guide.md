@@ -21,7 +21,8 @@ make wasm                             # also builds the wasm32 runtime
   or module. `ALL_CAPS` (no lowercase letter, so `N` too) is a value, for constants.
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
-  `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)`, `Nothing`, `Never`.
+  `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`,
+  `Nothing`, `Never`.
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
 - `//` comments only.

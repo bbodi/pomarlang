@@ -23,7 +23,8 @@ type can: parameters, fields, locals.
 A union is own if any payload is own, and must then be declared
 `own union`. The error otherwise is `own payload in plain union`.
 
-The intrinsic `?T` is the union `{ some: T, none }`. It is written `?T`, and
+The intrinsic `Maybe(T)` is the union `{ some: T, none }`. `?T` is sugar for
+it: both spellings are the same type. Its
 its values `some(x)` and `none` need no prefix.
 
 ## 2. The root type is always written

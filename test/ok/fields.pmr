@@ -1,0 +1,78 @@
+// Optional and Result values stored in structs, in both spellings of the optional.
+error NotFound { key: Str }
+error Empty
+error LookupError = NotFound | Empty
+
+own struct File { fd: int }
+fn close(own f: File) { #unsafe forget(own f) }
+
+struct Settings {
+    width: ?int
+    height: Maybe(int)       // the same type as ?int
+    title: Maybe(Str)
+    scale: ?f64
+}
+
+// Result is always own, so a struct that holds one is own too.
+own struct Lookup {
+    key: Str
+    found: Result(int, LookupError)
+    file: Maybe(File)
+}
+
+fn same_type(a: ?int) -> Maybe(int) { return a }
+
+fn describe(s: *Settings) {
+    let w = s.width orelse -1
+    let h = s.height orelse -1
+    let t = s.title orelse "untitled"
+    println("{}x{} {} scale {}", w, h, t, s.scale orelse 1.0)
+}
+
+fn find(key: Str) -> Result(int, LookupError) {
+    if key.len() == 0 then return err(Empty)
+    if key.eq("answer") then return ok(42)
+    return err(NotFound(key = key))
+}
+
+fn report(own l: Lookup) {
+    if let v = own l.found {
+        println("{}: found {}", l.key, v)
+    } else e {
+        if e as LookupError.{
+            NotFound then println("{}: no key {}", l.key, e.key)
+            Empty then println("{}: empty key", l.key)
+        }
+    }
+    if let f = own l.file {
+        println("{}: closing fd {}", l.key, f.fd)
+        close(own f)
+    } else {
+        println("{}: no file", l.key)
+    }
+}
+
+fn main() {
+    let a = Settings(width = 640, height = some(480), title = none, scale = 2.5)
+    let b = Settings(width = none, height = none, title = "demo", scale = none)
+    describe(&a)
+    describe(&b)
+
+    let mut c = Settings(width = none, height = none, title = none, scale = none)
+    set c.width = 10
+    set c.height = same_type(c.width)
+    if let h = c.height { println("height copied: {}", h) }
+
+    // a Maybe(int) and a ?int are interchangeable everywhere
+    let x: Maybe(int) = some(7)
+    let y: ?int = x
+    let mut list = Array(?int, cap = 3)
+    push(&mut list, y)
+    push(&mut list, none)
+    let z: Maybe(int) = list[0]
+    println("x {} y {} z {} list[1] {}", x orelse 0, y orelse 0, z orelse 0, list[1] orelse 0)
+
+    report(Lookup(key = "answer", found = find("answer"), file = some(File(fd = 3))))
+    report(Lookup(key = "missing", found = find("missing"), file = none))
+    report(Lookup(key = "", found = find(""), file = none))
+}
