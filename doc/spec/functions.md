@@ -73,9 +73,10 @@ two never meet.
 
 `Str` is declared in `std/str.pmr`, so its constructors are ordinary ones:
 `Str.from_bytes(buf)`, `Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)`
-(strings chapter, 3a). `Array` has one builtin constructor,
-`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b). `Map` and `String` have none:
-`Map.make()` is `Map has no constructor functions`.
+(strings chapter, 3a). `Array` is declared in `std/array.pmr` and has one constructor function,
+`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b). `Map` is declared in `std/map.pmr` and has none:
+`Map.make()` is `Map has no function make in std_map`. `String` has none: `String.make()` is
+`String has no constructor functions`.
 
 ## 3a. Index and loop overloading
 

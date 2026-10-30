@@ -52,9 +52,11 @@ fmt::dump(p)               // fmt is neither, stays qualified
 ```
 
 Builtin types count as declared in a builtin module that is always in
-scope, so `a.len()` works without an import. `Str` is declared in `std/str.pmr`,
-the prelude: the one module every program loads without an import, with `Str` visible
-unqualified everywhere.
+scope, so `a.len()` works without an import. `Str`, `Array` and `Map` are declared in
+`std/str.pmr`, `std/array.pmr` and `std/map.pmr`, the prelude: the modules every program
+loads without an import, with the three types visible unqualified everywhere. Their
+dot-calls find the functions of those modules (`s.ptr()`, `a.ptr()`, `(&mut a).ptr_mut()`),
+and their fields are private to them (`ptr is private to module std_array`).
 
 `Type.f(args)` looks `f` up in the module that declares `Type` (functions
 chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.

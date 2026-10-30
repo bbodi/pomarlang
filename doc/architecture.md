@@ -278,14 +278,28 @@ The first implementation follows this plan with these differences:
   case for either. The synthetic calls carry `C_USERIDX`, which selects the
   lookup that tries the type's own module first.
 - `Pool(T)` is `std/pool.pmr`, not a compiler type.
-- `Str` is declared in `std/str.pmr`, the prelude, which the driver loads after the main
-  module in every build (one more tiny module to parse). Collect binds that struct decl to
+- `Str` is declared in `std/str.pmr`, the prelude (with `std/array.pmr` and `std/map.pmr`, below), which the driver loads after the main
+  module in every build (three more tiny modules to parse). Collect binds that struct decl to
   the fixed type id `T_STR_ID` (kind `TY_STR`, so the builtins and codegen are untouched);
   `types_init` seeds its two fields, and `fill_type` only checks the declaration against them.
   Struct literals, `s.len` and `Str.fn(...)` treat `TY_STR` like a struct. The module is named
   `std_str` internally so symbols of a user's own `str` module do not collide.
-- `Array(T).from_ptr(p, n)` is a builtin (`BI_ARRAY_FROM_PTR`), reached from `check_type_call`
-  when the type is `Array`; `#str` and `#array` no longer exist.
+- `Array` and `Map` are declared the same way in `std/array.pmr` (`struct Array[T] { ptr: *mut T,
+  len: int, cap: int }`) and `std/map.pmr` (`struct Map[K, V] { handle: *mut u8 }`, the map value
+  being one pointer to the runtime table). Both are generic, so collect only records `array_decl`
+  and `map_decl` after checking the shape; `instantiate_type` of either returns the builtin
+  `type_array(T)` or `type_map(K, V)`, so inside the prelude `Array(T)` is the builtin type and
+  `Array(ptr = p, len = n, cap = n)` is a struct literal of it (the parser reads `Array(` followed
+  by `name =` as a literal, not as `Array(T, cap = n)`). `type_array` and `type_map` set the type's
+  `decl` to the prelude struct, which is how dot-calls and field visibility find the module, and
+  `type_seed_fields` gives the type its fields on first need. `Array(T).from_ptr` is an ordinary
+  `#unsafe fn` in `std/array.pmr`; `check_type_call` sends `Array.f(...)` and `Map.f(...)` there
+  like `Str.f(...)`. `#str` and `#array` no longer exist.
+- Struct fields are private unless declared `pub`: `TField.priv`, set by `fill_fields` for the fields
+  of a `struct` declaration only (variants, errors and anonymous structs are public). `check_field`
+  and `check_constructor` compare the declaring module of the type (`types[t].decl`, which for a
+  generic instance is the generic's module) with the module being checked. Everything else walks
+  `tfields` without looking at it.
 - wasm32 goes through tinygen's C output and clang. The runtime has a
   freestanding branch, and `rt/wasm/host.mjs` provides output, files, time
   and math.

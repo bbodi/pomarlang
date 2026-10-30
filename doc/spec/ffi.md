@@ -91,10 +91,12 @@ so those cannot be `#unsafe fn`.
 
 ## 3b. Views of C memory
 
-`#unsafe Array(T).from_ptr(p, n)` is a builtin constructor of `Array`: `p` is a `*T` or
-`*mut T`, `n` an `int`, and the result is an `Array(T)` with `len = cap = n` over the memory at `p`.
-Nothing is copied or checked, so `p` must stay valid and hold `n` elements, and the mark is required
-(`Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)`). The `Str` equivalents are in the
+`#unsafe Array(T).from_ptr(p, n)` is an `#unsafe fn` of `std/array.pmr`, written in pomarlang as a struct
+literal of `Array`: `p` is a `*T`, `n` an `int`, and the result is an `Array(T)` with `len = cap = n` over
+the memory at `p`. Nothing is copied or checked, so `p` must stay valid and hold `n` elements, and the
+mark is required (`from_ptr is unsafe, write #unsafe from_ptr(...)`). The other way, a buffer for C to
+fill: `a.ptr()` is the `*T` and `(&mut a).ptr_mut()` the `*mut T` (an extern takes the latter as
+`mut (&mut a).ptr_mut()`); the fields of `Array` are private. The `Str` equivalents are in the
 strings chapter. `#str` and `#array` are gone; using them is an error that names the replacement.
 
 ## 3. The other unchecked operations
@@ -137,6 +139,6 @@ signature. On wasm it is an export; on native an exported symbol.
 | `Str cannot cross an extern boundary, pass ptr and len` | 1 |
 | `write is extern, write #unsafe write(…)`      | 2       |
 | `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
-| `Array.from_ptr is unsafe, write #unsafe Array(T).from_ptr(p, n)` | 3b |
+| `ptr is private to module std_array` | 3b |
 | `#array is gone: use #unsafe Array(T).from_ptr(p, n)` | 3b |
 | `#bitcast between sizes 8 and 4`               | 3       |

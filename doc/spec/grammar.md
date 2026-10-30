@@ -146,8 +146,8 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
   payload: `Point(x = 1)`, `Packet.Ping(42)`. Without `call_args` it is a
   payload-less variant: `Packet.Empty`. `Camel(types) "." snake call_args` is a
   constructor call: `Pool(Ship).make(8)`, `Str.from_bytes(b)`,
-  `#unsafe Array(u8).from_ptr(p, n)`; `Array(` with a `=` among the arguments is
-  `Array(T, cap = n)` instead.
+  `#unsafe Array(u8).from_ptr(p, n)`. `Array(` or `Map(` followed by a name and `=` is a
+  struct literal (only the prelude writes one); `Array(T, cap = n)` starts with a type.
 - `snake "::" snake` is a module-qualified function or static.
   `snake "::" Camel` is a module-qualified type and lives in `type`.
 - A `block_expr` is only valid as an argument to a `#block` parameter;
