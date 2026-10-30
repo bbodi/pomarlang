@@ -578,7 +578,7 @@ static GV gen_strlit(StrId s) {
 static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
 	if (widen_fits(from, to)) return;
 	int tb = type_bits(to), ts = type_is_signed(to);
-	char msg[96]; snprintf(msg, sizeof msg, "#cast: the value does not fit %s", type_str(to));
+	char msg[96]; snprintf(msg, sizeof msg, "%s(x): the value does not fit", type_str(to));
 	if (type_is_float(from)) {
 		/* in range, and not NaN: lo <= x < hi */
 		double lo = ts ? -ldexp(1.0, tb - 1) : 0.0, hi = ts ? ldexp(1.0, tb - 1) : ldexp(1.0, tb);
@@ -714,7 +714,7 @@ static GV gen_expr(u32 n) {
 	case N_CAST: {
 		GV v = gen_value(NB(n));
 		TypeId from = vtype(NB(n)), to = node_type[n];
-		if (NX(n)) {
+		if (NX(n) == 1) {
 			tyg_scalar fs = sc(from), ts = sc(to);
 			if (fs == ts) return v;
 			int ff = fs == TYG_F32 || fs == TYG_F64, tf = ts == TYG_F32 || ts == TYG_F64;
@@ -722,7 +722,8 @@ static GV gen_expr(u32 n) {
 			return v;
 		}
 		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
-		if (!gen_release && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
+		/* u8(x) checks in debug builds; #cast never does: it keeps the low bits on purpose */
+		if (NX(n) == 2 && !gen_release && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
 		return gv_val(num_convert(v.v, from, to));
 	}
 	case N_HERE: {

@@ -123,9 +123,10 @@ call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
 arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
 primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
             | "(" expr ")" | "struct" call_args | block_expr | if_expr
-            | directive | "[" [ expr { "," expr } ] "]"
+            | conversion | directive | "[" [ expr { "," expr } ] "]"
 block_expr  = "{" [ [ snake { "," snake } ] "=>" ] { stmt NL } "}"
 if_expr     = "if" expr "then" expr "else" expr
+conversion  = numeric "(" expr ")"            // u8(x): checked
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
             | "#here" | "#unsafe" postfix
 binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="

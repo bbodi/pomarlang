@@ -65,7 +65,7 @@ enum {
 	N_IFEXPR,    /* unused: N_IF doubles as expression */
 	N_ORELSE,    /* a=value; b=extra[kind, bind tok, rhs] */
 	N_BLOCKEXPR, /* a=extra[nparams, param toks..., body] */
-	N_CAST,      /* a=type, b=expr; aux: 1 for #bitcast */
+	N_CAST,      /* a=type, b=expr; aux: 0 #cast, 1 #bitcast, 2 checked u8(x) */
 	N_HERE,
 	N_UNSAFE,    /* a=call */
 	N_ARRAYLIT,  /* a,b = elements */

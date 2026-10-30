@@ -42,8 +42,10 @@ make wasm                             # also builds the wasm32 runtime
   `a.eq(b)`) or on structs. Enum-like unions (no payloads) compare with `==`.
 - Integer literals take the type the context asks for: `let x: u8 = 200`.
   `u8 + 100` stays `u8` and wraps. Lossless widening is implicit (`u8` to
-  `int`, any int to `f64`, `f32` to `f64`); everything else is
-  `#cast(T, v)`.
+  `int`, any int to `f64`, `f32` to `f64`); everything else is written out:
+  `u8(x)` converts and panics in a debug build when `x` does not fit;
+  `#cast(u8, x)` keeps the low bits on purpose, in every build (hashes,
+  fixed-point maths); `#bitcast(f32, x)` reinterprets the bits.
 
 ## Bindings and mutation
 
@@ -149,7 +151,8 @@ arena {                          // a temporary arena, reset at the end
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
 | Math | `min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
-| Unchecked | `#cast(T, v) #bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x)` |
+| Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
+| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x)` |
 
 ## Loops and blocks
 

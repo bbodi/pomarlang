@@ -66,9 +66,17 @@ f32 f64`. `usize` exists for FFI only.
 - Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
 - A shift takes the type of its left operand; the count may be any
   integer. `1 << d` with `d: u8` is an `int`.
-- Everything lossy needs `#cast(T, v)`: narrowing, signed to unsigned,
-  float to integer. `#cast` panics in debug builds if the value does not
-  fit, and truncates otherwise.
+- Everything lossy is written out, in one of two ways:
+  - `u8(x)`, a numeric type used like a function, is the checked
+    conversion: it panics in a debug build when the value does not fit, and
+    truncates in `--release`. A numeric type keyword before `(` is always a
+    conversion, so the grammar stays context free.
+  - `#cast(u8, x)` converts without checking, in every build: integers keep
+    their low bits, floats round toward zero, and pointers and integers turn
+    into each other. It is for code that means it: hashes, fixed-point
+    maths, angle wrapping.
+  - `#bitcast(f32, x)` keeps the bits and changes only the type, between
+    types of the same size.
 - Overflow of a typed integer panics in debug builds and wraps otherwise.
   `wrapping_add` and friends exist for code that means it.
 

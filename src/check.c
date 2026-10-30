@@ -2014,6 +2014,10 @@ static TypeId check_cast(u32 n) {
 	TypeId from = check_value(NB(n), NONE, MV_BORROW);
 	Type *f = &types.v[from], *t = &types.v[to];
 	if (f->kind == TY_BAD || t->kind == TY_BAD) return set_type(n, to);
+	if (NX(n) == 2) { /* u8(x): numbers only, checked when it narrows */
+		if (!type_is_num(from) && f->kind != TY_BOOL) error_at(NT(n), "%s(x) converts numbers, not %s; use #cast for other conversions", type_str(to), type_str(from));
+		return set_type(n, to);
+	}
 	if (NX(n)) { /* #bitcast */
 		if (!type_is_scalar(from) || !type_is_scalar(to) || f->size != t->size) error_at(NT(n), "#bitcast between sizes %u and %u", f->size, t->size);
 		return set_type(n, to);

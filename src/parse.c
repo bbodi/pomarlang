@@ -297,6 +297,17 @@ static u32 parse_primary(void) {
 	}
 	case T_LBRACE: return parse_block_expr();
 	case T_IF: return parse_if(1);
+	case T_INT_T: case T_UINT_T: case T_USIZE_T: case T_ISIZE_T: case T_I8_T: case T_I16_T: case T_I32_T: case T_I64_T:
+	case T_U8_T: case T_U16_T: case T_U32_T: case T_U64_T: case T_F32_T: case T_F64_T:
+		if (K(P + 1) == T_LPAREN) {
+			/* u8(x): a checked conversion; a numeric type keyword before ( can be nothing else */
+			adv(); adv();
+			u32 ty = mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T);
+			u32 e = parse_expr();
+			expect(T_RPAREN, ")");
+			return mkf(N_CAST, t, ty, e, 0, 2);
+		}
+		break;
 	case T_STRUCT: {
 		adv();
 		u32 c; u32 s = parse_args(&c);
