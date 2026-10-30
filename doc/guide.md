@@ -140,6 +140,7 @@ let a = Array(int, cap = 100)    // fixed capacity, push past it panics
 let g = Array(u8, len = 1000)    // len = n: n zeroed elements
 let m = Map(Str, int, cap = 64)
 let s = String(cap = 256)
+let p = Pool(Ship, cap = 100)    // slots with handles: insert, p[h], remove, has, for h, x in p
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
     let tmp = fmt("{}", 1)       // allocated in the temporary arena
@@ -151,6 +152,7 @@ arena {                          // a temporary arena, reset at the end
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
+| Pools | `insert(&mut p, x) -> Handle(T)`, `p[h]`, `remove(&mut p, h) -> T`, `has(p, h)`, `len`, `cap`, `clear` |
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |

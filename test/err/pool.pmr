@@ -1,0 +1,19 @@
+struct Ship { hp: int }
+struct Rock { size: int }
+own struct Conn { id: int }
+
+fn mixed() {
+    let mut ships = Pool(Ship, cap = 2)
+    let mut rocks = Pool(Rock, cap = 2)
+    let r = insert(&mut rocks, Rock(size = 1))
+    let s = ships[r] // error: Pool(Ship) is indexed by a Handle(Ship), not Handle(Rock)
+    let i = ships[0] // error: Pool(Ship) is indexed by a Handle(Ship), not int
+}
+
+fn own_elems() {
+    let mut conns = Pool(Conn, cap = 2)
+    insert(&mut conns, Conn(id = 1))
+    clear(&mut conns) // error: no clear for Pool(Conn): elements are own, use free
+} // error: conns not consumed at end of scope
+
+fn main() {}

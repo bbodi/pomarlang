@@ -28,7 +28,7 @@ const char *bi_names[] = {
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "fmod", "sort",
-	"wrapping_add", "wrapping_sub", "wrapping_mul",
+	"wrapping_add", "wrapping_sub", "wrapping_mul", "insert",
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
@@ -69,13 +69,13 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 }
 
 /* ---- names ---- */
-static StrId S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
+static StrId S_Pool, S_Handle, S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
 	S_main, S_ptr, S_len, S_cap, S_file, S_line;
 static u32 cur_mod;
 static u32 next_error_tag = 1;
 
 static int is_builtin_type_name(StrId s) {
-	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
+	return s == S_Pool || s == S_Handle || s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
 }
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
@@ -129,6 +129,10 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 			TypeId k = resolve_type(args[0]);
 			t = type_map(k, resolve_type(args[1]));
 			if (type_is_own(k)) error_at(tok, "Map keys must be plain");
+		} else if (first == S_Pool || first == S_Handle) {
+			if (na != 1) { error_at(tok, "%s takes one type: %s(T)", str_of(first), str_of(first)); return T_BAD_ID; }
+			TypeId e = resolve_type(args[0]);
+			t = first == S_Pool ? type_pool(e) : type_handle(e);
 		} else if (first == S_Maybe) {
 			/* ?T is sugar for Maybe(T): both are the same type */
 			if (na != 1) { error_at(tok, "Maybe takes one type: Maybe(T)"); return T_BAD_ID; }
@@ -901,6 +905,18 @@ static TypeId check_index(u32 n) {
 	suppress_use = 0;
 	TypeId it = check_value(NB(n), NONE, MV_BORROW);
 	suppress_use = sup;
+	{
+		/* a pool is indexed by a handle of its element type */
+		TypeId pb = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
+		if (types.v[pb].kind == TY_POOL) {
+			int ro = (node_cfl[NA(n)] & C_RO) != 0;
+			if (types.v[bt].kind == TY_PTR) { if (!types.v[bt].b) ro = 1; node_cfl[n] |= C_AUTODEREF; }
+			if (it != type_handle(types.v[pb].a) && types.v[it].kind != TY_BAD) error_at(NT(NB(n)), "%s is indexed by a Handle(%s), not %s", type_str(pb), type_str(types.v[pb].a), type_str(it));
+			TypeId et = types.v[pb].a;
+			if (ro) { node_cfl[n] |= C_RO; et = type_strip_mut(et); }
+			return set_type(n, et);
+		}
+	}
 	if (!type_is_int(it) && types.v[it].kind != TY_BAD) error_at(NT(NB(n)), "an index must be an integer, not %s", type_str(it));
 	else coerce(NB(n), it, T_INT_ID, NT(NB(n)));
 	if (type_is_int(it) && !widen_ok(it, T_INT_ID)) node_conv[NB(n)] = NONE; /* u64 indexes are fine */
@@ -1294,7 +1310,7 @@ static u32 count_placeholders(StrId s, u32 tok) {
 
 static int fmt_arg_ok(TypeId t) {
 	Type *ty = &types.v[t];
-	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR
+	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR || ty->kind == TY_HANDLE
 		|| (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0) || ty->kind == TY_ERRSET;
 }
 
@@ -1365,6 +1381,17 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "no push for %s: push takes an Array or a String", type_str(node_type[A[0]]));
 		break;
 	}
+	case BI_INSERT: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind != TY_POOL) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "insert needs a Pool, not %s", type_str(c)); check_expr(A[1], NONE); r = T_BAD_ID; break; }
+		TypeId et = types.v[c].a;
+		TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
+		check_launder(A[1], vt, NT(A[1]));
+		check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
+		r = type_handle(et);
+		break;
+	}
 	case BI_POP: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 1, nm);
@@ -1376,7 +1403,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
 		int k = types.v[c].kind;
-		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && !(k == TY_STR && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
+		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && !(k == TY_STR && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
 		r = T_INT_ID;
 		break;
 	}
@@ -1386,7 +1413,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		int k = types.v[c].kind;
 		if (k == TY_ARRAY && type_is_own(types.v[c].a)) error_at(NT(n), "no clear for %s: elements are own, use drain", type_str(c));
 		else if (k == TY_MAP && type_is_own(types.v[c].b)) error_at(NT(n), "no clear for %s: values are own", type_str(c));
-		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
+		else if (k == TY_POOL && type_is_own(types.v[c].a)) error_at(NT(n), "no clear for %s: elements are own, use free", type_str(c));
+		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_POOL && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
 		break;
 	}
 	case BI_AT: case BI_AT_MUT: case BI_GET: {
@@ -1468,6 +1496,12 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], bi != BI_HAS, nm);
+		if (types.v[c].kind == TY_POOL && bi != BI_GET_PTR) {
+			/* has(pool, h) -> bool; remove(&mut pool, h) -> the element, own or not */
+			check_value(A[1], type_handle(types.v[c].a), MV_BORROW);
+			r = bi == BI_HAS ? T_BOOL_ID : types.v[c].a;
+			break;
+		}
 		if (types.v[c].kind != TY_MAP) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs a Map", nm); check_expr(A[1], NONE); r = T_BAD_ID; break; }
 		check_value(A[1], types.v[c].a, MV_BORROW);
 		r = bi == BI_HAS ? T_BOOL_ID : bi == BI_REMOVE ? type_opt(types.v[c].b) : type_opt(type_ptr(types.v[c].b, 1));
@@ -1946,6 +1980,7 @@ static TypeId check_newcont(u32 n) {
 	const char *nm = str_of(TOKSTR(NT(n)));
 	TypeId t;
 	if (nm[0] == 'A') t = type_array(tys[0]);
+	else if (nm[0] == 'P') t = type_pool(tys[0]);
 	else if (nm[0] == 'M') { t = type_map(tys[0], tys[1]); if (type_is_own(tys[0])) error_at(NT(n), "Map keys must be plain"); }
 	else t = T_STRING_ID;
 	int got = 0;
@@ -1953,7 +1988,7 @@ static TypeId check_newcont(u32 n) {
 		u32 a = extra.v[rec + 2 + nty + i];
 		if (NK(a) != N_NAMED) { error_at(NT(a), "write %s(..., cap = n)", nm); check_expr(a, NONE); continue; }
 		const char *an = str_of(TOKSTR(NT(a)));
-		if (strcmp(an, "cap") && !(strcmp(an, "len") == 0 && nm[0] != 'M')) error_at(NT(a), "%s takes cap = n%s", nm, nm[0] != 'M' ? " or len = n" : "");
+		if (strcmp(an, "cap") && !(strcmp(an, "len") == 0 && nm[0] != 'M' && nm[0] != 'P')) error_at(NT(a), "%s takes cap = n%s", nm, nm[0] != 'M' && nm[0] != 'P' ? " or len = n" : "");
 		if (!strcmp(an, "len") && nm[0] == 'A' && type_is_own(tys[0])) error_at(NT(a), "len = n fills with zero values; own elements must be pushed");
 		check_value(NA(a), T_INT_ID, MV_BORROW);
 		got++;
@@ -2064,7 +2099,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		int eq = op == T_EQEQ || op == T_NE;
 		if (ty->kind == TY_BAD) {}
 		else if (type_is_num(t)) {}
-		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || type_payloadless(t))) {}
+		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || ty->kind == TY_HANDLE || type_payloadless(t))) {}
 		else if (ty->kind == TY_STR || ty->kind == TY_STRING) error_at(NT(n), "Str has no %s, use eq", tok_name(op));
 		else if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) error_at(NT(n), "%s has no %s, write eq", type_str(t), tok_name(op));
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
@@ -2422,7 +2457,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 	pop_loop(tok, 1);
 }
 
-enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS, FK_POOL, FK_POOL_PTR, FK_POOL_FREE };
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
 static int iter_is_special(u32 call, StrId *name, int *is_dot) {
@@ -2495,10 +2530,11 @@ static void check_for(u32 n) {
 					node_cfl[args[0]] |= C_ADDR;
 					if (!is_place(NK(args[0]) == N_MARK ? NA(args[0]) : args[0])) node_cfl[args[0]] |= C_TEMP;
 				} else c = check_container_arg(args[0], 1, nm);
-				if (types.v[c].kind == TY_ARRAY) {
+				if (types.v[c].kind == TY_ARRAY || (types.v[c].kind == TY_POOL && is_free)) {
 					if (!type_is_own(types.v[c].a)) error_at(NT(iter), "%s is plain, nothing to %s: its memory belongs to the arena", type_str(c), nm);
 					vtypes[0] = types.v[c].a; vflags[0] = DF_MUT;
-				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array, not %s", nm, type_str(c));
+					if (types.v[c].kind == TY_POOL) kind = FK_POOL_FREE;
+				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array%s, not %s", nm, is_free ? " or a Pool" : "", type_str(c));
 				cont = args[0];
 				if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
 			} else if (is_split || is_chars) {
@@ -2559,6 +2595,7 @@ static void check_for(u32 n) {
 			TypeId pt = check_expr(iter, NONE);
 			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+			else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 			if (want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
@@ -2574,18 +2611,27 @@ static void check_for(u32 n) {
 					else error_at(NT(iter), "for mut needs a writable container");
 				}
 				mutp = 1;
-				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+				if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
+				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
-				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+				if (types.v[c].kind == TY_POOL) kind = FK_POOL;
+				else if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 			}
 		}
 		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
-		if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR) {
+		if (kind == FK_POOL || kind == FK_POOL_PTR) {
+			/* live slots: the element, or the handle and the element */
+			TypeId et = ct->a;
+			if (kind == FK_POOL && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &pool, for mut x in pool, or free");
+			TypeId vt = kind == FK_POOL_PTR ? type_ptr(et, mutp) : et;
+			if (nv == 2) { vtypes[0] = type_handle(et); vtypes[1] = vt; }
+			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for over a Pool gives x or h, x"); }
+		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
 			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
 			TypeId vt = kind == FK_ARRAY_PTR ? type_ptr(et, mutp) : et;
@@ -2604,7 +2650,7 @@ static void check_for(u32 n) {
 	vpush(extra, (u32)kind); vpush(extra, nv);
 	for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
 	vpush(extra, cont);
-	int own_elems = kind == FK_FREE || kind == FK_DRAIN;
+	int own_elems = kind == FK_FREE || kind == FK_DRAIN || kind == FK_POOL_FREE;
 	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
@@ -2772,7 +2818,7 @@ static int scan_block_calls(u32 n, StrId name, int depth) {
 
 void check_program(void) {
 	sema_tables_grow();
-	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
+	S_Pool = intern_c("Pool"); S_Handle = intern_c("Handle"); S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");

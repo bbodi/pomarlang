@@ -1,0 +1,37 @@
+// Pool(T): fixed slots, generational handles, removal and reuse, iteration, own elements.
+struct Ship { name: Str, hp: int }
+own struct Conn { id: int }
+fn close(own c: Conn) { #unsafe forget(own c) }
+
+fn damage(fleet: *mut Pool(Ship), h: Handle(Ship), by: int) {
+    set fleet[h].hp -= by
+}
+
+fn main() {
+    let mut fleet = Pool(Ship, cap = 4)
+    let a = insert(&mut fleet, Ship(name = "ann", hp = 100))
+    let b = insert(&mut fleet, Ship(name = "bob", hp = 80))
+    let c = insert(&mut fleet, Ship(name = "cid", hp = 60))
+    println("len {} cap {} a {} b {}", fleet.len(), fleet.cap(), a, b)
+    damage(&mut fleet, b, 30)
+    println("bob {}", fleet[b].hp)
+    let gone = remove(&mut fleet, a)
+    println("removed {}, has a {}, has b {}", gone.name, has(fleet, a), has(fleet, b))
+    let d = insert(&mut fleet, Ship(name = "dan", hp = 40))
+    println("d reuses slot: {} (a was {}), a == d {}", d, a, a == d)
+    for h, s in fleet { println("{} {} {}", h, s.name, s.hp) }
+    for mut s in fleet { set s.hp += 1 }
+    let mut total = 0
+    for s in fleet { set total += s.hp }
+    println("total {}", total)
+    clear(&mut fleet)
+    println("after clear {} has c {}", fleet.len(), has(fleet, c))
+
+    let mut conns = Pool(Conn, cap = 3)
+    let x = insert(&mut conns, Conn(id = 1))
+    insert(&mut conns, Conn(id = 2))
+    let first = remove(&mut conns, x)
+    close(own first)
+    for k in free(own conns) { close(own k) }
+    println("conns closed")
+}

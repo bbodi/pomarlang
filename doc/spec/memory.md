@@ -101,9 +101,25 @@ outside an `arena` block: each iteration bumps the global arena and nothing
 moves it back. Two fixes, both local: wrap the loop body in `arena { }`, or
 create the container once outside the loop and `clear` it each round.
 
-Objects that come and go for the life of the program need slot reuse. That
-is a `Pool(T)` intrinsic, an array with a free list and stable slots. It is
-not designed yet; nothing here depends on it.
+Objects that come and go for the life of the program need slot reuse: a
+`Pool(T)`.
+
+```
+let mut ships = Pool(Ship, cap = 1000)     // fixed capacity; full panics
+let h = insert(&mut ships, Ship(...))      // h: Handle(Ship)
+set ships[h].hp -= 10                      // index by handle
+let s = remove(&mut ships, h)              // the value comes back, the slot is reused
+has(ships, h)                              // false once removed
+for h, mut s in ships { }                  // live slots: h, x / x / mut x
+for c in free(own conns) { close(own c) }  // a pool of own values is drained like an Array
+```
+
+A `Handle(T)` is 8 bytes: a slot index and the slot's generation. Removing
+an element moves the generation on, so an old handle to a reused slot panics
+with `stale handle` instead of reading the slot's next tenant. A handle
+indexes pools of its element type only. Slots never move, so a pointer to an
+element stays valid until the element is removed. `Pool(T)` is own when `T`
+is.
 
 ## 6. Pointers
 
