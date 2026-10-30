@@ -1312,6 +1312,8 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	const char *nm = bi_names[bi];
+	int unsafe_here = in_unsafe;
+	in_unsafe = 0;
 	u32 *A;
 	u32 cn = call_nargs;
 	u32 local[16]; for (u32 i = 0; i < cn && i < 16; i++) local[i] = call_args[i];
@@ -1495,6 +1497,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		break;
 	}
 	case BI_FORGET: {
+		if (!unsafe_here) error_at(NT(n), "forget ends a value without checks, write #unsafe forget(own x)");
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		check_value(A[0], NONE, MV_MOVE);
 		break;
@@ -1706,12 +1709,21 @@ static TypeId scrutinee(u32 scrut, int own, TypeId *ut, int *via_ptr, int *ptr_m
 	return t;
 }
 
+/* `if mut p as`: the narrowed pointer is writable only with the mark */
+static int mut_narrowing(u32 n, int via_ptr, int ptr_mut) {
+	if (!(NF(n) & F_MUT)) return 0;
+	if (!via_ptr) { error_at(NT(n), "nothing to mutate: mut narrows a *mut pointer"); return 0; }
+	if (!ptr_mut) { error_at(NT(n), "the pointer is read-only, mut needs a *mut"); return 0; }
+	return 1;
+}
+
 static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	u32 scrut = NA(n);
 	u32 rec = NB(n);
 	int own = (NF(n) & F_OWN) != 0;
 	TypeId u; int via_ptr, ptr_mut;
 	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
+	ptr_mut = mut_narrowing(n, via_ptr, ptr_mut);
 	TypeId named = resolve_type_name(extra.v[rec], 0);
 	if (types.v[u].kind != TY_BAD && named != u && types.v[named].kind != TY_BAD) error_at(NT(extra.v[rec]), "the match names %s but the value is %s", type_str(named), type_str(u));
 	if (types.v[u].kind == TY_BAD) u = named;
@@ -1772,6 +1784,7 @@ static void check_ifas(u32 n) {
 	int own = (NF(n) & F_OWN) != 0;
 	TypeId u; int via_ptr, ptr_mut;
 	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
+	ptr_mut = mut_narrowing(n, via_ptr, ptr_mut);
 	u32 tn = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
 	TypeId vt = resolve_type_name(tn, 1);
 	int idx = -1;
@@ -1834,8 +1847,8 @@ static void check_iflet(u32 n) {
 	Snap s0 = snap_take(); int r0 = reach;
 	Acc acc = {0};
 	scope_push();
-	/* a pattern binding is like a parameter: plain values are read-only, pointers keep their mut */
-	int fl = consumed ? DF_MUT : types.v[T].kind == TY_PTR ? 0 : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
+	/* like let: read-only unless written `if let mut x` or handed over with own */
+	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	check_block(then);
 	scope_pop(NT(then));
@@ -2159,7 +2172,8 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		if (!(node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && decls.v[node_ref[in]].kind == D_EXTERN)) error_at(NT(n), "#unsafe marks a call to an extern");
+		int is_forget = (node_cfl[in] & C_BUILTIN) && node_ref[in] == BI_FORGET;
+		if (!is_forget && !(node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && decls.v[node_ref[in]].kind == D_EXTERN)) error_at(NT(n), "#unsafe marks a call to an extern or forget");
 		t = set_type(n, t);
 		break;
 	}
@@ -2262,7 +2276,16 @@ static void check_set(u32 n) {
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(NA(place)));
 			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is not static mut", str_of(NA(place)));
 			else error_at(NT(place), "%s is not let mut", str_of(NA(place)));
-		} else if (node_cfl[place] & C_RO) error_at(NT(place), "read-only, reached through a read-only value");
+		} else if (node_cfl[place] & C_RO) {
+			/* name the binding the pointer was read from, and the mark it needs */
+			u32 b = place;
+			while (NK(b) == N_FIELDX || NK(b) == N_INDEX || NK(b) == N_DEREF) b = NA(b);
+			if (NK(b) == N_IDENT && node_ref[b] != NONE && (node_cfl[b] & C_NARROW_PTR))
+				error_at(NT(place), "read-only: narrow with if mut %s as ... to write through it", str_of(NA(b)));
+			else if (NK(b) == N_IDENT && node_ref[b] != NONE && decls.v[node_ref[b]].kind == D_LOCAL)
+				error_at(NT(place), "read-only: %s needs mut to write through it (let mut, for mut, if let mut, { mut x => })", str_of(NA(b)));
+			else error_at(NT(place), "read-only, reached through a read-only value");
+		}
 		else error_at(NT(place), "read-only place");
 	}
 	if (op != T_EQ) {
@@ -2344,8 +2367,10 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 	for (u32 i = 0; i < np && i < types.v[bt].count; i++) {
 		TField f = tfields.v[types.v[bt].fields + i];
 		int own = f.offset && type_is_own(f.type);
-		int fl = own ? DF_MUT : (types.v[f.type].kind == TY_PTR ? 0 : DF_RO);
-		u32 d = declare_local(D_LOCAL, TOKSTR(ptoks[i]), f.type, ptoks[i], fl);
+		/* like let: read-only unless written `mut name` or handed over as own */
+		u32 tk = ptoks[i] & ~MUT_BIT;
+		int fl = (own || (ptoks[i] & MUT_BIT)) ? DF_MUT : DF_RO;
+		u32 d = declare_local(D_LOCAL, TOKSTR(tk), f.type, tk, fl);
 		if (rec_out != NONE) extra.v[rec_out + i] = d;
 	}
 	if (ret != T_NOTHING_ID && ret != NONE) check_block_value(body, ret);
@@ -2504,13 +2529,12 @@ static void check_for(u32 n) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
 			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use &arr, &mut arr, or free");
 			TypeId vt = kind == FK_ARRAY_PTR ? type_ptr(et, mutp) : et;
-			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; if (kind == FK_ARRAY_PTR) vflags[1] = 0; }
-			else { vtypes[0] = vt; if (kind == FK_ARRAY_PTR) vflags[0] = 0; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
+			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
+			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
 		} else {
 			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use &map or &mut map");
 			vtypes[0] = ct->a;
 			vtypes[1] = kind == FK_MAP_PTR ? type_ptr(ct->b, mutp) : ct->b;
-			if (kind == FK_MAP_PTR) vflags[1] = 0;
 			if (nv < 1 || nv > 2) error_at(NT(n), "for over a Map gives k or k, v");
 		}
 		cont = iter;
@@ -2526,7 +2550,9 @@ static void check_for(u32 n) {
 	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
 	scope_push();
 	for (u32 k = 0; k < nv && k < 4; k++) {
-		u32 d = declare_local(D_LOCAL, TOKSTR(vtoks[k]), vtypes[k], vtoks[k], vflags[k]);
+		u32 tk = vtoks[k] & ~MUT_BIT;
+		int fl = (vtoks[k] & MUT_BIT) ? DF_MUT : vflags[k];
+		u32 d = declare_local(D_LOCAL, TOKSTR(tk), vtypes[k], tk, fl);
 		extra.v[drec + 2 + k] = d;
 	}
 	check_block(body);

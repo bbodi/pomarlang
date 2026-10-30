@@ -28,4 +28,14 @@ fn deep(p: *Node) {
     set p.value = 1 // error: read-only
 }
 
+union Packet { Empty, Welcome { id: int } }
+
+fn narrow(p: *mut Packet) {
+    if p as Packet.Welcome { set p.id = 1 } // error: read-only: narrow with if mut p as
+}
+
+fn pattern(xs: *mut Array(int)) {
+    for p in mut xs { set *p = 0 } // error: read-only: p needs mut to write through it
+}
+
 fn main() {}

@@ -187,14 +187,14 @@ static u32 parse_block_expr(void) {
 	while (K(q) == T_NL) q++;
 	{
 		u32 r = q;
-		while (K(r) == T_IDENT || K(r) == T_OWN) { if (K(r) == T_OWN) r++; r++; if (K(r) == T_COMMA) r++; else break; }
+		while (K(r) == T_IDENT || K(r) == T_OWN || K(r) == T_MUT) { if (K(r) == T_OWN || K(r) == T_MUT) r++; r++; if (K(r) == T_COMMA) r++; else break; }
 		if (K(r) == T_FATARROW && r != q) has_params = 1;
 	}
 	u32 ptoks[16]; u32 np = 0;
 	if (K(q) == T_FATARROW) { P = q + 1; has_params = 0; }
 	if (has_params) {
 		P = q;
-		while (!at(T_FATARROW)) { accept(T_OWN); u32 nt = expect(T_IDENT, "block parameter"); if (np < 16) ptoks[np++] = nt; if (!accept(T_COMMA)) break; }
+		while (!at(T_FATARROW)) { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 nt = expect(T_IDENT, "block parameter"); if (np < 16) ptoks[np++] = nt | m; if (!accept(T_COMMA)) break; }
 		expect(T_FATARROW, "=>");
 	}
 	u32 mark = list_begin();
@@ -442,6 +442,7 @@ static u32 parse_if(int as_expr) {
 	u32 t = expect(T_IF, "if");
 	(void)as_expr;
 	if (accept(T_LET)) {
+		int letmut = accept(T_MUT);
 		u32 name = expect(T_IDENT, "name");
 		expect(T_EQ, "=");
 		int fl = 0;
@@ -455,12 +456,11 @@ static u32 parse_if(int as_expr) {
 			if (at(T_IF)) els = parse_if(0); else els = parse_block();
 		}
 		u32 rec = extra.n; xput(val); xput(then); xput(els); xput(ebind);
-		return mkf(N_IFLET, name, rec, 0, fl, 0);
+		return mkf(N_IFLET, name, rec, 0, fl | (letmut ? F_MUT : 0), 0);
 	}
 	int fl = 0;
-	if (at(T_OWN) && K(P + 1) != T_LPAREN) { /* `if own x as` */
-		u32 q = P + 1; (void)q; adv(); fl = F_OWN;
-	}
+	if (at(T_OWN) && K(P + 1) != T_LPAREN) { adv(); fl = F_OWN; }            /* if own x as */
+	else if (at(T_MUT) && K(P + 1) == T_IDENT) { adv(); fl = F_MUT; }        /* if mut p as */
 	u32 cond = parse_expr();
 	if (accept(T_AS)) {
 		u32 ty;
@@ -473,7 +473,7 @@ static u32 parse_if(int as_expr) {
 		u32 rec = extra.n; xput(ty); xput(then); xput(els);
 		return mkf(N_IFAS, t, cond, rec, fl, 0);
 	}
-	if (fl) error_at(t, "own here needs `as`");
+	if (fl) error_at(t, "%s here needs `as`", fl == F_OWN ? "own" : "mut");
 	u32 then, els = NONE;
 	if (accept(T_THEN)) {
 		then = parse_then_body();
@@ -497,7 +497,7 @@ static u32 parse_loopish(StrId label) {
 	if (accept(T_WHILE)) { u32 c = parse_expr(); u32 b = parse_block(); u32 rec = extra.n; xput(b); xput(label); return mk(N_WHILE, t, c, rec); }
 	if (accept(T_FOR)) {
 		u32 vars[8]; u32 nv = 0;
-		do { accept(T_OWN); u32 v = expect(T_IDENT, "loop variable"); if (nv < 8) vars[nv++] = v; } while (accept(T_COMMA));
+		do { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 v = expect(T_IDENT, "loop variable"); if (nv < 8) vars[nv++] = v | m; } while (accept(T_COMMA));
 		expect(T_IN, "in");
 		u32 it = parse_expr();
 		u32 b = parse_block();

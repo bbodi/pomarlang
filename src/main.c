@@ -85,11 +85,17 @@ static int visit(u32 m, u8 *state, VecU32 *order) {
 	vpush(*order, m);
 	return 1;
 }
+static u32 total_lines(void) {
+	u32 n = 0;
+	for (u32 m = 0; m < mods.n; m++) for (u32 i = 0; i < mods.v[m].src_len; i++) n += mods.v[m].src[i] == '\n';
+	return n;
+}
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr [-o out] [--emit-c] [--target wasm] [--time]\n"
+		"usage: pomar build file.pmr [-o out] [--emit-c] [--target wasm] [--quiet]\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar check file.pmr\n");
 	exit(2);
@@ -106,11 +112,12 @@ int main(int argc, char **argv) {
 	const char *cmd = argv[1];
 	const char *file = argv[2];
 	const char *out = NULL;
-	int emit_c = 0, timing = 0, run_args = argc, wasm = 0;
+	int emit_c = 0, timing = 1, run_args = argc, wasm = 0;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
 		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
 		else if (!strcmp(argv[i], "--time")) timing = 1;
+		else if (!strcmp(argv[i], "--quiet")) timing = 0;
 		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; emit_c = 1; i++; }
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
@@ -132,7 +139,7 @@ int main(int argc, char **argv) {
 	double t2 = now_ms();
 	if (n_errors) return 1;
 	if (is_check) {
-		if (timing) fprintf(stderr, "parse %.1fms, check %.1fms, %u tokens, %u nodes\n", t1 - t0, t2 - t1, toks.n, nodes.n);
+		if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, total %.1f ms (%u lines, %u modules)\n", t1 - t0, t2 - t1, t2 - t0, total_lines(), mods.n);
 		return 0;
 	}
 
@@ -160,8 +167,8 @@ int main(int argc, char **argv) {
 	}
 	int rc = system(cmdline);
 	double t4 = now_ms();
-	if (timing) fprintf(stderr, "parse %.1fms, check %.1fms, gen %.1fms, link %.1fms; %u tokens, %u nodes, %u modules\n",
-		t1 - t0, t2 - t1, t3 - t2, t4 - t3, toks.n, nodes.n, mods.n);
+	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms, link %.1f ms, total %.1f ms (%u lines, %u modules)\n",
+		t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0, total_lines(), mods.n);
 	if (rc != 0) { fprintf(stderr, "pomar: link failed\n"); return 1; }
 	if (!emit_c) remove(obj);
 	if (is_run) {

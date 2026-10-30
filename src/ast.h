@@ -77,6 +77,8 @@ enum {
 
 enum { F_OWN = 1, F_MUT = 2, F_PACKED = 4, F_PUB = 8, F_HASFIELDS = 16, F_INLINE = 32 };
 enum { MARK_OWN = 1, MARK_MUT = 2 };
+/* a binding token written as `mut name` in a for, a block, or if let */
+#define MUT_BIT 0x80000000u
 enum { ORELSE_EXPR, ORELSE_BLOCK };
 
 typedef struct { u8 kind; u8 flags; uint16_t aux; u32 tok; u32 a, b; } Node;

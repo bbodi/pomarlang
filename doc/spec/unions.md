@@ -88,12 +88,12 @@ Narrowing follows the pointer: if `p: *Packet` then inside the branch `p:
 
 ```
 fn rename(p: *mut Packet, nick: Str) {
-    if p as Packet.Welcome { set p.nick = nick }
+    if mut p as Packet.Welcome { set p.nick = nick }
 }
 ```
 
-Open: whether a writable narrowing needs a mark, `if mut p as …`. Decided
-when the pointer chapter is closed.
+A writable narrowing is marked: `if mut p as …`. Without `mut`, the narrowed
+pointer is read-only.
 
 ## 4. Consuming an own union
 

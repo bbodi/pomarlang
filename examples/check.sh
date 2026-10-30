@@ -10,7 +10,7 @@ for f in [0-9]*.pmr; do
 	n=$(echo "$f" | sed 's/^[0-9]*_//; s/\.pmr$//')
 	exp="expected/$n.out"
 	[ -f "$exp" ] || continue
-	if ! ../build/pomar build "$f" $target -o "/tmp/pomar_ex_$n" 2>/tmp/pomar_ex_err; then echo "FAIL $f: does not compile"; head -5 /tmp/pomar_ex_err; fail=$((fail+1)); continue; fi
+	if ! ../build/pomar build "$f" --quiet $target -o "/tmp/pomar_ex_$n" 2>/tmp/pomar_ex_err; then echo "FAIL $f: does not compile"; head -5 /tmp/pomar_ex_err; fail=$((fail+1)); continue; fi
 	args=""
 	[ -f "data/$n.args" ] && args=$(cat "data/$n.args")
 	if [ -f "data/$n.stdin" ]; then $run "/tmp/pomar_ex_$n" $args < "data/$n.stdin" > "/tmp/pomar_ex_$n.out" 2>/dev/null

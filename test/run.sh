@@ -2,13 +2,13 @@
 # Runs every test: test/ok/*.pmr must compile, run, and print their .out file;
 # test/err/*.pmr must fail to compile with every "// error: text" they list.
 cd "$(dirname "$0")/.."
-POMAR=./build/pomar
+POMAR="./build/pomar"
 pass=0; fail=0
 tmp=$(mktemp -d)
 for f in test/ok/*.pmr; do
 	name=$(basename "$f" .pmr)
 	exp="test/ok/$name.out"
-	if ! $POMAR build "$f" -o "$tmp/$name" 2> "$tmp/$name.err"; then
+	if ! $POMAR build "$f" --quiet -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
 	fi
 	"$tmp/$name" > "$tmp/$name.got" 2>&1
@@ -18,7 +18,7 @@ for f in test/ok/*.pmr; do
 	pass=$((pass+1))
 done
 for f in test/err/*.pmr; do
-	if $POMAR check "$f" 2> "$tmp/err.txt"; then echo "FAIL $f: compiled but should not"; fail=$((fail+1)); continue; fi
+	if $POMAR check "$f" --quiet 2> "$tmp/err.txt"; then echo "FAIL $f: compiled but should not"; fail=$((fail+1)); continue; fi
 	ok=1
 	grep -o '// error: .*' "$f" | sed 's|// error: ||' > "$tmp/want.txt"
 	while IFS= read -r want; do

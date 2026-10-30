@@ -56,9 +56,19 @@ fn fill(s: *mut Slice, v: u8) {
 ```
 
 A pattern binding (`if let x = ...`, a `for` variable, a block parameter) is
-read like a parameter: a plain value is read-only, a `*mut` pointer keeps
-its `mut`. The mark for that pointer was written where it was made, for
-example `get_ptr(&mut map, k)`.
+read-only like a `let`, and deeply so: a `*mut` pointer in it reads as `*`.
+To write through it, write `mut` at the binding, exactly as with `let mut`:
+
+```
+if let mut p = get_ptr(&mut counts, word) { set *p += 1 }
+for mut p in &mut points { set p.x = 0 }
+sort_by(&mut xs, { mut a, b => ... })
+```
+
+Narrowing a `*mut` pointer with a match follows the same rule: `if mut p as
+Packet.Welcome { set p.nick = n }`. Without `mut`, the narrowed pointer is
+read-only. `mut` on a scrutinee that is not a pointer is the error `nothing
+to mutate`.
 
 A by-value parameter of an own type belongs to the callee. It is a writable
 root, as if declared `let mut`: `set` works, `&mut` may be taken of it, and

@@ -114,7 +114,15 @@ Each path is in state **live** or **consumed**.
    `take(&mut r.maybe) -> ?T`.
 8. **A leaf own value ends with `forget`.** A type like `own struct File {
    fd: int }` has no own parts to consume, so the function that releases the
-   resource ends with `forget(own f)` after the extern call that closes it.
+   resource ends with `#unsafe forget(own f)` after the extern call that
+   closes it:
+
+   ```
+   fn close(own f: File) {
+       #unsafe c_close(f.fd)
+       #unsafe forget(own f)
+   }
+   ```
 9. **No implicit drop anywhere.** Not at scope end, not on reassignment, not
    on panic. The only escape hatch is the intrinsic `forget(own x)`, which
    marks the path consumed and does nothing. It exists for FFI and is

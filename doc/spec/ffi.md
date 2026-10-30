@@ -35,7 +35,7 @@ not nest: one call per mark.
 |--------------------|--------------------------------------------------|
 | `#cast(T, v)`      | numeric narrowing and `*T` to `*mut T`           |
 | `#bitcast(T, v)`   | reinterpret bits, same size only                 |
-| `forget(own x)`    | marks an own value consumed and does nothing     |
+| `#unsafe forget(own x)` | marks an own value consumed and does nothing |
 | `#unsafe f(…)`     | calls an `extern`                                |
 
 Grepping for `#cast`, `#bitcast`, `forget`, and `#unsafe` finds every line

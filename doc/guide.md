@@ -8,6 +8,7 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar run file.pmr -- args    # build and run
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
+                                      # every command prints phase timings on stderr; --quiet hides them
 ./build/pomar build file.pmr --emit-c # go through C, for debugging
 make wasm                             # also builds the wasm32 runtime
 ./build/pomar run file.pmr --target wasm   # wasm32, run under node
@@ -49,6 +50,10 @@ static mut counter = 0    // module variable
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable.
+
+Pattern bindings are read-only like `let`. Write `mut` to write through them:
+`if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,
+and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 
 ## Pointers and call-site marks
 
@@ -101,7 +106,8 @@ let v: ?int = some(3)
 exactly once on every path: passed with `own x`, returned, stored, or matched
 with `own`. `Result` is always own, so every result must be handled.
 `Array(T)` and `Map(K, V)` are own when their elements are. A leaf own value
-ends with `forget(own x)` inside the function that releases it.
+ends with `#unsafe forget(own x)` inside the function that releases it, right
+after the extern call that does the releasing.
 
 ```
 for f in free(own files) { close(own f) }   // consume an Array of own values
@@ -133,14 +139,14 @@ arena {                          // a temporary arena, reset at the end
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
 | Math | `min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
-| Unchecked | `#cast(T, v) #bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...)` |
+| Unchecked | `#cast(T, v) #bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x)` |
 
 ## Loops and blocks
 
 ```
 for i in 0..n { }            // range
 for x in arr { }             // copies; for i, x in arr gives the index too
-for p in &mut arr { }        // p: *mut T; `for p in mut ptr_to_arr` when you hold a *mut Array
+for mut p in &mut arr { }    // p: *mut T; `for mut p in mut ptr_to_arr` when you hold a *mut Array
 for k, v in map { }
 for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
 outer: for ... { break outer }
