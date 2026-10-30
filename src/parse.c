@@ -191,6 +191,7 @@ static u32 parse_block_expr(void) {
 		if (K(r) == T_FATARROW && r != q) has_params = 1;
 	}
 	u32 ptoks[16]; u32 np = 0;
+	if (K(q) == T_FATARROW) { P = q + 1; has_params = 0; }
 	if (has_params) {
 		P = q;
 		while (!at(T_FATARROW)) { accept(T_OWN); u32 nt = expect(T_IDENT, "block parameter"); if (np < 16) ptoks[np++] = nt; if (!accept(T_COMMA)) break; }

@@ -1,0 +1,70 @@
+// Error sets, widening, Result, orelse, if let ... else e.
+error NotFound { path: Str }
+error Permission
+error BadLine { line: int }
+error IoError = NotFound | Permission
+error AppError = IoError | BadLine
+
+own struct File { fd: int }
+
+fn open(path: Str) -> Result(File, IoError) {
+    if path.eq("secret") then return err(Permission)
+    if path.len() == 0 then return err(NotFound(path = path))
+    return ok(File(fd = path.len()))
+}
+
+fn close(own f: File) {
+    forget(own f)
+}
+
+fn parse(f: *File) -> Result(int, BadLine) {
+    if f.fd > 5 then return err(BadLine(line = f.fd))
+    return ok(f.fd * 10)
+}
+
+fn load(path: Str) -> Result(int, AppError) {
+    let f = open(path) orelse e { return err(e) }
+    let v = parse(&f) orelse e {
+        close(own f)
+        return err(e)
+    }
+    close(own f)
+    return ok(v)
+}
+
+fn show(path: Str) {
+    if let v = load(path) {
+        println("{}: ok {}", path, v)
+    } else e {
+        if e as AppError.{
+            NotFound then println("{}: not found", path)
+            Permission then println("{}: denied", path)
+            BadLine then println("{}: bad line {}", path, e.line)
+        }
+    }
+}
+
+fn find(xs: *Array(int), want: int) -> ?int {
+    for i, x in xs {
+        if x == want then return i
+    }
+    return none
+}
+
+fn main() {
+    show("abc")
+    show("")
+    show("secret")
+    show("toolong")
+    let xs = [5, 8, 13]
+    let i = find(&xs, 8) orelse -1
+    let j = find(&xs, 9) orelse -1
+    println("{} {}", i, j)
+    if let k = find(&xs, 13) { println("found at {}", k) }
+    let n = parse_int("123") orelse 0
+    let m = parse_int("12x") orelse 0
+    println("{} {}", n, m)
+    let maybe: ?int = some(4)
+    let got = maybe orelse { panic("no value") }
+    println("got {}", got)
+}

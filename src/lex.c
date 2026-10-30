@@ -100,7 +100,13 @@ int lex_module(u32 mi) {
 			}
 			while (i < n && is_ident(s[i])) i++;
 			StrId id = intern(s + start, i - start);
-			int kind = (c >= 'A' && c <= 'Z') ? T_TIDENT : T_IDENT;
+			/* CamelCase names types; ALL_CAPS (two or more characters, no lowercase) names constants */
+			int kind = T_IDENT;
+			if (c >= 'A' && c <= 'Z') {
+				int lower = 0;
+				for (u32 k = start; k < i; k++) if (s[k] >= 'a' && s[k] <= 'z') { lower = 1; break; }
+				kind = (lower || i - start < 2) ? T_TIDENT : T_IDENT;
+			}
 			if (kind == T_IDENT) for (int k = 0; k < T_COUNT - T_KW_FIRST; k++) if (kw_ids[k] == id) { kind = T_KW_FIRST + k; break; }
 			EMIT(kind, start, id);
 			continue;

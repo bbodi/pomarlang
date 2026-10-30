@@ -1,0 +1,31 @@
+struct Point { x: int, y: int }
+struct Node { value: int, next: ?*mut Node }
+
+fn bump(p: *mut Point) { set p.x += 1 }
+fn show(p: *Point) -> int { return p.x }
+
+fn param_ro(p: Point) {
+    set p.x = 1 // error: p is a parameter; parameters are read-only
+}
+
+fn let_ro() {
+    let p = Point(x = 1, y = 2)
+    set p.x = 3 // error: p is not let mut
+}
+
+fn marks() {
+    let mut p = Point(x = 1, y = 2)
+    bump(p) // error: bump takes *mut Point, write bump(&mut x)
+    show(&mut p) // error: nothing to mutate
+    let q = &mut p
+    bump(q) // error: q is read-only; declare it let mut to write through it
+    let mut r = &mut p
+    bump(r) // error: bump takes *mut Point, write bump(mut p)
+    bump(mut r)
+}
+
+fn deep(p: *Node) {
+    set p.value = 1 // error: read-only
+}
+
+fn main() {}

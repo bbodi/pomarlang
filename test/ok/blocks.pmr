@@ -1,0 +1,111 @@
+// #block inline functions, for over them, ownership of files, arenas, modules, externs.
+import "lib/geom"
+
+own struct Conn { id: int }
+
+fn open_conn(id: int) -> Conn { return Conn(id = id) }
+fn close_conn(own c: Conn) {
+    println("close {}", c.id)
+    forget(own c)
+}
+
+fn each_even(n: int, body: #block(i: int)) {
+    for i in 0..n {
+        if (i % 2) == 0 then body(i)
+    }
+}
+
+fn find_first(xs: *Array(int), pred: #block(x: int) -> bool) -> ?int {
+    for x in xs {
+        if pred(x) then return x
+    }
+    return none
+}
+
+fn twice(body: #block()) {
+    body()
+    body()
+}
+
+fn sort_ints(xs: *mut Array(int), less: #block(a: int, b: int) -> bool) {
+    let n = xs.len()
+    for i in 1..n {
+        let mut j = i
+        while j > 0 {
+            if less(xs[j], xs[j - 1]) {
+                let t = xs[j]
+                set xs[j] = xs[j - 1]
+                set xs[j - 1] = t
+            } else {
+                break
+            }
+            set j -= 1
+        }
+    }
+}
+
+fn first_over(limit: int) -> int {
+    for i in each_even(100) {
+        if i > limit then return i
+    }
+    return -1
+}
+
+#link("abs") extern fn abs_c(x: i32) -> i32
+
+fn main() {
+    let mut total = 0
+    for i in each_even(10) { set total += i }
+    println("even sum {}", total)
+    let xs = [3, 9, 4, 12, 7]
+    let big = find_first(&xs, { x => x > 8 }) orelse 0
+    println("first > 8: {}", big)
+    let mut count = 0
+    twice({ => set count += 1 })
+    println("count {}", count)
+    let mut ys = [5, 1, 4, 2, 3]
+    sort_ints(&mut ys, { a, b => a < b })
+    println("{} {} {} {} {}", ys[0], ys[1], ys[2], ys[3], ys[4])
+    sort_ints(&mut ys, { a, b => a > b })
+    println("{} {} {} {} {}", ys[0], ys[1], ys[2], ys[3], ys[4])
+    println("first over 15: {}", first_over(15))
+    outer: for i in each_even(10) {
+        for j in each_even(10) {
+            if (i + j) == 6 {
+                println("pair {} {}", i, j)
+                break outer
+            }
+        }
+    }
+
+    let mut conns = Array(Conn, cap = 4)
+    push(&mut conns, open_conn(1))
+    push(&mut conns, open_conn(2))
+    let c3 = open_conn(3)
+    push(&mut conns, own c3)
+    for c in free(own conns) {
+        close_conn(own c)
+    }
+
+    let mut kept = Array(int, cap = 100)
+    for round in 0..3 {
+        arena {
+            let tmp = Array(int, cap = 1000)
+            let s = fmt("round {}", round)
+            push(&mut kept, s.len())
+        }
+    }
+    println("kept {} {}", kept.len(), kept[2])
+    let mut result: ?Str = none
+    arena {
+        let s = fmt("built in {}", "arena")
+        set result = some(copy(s))
+    }
+    println("{}", result orelse "none")
+
+    let v = geom::add(geom::Vec2(x = 3.0, y = 0.0), geom::Vec2(x = 0.0, y = 4.0))
+    println("length {}", geom::length(v))
+    println("origin {}", geom::ORIGIN.x)
+    println("dot {}", v.length())
+    println("abs {}", #unsafe abs_c(-5))
+}

@@ -1,0 +1,59 @@
+// Numbers, operators without precedence, widening, casts, control flow.
+static LIMIT = 10
+static mut counter = 0
+
+fn fib(n: int) -> int {
+    if n < 2 then return n
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn bump() {
+    set counter += 1
+}
+
+fn main() {
+    println("fib(20) = {}", fib(20))
+    let a: u8 = 200
+    let b = a + 100
+    println("u8 widened: {}", b)
+    let c: i32 = -7
+    println("i32: {}, rem {}", c / 2, c % 3)
+    let f = 1.5 * 4
+    println("float: {} {.3}", f, 2.0 / 3.0)
+    let x = (3 + 4) * 2
+    println("parens: {}", x)
+    println("shift {} {} {}", 1 << 10, 0xff & 0x0f, 0b1010 | 1)
+    println("cast {} {}", #cast(u8, 300 - 45), #cast(int, 3.9))
+    let mut total = 0
+    for i in 0..LIMIT {
+        if (i % 2) == 0 then continue
+        set total += i
+    }
+    println("odd sum {}", total)
+    let mut n = 0
+    while n < 5 {
+        bump()
+        set n += 1
+    }
+    println("counter {}", counter)
+    let mut k = 0
+    loop {
+        set k += 3
+        if k > 20 then break
+    }
+    println("k {}", k)
+    let big = if k > 10 then "big" else "small"
+    println("{} {} {}", big, (k > 1) and (k < 100), not true)
+    println("min {} max {} abs {} clamp {}", min(3, 4), max(2.5, 1.0), abs(-9), clamp(15, 0, 10))
+    println("sqrt {.4} floor {}", sqrt(2.0), floor(2.7))
+    outer: for i in 0..5 {
+        for j in 0..5 {
+            if (i * j) == 6 {
+                println("found {} {}", i, j)
+                break outer
+            }
+        }
+    }
+    let ch = c'A'
+    println("byte {} hex {x}", ch, 255)
+}

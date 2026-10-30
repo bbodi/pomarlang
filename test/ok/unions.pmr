@@ -1,0 +1,59 @@
+// Named variants, matching with narrowing, payload-less unions, nesting.
+union Packet {
+    Empty
+    Ping: int
+    Welcome { id: int, nick: Str }
+}
+
+union Dir { North, East, South, West }
+
+union Event { Net: Packet, Key: int, Quit }
+
+fn describe(p: Packet) -> Str {
+    return if p as Packet.{
+        Empty then "empty"
+        Ping then "ping"
+        Welcome then p.nick
+    }
+}
+
+fn rename(p: *mut Packet, nick: Str) {
+    if p as Packet.Welcome { set p.nick = nick }
+}
+
+fn turn(d: Dir) -> Dir {
+    return if d as Dir.{
+        North then Dir.East
+        East then Dir.South
+        South then Dir.West
+        West then Dir.North
+    }
+}
+
+fn main() {
+    let mut w: Packet = Packet.Welcome(id = 7, nick = "bob")
+    println(describe(w))
+    rename(&mut w, "alice")
+    println(describe(w))
+    println(describe(Packet.Ping(42)))
+    println(describe(Packet.Empty))
+    let mut d = Dir.North
+    for i in 0..5 { set d = turn(d) }
+    println("dir {} {}", d, d == Dir.East)
+    let evs = [Event.Net(Packet.Ping(3)), Event.Key(65), Event.Net(Packet.Empty), Event.Quit]
+    for ev in evs {
+        if ev as Event.{
+            Net then if ev.value as Packet.{
+                Ping then println("net ping {}", ev.value.value)
+                else println("net other")
+            }
+            Key then println("key {}", ev.value)
+            Quit then println("quit")
+        }
+    }
+    if w as Packet.Welcome {
+        println("welcome {} {}", w.id, w.nick)
+    } else {
+        println("not welcome")
+    }
+}

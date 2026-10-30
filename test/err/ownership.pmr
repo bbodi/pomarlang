@@ -1,0 +1,68 @@
+own struct File { fd: int }
+own struct Pool { conns: Array(File), hits: int }
+
+fn open() -> File { return File(fd = 1) }
+fn close(own f: File) { forget(own f) }
+fn read(f: *File) -> int { return f.fd }
+
+fn leak() {
+    let f = open()
+} // error: f not consumed at end of scope
+
+fn one_branch(c: bool) {
+    let f = open()
+    if c { close(own f) } // error: f consumed in the then-branch but not in the missing else
+}
+
+fn twice() {
+    let f = open()
+    close(own f)
+    close(own f) // error: use of consumed path f
+}
+
+fn no_mark() {
+    let f = open()
+    close(f) // error: File is own, write own f
+}
+
+fn in_loop() {
+    let f = open()
+    for i in 0..3 {
+        close(own f) // error: the loop body consumes outer path f
+    }
+}
+
+fn dropped() {
+    open() // error: result not consumed
+}
+
+fn overwrite() {
+    let mut f = open()
+    set f = open() // error: assignment would drop live own value f
+    close(own f)
+}
+
+fn partial(own p: Pool) {
+    for c in free(own p.conns) { close(own c) }
+    let n = read(&p) // error: use of consumed path p
+}
+
+fn strand(own fs: Array(File)) {
+    for f in free(own fs) {
+        close(own f)
+        break // error: break would leave the remaining own values unconsumed
+    }
+}
+
+fn through_ptr(p: *mut Pool) {
+    let c = pop(&mut p.conns) orelse { return }
+    close(own c)
+    let x = own p.conns // error: cannot consume through *mut
+}
+
+fn plain_free() {
+    let xs = Array(int, cap = 3)
+    for x in free(own xs) { } // error: Array(int) is plain, nothing to free
+}
+
+fn main() {}

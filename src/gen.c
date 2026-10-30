@@ -1074,7 +1074,7 @@ static void gen_for(u32 n) {
 		break;
 	}
 	case FK_ARRAY: case FK_ARRAY_PTR: case FK_STR: case FK_FREE: case FK_DRAIN: {
-		if (kind == FK_ARRAY_PTR || (kind == FK_STR && NK(cont_node) == N_ADDR)) {
+		if (kind == FK_ARRAY_PTR || (kind == FK_STR && (NK(cont_node) == N_ADDR || NK(cont_node) == N_MARK))) {
 			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), gen_value(cont_node).v, 0);
 			ct = types.v[node_type[cont_node]].a;
 		} else {
@@ -1365,12 +1365,15 @@ static void gen_put(u32 a, const char *spec, u32 speclen) {
 		rtcall("rt_put_hex", 'v', "l", g.v);
 	} else if (ty->kind == TY_UNION || ty->kind == TY_ERRSET) {
 		put_name_switch(tyg_load(P, TYG_I32, g.a, 0), t);
-	} else if (ty->flags & TF_ERROR) {
+	} else if (ty->flags & (TF_ERROR | TF_VARIANT)) {
 		rtcall("rt_put_str", 'v', "pl", str_ptr(ty->name), ic(str_len(ty->name)));
 	}
 }
 
 static void gen_fmt_args(u32 first) {
+	/* nested builtins reuse bargs, so work on a copy */
+	u32 bargs_l[16]; u32 bn = bnargs; memcpy(bargs_l, bargs, sizeof bargs_l);
+	u32 *bargs = bargs_l; u32 bnargs = bn;
 	u32 pat = bargs[first];
 	if (NK(pat) != N_STR) {
 		tyg_addr s = str_arg(pat);
