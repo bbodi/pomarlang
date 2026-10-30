@@ -191,6 +191,10 @@ an outer place: a function that puts an inner arena's `Array` into a static
 panics with `value from arena depth 1 stored into depth 0 (a static), use
 copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
+A pointer into a local, like `&x` or `&x.field`, can be passed to calls and
+kept in other locals, but returning it or storing it anywhere longer-lived is
+a compile error.
+
 ## Builtins
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |

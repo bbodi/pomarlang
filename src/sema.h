@@ -78,6 +78,7 @@ enum { D_FN, D_EXTERN, D_TYPE, D_STATIC, D_IMPORT, D_LOCAL, D_PARAM, D_BLOCKPARA
 enum {
 	DF_PUB = 1, DF_MUT = 2, DF_RO = 4, DF_INLINE = 8, DF_BORROW = 16, DF_OWNPARAM = 32,
 	DF_CHECKED = 64, DF_BUSY = 128, DF_GENERIC = 256, DF_INSTANCE = 512,
+	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;

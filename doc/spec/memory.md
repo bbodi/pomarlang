@@ -149,6 +149,18 @@ next use of that memory put there. This is a logic bug, not corruption, and
 the escape rule makes it hard to write by accident. Pointers into fixed
 containers never go stale.
 
+### Pointers into locals
+
+`&x` of a local, a parameter or a pattern binding points into the function's
+stack frame, and so do `&x.field` and `&a[i]` of a local `[N]T`. Such a
+pointer may sit in other locals and be passed to calls. It cannot be
+returned, stored through a pointer or into a static, or pushed into a
+container: `this points into a local variable, which ends with the function`.
+The check is lexical and runs at compile time. A local that took such a
+pointer, by `let` or `set`, carries it on. A call whose result holds a `*T`
+is assumed to hand back any pointer argument. A result of `Str`, `Array`,
+`String` or `Map` never points into a stack frame, so it is not affected.
+
 ### The depth check (debug builds)
 
 The escape rule is lexical, so it cannot see through a call: a function that

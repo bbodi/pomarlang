@@ -961,6 +961,94 @@ static void check_escape(u32 val, TypeId t, int target_depth, u32 tok) {
 	if (vd > target_depth) error_at(tok, "this value holds memory of an inner arena block and cannot leave it, use copy");
 }
 
+/* ---- stack addresses: &x of a local lives only as long as the function ----
+   A pointer to a local may sit in other locals and be passed to calls, but it
+   cannot be returned or stored anywhere that outlives the function. */
+static int is_local_decl(u32 d) {
+	if (d == NONE) return 0;
+	int k = decls.v[d].kind;
+	return k == D_LOCAL || k == D_PARAM;
+}
+/* is this place memory of the current function's stack frame? */
+static int place_on_stack(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: return is_local_decl(node_ref[n]);
+	case N_MARK: return place_on_stack(NA(n));
+	case N_FIELDX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_on_stack(NA(n));
+	case N_INDEX: {   /* a [N]T is inline; Array, Map and String elements live in an arena */
+		TypeId bt = node_type[NA(n)];
+		return bt != NONE && types.v[bt].kind == TY_FIXED && place_on_stack(NA(n));
+	}
+	}
+	return 0;
+}
+/* the local a place starts from, or NONE */
+static u32 place_local_root(u32 n) {
+	for (;;) {
+		switch (NK(n)) {
+		case N_IDENT: return is_local_decl(node_ref[n]) ? node_ref[n] : NONE;
+		case N_MARK: case N_FIELDX: case N_INDEX: n = NA(n); continue;
+		}
+		return NONE;
+	}
+}
+/* does a value of this type hold a raw pointer? Str, Array, String and Map point
+   into arenas only, so a call can hand back a stack address only through a *T */
+static int type_has_ptr(TypeId t) {
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_PTR: return 1;
+	case TY_OPT: case TY_FIXED: return type_has_ptr(ty->a);
+	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (type_has_ptr(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	}
+	return 0;
+}
+/* may this value hold the address of stack memory? */
+static int stack_addr(u32 n) {
+	if (n == NONE) return 0;
+	switch (NK(n)) {
+	case N_ADDR: return place_on_stack(NA(n)) || stack_addr(NA(n));
+	case N_MARK: return stack_addr(NA(n));
+	case N_IDENT: case N_FIELDX: case N_INDEX: {
+		u32 r = place_local_root(n);
+		return r != NONE && (decls.v[r].flags & DF_STACKPTR);
+	}
+	case N_IF: return NB(n) != NONE && (stack_addr(extra.v[NB(n)]) || stack_addr(extra.v[NB(n) + 1]));
+	case N_CALL: case N_DOTCALL: {
+		TypeId t = node_type[n];
+		if (t == NONE || !type_has_ptr(t)) return 0;
+		/* a constructor, some/ok/err, or any call that could hand a pointer argument back */
+		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && types.v[t].kind == TY_STRUCT) {
+			for (u32 i = 0; i < types.v[t].count; i++) if (stack_addr(extra.v[node_aux[n] + i])) return 1;
+			return 0;
+		}
+		if (NK(n) == N_DOTCALL && stack_addr(NA(n))) return 1;   /* the receiver is an argument too */
+		u32 rec = NB(n);
+		if (rec == NONE) return 0;
+		for (u32 i = 0; i < extra.v[rec]; i++) {
+			u32 a = extra.v[rec + 1 + i];
+			if (NK(a) == N_NAMED) a = NA(a);
+			if (stack_addr(a)) return 1;
+		}
+		return 0;
+	}
+	}
+	return 0;
+}
+/* place: where the value goes, or NONE for a return or a container element */
+static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok) {
+	if (t == NONE || !type_has_ptr(t) || !stack_addr(val)) return;
+	if (place != NONE && place_on_stack(place)) {
+		u32 r = place_local_root(place);
+		if (r != NONE) decls.v[r].flags |= DF_STACKPTR;
+		return;
+	}
+	error_at(tok, place == NONE ? "this points into a local variable, which ends with the function"
+		: "a pointer into a local variable cannot be stored here: it would outlive the function");
+}
+
 static void check_launder(u32 n, TypeId t, u32 tok) {
 	if ((node_cfl[n] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(n))
 		error_at(tok, "read-only value cannot be stored as %s: it holds a *mut", type_str(t));
@@ -2048,7 +2136,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			TypeId et = types.v[c].a;
 			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
 			check_launder(A[1], vt, NT(A[1]));
-			check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
+			check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
 		} else if (types.v[c].kind == TY_STRING) {
 			check_value(A[1], T_U8_ID, MV_BORROW);
 		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "no push for %s: push takes an Array or a String", type_str(node_type[A[0]]));
@@ -2149,8 +2237,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		check_value(A[1], types.v[c].a, MV_BORROW);
 		TypeId vt = check_value(A[2], types.v[c].b, type_is_own(types.v[c].b) ? MV_MOVE : MV_BORROW);
 		check_launder(A[2], vt, NT(A[2]));
-		check_escape(A[1], types.v[c].a, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
-		check_escape(A[2], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[2]));
+		check_escape(A[1], types.v[c].a, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1])); check_stack_escape(A[1], types.v[c].a, NONE, NT(A[1]));
+		check_escape(A[2], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[2])); check_stack_escape(A[2], vt, NONE, NT(A[2]));
 		r = type_opt(types.v[c].b);
 		break;
 	}
@@ -3077,6 +3165,7 @@ static void check_let(u32 n) {
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
+	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKPTR;
 	node_type[n] = dt;
 }
 
@@ -3124,6 +3213,7 @@ static void check_set(u32 n) {
 	TypeId vt = check_value(val, pt, MV_MOVE);
 	check_launder(val, vt, NT(val));
 	check_escape(val, pt, place_root_depth(place), NT(val));
+	check_stack_escape(val, pt, place, NT(val));
 	if (type_is_own(pt) && reach) {
 		int ex; u32 p = place_path(place, &ex);
 		if (p != NONE && ex) path_assign(p, NT(n));
@@ -3481,6 +3571,7 @@ static void check_stmt(u32 n) {
 			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[fsig->decl].name) : "this");
 			TypeId t = check_value(NA(n), fret, MV_RET);
 			check_escape(NA(n), t, 0, NT(n));
+			check_stack_escape(NA(n), t, NONE, NT(n));
 		} else if (fret != T_NOTHING_ID && fret != T_BAD_ID) error_at(NT(n), "return needs a value of type %s", type_str(fret));
 		check_consumed_from(0, NT(n), "before return");
 		reach = 0;
