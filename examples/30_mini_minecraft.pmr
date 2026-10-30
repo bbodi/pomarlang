@@ -4,19 +4,35 @@
 // build a cabin and light it. This is a programming sample, not an engine:
 // a finite grid, a few plain structs, and one update/render loop.
 //
-//   ./30_mini_minecraft
+//   ./30_mini_minecraft                 play in a window
 //   ./30_mini_minecraft --seed 123
-//   ./30_mini_minecraft --frames 120
-//   ./30_mini_minecraft --test
+//   ./30_mini_minecraft --frames 120    headless: scripted walk, saves a PNG
+//   ./30_mini_minecraft --test          headless: gameplay checks
 //
-// This version has no window and no input handling. The game logic is the
-// same as the Goose sample (walking, swimming, jumping, mining, crafting,
-// placing, daylight, lamps, explicit saves to mini_minecraft.sav), but the
-// GPU drawing is replaced by a software renderer: a voxel ray cast (DDA) per
-// pixel into an RGB array, written out as a PNG.
+// How to play: run it with no --frames and no --test. A 320 x 200 frame opens
+// in a window at three times the size. The game is the same as the Goose
+// sample (walking, swimming, jumping, mining, crafting, placing, daylight,
+// lamps, explicit saves to mini_minecraft.sav), drawn by a software renderer:
+// a voxel ray cast (DDA) per pixel into an RGB array. There is no text
+// renderer, so messages, the selected slot and the help show in the window
+// title. The game steps at a fixed 120 Hz from the clock, so its speed does
+// not depend on how fast frames draw.
+//
+// WASD walk; Space jump/swim up; Shift run; mouse or arrows look.
+// Ctrl sneaks slowly and stops at ledges; jumping releases that protection.
+// Hold left mouse to mine (stone needs a pick); right mouse or E places
+// (hold to build a row). 1-8 or wheel selects a slot; middle click picks the
+// aimed-at material.
+// C opens crafting: press 1 planks, 2 wooden pick, 3 stone pick, 4 lamps
+// (hold Shift to make all affordable batches). C or Escape closes it.
+// H toggles help in the title. Menus and pause release the mouse cursor.
+// Escape pauses/resumes; F5 saves; F9 loads; F12 saves a screenshot to
+// mini_minecraft_shot.png. Losing focus pauses. Click or Escape resumes.
+// Close the window to quit. Saving is explicit, to mini_minecraft.sav in
+// the working directory; starting a new game never overwrites a save.
 // --frames runs a fresh, deterministic world with a scripted walk and look,
 // and saves the last frame as mini_minecraft.png in the working directory.
-// --test checks gameplay without touching save files.
+// --test checks gameplay without a window or touching save files.
 //
 // Deliberate limits: 80 x 40 x 80 blocks, no mobs, hunger, damage, dropped
 // items, fluid simulation, tool wear, or infinite streaming. Water stays
@@ -27,6 +43,7 @@
 //
 // The game lives in lib/mc_world.pmr, the renderer in lib/mc_render.pmr.
 import "std/os"
+import "std/sdl"
 import "lib/png"
 import "lib/mc_world" as w
 import "lib/mc_render" as r
@@ -248,6 +265,181 @@ fn gameplay_tests() {
     println("mini minecraft: terrain, ray, mining, crafting, placement, movement, daylight and saves passed")
 }
 
+// --- the game in a window ------------------------------------------------------
+
+static SLOT_NAMES = ["DIRT", "COBBLE", "WOOD", "PLANKS", "LEAVES", "SAND", "LAMP", "COAL"]
+static TOOL_NAMES = ["HANDS", "WOODEN PICK", "STONE PICK"]
+static LOOK_SPEED = 0.0025         // radians per mouse pixel
+static ARROW_SPEED = 1.8           // radians per second
+static PLACE_REPEAT = 0.22         // seconds between blocks while the button is held
+static MAX_FRAME = 0.1             // longest time one frame may advance the game
+
+fn set_capture(win: *mut sdl::Window, on: bool) {
+    sdl::capture_mouse(mut win, on)
+}
+
+fn title_text(paused: bool, crafting: bool, help: bool) -> Str {
+    let slot = w::game.selected
+    if crafting {
+        return fmt("CRAFT (1-4, Shift = all; C closes) | 1 PLANKS: 1 WOOD | 2 WOODEN PICK: 5 PLANKS | 3 STONE PICK: 3 COBBLE + 2 PLANKS | 4 LAMPS: 1 COAL + 1 PLANKS | have WOOD {} PLANKS {} COBBLE {} COAL {}", w::bag[2], w::bag[3], w::bag[1], w::bag[7])
+    }
+    if help {
+        return "WASD walk, Space jump, Shift run, Ctrl sneak, mouse look | LMB mine, RMB/E place, 1-8/wheel slot, MMB pick | C craft, H help, Esc pause, F5 save, F9 load, F12 shot"
+    }
+    let info = fmt("MINI MINECRAFT | {} x{} [{}] | {}", SLOT_NAMES[slot], w::bag[slot], slot + 1, TOOL_NAMES[w::game.tool])
+    if paused then return fmt("PAUSED - click or Esc to resume | {}", info)
+    if w::message_time > 0.0 then return fmt("{} | {}", info, w::message)
+    return info
+}
+
+fn play(seed: int) {
+    let mut win = sdl::open("Mini Minecraft", FRAME_W, FRAME_H, 3) orelse e {
+        eprintln("cannot open a window: {}", e.reason)
+        os::exit(1)
+    }
+    w::generate(seed)
+    let mut pixels = Array(u8, len = FRAME_W * FRAME_H * 3)
+    let mut paused = false
+    let mut crafting = false
+    let mut help = false
+    let mut mine_at = w::cell(-1, -1, -1)
+    let mut mine_time = 0.0
+    let mut place_wait = 0.0
+    let mut accumulator = 0.0
+    let mut elapsed = 0.0
+    let mut shown_title = 0.0
+    let mut last = os::now()
+    let mut frame = 0
+    set_capture(&mut win, true)
+    while sdl::poll(&mut win) {
+        let now = os::now()
+        let dt = clamp(now - last, 0.0, MAX_FRAME)
+        set last = now
+
+        // Menus: pause, crafting and help change what the mouse does.
+        let mut was_free = paused or crafting
+        if win.focus_lost and (not paused) {
+            set paused = true
+            set crafting = false
+        }
+        if sdl::pressed(&win, sdl::KEY_ESCAPE) {
+            if crafting then set crafting = false else set paused = not paused
+        } else if paused and ((win.clicked & 1) != 0) {
+            set paused = false
+            set win.clicked = win.clicked & 6   // the resuming click does not mine
+            set win.buttons = win.buttons & 6
+        }
+        if sdl::pressed(&win, sdl::KEY_C) and (not paused) then set crafting = not crafting
+        if sdl::pressed(&win, sdl::KEY_H) then set help = not help
+        let free = paused or crafting
+        if free != was_free then set_capture(&mut win, not free)
+
+        if sdl::pressed(&win, sdl::KEY_F5) then w::save_game()
+        if sdl::pressed(&win, sdl::KEY_F9) {
+            w::load_game()
+            set mine_time = 0.0
+        }
+        if sdl::pressed(&win, sdl::KEY_F12) {
+            let shot = png::save("mini_minecraft_shot.png", FRAME_W, FRAME_H, &pixels)
+            w::say(if shot then "SCREENSHOT SAVED TO MINI_MINECRAFT_SHOT.PNG" else "SCREENSHOT FAILED")
+        }
+
+        if crafting {
+            let all = sdl::down(&win, sdl::KEY_LSHIFT) or sdl::down(&win, sdl::KEY_RSHIFT)
+            for r in 0..4 {
+                if sdl::pressed(&win, sdl::KEY_1 + r) then w::craft_batches(r, all)
+            }
+        }
+
+        if not free {
+            // Look: the mouse, then the arrow keys.
+            let mut yaw = 0.0
+            let mut pitch = 0.0
+            set yaw += w::fl(win.mouse_dx) * LOOK_SPEED
+            set pitch -= w::fl(win.mouse_dy) * LOOK_SPEED
+            if sdl::down(&win, sdl::KEY_RIGHT) then set yaw += ARROW_SPEED * dt
+            if sdl::down(&win, sdl::KEY_LEFT) then set yaw -= ARROW_SPEED * dt
+            if sdl::down(&win, sdl::KEY_UP) then set pitch += ARROW_SPEED * dt
+            if sdl::down(&win, sdl::KEY_DOWN) then set pitch -= ARROW_SPEED * dt
+            set w::game.player.yaw += yaw
+            set w::game.player.pitch = clamp(w::game.player.pitch + pitch, -1.4, 1.4)
+
+            // Slots: number keys and the wheel.
+            for i in 0..w::SLOTS {
+                if sdl::pressed(&win, sdl::KEY_1 + i) then set w::game.selected = i
+            }
+            if win.wheel != 0 {
+                set w::game.selected = (((w::game.selected - win.wheel) % w::SLOTS) + w::SLOTS) % w::SLOTS
+            }
+
+            // Movement at a fixed step, with the keys as they are now.
+            let mut dx = 0.0
+            let mut dy = 0.0
+            if sdl::down(&win, sdl::KEY_D) then set dx += 1.0
+            if sdl::down(&win, sdl::KEY_A) then set dx -= 1.0
+            if sdl::down(&win, sdl::KEY_W) then set dy += 1.0
+            if sdl::down(&win, sdl::KEY_S) then set dy -= 1.0
+            let jump = sdl::down(&win, sdl::KEY_SPACE)
+            let run = sdl::down(&win, sdl::KEY_LSHIFT) or sdl::down(&win, sdl::KEY_RSHIFT)
+            let sneak = sdl::down(&win, sdl::KEY_LCTRL) or sdl::down(&win, sdl::KEY_RCTRL)
+            set accumulator += dt
+            while accumulator >= w::STEP {
+                w::walk(dx, dy, jump, run, sneak)
+                set accumulator -= w::STEP
+            }
+
+            // Mining, placing and picking act on what the crosshair touches.
+            let hit = w::ray(w::eye(), w::forward(), 6.0)
+            let left = (win.buttons & 1) != 0
+            let right = ((win.buttons & 4) != 0) or sdl::down(&win, sdl::KEY_E)
+            if left and hit.found {
+                if (not w::same(hit.at, mine_at)) or (mine_time < 0.0) {
+                    set mine_at = hit.at
+                    set mine_time = 0.0
+                }
+                let b = w::block_at(hit.at)
+                let need = w::mining_seconds(b)
+                if need <= 0.0 {
+                    if (win.clicked & 1) != 0 {
+                        w::say(if b == w::BEDROCK then "BEDROCK CANNOT BE MINED" else "YOU NEED A PICK FOR THIS - CRAFT ONE WITH C")
+                    }
+                } else {
+                    set mine_time += dt
+                    if mine_time >= need {
+                        w::mine(hit.at)
+                        set mine_time = 0.0
+                    }
+                }
+            } else {
+                set mine_time = 0.0
+            }
+            set place_wait = max(0.0, place_wait - dt)
+            if right and (place_wait <= 0.0) {
+                if w::place(hit) then set place_wait = PLACE_REPEAT
+            }
+            if not right then set place_wait = 0.0
+            if ((win.clicked & 2) != 0) then w::pick_material(hit)
+
+            set elapsed += dt
+            w::advance_time(dt)
+            w::animate_debris(dt)
+        }
+        set w::message_time = max(0.0, w::message_time - dt)
+
+        r::render(&mut pixels, FRAME_W, FRAME_H, elapsed)
+        sdl::present(&mut win, &pixels)
+
+        // The title carries the text: refresh it a few times a second.
+        if (now - shown_title) > 0.2 {
+            set shown_title = now
+            arena { sdl::set_title(&win, title_text(paused, crafting, help)) }
+        }
+        set frame += 1
+    }
+    set_capture(&mut win, false)
+    sdl::close(own win)
+}
+
 // --- the program: a scripted walk, simulation, and rendering ------------------
 
 fn usage() -> Never {
@@ -281,6 +473,9 @@ fn main() {
     if test {
         gameplay_tests()
         if frames < 0 then return
+    } else if frames < 0 {
+        play(seed)
+        return
     }
     if frames < 0 then set frames = 1
     w::generate(seed)
