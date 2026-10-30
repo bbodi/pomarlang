@@ -7,7 +7,7 @@
 enum {
 	N_NONE,
 	/* declarations */
-	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body, where_kind, where_tok] */
+	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body] */
 	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN */
 	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED */
 	N_FIELD,     /* tok=name; a=type */

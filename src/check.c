@@ -536,7 +536,6 @@ static void resolve_sigs(void) {
 		}
 		if (dd->kind == D_FN) {
 			u32 rec = NA(n);
-			if (extra.v[rec + 4]) error_at(extra.v[rec + 5], "where clauses are only for builtin generics; user generics do not exist yet");
 			sig_from(d, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 0);
 			if (decls.v[d].name == S_main && decls.v[d].mod == 0) main_decl = d;
 		} else if (dd->kind == D_EXTERN) {

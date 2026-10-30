@@ -245,7 +245,7 @@ third_party/tinygen/   as a git submodule
 - No CFG, no SSA, no optimisation passes. tinygen does its local ones.
 - No AST copies for inline functions, no separate "expanded" tree.
 - No generic instantiation machinery. The intrinsics are code in
-  `check.c` and `gen.c` with the `where` cases as `if`s.
+  `check.c` and `gen.c`.
 - No incremental checking inside a module. The unit is the module.
 
 ## 15. Status of the implementation

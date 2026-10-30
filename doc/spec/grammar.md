@@ -54,10 +54,9 @@ decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
 ## 3. Declarations
 
 ```
-fn_decl     = "fn" snake "(" [ params ] ")" [ "->" type ] [ where ] block
+fn_decl     = "fn" snake "(" [ params ] ")" [ "->" type ] block
 params      = param { "," param } [ "," ]
 param       = [ "own" ] snake ":" type [ "=" expr ]
-where       = "where" ( "own" | "plain" ) Camel
 struct_decl = [ "own" ] "struct" Camel "{" NL { field NL } "}"
 field       = snake ":" type
 union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
