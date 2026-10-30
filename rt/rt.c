@@ -9,6 +9,7 @@
 typedef int64_t i64;
 typedef uint64_t u64;
 typedef uint8_t u8;
+typedef uint32_t u32;
 
 /* ======================================================================
  * Platform layer
@@ -364,6 +365,76 @@ void rt_put_handle(i64 h) {
 }
 
 void rt_map_clear(RtMap *m) { memset(MUSED(m), 0, (size_t)m->slots); m->len = 0; }
+
+/* ---- copy(x): deep copy of what a value holds memory for ----
+   The compiler passes a table describing the type as u32 words, one node per type,
+   nodes refer to each other by word index (so recursive types are fine):
+     1 Str   2 String   3 Array es elem align   4 Map kstr vsize val
+     5 struct n (offset node)*n   6 union poff n (tag node)*n   7 Maybe poff node
+   elem/val/node are DC_NONE when that part holds no memory. rt_deep_copy fixes up the
+   bitwise copy at p in place, allocating in the enclosing arena. */
+#define DC_NONE 0xFFFFFFFFu
+static u32 dc_rd(const u8 *tab, u32 w) { u32 v; memcpy(&v, tab + (size_t)w * 4, 4); return v; }
+static u8 *dc_dup(u64 src, i64 keep, i64 size, i64 align) {
+	u8 *d = rt_alloc_outer(size, align);
+	if (keep > 0) memcpy(d, (const u8 *)(uintptr_t)src, (size_t)keep);
+	return d;
+}
+static void dc_fix(u8 *p, const u8 *tab, u32 nd);
+static void dc_str(u8 *p) {   /* a Str or the Str key of a map */
+	u64 ptr; i64 len; memcpy(&ptr, p, 8); memcpy(&len, p + 8, 8);
+	u64 d = (u64)(uintptr_t)dc_dup(ptr, len, len, 1);
+	memcpy(p, &d, 8);
+}
+static void dc_fix(u8 *p, const u8 *tab, u32 nd) {
+	switch (dc_rd(tab, nd)) {
+	case 1: dc_str(p); break;
+	case 2: case 3: {
+		u64 ptr; i64 len, cap; memcpy(&ptr, p, 8); memcpy(&len, p + 8, 8); memcpy(&cap, p + 16, 8);
+		int arr = dc_rd(tab, nd) == 3;
+		i64 es = arr ? (i64)dc_rd(tab, nd + 1) : 1, al = arr ? (i64)dc_rd(tab, nd + 3) : 1;
+		u8 *d = dc_dup(ptr, len * es, cap * es, al);
+		u64 dp = (u64)(uintptr_t)d; memcpy(p, &dp, 8);
+		if (arr && dc_rd(tab, nd + 2) != DC_NONE) for (i64 i = 0; i < len; i++) dc_fix(d + i * es, tab, dc_rd(tab, nd + 2));
+		break;
+	}
+	case 4: {
+		u64 mp; memcpy(&mp, p, 8);
+		if (!mp) break;
+		RtMap *o = (RtMap *)(uintptr_t)mp;
+		RtMap *m = (RtMap *)dc_dup(mp, (i64)sizeof(RtMap), (i64)sizeof(RtMap), 8);
+		i64 vs = o->vsize ? o->vsize : 1;
+		m->keys = (u64)(uintptr_t)dc_dup(o->keys, o->slots * o->ksize, o->slots * o->ksize, 8);
+		m->vals = (u64)(uintptr_t)dc_dup(o->vals, o->slots * vs, o->slots * vs, 8);
+		m->used = (u64)(uintptr_t)dc_dup(o->used, o->slots, o->slots, 1);
+		u32 vn = dc_rd(tab, nd + 3);
+		for (i64 i = 0; i < m->slots; i++) {
+			if (MUSED(m)[i] != 1) continue;
+			if (m->kstr) dc_str(MKEYS(m) + i * m->ksize);
+			if (vn != DC_NONE) dc_fix(MVALS(m) + i * vs, tab, vn);
+		}
+		u64 np = (u64)(uintptr_t)m; memcpy(p, &np, 8);
+		break;
+	}
+	case 5: {
+		u32 n = dc_rd(tab, nd + 1);
+		for (u32 k = 0; k < n; k++) dc_fix(p + dc_rd(tab, nd + 2 + 2 * k), tab, dc_rd(tab, nd + 3 + 2 * k));
+		break;
+	}
+	case 6: {
+		u32 poff = dc_rd(tab, nd + 1), n = dc_rd(tab, nd + 2), tag;
+		memcpy(&tag, p, 4);
+		for (u32 k = 0; k < n; k++) if (dc_rd(tab, nd + 3 + 2 * k) == tag) { dc_fix(p + poff, tab, dc_rd(tab, nd + 4 + 2 * k)); break; }
+		break;
+	}
+	case 7: {
+		u32 tag; memcpy(&tag, p, 4);
+		if (tag) dc_fix(p + dc_rd(tab, nd + 1), tab, dc_rd(tab, nd + 2));
+		break;
+	}
+	}
+}
+void rt_deep_copy(u8 *p, const u8 *tab, i64 root) { dc_fix(p, tab, (u32)root); }
 
 /* ---- strings ---- */
 i64 rt_str_find(const u8 *h, i64 hn, const u8 *n, i64 nn) {

@@ -863,6 +863,114 @@ static GV gen_expr(u32 n) {
 }
 
 /* ---- calls ---- */
+/* ---- copy(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
+enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE };
+
+/* does a copy of this type have to allocate anything? pointers are shared, not copied */
+static int deep_needed(TypeId t) {
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: return 1;
+	case TY_OPT: return deep_needed(ty->a);
+	case TY_STRUCT:
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	}
+	return 0;
+}
+
+typedef struct { u32 *w; u32 n, cap; TypeId *ty; u32 *at; u32 nty; } DeepTab;
+static void dt_put(DeepTab *d, u32 x) { if (d->n == d->cap) { d->cap = d->cap ? d->cap * 2 : 64; d->w = xrealloc(d->w, d->cap * sizeof *d->w); } d->w[d->n++] = x; }
+
+/* the node for type t, built once per table; a node is registered before its parts, so
+   a type that holds an Array of itself ends in a back reference */
+static u32 dt_node(DeepTab *d, TypeId t) {
+	for (u32 i = 0; i < d->nty; i++) if (d->ty[i] == t) return d->at[i];
+	u32 at = d->n;
+	d->ty = xrealloc(d->ty, (d->nty + 1) * sizeof *d->ty); d->at = xrealloc(d->at, (d->nty + 1) * sizeof *d->at);
+	d->ty[d->nty] = t; d->at[d->nty++] = at;
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_STR: dt_put(d, DC_STR); break;
+	case TY_STRING: dt_put(d, DC_STRING); break;
+	case TY_ARRAY: {
+		TypeId et = ty->a;
+		dt_put(d, DC_ARRAY); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
+		u32 e = deep_needed(et) ? dt_node(d, et) : DC_NONE;
+		d->w[at + 2] = e;
+		break;
+	}
+	case TY_MAP: {
+		TypeId vt = ty->b;
+		dt_put(d, DC_MAP); dt_put(d, types.v[ty->a].kind == TY_STR); dt_put(d, tsize(vt)); dt_put(d, 0);
+		u32 e = deep_needed(vt) ? dt_node(d, vt) : DC_NONE;
+		d->w[at + 3] = e;
+		break;
+	}
+	case TY_STRUCT: {
+		u32 n = 0;
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) n++;
+		dt_put(d, DC_STRUCT); dt_put(d, n);
+		for (u32 i = 0; i < 2 * n; i++) dt_put(d, 0);
+		u32 k = 0;
+		for (u32 i = 0; i < ty->count; i++) {
+			TField f = tfields.v[ty->fields + i];
+			if (!deep_needed(f.type)) continue;
+			u32 e = dt_node(d, f.type);
+			d->w[at + 2 + 2 * k] = f.offset; d->w[at + 3 + 2 * k] = e; k++;
+		}
+		break;
+	}
+	case TY_UNION: case TY_ERRSET: {
+		u32 n = 0;
+		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) n++;
+		dt_put(d, DC_UNION); dt_put(d, ty->payload_off); dt_put(d, n);
+		for (u32 i = 0; i < 2 * n; i++) dt_put(d, 0);
+		u32 k = 0;
+		for (u32 i = 0; i < ty->count; i++) {
+			TypeId vt = tfields.v[ty->fields + i].type;
+			if (!deep_needed(vt)) continue;
+			u32 e = dt_node(d, vt);
+			d->w[at + 3 + 2 * k] = ty->kind == TY_ERRSET ? types.v[vt].tag : i; d->w[at + 4 + 2 * k] = e; k++;
+		}
+		break;
+	}
+	case TY_OPT: {
+		dt_put(d, DC_MAYBE); dt_put(d, ty->payload_off); dt_put(d, 0);
+		u32 e = dt_node(d, ty->a);
+		d->w[at + 2] = e;
+		break;
+	}
+	default: dt_put(d, 0); break;
+	}
+	return at;
+}
+
+/* the table of t, as read-only data in this module; its root node is at word 0 */
+static __thread tyg_sym *deep_syms; static __thread u32 deep_syms_cap;
+static tyg_val deep_table(TypeId t) {
+	if (t >= deep_syms_cap) {
+		u32 nc = t + 256;
+		deep_syms = xrealloc(deep_syms, nc * sizeof *deep_syms);
+		for (u32 i = deep_syms_cap; i < nc; i++) deep_syms[i] = TYG_NO_SYM;
+		deep_syms_cap = nc;
+	}
+	if (deep_syms[t] == TYG_NO_SYM) {
+		DeepTab d = {0};
+		dt_node(&d, t);
+		char name[32]; snprintf(name, sizeof name, ".Ldeep%u", t);
+		tyg_sym sym = tyg_symbol(M, name, 0);
+		tyg_data(M, sym, TYG_SECTION_RODATA, d.w, d.n * 4, 4);   /* tinygen keeps the buffer; d.w is never freed */
+		free(d.ty); free(d.at);
+		deep_syms[t] = sym;
+	}
+	return tyg_addr_of(P, tyg_at_sym(deep_syms[t], 0));
+}
+static i64 deep_root(TypeId t) { (void)t; return 0; }
+
 static GV gen_builtin(u32 n, int bi);
 static GV gen_inline(u32 call, u32 for_node);
 static GV gen_block_run(u32 call);
@@ -2211,20 +2319,16 @@ static GV gen_builtin(u32 n, int bi) {
 	case BI_COPY: {
 		GV v = gen_value(A[0]);
 		TypeId t = vtype(A[0]);
+		if (types.v[t].kind == TY_MAP) {
+			tyg_local ml = tyg_local_new(P, 8, 8);
+			tyg_store(P, TYG_I64, tyg_at_local(ml, 0), v.v, 0);
+			rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, tyg_at_local(ml, 0)), deep_table(t), ic(deep_root(t)));
+			return gv_val(tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0));
+		}
 		if (is_scalar(t)) return v;
 		tyg_addr r = temp(rt);
 		tyg_copy(P, r, v.a, tsize(t) < tsize(rt) ? tsize(t) : tsize(rt));
-		Type *ty = &types.v[t];
-		if (ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY) {
-			u32 es = ty->kind == TY_ARRAY ? tsize(ty->a) : 1;
-			tyg_val len = tyg_load(P, TYG_I64, addr_off(r, 8), 0);
-			tyg_val cap = ty->kind == TY_STR ? len : tyg_load(P, TYG_I64, addr_off(r, 16), 0);
-			tyg_val bytes = es == 1 ? cap : tyg_bin(P, TYG_MUL, cap, ic(es));
-			tyg_val np = rtcall("rt_alloc_outer", 'p', "ll", bytes, ic(ty->kind == TY_ARRAY ? talign(ty->a) : 1));
-			tyg_val lb = es == 1 ? tyg_load(P, TYG_I64, addr_off(r, 8), 0) : tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, addr_off(r, 8), 0), ic(es));
-			tyg_copy_dyn(P, np, tyg_load(P, TYG_I64, r, 0), lb);
-			tyg_store(P, TYG_I64, r, np, 0);
-		}
+		if (deep_needed(t)) rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, r), deep_table(t), ic(deep_root(t)));
 		return gv_mem(r);
 	}
 	case BI_FORGET: gen_value(A[0]); return gv_val(0);

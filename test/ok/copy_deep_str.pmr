@@ -1,0 +1,130 @@
+// Str fields are copied too: a struct built in an arena block holds Strs in that arena, and
+// copy() has to move them out. After the block, another arena reuses the memory, so a Str
+// that was left behind reads as something else.
+struct Name { first: Str, last: Str }
+struct Person { name: Name, nick: ?Str, tags: Array(Str), id: int }
+union Msg { Ping, Text: Str, Pair { a: Str, b: Str }, Who: Name }
+struct Mail { msg: Msg, history: Array(Msg), person: ?Person }
+struct Team { lead: Person, members: Array(Person), motto: Str }
+
+fn person(n: int) -> Person {
+    let mut tags = Array(Str, cap = 3)
+    push(&mut tags, fmt("tag{}a", n))
+    push(&mut tags, fmt("tag{}b", n))
+    return Person(name = Name(first = fmt("first{}", n), last = fmt("last{}", n)), nick = some(fmt("nick{}", n)), tags = tags, id = n)
+}
+
+// overwrites whatever a finished arena block left in the memory it used
+fn clobber() {
+    arena {
+        let mut junk = Array(Str, cap = 40)
+        for i in 0..40 { push(&mut junk, fmt("JUNKJUNKJUNK{}", i)) }
+        println("clobbered {}", len(junk))
+    }
+}
+
+fn show(p: *Person) {
+    let nick = p.nick orelse "-"
+    println("{} {} {} {} {} {}", p.id, p.name.first, p.name.last, nick, p.tags[0], p.tags[1])
+}
+
+fn main() {
+    // the struct itself, one level
+    let mut n1 = Name(first = "", last = "")
+    arena { set n1 = copy(Name(first = fmt("a{}", 1), last = fmt("b{}", 2))) }
+    clobber()
+    println("1 {} {}", n1.first, n1.last)
+
+    // nested struct, Maybe(Str), Array(Str)
+    let mut p = person(0)
+    arena { set p = copy(person(1)) }
+    clobber()
+    show(p)
+    let mut p2 = person(0)
+    arena {
+        let q = person(2)
+        set p2 = copy(q)
+    }
+    clobber()
+    show(p2)
+
+    // Maybe none stays none
+    let mut p3 = person(0)
+    arena {
+        let mut q = person(3)
+        set q.nick = none
+        set p3 = copy(q)
+    }
+    clobber()
+    show(p3)
+
+    // unions: each variant that holds a Str
+    let mut m1 = Msg.Ping
+    let mut m2 = Msg.Ping
+    let mut m3 = Msg.Ping
+    let mut m4 = Msg.Ping
+    arena {
+        set m1 = copy(Msg.Text(fmt("hello{}", 1)))
+        set m2 = copy(Msg.Pair(a = fmt("pa{}", 1), b = fmt("pb{}", 2)))
+        set m3 = copy(Msg.Who(Name(first = fmt("wf{}", 1), last = fmt("wl{}", 1))))
+        set m4 = copy(Msg.Ping)
+    }
+    clobber()
+    for m in [m1, m2, m3, m4] {
+        if m as Msg.{
+            Ping then println("2 ping")
+            Text then println("2 text {}", m.value)
+            Pair then println("2 pair {} {}", m.a, m.b)
+            Who then println("2 who {} {}", m.value.first, m.value.last)
+        }
+    }
+
+    // an array of unions, a struct with a union, Maybe(struct) holding Strs
+    let mut mail = Mail(msg = Msg.Ping, history = Array(Msg, cap = 3), person = none)
+    arena {
+        let mut hist = Array(Msg, cap = 3)
+        push(&mut hist, Msg.Text(fmt("t{}", 1)))
+        push(&mut hist, Msg.Pair(a = fmt("x{}", 1), b = fmt("y{}", 1)))
+        push(&mut hist, Msg.Ping)
+        set mail = copy(Mail(msg = Msg.Text(fmt("top{}", 1)), history = hist, person = some(person(4))))
+    }
+    clobber()
+    if mail.msg as Msg.Text { println("3 msg {}", mail.msg.value) }
+    for i, m in mail.history {
+        if m as Msg.{
+            Ping then println("3 [{}] ping", i)
+            Text then println("3 [{}] text {}", i, m.value)
+            Pair then println("3 [{}] pair {} {}", i, m.a, m.b)
+            Who then println("3 [{}] who", i)
+        }
+    }
+    if let pp = mail.person { show(pp) }
+
+    // an array of structs, a struct holding an array of structs
+    let mut team = Team(lead = person(0), members = Array(Person, cap = 2), motto = "")
+    arena {
+        let mut ms = Array(Person, cap = 2)
+        push(&mut ms, person(5))
+        push(&mut ms, person(6))
+        set team = copy(Team(lead = person(7), members = ms, motto = fmt("go{}", 1)))
+    }
+    clobber()
+    show(team.lead)
+    for x in team.members { show(x) }
+    println("4 {}", team.motto)
+
+    // out of two nested blocks, one copy per level
+    let mut deep = Name(first = "", last = "")
+    arena {
+        let mid = copy(Name(first = fmt("m{}", 1), last = fmt("n{}", 1)))
+        let mut hop = Name(first = "", last = "")
+        arena {
+            let inner = Name(first = fmt("i{}", 1), last = mid.last)
+            set hop = copy(inner)
+        }
+        set deep = copy(hop)
+        println("5 mid {} {}", mid.first, mid.last)
+    }
+    clobber()
+    println("5 deep {} {}", deep.first, deep.last)
+}
