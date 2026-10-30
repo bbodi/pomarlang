@@ -70,6 +70,7 @@ it; an `own` parameter belongs to the function and is writable.
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in arr`, `{ mut a => ... }`,
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
+`if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
 ## Pointers and call-site marks
 
@@ -83,6 +84,8 @@ let mut q = &mut pt
 bump(mut q)          // passing an existing *mut pointer on needs mut
 close(own f)         // handing over an own value needs own
 (&mut arr).push(4)   // dot-call: x.f(a) is f(x, a); the mark stays on x
+Pool(Ship).make(8)   // constructor call: fn make in the type's module, result T, ?T or T or E;
+                     // pool::Pool(Ship).make(8) binds T = Ship. Camel after the dot is a variant
 ```
 
 Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)`.
@@ -205,7 +208,7 @@ a compile error.
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
-| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x)` |
+| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #str(p, n) #array(p, n) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p)` |
 
 ## Pools and index overloading
 
@@ -291,6 +294,7 @@ wasm too, through the host in `rt/wasm/host.mjs`.
 ```
 #link("abs") extern fn c_abs(x: i32) -> i32
 let y = #unsafe c_abs(-3)
+#unsafe fn raw(p: *u8) -> int { return int(*p) }   // callers vouch for it: #unsafe raw(p)
 
 #library("SDL2")                         // links SDL2 for every program that imports this module
 #library("SDL2", windows = "SDL2.lib")   // a different name on one OS: linux, macos, windows

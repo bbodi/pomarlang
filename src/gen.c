@@ -1394,8 +1394,10 @@ static void gen_iflet(u32 n) {
 	u32 rec = NA(n);
 	u32 val = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
 	TypeId t = vtype(val);
+	int via_ptr = types.v[t].kind == TY_PTR;   /* a pointer to the optional: bind a pointer to its payload */
 	tyg_addr a;
-	if (gen_is_place(val)) a = gen_place(val);
+	if (via_ptr) { a = tyg_at_val(gen_value(val).v, 0); t = types.v[t].a; }
+	else if (gen_is_place(val)) a = gen_place(val);
 	else a = to_mem(gen_value(val), t);
 	tyg_local al = tyg_local_new(P, 8, 8);
 	tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
@@ -1405,7 +1407,11 @@ static void gen_iflet(u32 n) {
 	tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, is_opt ? 1 : 0)), tb, eb);
 	tyg_block_set(P, tb);
 	TypeId T = types.v[t].a;
-	bind_copy(node_ref[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), T);
+	if (via_ptr) {
+		tyg_addr pt = temp(decls.v[node_ref[n]].type);
+		tyg_store(P, TYG_I64, pt, tyg_addr_of(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off)), 0);
+		dstore[node_ref[n]].kind = ST_LOCAL; dstore[node_ref[n]].base = pt.base;
+	} else bind_copy(node_ref[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), T);
 	gen_block(then);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, eb);
@@ -2460,6 +2466,12 @@ static GV gen_builtin(u32 n, int bi) {
 			depth_check(v, rt, DEST_ADDR, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), tok);
 			store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), v, rt);
 		}
+		return load(r, rt);
+	}
+	case BI_MOVE_OUT: {
+		tyg_val p = gen_value(A[0]).v;
+		tyg_addr r = temp(rt);
+		if (tsize(rt)) tyg_copy(P, r, tyg_at_val(p, 0), tsize(rt));
 		return load(r, rt);
 	}
 	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {

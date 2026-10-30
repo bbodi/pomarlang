@@ -1,0 +1,28 @@
+pub error BadInput { code: int }
+
+pub struct Counter { n: int }
+
+pub fn start(n: int) -> Counter { return Counter(n = n) }
+pub fn parse(n: int) -> Counter or BadInput {
+    if n < 0 { return err(BadInput(code = n)) }
+    return ok(Counter(n = n))
+}
+pub fn maybe(n: int) -> ?Counter {
+    if n < 0 { return none }
+    return some(Counter(n = n))
+}
+pub fn value(c: Counter) -> int { return c.n }
+fn secret() -> Counter { return Counter(n = 99) }
+
+pub struct Stack[T] { items: Array(T) }
+
+pub fn make[T]() -> Stack(T) { return Stack(items = Array(T, cap = 4)) }
+pub fn of[T](x: T) -> Stack(T) {
+    let mut s = Stack(items = Array(T, cap = 4))
+    push(&mut s.items, x)
+    return s
+}
+pub fn size[T](s: *Stack(T)) -> int { return len(&s.items) }
+pub fn try_of[T](x: T) -> ?Stack(T) { return some(of(x)) }
+
+pub #unsafe fn raw[T]() -> Stack(T) { return make() }

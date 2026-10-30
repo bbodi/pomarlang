@@ -70,6 +70,22 @@ Packet.Welcome { set p.nick = n }`. Without `mut`, the narrowed pointer is
 read-only. `mut` on a scrutinee that is not a pointer is the error `nothing
 to mutate`.
 
+`if let` through a pointer to an optional narrows the same way. When the
+subject is `&mut place`, or any expression of type `*mut ?T`, and it holds
+`some`, the binding is a `*mut T` into the payload, so writes land in the
+original; without `mut` it is a read-only `*T`. A subject of type `*?T` gives
+`*T` only (`mut` there is an error).
+
+```
+if let mut s = &mut p.elems[i] { set s.hp = 1 } else { ... }
+fn hit(p: *mut ?Ship) { if let mut s = p { set s.hp -= 1 } }
+```
+
+`if let mut s = opt` (no pointer) still binds a copy. The binding is a
+pointer into the subject's place: if that is a local, it cannot be returned or
+stored past the function, like `&mut local`. A Result behind a pointer is not
+supported: `if let through a pointer needs an optional`.
+
 A by-value parameter of an own type belongs to the callee. It is a writable
 root, as if declared `let mut`: `set` works, `&mut` may be taken of it, and
 its `*mut` fields keep `mut`. The caller marked it `own`, so it gave up

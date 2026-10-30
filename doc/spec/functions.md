@@ -46,6 +46,34 @@ Resolution is by the first parameter's type, then by name. Two functions
 with the same name and different first parameter types are still an
 overload, and an error.
 
+## 3b. Constructor calls
+
+`Type.name(args)` calls a function declared next to the type. After
+`TypeName.`, a snake_case name followed by `(` is a call; a CamelCase name is
+a variant, as always (`Packet.Welcome`). Casing decides, so parsing needs no
+context.
+
+```
+let s = Pool(Ship).make(8)              // pool::Pool(Ship).make(8) from another module
+let z = geom::Vec2.zero()
+let b = Buffer.parse(text)              // fn parse(...) -> Buffer or ParseError
+let o = #unsafe Handle.from_raw(p)      // an #unsafe fn keeps its mark
+```
+
+The function is looked up by name in the module that declares the type, and
+its result must be `T`, `?T` or `T or E`; it is called as an ordinary
+function with exactly the arguments written (the type is not an argument).
+For a generic type the type arguments written before the dot bind the type
+parameters of the result: `pool::Pool(Ship).make(1000)` is `make[Ship]`, with
+`fn make[T](cap: int) -> Pool(T)`. Written bare, `pool::Pool.make(1000)`,
+inference works as for any call (arguments, expected type). The parser takes
+`Name(` as type arguments only when every argument starts like a type and
+`.name(` follows the closing paren; a struct literal names its fields, so the
+two never meet.
+
+Builtin types have none yet: `Str.from_bytes(b)` is `Str has no constructor
+functions`.
+
 ## 3a. Index and loop overloading
 
 Two pieces of syntax call functions you write, for a struct or union
@@ -162,6 +190,9 @@ is a statement. There is no other expression form of `if`, and no ternary.
 | `Opaque cannot be indexed: it has no index function` | 3a |
 | `Table has index but no index_mut, so it cannot be written through [ ]` | 3a |
 | `cannot iterate over Opaque: it has no each function` | 3a |
+| `Vec2 has no function nope in geom`         | 3b      |
+| `Vec2.len is not a constructor of Vec2: it returns f64; call it as v.len()` | 3b |
+| `Str has no constructor functions`          | 3b      |
 | `300 does not fit u8`                       | 5       |
 | `f64 to int loses precision, use #cast`     | 5       |
 | `mixed operators need parentheses`          | 6       |

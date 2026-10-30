@@ -54,6 +54,9 @@ fmt::dump(p)               // fmt is neither, stays qualified
 Builtin types count as declared in a builtin module that is always in
 scope, so `a.len()` works without an import.
 
+`Type.f(args)` looks `f` up in the module that declares `Type` (functions
+chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.
+
 `x[i]` and `for … in x` on a user type look up `index`, `index_mut`,
 `each`, `each_mut` the same way, with the type's own module tried first
 (functions chapter, 3a). `std/pool` is the example: `ships[h]` finds

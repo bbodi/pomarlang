@@ -1,0 +1,50 @@
+// #unsafe mem::move_out(p): the T at a *mut T, moved out bit for bit.
+import "std/pool"
+
+own struct Conn { id: int, name: Str }
+
+static mut closed = 0
+
+fn close(own c: Conn) {
+    set closed += c.id
+    #unsafe forget(own c)
+}
+
+// moves the value out of slot, leaving the bits behind: the caller must not use the slot as a value again
+fn pull[T](slot: *mut T) -> T {
+    return #unsafe mem::move_out(slot)
+}
+
+fn main() {
+    let mut a = Array(Conn, cap = 4)
+    push(&mut a, Conn(id = 1, name = "one"))
+    let c = pull(mut at_mut(&mut a, 0))
+    println("{} {}", c.id, c.name)
+    close(own c)
+    #unsafe forget(own a)       // the slot is spent, the array is not used again
+
+    let mut n = 5
+    let mut p = &mut n
+    let x = #unsafe mem::move_out(p)
+    let y = #unsafe mem::move_out(&mut n)
+    println("{} {}", x, y)
+
+    // a pool of own structs: insert, remove, free
+    let mut conns: pool::Pool(Conn) = pool::make(4)
+    let h1 = pool::insert(&mut conns, Conn(id = 10, name = "ten"))
+    let h2 = pool::insert(&mut conns, Conn(id = 20, name = "twenty"))
+    let h3 = pool::insert(&mut conns, Conn(id = 30, name = "thirty"))
+    let r = pool::remove(&mut conns, h2)
+    println("removed {} {}", r.id, r.name)
+    close(own r)
+    let h4 = pool::insert(&mut conns, Conn(id = 40, name = "forty"))
+    println("{} {} {}", conns.len(), h4.index, conns[h1].name)
+    for k in pool::free(own conns) { println("free {}", k.name); close(own k) }
+    println("closed {}", closed)
+
+    // a pool of plain values and of values holding strings
+    let mut names: pool::Pool(Str) = pool::make(2)
+    let s1 = pool::insert(&mut names, "a")
+    let s2 = pool::insert(&mut names, "b")
+    println("{}{}", pool::remove(&mut names, s2), pool::remove(&mut names, s1))
+}

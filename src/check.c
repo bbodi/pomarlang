@@ -24,7 +24,7 @@ const char *bi_names[] = {
 	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "parse_int", "parse_float",
 	"trim", "bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
-	"some", "none", "ok", "err", "replace", "take",
+	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "fmod", "sort",
@@ -32,6 +32,7 @@ const char *bi_names[] = {
 	"each", "each_indexed", "range", "split", "chars",
 };
 static StrId bi_ids[BI_COUNT];
+static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
 
 /* ---- module scope: (module, name) -> decl ---- */
 static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
@@ -463,6 +464,7 @@ static void resolve_errset(u32 d) {
 static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 	Sig s = {0};
 	s.pstart = sparams.n; s.np = np; s.node = decls.v[d].node; s.decl = d; s.is_extern = (u8)is_extern;
+	s.is_unsafe = NK(decls.v[d].node) == N_FN && (NF(decls.v[d].node) & F_UNSAFEFN) != 0;
 	s.local_first = s.local_end = NONE; s.link = NONE;
 	for (u32 i = 0; i < np; i++) {
 		u32 p = extra.v[ps + i];
@@ -1279,7 +1281,7 @@ static TypeId check_ident(u32 n, TypeId exp) {
 			if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
 			return set_type(n, T_NONELIT_ID);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
 		error_at(NT(n), "unknown name %s", str_of(name));
 		return set_type(n, T_BAD_ID);
 	}
@@ -1787,8 +1789,14 @@ static u32 explicit_call(u32 n, u32 d) {
 	return instantiate_fn(d, bound, ntp, NT(n));
 }
 
+/* type parameters a constructor call `Pool(Ship).make(8)` already binds, for infer_call to take once */
+static TypeId ctor_seed[16];
+static int ctor_seeded;
+
 /* the instance a call of generic function d needs, from its arguments */
 static u32 infer_call(u32 n, u32 d, TypeId exp) {
+	TypeId seed[16]; int seeded = ctor_seeded;
+	memcpy(seed, ctor_seed, sizeof seed); ctor_seeded = 0;
 	if (NF(n) & F_TARGS) return explicit_call(n, d);
 	u32 node = decls.v[d].node, rec = NA(node);
 	u32 ps = extra.v[rec], np = extra.v[rec + 1];
@@ -1809,7 +1817,7 @@ static u32 infer_call(u32 n, u32 d, TypeId exp) {
 			for (u32 j = 0; j < np && j < 64; j++) if (TOKSTR(NT(extra.v[ps + j])) == TOKSTR(NT(a))) res[j] = NA(a);
 		} else if (pos < np && pos < 64) res[pos++] = a;
 	}
-	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = NONE;
+	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = seeded ? seed[i] : NONE;
 	/* the u32 *call_args buffer is shared: peek_arg may check nested calls, so copy first */
 	u32 args[64]; for (u32 j = 0; j < np && j < 64; j++) args[j] = res[j];
 	/* a nested call in an argument refills the shared argument buffer: keep this call's */
@@ -1878,6 +1886,8 @@ static u32 generic_type_decl(u32 tyname) {
 }
 
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	int marked = in_unsafe;   /* the #unsafe mark, taken before inference peeks at nested calls */
+	in_unsafe = 0;
 	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
 		error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(decls.v[d].name));
 		check_args_loose(0, 1);
@@ -1892,8 +1902,8 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
 	Sig *s = &sigs.v[decls.v[d].aux];
 	const char *fname = str_of(decls.v[d].name);
-	if (s->is_extern && !in_unsafe) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
-	in_unsafe = 0;
+	if (s->is_extern && !marked) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
+	if (s->is_unsafe && !marked) error_at(NT(n), "%s is unsafe, write #unsafe %s(...)", fname, fname);
 	if (s->is_inline) node_cfl[n] |= C_INLINE;
 	int from_for = for_node_cur != NONE;
 	if (s->is_inline && !from_for) {
@@ -1910,7 +1920,91 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	return set_type(n, rt);
 }
 
+/* the return type of declaration d, with its type parameters (if any) as placeholders */
+static TypeId fn_ret_pattern(u32 d, TypeId *ph, u32 *ntp) {
+	if (!(decls.v[d].flags & DF_GENERIC)) { *ntp = 0; return sigs.v[decls.v[d].aux].ret; }
+	u32 ret = extra.v[NA(decls.v[d].node) + 2];
+	*ntp = placeholders(d, ph);
+	TEnv save = tenv; u32 save_mod = cur_mod;
+	cur_mod = decls.v[d].mod;
+	tenv_set(decl_tparams(d, NULL), ph);
+	TypeId r = ret != NONE ? resolve_type(ret) : T_NOTHING_ID;
+	tenv = save; cur_mod = save_mod;
+	return r;
+}
+
+/* T, or what a constructor wraps T in: ?T and T or E */
+static TypeId ctor_base(TypeId r) {
+	Type *t = &types.v[r];
+	return t->kind == TY_OPT || t->kind == TY_RESULT ? t->a : r;
+}
+static int is_type_of_decl(TypeId t, u32 d) {
+	Type *ty = &types.v[t];
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+}
+
+/* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
+   The type arguments written before the dot bind those of the function's result. */
+static TypeId check_type_call(u32 n, TypeId exp, int mark) {
+	u32 recv = NA(n), tyname = NA(recv);
+	StrId fname = TOKSTR(NT(n));
+	u32 rec = NB(tyname), nn = extra.v[rec];
+	StrId first = extra.v[rec + 1];
+	u32 nargs = extra.v[rec + 1 + nn];
+	gather_args(n, NONE);
+	u32 mod = cur_mod;
+	if (NA(tyname) != NONE) {
+		mod = lookup_import(cur_mod, NA(tyname), NT(tyname));
+		if (mod == NONE) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	} else for (u32 k = 0; k < tenv.n; k++) if (tenv.names[k] == first) {
+		error_at(NT(tyname), "%s is a type parameter, it has no constructor functions", str_of(first));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	int td = module_lookup(mod, first);
+	if (td < 0 || decls.v[td].kind != D_TYPE) {
+		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
+		else error_at(NT(tyname), "unknown type %s", str_of(first));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	if (nn > 1) { error_at(NT(tyname), "%s is a variant, it has no constructor functions", str_of(first)); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	if (mod != cur_mod) visible((u32)td, NT(tyname));
+	u32 tmod = decls.v[td].mod;
+	int fd = module_lookup(tmod, fname);
+	if (fd < 0 || decls.v[fd].kind != D_FN) {
+		error_at(NT(n), "%s has no function %s in %s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : str_of(mods.v[tmod].name));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	if (!visible((u32)fd, NT(n))) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	TypeId ph[16]; u32 ntp;
+	TypeId pat = fn_ret_pattern((u32)fd, ph, &ntp);
+	TypeId base = ctor_base(pat);
+	if (!is_type_of_decl(base, (u32)td)) {
+		char c = str_of(first)[0]; if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+		error_at(NT(n), "%s.%s is not a constructor of %s: it returns %s; call it as %c.%s()", str_of(first), str_of(fname), str_of(first), type_str(pat), c, str_of(fname));
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
+	/* the type as written: Pool(Ship) is concrete, a bare Pool is left to inference */
+	TypeId written = NONE;
+	if (!(decls.v[td].flags & DF_GENERIC)) written = decls.v[td].type;
+	else if (nargs) { written = resolve_type_name(tyname, 1); if (types.v[written].kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); } }
+	set_type(recv, written != NONE ? written : T_BAD_ID);
+	if (written != NONE && (decls.v[fd].flags & DF_GENERIC)) {
+		TypeId seed[16]; for (u32 i = 0; i < 16; i++) seed[i] = NONE;
+		unify(base, written, seed);
+		memcpy(ctor_seed, seed, sizeof seed); ctor_seeded = 1;
+	}
+	in_unsafe = mark;
+	TypeId rt = finish_user_call(n, (u32)fd, exp);
+	ctor_seeded = 0;
+	if (written != NONE && types.v[rt].kind != TY_BAD && ctor_base(rt) != written)
+		error_at(NT(n), "%s.%s returns %s, not %s", str_of(first), str_of(fname), type_str(rt), type_str(written));
+	return rt;
+}
+
 static TypeId check_call(u32 n, TypeId exp) {
+	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
+	in_unsafe = 0;
+	if (NK(n) == N_DOTCALL && NK(NA(n)) == N_TYPEREF) return check_type_call(n, exp, mark);
 	if (NK(n) == N_DOTCALL) {
 		StrId name = TOKSTR(NT(n));
 		u32 recv = NA(n);
@@ -1918,10 +2012,10 @@ static TypeId check_call(u32 n, TypeId exp) {
 		u32 d = lookup_for_call(n, name, rt);
 		gather_args(n, recv);
 		if (d != NONE) {
-			/* reset types the peek computed, the real check follows */
+			in_unsafe = mark;
 			return finish_user_call(n, d, exp);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
 		check_args_loose(1, 0);
 		return set_type(n, T_BAD_ID);
@@ -1954,15 +2048,25 @@ static TypeId check_call(u32 n, TypeId exp) {
 		if (d < 0) d = module_lookup(cur_mod, name);
 		if (d >= 0) {
 			Decl *dd = &decls.v[d];
-			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; return finish_user_call(n, (u32)d, exp); }
+			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
 			error_at(NT(callee), "%s is not a function", str_of(name));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
+	}
+	if (NK(callee) == N_QUAL && NA(callee) == bi_mem_ns && module_lookup(cur_mod, NA(callee)) < 0) {
+		/* the builtin namespace mem::, no import needed; an imported module named mem wins */
+		if (NB(callee) != bi_ids[BI_MOVE_OUT]) {
+			error_at(NT(callee), "mem has no function %s", str_of(NB(callee)));
+			check_args_loose(0, 0);
+			return set_type(n, T_BAD_ID);
+		}
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_MOVE_OUT; in_unsafe = mark;
+		return check_builtin(n, BI_MOVE_OUT, exp);
 	}
 	if (NK(callee) == N_QUAL) {
 		u32 m = lookup_import(cur_mod, NA(callee), NT(callee));
@@ -1974,6 +2078,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		}
 		visible((u32)d, NT(callee));
 		node_ref[callee] = (u32)d;
+		in_unsafe = mark;
 		return finish_user_call(n, (u32)d, exp);
 	}
 	error_at(NT(n), "this cannot be called");
@@ -2346,6 +2451,15 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
 	}
+	case BI_MOVE_OUT: {
+		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
+		if (!unsafe_here) error_at(NT(n), "mem::move_out moves a value out without checks, write #unsafe mem::move_out(p)");
+		if (!argc_is(n, 1, "mem::move_out")) return set_type(n, T_BAD_ID);
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind == TY_PTR && types.v[pt].b) r = types.v[pt].a;
+		else { if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::move_out takes a *mut T, not %s", type_str(pt)); r = T_BAD_ID; }
+		break;
+	}
 	case BI_WRAPPING_ADD: case BI_WRAPPING_SUB: case BI_WRAPPING_MUL: {
 		/* arithmetic that wraps on purpose, in every build */
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
@@ -2706,8 +2820,17 @@ static void check_iflet(u32 n) {
 	TypeId t = own ? check_value(val, NONE, MV_RET) : check_expr(val, NONE);
 	int consumed = own || (type_is_own(t) && !is_place(val));
 	TypeId T = T_BAD_ID, E = NONE;
-	if (types.v[t].kind == TY_OPT) T = types.v[t].a;
+	int via_ptr = types.v[t].kind == TY_PTR && types.v[types.v[t].a].kind == TY_OPT;
+	if (via_ptr) {
+		/* through a pointer to an optional the binding points at the payload: *mut T when written `mut` */
+		int pmut = types.v[t].b != 0, bmut = (NF(n) & F_MUT) != 0;
+		if (own) error_at(NT(val), "own does not apply to a pointer: if let through %s borrows", type_str(t));
+		if (bmut && !pmut) error_at(NT(n), "mut needs a *mut ?T: %s is read-only", type_str(t));
+		T = type_ptr(types.v[types.v[t].a].a, bmut && pmut);
+	}
+	else if (types.v[t].kind == TY_OPT) T = types.v[t].a;
 	else if (types.v[t].kind == TY_RESULT) { T = types.v[t].a; E = types.v[t].b; }
+	else if (types.v[t].kind == TY_PTR && types.v[types.v[t].a].kind == TY_RESULT) error_at(NT(val), "if let through a pointer needs an optional, not %s", type_str(t));
 	else if (types.v[t].kind != TY_BAD) error_at(NT(val), "if let needs an optional or a Result, not %s", type_str(t));
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
@@ -2716,6 +2839,7 @@ static void check_iflet(u32 n) {
 	/* like let: read-only unless written `if let mut x` or handed over with own */
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
+	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	check_block(then);
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");
@@ -3082,8 +3206,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && node_ref[in] == BI_FORGET;
-		if (!is_forget && !(node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && decls.v[node_ref[in]].kind == D_EXTERN)) error_at(NT(n), "#unsafe marks a call to an extern or forget");
+		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
+		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
+		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
 		t = set_type(n, t);
 		break;
 	}
@@ -3691,6 +3816,7 @@ void check_program(void) {
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
+	bi_mem_ns = intern_c("mem");
 	for (u32 m = 0; m < mods.n; m++) collect_module(m);
 	u32 nd = decls.n;
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);

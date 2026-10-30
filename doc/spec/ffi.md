@@ -65,6 +65,26 @@ let n = #unsafe write(1, s.ptr, s.len())
 `#unsafe` is the only way to call an `extern`. It is not a block and does
 not nest: one call per mark.
 
+## 3a. `#unsafe fn`
+
+A function can promise less than the checker does and say so in its
+declaration. Every call to it carries the same mark as an `extern` call:
+
+```
+pub #unsafe fn from_ptr(p: *u8, n: int) -> Str { ... }
+
+let s = #unsafe from_ptr(p, n)
+let t = #unsafe str::from_ptr(p, n)     // qualified
+let u = #unsafe q.next()                // dot-call
+```
+
+It may be `pub`, generic, and in any module. A call without the mark is the
+error `f is unsafe, write #unsafe f(...)`; the mark on a safe function is
+`#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out`. The body is
+checked as usual: a call to another unsafe function inside it needs its own
+mark. `for` and `x[i]` call `each` and `index` without a place for the mark,
+so those cannot be `#unsafe fn`.
+
 ## 3. The other unchecked operations
 
 | Operation          | Does                                             |
@@ -72,11 +92,20 @@ not nest: one call per mark.
 | `#cast(T, v)`      | numeric narrowing and `*T` to `*mut T`           |
 | `#bitcast(T, v)`   | reinterpret bits, same size only                 |
 | `#unsafe forget(own x)` | marks an own value consumed and does nothing |
-| `#unsafe f(…)`     | calls an `extern`                                |
+| `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
+| `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
 
-Grepping for `#cast`, `#bitcast`, `forget`, and `#unsafe` finds every line
+Grepping for `#cast`, `#bitcast`, `forget`, `move_out`, and `#unsafe` finds every line
 the checker does not vouch for. There is no inline C and no inline
 assembly.
+
+`mem::move_out(p)` is a builtin in the `mem::` namespace, which needs no
+import. `p` is a `*mut T` and the result is a fresh `T`, own if `T` is own: the
+checker treats it like any returned value. The memory at `p` is left as it is
+and the caller promises never to use it as a value again (write a new one
+over it, or leave it). This is how a container takes an element out of raw
+storage; `std/pool` uses it. Without the mark it is the error `mem::move_out
+moves a value out without checks, write #unsafe mem::move_out(p)`.
 
 ## 4. Exports
 
@@ -94,4 +123,5 @@ signature. On wasm it is an export; on native an exported symbol.
 |------------------------------------------------|---------|
 | `Str cannot cross an extern boundary, pass ptr and len` | 1 |
 | `write is extern, write #unsafe write(…)`      | 2       |
+| `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
 | `#bitcast between sizes 8 and 4`               | 3       |

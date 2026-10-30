@@ -99,7 +99,7 @@ typedef struct {
 	TypeId ret;
 	u32 node, decl;
 	u32 local_first, local_end;   /* decl range of params and locals, for inline expansion */
-	u8 is_inline, is_extern;
+	u8 is_inline, is_extern, is_unsafe;
 	StrId link;
 	u32 block_in_loop;            /* bit i: #block param i is called inside a loop of the body */
 } Sig;
@@ -117,7 +117,7 @@ enum {
 	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_PARSE_INT, BI_PARSE_FLOAT,
 	BI_TRIM, BI_BYTES,
 	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_COPY, BI_FORGET,
-	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE,
+	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE, BI_MOVE_OUT,
 	BI_MIN, BI_MAX, BI_ABS, BI_CLAMP,
 	BI_SQRT, BI_SIN, BI_COS, BI_TAN, BI_ATAN2, BI_FLOOR, BI_CEIL, BI_ROUND, BI_POW, BI_EXP, BI_LOG,
 	BI_ASIN, BI_ACOS, BI_ATAN, BI_FMOD, BI_SORT,
