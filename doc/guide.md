@@ -41,7 +41,7 @@ make wasm                             # also builds the wasm32 runtime
 - `and or not` for booleans. `& | ^ << >> ~` for bits. No `==` on `Str` (use
   `a.eq(b)`) or on structs. Enum-like unions (no payloads) compare with `==`.
 - Integer literals take the type the context asks for: `let x: u8 = 200`.
-  `u8 + 100` stays `u8` and wraps. Lossless widening is implicit (`u8` to
+  `u8 + 100` stays `u8`. Lossless widening is implicit (`u8` to
   `int`, any int to `f64`, `f32` to `f64`); everything else is written out.
 - `+ - *` on integers panic on overflow in a debug build and wrap in
   `--release`. Hashes and random generators wrap on purpose with

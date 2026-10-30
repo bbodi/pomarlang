@@ -4,7 +4,7 @@
 # WASM=1 ./check.sh builds for wasm32 and runs each example under node.
 cd "$(dirname "$0")"
 target=""; run=""
-if [ -n "$WASM" ]; then target="--target wasm"; run="node ../rt/wasm/host.mjs"; fi
+if [ -n "$WASM" ]; then target="--target wasm"; run="node --stack-size=7800 ../rt/wasm/host.mjs"; fi
 pass=0; fail=0
 for f in [0-9]*.pmr; do
 	n=$(echo "$f" | sed 's/^[0-9]*_//; s/\.pmr$//')

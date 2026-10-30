@@ -45,6 +45,18 @@ int memcmp(const void *x, const void *y, size_t n) {
 	return 0;
 }
 size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+
+/* clang lowers 64-bit overflow checks to a 128-bit multiply, normally from compiler-rt */
+typedef union { __int128 v; struct { u64 lo, hi; } p; } U128;
+__int128 __multi3(__int128 a, __int128 b) {
+	U128 x, y, r; x.v = a; y.v = b;
+	u64 a0 = x.p.lo & 0xffffffffu, a1 = x.p.lo >> 32, b0 = y.p.lo & 0xffffffffu, b1 = y.p.lo >> 32;
+	u64 p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+	u64 mid = (p00 >> 32) + (p01 & 0xffffffffu) + (p10 & 0xffffffffu);
+	r.p.lo = (p00 & 0xffffffffu) | (mid << 32);
+	r.p.hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32) + x.p.lo * y.p.hi + x.p.hi * y.p.lo;
+	return r.v;
+}
 void abort(void) { host_exit(134); __builtin_unreachable(); }
 
 #define MAX_DEPTH 16

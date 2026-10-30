@@ -58,6 +58,9 @@ static int is_scalar(TypeId t) { return type_is_scalar(t); }
 static u32 tsize(TypeId t) { type_layout(t, NONE); return types.v[t].size; }
 static u32 talign(TypeId t) { type_layout(t, NONE); return types.v[t].align ? types.v[t].align : 1; }
 
+static const tyg_type *tgrecord(TypeId t);
+
+/* the tinygen type of a value: scalars as themselves, everything else as a record */
 static const tyg_type *tgtype(TypeId t) {
 	Type *ty = &types.v[t];
 	if (ty->tg) return ty->tg;
@@ -75,42 +78,51 @@ static const tyg_type *tgtype(TypeId t) {
 	case TY_F64: r = tyg_type_scalar(M, TYG_F64); break;
 	case TY_PTR: case TY_MAP: r = tyg_type_ptr(M); break;
 	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
-	default: {
-		type_layout(t, NONE);
-		ty = &types.v[t];
-		tyg_field f[64]; int n = 0;
-		const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *pt = tyg_type_ptr(M), *i32t = tyg_type_scalar(M, TYG_I32);
-		switch (ty->kind) {
-		case TY_STR: f[n].type = pt; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
-		case TY_STRING: case TY_ARRAY: f[n].type = pt; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
-		case TY_STRUCT:
-			for (u32 i = 0; i < ty->count && n < 64; i++) {
-				TField fl = tfields.v[ty->fields + i];
-				if (!tsize(fl.type)) continue;
-				f[n].type = tgtype(fl.type); f[n++].offset = fl.offset;
-			}
-			break;
-		case TY_OPT: f[n].type = i32t; f[n++].offset = 0; if (tsize(ty->a)) { f[n].type = tgtype(ty->a); f[n++].offset = ty->payload_off; } break;
-		case TY_RESULT:
-			f[n].type = i32t; f[n++].offset = 0;
-			if (tsize(ty->a)) { f[n].type = tgtype(ty->a); f[n++].offset = ty->payload_off; }
-			if (tsize(ty->b)) { f[n].type = tgtype(ty->b); f[n++].offset = ty->payload_off; }
-			break;
-		case TY_UNION: case TY_ERRSET:
-			f[n].type = i32t; f[n++].offset = 0;
-			for (u32 i = 0; i < ty->count && n < 64; i++) {
-				TypeId vt = tfields.v[ty->fields + i].type;
-				if (!tsize(vt)) continue;
-				f[n].type = tgtype(vt); f[n++].offset = ty->payload_off;
-			}
-			break;
-		}
-		u32 size = ty->size ? ty->size : 1;
-		r = tyg_type_record(M, size, ty->align ? ty->align : 1, f, n);
-	}
+	default: r = tgrecord(t); break;
 	}
 	types.v[t].tg = r;
 	return r;
+}
+
+/* inside a record a pointer is an 8-byte integer: every layout reserves 8 bytes for
+   it, also on wasm32, where a C pointer has 4 */
+static const tyg_type *tgfield(TypeId t) {
+	if (types.v[t].kind == TY_PTR || types.v[t].kind == TY_MAP) return tyg_type_scalar(M, TYG_I64);
+	return tgtype(t);
+}
+
+static const tyg_type *tgrecord(TypeId t) {
+	type_layout(t, NONE);
+	Type *ty = &types.v[t];
+	tyg_field f[64]; int n = 0;
+	const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *i32t = tyg_type_scalar(M, TYG_I32);
+	switch (ty->kind) {
+	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
+	case TY_STRING: case TY_ARRAY: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
+	case TY_STRUCT:
+		for (u32 i = 0; i < ty->count && n < 64; i++) {
+			TField fl = tfields.v[types.v[t].fields + i];
+			if (!tsize(fl.type)) continue;
+			f[n].type = tgfield(fl.type); f[n++].offset = fl.offset;
+		}
+		break;
+	case TY_OPT: f[n].type = i32t; f[n++].offset = 0; if (tsize(ty->a)) { f[n].type = tgfield(ty->a); f[n++].offset = ty->payload_off; } break;
+	case TY_RESULT:
+		f[n].type = i32t; f[n++].offset = 0;
+		if (tsize(ty->a)) { f[n].type = tgfield(ty->a); f[n++].offset = ty->payload_off; }
+		if (tsize(ty->b)) { f[n].type = tgfield(ty->b); f[n++].offset = ty->payload_off; }
+		break;
+	case TY_UNION: case TY_ERRSET:
+		f[n].type = i32t; f[n++].offset = 0;
+		for (u32 i = 0; i < ty->count && n < 64; i++) {
+			TypeId vt = tfields.v[types.v[t].fields + i].type;
+			if (!tsize(vt)) continue;
+			f[n].type = tgfield(vt); f[n++].offset = ty->payload_off;
+		}
+		break;
+	}
+	ty = &types.v[t];
+	return tyg_type_record(M, ty->size ? ty->size : 1, ty->align ? ty->align : 1, f, n);
 }
 
 static tyg_sig *sig_of(u32 s) {

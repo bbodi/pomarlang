@@ -320,7 +320,8 @@ int main(int argc, char **argv) {
 		if (pid == 0 && wasm) {
 			char host[4200]; snprintf(host, sizeof host, "%s/../rt/wasm/host.mjs", exe_dir);
 			char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 4));
-			int j = 0; nav[j++] = "node"; nav[j++] = host;
+			/* the program's recursion uses V8's stack; give it most of the 8 MB main thread */
+			int j = 0; nav[j++] = "node"; nav[j++] = "--stack-size=7800"; nav[j++] = host;
 			for (int i = 0; av[i]; i++) nav[j++] = av[i];
 			execvp("node", nav); perror("exec node"); _exit(127);
 		}
