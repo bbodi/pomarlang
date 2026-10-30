@@ -1,0 +1,174 @@
+/* The driver: load the modules a program imports, check them, generate code, link. */
+#include "sema.h"
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include <sys/wait.h>
+
+VecModule mods;
+VecU32 module_init_order;
+
+int gen_program(const char *obj_path, int emit_c);
+
+static char exe_dir[4096];
+static char std_dir[4096];
+
+static char *read_file(const char *path, u32 *len) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return NULL;
+	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+	char *b = xrealloc(NULL, (size_t)n + 1);
+	if (fread(b, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(b); return NULL; }
+	b[n] = 0; fclose(f);
+	*len = (u32)n;
+	return b;
+}
+
+static char *dir_of(const char *p) {
+	const char *s = strrchr(p, '/');
+	if (!s) return xstrdup(".");
+	char *d = xrealloc(NULL, (size_t)(s - p) + 1); memcpy(d, p, (size_t)(s - p)); d[s - p] = 0;
+	return d;
+}
+
+static u32 load_module(const char *path, StrId import_path, u32 tok) {
+	for (u32 i = 0; i < mods.n; i++) if (!strcmp(mods.v[i].path, path)) return i;
+	Module m = {0};
+	m.path = xstrdup(path);
+	m.src = read_file(path, &m.src_len);
+	if (!m.src) {
+		if (tok != NONE) error_at(tok, "cannot read module %s", path); else fprintf(stderr, "pomar: cannot read %s\n", path);
+		exit(1);
+	}
+	const char *base = strrchr(path, '/'); base = base ? base + 1 : path;
+	const char *dot = strrchr(base, '.');
+	m.name = intern(base, dot ? (u32)(dot - base) : (u32)strlen(base));
+	m.import_path = import_path;
+	vpush(mods, m);
+	u32 mi = mods.n - 1;
+	if (mods.n > 65000) fatal("too many modules");
+	lex_module(mi);
+	parse_module(mi);
+	return mi;
+}
+
+/* follow imports breadth first; modules[0] is the main module */
+static void load_imports(const char *root_dir) {
+	for (u32 mi = 0; mi < mods.n; mi++) {
+		u32 root = mods.v[mi].root;
+		sema_tables_grow();
+		for (u32 i = 0; i < NB(root); i++) {
+			u32 n = extra.v[NA(root) + i];
+			if (NK(n) != N_IMPORT) continue;
+			const char *ip = str_of(NA(n));
+			char path[8192];
+			if (!strncmp(ip, "std/", 4)) snprintf(path, sizeof path, "%s/%s.pmr", std_dir, ip + 4);
+			else snprintf(path, sizeof path, "%s/%s.pmr", root_dir, ip);
+			u32 target = load_module(path, NA(n), NT(n));
+			sema_tables_grow();
+			node_aux[n] = target;
+		}
+	}
+}
+
+/* imports must not form a cycle */
+static int visit(u32 m, u8 *state, VecU32 *order) {
+	if (state[m] == 2) return 1;
+	if (state[m] == 1) { fprintf(stderr, "error: import cycle through %s\n", mods.v[m].path); n_errors++; return 0; }
+	state[m] = 1;
+	u32 root = mods.v[m].root;
+	for (u32 i = 0; i < NB(root); i++) {
+		u32 n = extra.v[NA(root) + i];
+		if (NK(n) == N_IMPORT && !visit(node_aux[n], state, order)) return 0;
+	}
+	state[m] = 2;
+	vpush(*order, m);
+	return 1;
+}
+static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
+
+static void usage(void) {
+	fprintf(stderr,
+		"usage: pomar build file.pmr [-o out] [--emit-c] [--time]\n"
+		"       pomar run file.pmr [-- args...]\n"
+		"       pomar check file.pmr\n");
+	exit(2);
+}
+
+int main(int argc, char **argv) {
+	ssize_t n = readlink("/proc/self/exe", exe_dir, sizeof exe_dir - 1);
+	if (n > 0) { exe_dir[n] = 0; char *s = strrchr(exe_dir, '/'); if (s) *s = 0; } else strcpy(exe_dir, ".");
+	const char *env_std = getenv("POMAR_STD");
+	if (env_std) snprintf(std_dir, sizeof std_dir, "%s", env_std);
+	else snprintf(std_dir, sizeof std_dir, "%s/../std", exe_dir);
+
+	if (argc < 3) usage();
+	const char *cmd = argv[1];
+	const char *file = argv[2];
+	const char *out = NULL;
+	int emit_c = 0, timing = 0, run_args = argc;
+	for (int i = 3; i < argc; i++) {
+		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
+		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
+		else if (!strcmp(argv[i], "--time")) timing = 1;
+		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
+		else usage();
+	}
+	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check");
+	if (!is_run && !is_check && strcmp(cmd, "build")) usage();
+
+	double t0 = now_ms();
+	types_init();
+	char *root_dir = dir_of(file);
+	load_module(file, NONE, NONE);
+	load_imports(root_dir);
+	double t1 = now_ms();
+	if (n_errors) return 1;
+	u8 *state = xcalloc(mods.n);
+	for (u32 m = 0; m < mods.n; m++) if (!visit(m, state, &module_init_order)) break;
+	if (n_errors) return 1;
+	check_program();
+	double t2 = now_ms();
+	if (n_errors) return 1;
+	if (is_check) {
+		if (timing) fprintf(stderr, "parse %.1fms, check %.1fms, %u tokens, %u nodes\n", t1 - t0, t2 - t1, toks.n, nodes.n);
+		return 0;
+	}
+
+	char exe[4096], obj[4096];
+	if (out) snprintf(exe, sizeof exe, "%s", out);
+	else {
+		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
+		const char *dot = strrchr(base, '.');
+		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base);
+		else snprintf(exe, sizeof exe, "%.*s", dot ? (int)(dot - file) : (int)strlen(file), file);
+	}
+	snprintf(obj, sizeof obj, "%s.%s", exe, emit_c ? "c" : "o");
+	if (gen_program(obj, emit_c)) return 1;
+	double t3 = now_ms();
+	char cmdline[16384];
+	snprintf(cmdline, sizeof cmdline, "cc %s%s %s %s/rt.o -lm -o %s", emit_c ? "-O1 -w -I" : "", emit_c ? exe_dir : "", obj, exe_dir, exe);
+	if (emit_c) snprintf(cmdline, sizeof cmdline, "cc -O1 -w %s %s/rt.o -lm -o %s", obj, exe_dir, exe);
+	int rc = system(cmdline);
+	double t4 = now_ms();
+	if (timing) fprintf(stderr, "parse %.1fms, check %.1fms, gen %.1fms, link %.1fms; %u tokens, %u nodes, %u modules\n",
+		t1 - t0, t2 - t1, t3 - t2, t4 - t3, toks.n, nodes.n, mods.n);
+	if (rc != 0) { fprintf(stderr, "pomar: link failed\n"); return 1; }
+	if (!emit_c) remove(obj);
+	if (is_run) {
+		char **av = xcalloc(sizeof(char *) * (size_t)(argc + 2));
+		int k = 0;
+		av[k++] = exe;
+		for (int i = run_args; i < argc; i++) av[k++] = argv[i];
+		av[k] = NULL;
+		fflush(stdout);
+		pid_t pid = fork();
+		if (pid == 0) { execv(exe, av); perror("exec"); _exit(127); }
+		int status = 0;
+		waitpid(pid, &status, 0);
+		remove(exe);
+		if (WIFEXITED(status)) return WEXITSTATUS(status);
+		return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+	}
+	return 0;
+}

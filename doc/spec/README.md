@@ -1,0 +1,42 @@
+# Language spec
+
+A systems language for a tinygen backend, native and wasm32. Design goals,
+in order: compile speed, every mutation and resource hand-over visible at
+the call site, no implicit anything.
+
+| Chapter        | Covers                                                        |
+|----------------|---------------------------------------------------------------|
+| ownership.md   | own types, paths, the eight checker rules, containers of own values |
+| mutation.md    | `let` / `let mut`, `set`, `*T` / `*mut T`, call-site marks, deep read-only |
+| unions.md      | named variants, root type always written, matching, narrowing |
+| memory.md      | one image, arenas, `arena { }`, escape rule, fixed-capacity containers |
+| errors.md      | `error` declarations and sets, widening, `Result(T, E)`, `orelse` |
+| functions.md   | declarations, named args, dot-call sugar, numbers, operators  |
+| modules.md     | file = module, `::`, `pub`, dot-call lookup, parallel compile |
+| strings.md     | `Str`, `String`, `c'a'`, no `==` on `Str`                     |
+| structs.md     | every field named, no defaults, no embedding, no tuples       |
+| blocks.md      | `#block` inline functions, `for` sugar, control flow in blocks |
+| grammar.md     | tokens, newline rule, the whole grammar, why it is context free |
+| ffi.md         | `extern`, `#unsafe`, the full list of unchecked operations    |
+
+## Decisions in one place
+
+- Types: numeric types lowercase (`int`, `u8`, `f64`), everything else
+  CamelCase (`Str`, `String`, `bool` is the exception, `Nothing`, `Never`).
+- Marks: `set` on writes, `&mut x` / `mut p` / `own x` at call sites,
+  `let mut` on writable bindings, `own` on every own declaration, `#` on
+  every compile-time or unchecked thing.
+- No generics yet. `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are
+  intrinsics with the notation generics will use later.
+- No overloading, no methods, no closures, no precedence, no implicit
+  conversions except: own-type variant to its union, error to its superset,
+  lossless numeric widening, `T` to `?T`.
+
+## Deferred
+
+- `Pool(T)` with slot reuse.
+- Code point literal and type.
+- Generics: user-declared type parameters, `where own T` / `where plain T`
+  made available to user code.
+- Globals and the call-site invariant.
+- `if mut p as …` for writable narrowing: open in unions.md.

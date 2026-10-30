@@ -1,0 +1,79 @@
+# Modules
+
+One file is one module. A module is a compilation unit: the backend sees it
+once, and the checker needs only the signatures of what it imports.
+
+## 1. Import
+
+```
+import "std/array"
+import "net/pool"
+import "net/pool" as np        // rename when two last segments collide
+```
+
+The path is relative to the project root, or to the std root for `std/`.
+The module is referred to by its last path segment, or the `as` name.
+Imports are not transitive, and cycles are an error:
+`net/pool imports net/conn imports net/pool`.
+
+## 2. Qualified names
+
+Every use of an imported name is qualified with `::`. Nothing is ever
+pulled into the bare namespace.
+
+```
+let mut a = array::new(int, cap = 10)
+array::push(&mut a, 1)
+let p = pool::Pool { … }
+```
+
+A bare name always means something in the current module or a builtin, so
+reading a line never needs the import list.
+
+## 3. Dot-call lookup
+
+`x.f(y)` looks for `f` in two places, in order: the current module, then
+the module that declares the type of `x`. Nowhere else.
+
+```
+(&mut a).push(1)           // array::push, through Array's module
+(mut p).rename("a")        // pool::rename, through Pool's module
+fmt::dump(p)               // fmt is neither, stays qualified
+```
+
+Builtin types count as declared in a builtin module that is always in
+scope, so `a.len()` works without an import.
+
+## 4. `pub`
+
+A declaration is private to its module unless marked `pub`: functions,
+types, statics, errors. A `pub` function may not mention a private type in
+its signature. Struct fields are visible wherever the struct is, there is no
+per-field visibility.
+
+## 5. Statics and init
+
+Statics are initialised in declaration order within a module, and modules
+are initialised in dependency order, imports first. A static initializer
+may call functions. There is no other init hook.
+
+## 6. Compilation
+
+- Parsing a module needs nothing but its text, so every module parses in
+  parallel.
+- Checking a module needs the `pub` signatures of its imports. The
+  compiler extracts signatures in a first pass over every module, then
+  checks all module bodies in parallel.
+- Each module is one unit for the backend. Nothing across modules is
+  inlined by the frontend.
+- The name table is per module, so the lookup in section 3 is two hash
+  probes.
+
+## 7. Errors
+
+| Message                                    | Section |
+|--------------------------------------------|---------|
+| `import cycle: net/pool -> net/conn -> net/pool` | 1 |
+| `push is not declared here, write array::push`   | 2 |
+| `no rename for *mut Pool in this module or net/pool` | 3 |
+| `pub fn parse uses private type Lexer`     | 4       |

@@ -1,0 +1,2571 @@
+/* The checker: declarations, types, the single walk over each function body with
+ * the ownership state, and the side tables the code generator reads. */
+#include "sema.h"
+
+u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
+static u32 tables_n;
+u32 main_decl = NONE;
+VecU32 fn_order;
+VecU32 static_order;
+
+void sema_tables_grow(void) {
+	if (tables_n >= nodes.n) return;
+	u32 n = nodes.n + 1024;
+	node_type = xrealloc(node_type, n * 4); node_ref = xrealloc(node_ref, n * 4);
+	node_conv = xrealloc(node_conv, n * 4); node_cfl = xrealloc(node_cfl, n * 4); node_aux = xrealloc(node_aux, n * 4);
+	for (u32 i = tables_n; i < n; i++) { node_type[i] = T_BAD_ID; node_ref[i] = NONE; node_conv[i] = NONE; node_cfl[i] = 0; node_aux[i] = NONE; }
+	tables_n = n;
+}
+
+const char *bi_names[] = {
+	"", "push", "pop", "len", "cap", "clear", "at", "at_mut", "get", "swap_remove", "slice",
+	"last", "free", "drain", "resize", "insert_at", "remove_at",
+	"put", "has", "remove", "get_ptr",
+	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "parse_int", "parse_float",
+	"trim", "bytes",
+	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
+	"some", "none", "ok", "err", "replace", "take",
+	"min", "max", "abs", "clamp",
+	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
+	"asin", "acos", "atan", "fmod",
+	"each", "each_indexed", "range", "split", "chars",
+};
+static StrId bi_ids[BI_COUNT];
+
+/* ---- module scope: (module, name) -> decl ---- */
+static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
+static u32 mhash(u64 k) { k ^= k >> 33; k *= 0xff51afd7ed558ccdULL; k ^= k >> 33; return (u32)k; }
+static void mtab_put(u32 mod, StrId name, u32 decl) {
+	if ((mtab_n + 1) * 2 >= mtab_cap) {
+		u32 nc = mtab_cap ? mtab_cap * 2 : 1024;
+		u64 *nk = xrealloc(NULL, nc * 8); u32 *nv = xrealloc(NULL, nc * 4);
+		memset(nv, 0xff, nc * 4);
+		for (u32 i = 0; i < mtab_cap; i++) if (mtab_v[i] != NONE) {
+			u32 h = mhash(mtab_k[i]) & (nc - 1);
+			while (nv[h] != NONE) h = (h + 1) & (nc - 1);
+			nk[h] = mtab_k[i]; nv[h] = mtab_v[i];
+		}
+		free(mtab_k); free(mtab_v); mtab_k = nk; mtab_v = nv; mtab_cap = nc;
+	}
+	u64 k = ((u64)mod << 32) | name;
+	u32 h = mhash(k) & (mtab_cap - 1);
+	while (mtab_v[h] != NONE) { if (mtab_k[h] == k) { mtab_v[h] = decl; return; } h = (h + 1) & (mtab_cap - 1); }
+	mtab_k[h] = k; mtab_v[h] = decl; mtab_n++;
+}
+int module_lookup(u32 mod, StrId name) {
+	if (!mtab_cap) return -1;
+	u64 k = ((u64)mod << 32) | name;
+	u32 h = mhash(k) & (mtab_cap - 1);
+	while (mtab_v[h] != NONE) { if (mtab_k[h] == k) return (int)mtab_v[h]; h = (h + 1) & (mtab_cap - 1); }
+	return -1;
+}
+
+static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
+	Decl d = {0};
+	d.kind = (u8)kind; d.mod = (u16)mod; d.name = name; d.node = node; d.type = T_BAD_ID; d.aux = NONE; d.aux2 = 0; d.tok = tok;
+	vpush(decls, d);
+	return decls.n - 1;
+}
+
+/* ---- names ---- */
+static StrId S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
+	S_main, S_ptr, S_len, S_cap, S_file, S_line;
+static u32 cur_mod;
+static u32 next_error_tag = 1;
+
+static int is_builtin_type_name(StrId s) {
+	return s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
+}
+
+static u32 lookup_import(u32 mod, StrId name, u32 tok) {
+	int d = module_lookup(mod, name);
+	if (d < 0 || decls.v[d].kind != D_IMPORT) { error_at(tok, "%s is not an imported module", str_of(name)); return NONE; }
+	return decls.v[d].aux;
+}
+
+/* A name from another module must be pub. */
+static int visible(u32 d, u32 tok) {
+	if (decls.v[d].mod != cur_mod && !(decls.v[d].flags & DF_PUB)) {
+		error_at(tok, "%s is private to module %s", str_of(decls.v[d].name), str_of(mods.v[decls.v[d].mod].name));
+		return 0;
+	}
+	return 1;
+}
+
+static TypeId resolve_type(u32 n);
+
+/* Camel path, maybe qualified: a type, or a variant of a union. */
+static TypeId resolve_type_name(u32 n, int allow_variant) {
+	u32 rec = NB(n);
+	u32 nn = extra.v[rec];
+	StrId first = extra.v[rec + 1];
+	u32 na = extra.v[rec + 1 + nn];
+	u32 *args = &extra.v[rec + 2 + nn];
+	u32 tok = NT(n);
+	TypeId t = NONE;
+	u32 mod = cur_mod;
+	if (NA(n) != NONE) {
+		mod = lookup_import(cur_mod, NA(n), tok);
+		if (mod == NONE) return T_BAD_ID;
+	}
+	int d = module_lookup(mod, first);
+	if (d >= 0 && decls.v[d].kind == D_TYPE) {
+		if (mod != cur_mod) visible((u32)d, tok);
+		t = decls.v[d].type;
+		if (na) error_at(tok, "%s takes no type arguments", str_of(first));
+	} else if (NA(n) == NONE && is_builtin_type_name(first)) {
+		if (first == S_Str) t = T_STR_ID;
+		else if (first == S_String) t = T_STRING_ID;
+		else if (first == S_Nothing) t = T_NOTHING_ID;
+		else if (first == S_Never) t = T_NEVER_ID;
+		else if (first == S_SourceLoc) t = T_SOURCELOC;
+		else if (first == S_Array) {
+			if (na != 1) { error_at(tok, "Array takes one type: Array(T)"); return T_BAD_ID; }
+			t = type_array(resolve_type(args[0]));
+		} else if (first == S_Map) {
+			if (na != 2) { error_at(tok, "Map takes two types: Map(K, V)"); return T_BAD_ID; }
+			TypeId k = resolve_type(args[0]);
+			t = type_map(k, resolve_type(args[1]));
+			if (type_is_own(k)) error_at(tok, "Map keys must be plain");
+		} else if (first == S_Result) {
+			if (na != 2) { error_at(tok, "Result takes two types: Result(T, E)"); return T_BAD_ID; }
+			TypeId e = resolve_type(args[1]);
+			if (types.v[e].kind != TY_ERRSET && !(types.v[e].flags & TF_ERROR)) error_at(tok, "the error type of a Result must be an error or an error set, not %s", type_str(e));
+			t = type_result(resolve_type(args[0]), e);
+		}
+		if ((first == S_Str || first == S_String || first == S_Nothing || first == S_Never) && na) error_at(tok, "%s takes no type arguments", str_of(first));
+	} else {
+		error_at(tok, "unknown type %s", str_of(first));
+		return T_BAD_ID;
+	}
+	for (u32 i = 1; i < nn; i++) {
+		StrId vn = extra.v[rec + 1 + i];
+		Type *ty = &types.v[t];
+		if (ty->kind == TY_UNION && allow_variant) {
+			TypeId v = tfield_type(t, vn, NULL, NULL);
+			if (v == NONE) { error_at(tok, "%s has no variant %s", type_str(t), str_of(vn)); return T_BAD_ID; }
+			t = v;
+		} else { error_at(tok, "%s has no nested type %s", type_str(t), str_of(vn)); return T_BAD_ID; }
+	}
+	return t;
+}
+
+static TypeId resolve_type(u32 n) {
+	switch (NK(n)) {
+	case N_TY_NUM: return num_type_of_kw(NX(n));
+	case N_TY_PTR: return type_ptr(resolve_type(NA(n)), NF(n) & F_MUT);
+	case N_TY_OPT: return type_opt(resolve_type(NA(n)));
+	case N_TY_NAME: return resolve_type_name(n, 1);
+	case N_TY_ANON: {
+		TypeId t = type_new(TY_STRUCT, NONE);
+		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
+		for (u32 i = 0; i < NB(n); i++) { TField f = {TOKSTR(NT(extra.v[NA(n) + i])), T_BAD_ID, 0, NT(extra.v[NA(n) + i])}; vpush(tfields, f); }
+		for (u32 i = 0; i < NB(n); i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[NA(n) + i]));
+		/* identical anonymous structs are one type */
+		for (TypeId o = T_FIXED_COUNT; o < t; o++) {
+			Type *a = &types.v[o], *b = &types.v[t];
+			if (a->kind != TY_STRUCT || a->name != NONE || a->count != b->count || (a->flags & TF_VARIANT)) continue;
+			int same = 1;
+			for (u32 i = 0; i < a->count && same; i++)
+				same = tfields.v[a->fields + i].name == tfields.v[b->fields + i].name && tfields.v[a->fields + i].type == tfields.v[b->fields + i].type;
+			if (same) { types.n--; return o; }
+		}
+		type_layout(t, NT(n));
+		return t;
+	}
+	case N_TY_BLOCK: {
+		u32 rec = NA(n);
+		u32 ps = extra.v[rec], np = extra.v[rec + 1], ret = extra.v[rec + 2];
+		TypeId t = type_new(TY_BLOCK, NONE);
+		types.v[t].fields = tfields.n; types.v[t].count = np;
+		for (u32 i = 0; i < np; i++) { u32 p = extra.v[ps + i]; TField f = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1u : 0u, NT(p)}; vpush(tfields, f); }
+		for (u32 i = 0; i < np; i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[ps + i]));
+		types.v[t].b = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
+		types.v[t].flags |= TF_DONE;
+		return t;
+	}
+	}
+	error_at(NT(n), "expected a type");
+	return T_BAD_ID;
+}
+
+static void fill_fields(TypeId t, u32 start, u32 count) {
+	types.v[t].fields = tfields.n; types.v[t].count = count;
+	for (u32 i = 0; i < count; i++) {
+		u32 f = extra.v[start + i];
+		for (u32 j = 0; j < i; j++) if (tfields.v[types.v[t].fields + j].name == TOKSTR(NT(f))) error_at(NT(f), "field %s declared twice", str_of(TOKSTR(NT(f))));
+		TField tf = {TOKSTR(NT(f)), T_BAD_ID, 0, NT(f)}; vpush(tfields, tf);
+	}
+	for (u32 i = 0; i < count; i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[start + i]));
+}
+
+/* ---- collection ---- */
+static void collect_module(u32 mi) {
+	cur_mod = mi;
+	u32 root = mods.v[mi].root;
+	for (u32 i = 0; i < NB(root); i++) {
+		u32 n = extra.v[NA(root) + i];
+		StrId name = TOKSTR(NT(n));
+		int kind = -1;
+		switch (NK(n)) {
+		case N_FN: kind = D_FN; break;
+		case N_EXTERN: kind = D_EXTERN; break;
+		case N_STRUCT: case N_UNION: case N_ERROR: case N_ERRSET: kind = D_TYPE; break;
+		case N_STATIC: kind = D_STATIC; break;
+		case N_IMPORT: kind = D_IMPORT; break;
+		}
+		if (kind < 0) continue;
+		if (kind == D_IMPORT) {
+			/* the driver resolved the module index into node_aux */
+			u32 target = node_aux[n];
+			StrId alias = NB(n) != NONE ? NB(n) : mods.v[target].name;
+			u32 d = new_decl(D_IMPORT, mi, alias, n, NT(n));
+			decls.v[d].aux = target;
+			if (module_lookup(mi, alias) >= 0) error_at(NT(n), "%s already declared", str_of(alias));
+			mtab_put(mi, alias, d);
+			continue;
+		}
+		if (module_lookup(mi, name) >= 0) { error_at(NT(n), "%s already declared", str_of(name)); continue; }
+		if (kind == D_TYPE && is_builtin_type_name(name)) error_at(NT(n), "%s is a builtin type", str_of(name));
+		u32 d = new_decl(kind, mi, name, n, NT(n));
+		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
+		if (kind == D_STATIC && (NF(n) & F_MUT)) decls.v[d].flags |= DF_MUT;
+		if (kind == D_STATIC && !(NF(n) & F_MUT)) decls.v[d].flags |= DF_RO;
+		mtab_put(mi, name, d);
+		node_ref[n] = d;
+		if (kind == D_TYPE) {
+			int tk = NK(n) == N_STRUCT || NK(n) == N_ERROR ? TY_STRUCT : NK(n) == N_UNION ? TY_UNION : TY_ERRSET;
+			TypeId t = type_new(tk, name);
+			types.v[t].decl = d;
+			if (NF(n) & F_OWN) types.v[t].flags |= TF_DECLOWN;
+			if (NF(n) & F_PACKED) types.v[t].flags |= TF_PACKED;
+			if (NK(n) == N_ERROR) { types.v[t].flags |= TF_ERROR; types.v[t].tag = next_error_tag++; }
+			decls.v[d].type = t;
+		}
+	}
+}
+
+static void flatten_errset(TypeId set, TypeId member, u32 tok, VecU32 *out) {
+	Type *m = &types.v[member];
+	if (m->kind == TY_ERRSET) {
+		if (m->flags & TF_BUSY) { error_at(tok, "error set %s contains itself", type_str(member)); return; }
+		if (m->count == NONE) return;
+		for (u32 i = 0; i < m->count; i++) flatten_errset(set, tfields.v[m->fields + i].type, tok, out);
+		return;
+	}
+	if (!(m->flags & TF_ERROR)) { error_at(tok, "%s is not an error", type_str(member)); return; }
+	for (u32 i = 0; i < out->n; i++) if (out->v[i] == member) return;
+	vpush(*out, member);
+}
+
+static void resolve_errset(u32 d);
+
+static void resolve_type_decl(u32 d) {
+	u32 n = decls.v[d].node;
+	TypeId t = decls.v[d].type;
+	cur_mod = decls.v[d].mod;
+	switch (NK(n)) {
+	case N_STRUCT: case N_ERROR: fill_fields(t, NA(n), NB(n)); break;
+	case N_UNION: {
+		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
+		for (u32 i = 0; i < NB(n); i++) {
+			u32 v = extra.v[NA(n) + i];
+			for (u32 j = 0; j < i; j++) if (tfields.v[types.v[t].fields + j].name == TOKSTR(NT(v))) error_at(NT(v), "variant %s declared twice", str_of(TOKSTR(NT(v))));
+			TField tf = {TOKSTR(NT(v)), T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
+		}
+		for (u32 i = 0; i < NB(n); i++) {
+			u32 v = extra.v[NA(n) + i];
+			TypeId vt = type_new(TY_STRUCT, TOKSTR(NT(v)));
+			types.v[vt].flags |= TF_VARIANT;
+			types.v[vt].a = t; types.v[vt].b = i; types.v[vt].decl = d;
+			if (NF(v) & F_HASFIELDS) fill_fields(vt, NB(v), NX(v));
+			else if (NA(v) != NONE) {
+				types.v[vt].fields = tfields.n; types.v[vt].count = 1;
+				TField tf = {S_value, T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
+				tfields.v[types.v[vt].fields].type = resolve_type(NA(v));
+			}
+			tfields.v[types.v[t].fields + i].type = vt;
+		}
+		break;
+	}
+	case N_ERRSET: resolve_errset(d); break;
+	}
+}
+
+static void resolve_errset(u32 d) {
+	u32 n = decls.v[d].node;
+	TypeId t = decls.v[d].type;
+	if (types.v[t].count || (types.v[t].flags & TF_BUSY)) return;
+	types.v[t].flags |= TF_BUSY;
+	VecU32 members = {0};
+	u32 save = cur_mod; cur_mod = decls.v[d].mod;
+	for (u32 i = 0; i < NB(n); i++) {
+		u32 tn = extra.v[NA(n) + i];
+		TypeId m = resolve_type_name(tn, 0);
+		if (types.v[m].kind == TY_ERRSET && types.v[m].decl != NONE && !types.v[m].count) resolve_errset(types.v[m].decl);
+		flatten_errset(t, m, NT(tn), &members);
+	}
+	cur_mod = save;
+	types.v[t].flags &= ~TF_BUSY;
+	types.v[t].fields = tfields.n; types.v[t].count = members.n;
+	for (u32 i = 0; i < members.n; i++) { TField tf = {types.v[members.v[i]].name, members.v[i], 0, NT(n)}; vpush(tfields, tf); }
+	free(members.v);
+}
+
+static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
+	Sig s = {0};
+	s.pstart = sparams.n; s.np = np; s.node = decls.v[d].node; s.decl = d; s.is_extern = (u8)is_extern;
+	s.local_first = s.local_end = NONE; s.link = NONE;
+	for (u32 i = 0; i < np; i++) {
+		u32 p = extra.v[ps + i];
+		SigParam sp = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE};
+		for (u32 j = 0; j < i; j++) if (sparams.v[s.pstart + j].name == sp.name) error_at(NT(p), "parameter %s declared twice", str_of(sp.name));
+		vpush(sparams, sp);
+	}
+	for (u32 i = 0; i < np; i++) {
+		TypeId pt = resolve_type(NA(extra.v[ps + i]));
+		sparams.v[s.pstart + i].type = pt;
+		if (types.v[pt].kind == TY_BLOCK) {
+			s.is_inline = 1;
+			if (is_extern) error_at(sparams.v[s.pstart + i].tok, "an extern cannot take a #block");
+		}
+		if (sparams.v[s.pstart + i].own && !type_is_own(pt) && types.v[pt].kind != TY_BLOCK) { /* `own` on a plain parameter is allowed and means nothing */ }
+		if (type_is_own(pt) && !sparams.v[s.pstart + i].own && types.v[pt].kind != TY_PTR)
+			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
+	}
+	s.ret = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
+	vpush(sigs, s);
+	decls.v[d].aux = sigs.n - 1;
+	if (s.is_inline) decls.v[d].flags |= DF_INLINE;
+}
+
+/* ffi: only scalars and pointers to them cross */
+static int ffi_ok(TypeId t) {
+	Type *ty = &types.v[t];
+	if (type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_NOTHING) return 1;
+	if (ty->kind == TY_PTR) {
+		Type *p = &types.v[ty->a];
+		return type_is_num(ty->a) || p->kind == TY_BOOL || p->kind == TY_PTR || (p->kind == TY_STRUCT && !(p->flags & (TF_OWN))) || p->kind == TY_NOTHING;
+	}
+	return 0;
+}
+
+static void resolve_sigs(void) {
+	for (u32 d = 0; d < decls.n; d++) {
+		Decl *dd = &decls.v[d];
+		cur_mod = dd->mod;
+		u32 n = dd->node;
+		if (dd->kind == D_FN) {
+			u32 rec = NA(n);
+			if (extra.v[rec + 4]) error_at(extra.v[rec + 5], "where clauses are only for builtin generics; user generics do not exist yet");
+			sig_from(d, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 0);
+			if (decls.v[d].name == S_main && decls.v[d].mod == 0) main_decl = d;
+		} else if (dd->kind == D_EXTERN) {
+			u32 rec = NA(n);
+			sig_from(d, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 1);
+			Sig *s = &sigs.v[decls.v[d].aux];
+			s->link = extra.v[rec + 3];
+			for (u32 i = 0; i < s->np; i++) if (!ffi_ok(sparams.v[s->pstart + i].type))
+				error_at(sparams.v[s->pstart + i].tok, "%s cannot cross an extern boundary%s", type_str(sparams.v[s->pstart + i].type),
+					sparams.v[s->pstart + i].type == T_STR_ID ? ", pass ptr and len" : "");
+			if (!ffi_ok(s->ret)) error_at(NT(n), "%s cannot cross an extern boundary", type_str(s->ret));
+		}
+	}
+}
+
+/* ======================================================================
+ * Function state: scopes, reachability, and the ownership bitset.
+ * ====================================================================== */
+
+typedef struct { StrId name; u32 decl; } Local;
+static VEC(Local) locals;
+static VEC(u32) scope_marks;
+
+static Sig *fsig;               /* function being checked */
+static u32 fsig_id;
+static TypeId fret;
+static int reach;               /* current point is reachable */
+static u32 arena_depth;
+
+/* paths */
+typedef struct { u32 parent, end; TypeId type; StrId name; u32 decl; } Path;
+static VEC(Path) paths;
+static VEC(u64) st;             /* consumed bits of the current point */
+
+typedef struct { u64 *w; u32 n; } Snap;
+static Snap snap_take(void) {
+	Snap s; s.n = paths.n; u32 nw = (paths.n + 63) / 64;
+	s.w = xrealloc(NULL, (nw ? nw : 1) * 8); memcpy(s.w, st.v, nw * 8); return s;
+}
+static void snap_restore(Snap s) {
+	u32 nw = (s.n + 63) / 64;
+	memcpy(st.v, s.w, nw * 8);
+	/* paths created after the snapshot keep their own bits; they are out of scope */
+}
+static void snap_free(Snap *s) { free(s->w); s->w = NULL; }
+static int bit(u32 p) { return (st.v[p / 64] >> (p % 64)) & 1; }
+static int snap_bit(Snap *s, u32 p) { return (s->w[p / 64] >> (p % 64)) & 1; }
+static void setbit(u32 p, int v) { if (v) st.v[p / 64] |= 1ull << (p % 64); else st.v[p / 64] &= ~(1ull << (p % 64)); }
+
+static u32 add_path(u32 parent, TypeId type, StrId name, u32 decl) {
+	Path p = {parent, 0, type, name, decl};
+	vpush(paths, p);
+	u32 id = paths.n - 1;
+	while (st.n * 64 < paths.n) vpush(st, 0);
+	setbit(id, 0);
+	if (types.v[type].kind == TY_STRUCT) {
+		Type *t = &types.v[type];
+		for (u32 i = 0; i < t->count; i++) {
+			TField f = tfields.v[types.v[type].fields + i];
+			if (type_is_own(f.type)) add_path(id, f.type, f.name, decl);
+		}
+	}
+	paths.v[id].end = paths.n;
+	return id;
+}
+
+static const char *path_name(u32 p) {
+	static char buf[512];
+	u32 chain[32]; int n = 0;
+	for (u32 q = p; q != NONE && n < 32; q = paths.v[q].parent) chain[n++] = q;
+	buf[0] = 0;
+	for (int i = n - 1; i >= 0; i--) {
+		if (i != n - 1) strncat(buf, ".", sizeof buf - strlen(buf) - 1);
+		strncat(buf, str_of(paths.v[chain[i]].name), sizeof buf - strlen(buf) - 1);
+	}
+	return buf;
+}
+
+/* first live leaf under p, for messages */
+static u32 first_live(u32 p) {
+	for (u32 q = p + 1; q < paths.v[p].end; q++) if (!bit(q) && paths.v[q].end == q + 1) return q;
+	return p;
+}
+static int any_consumed(u32 p) { for (u32 q = p; q < paths.v[p].end; q++) if (bit(q)) return 1; return 0; }
+
+static void propagate_up(u32 p) {
+	u32 q = paths.v[p].parent;
+	while (q != NONE) {
+		int all = 1;
+		for (u32 c = q + 1; c < paths.v[q].end; c = paths.v[c].end) if (!bit(c)) { all = 0; break; }
+		if (!all) break;
+		setbit(q, 1);
+		q = paths.v[q].parent;
+	}
+}
+
+static void path_consume(u32 p, u32 tok) {
+	if (!reach) return;
+	if (bit(p)) { error_at(tok, "use of consumed path %s", path_name(p)); return; }
+	if (any_consumed(p)) { error_at(tok, "%s is partially consumed", path_name(p)); return; }
+	for (u32 q = p; q < paths.v[p].end; q++) setbit(q, 1);
+	propagate_up(p);
+}
+static void path_use(u32 p, int exact, u32 tok) {
+	if (!reach) return;
+	if (bit(p)) { error_at(tok, "use of consumed path %s", path_name(p)); return; }
+	if (exact && any_consumed(p)) error_at(tok, "%s is partially consumed", path_name(p));
+}
+static void path_assign(u32 p, u32 tok) {
+	if (!reach) return;
+	for (u32 q = p; q < paths.v[p].end; q++) if (!bit(q) && paths.v[q].end == q + 1) {
+		error_at(tok, "assignment would drop live own value %s", path_name(q));
+		break;
+	}
+	for (u32 q = p; q < paths.v[p].end; q++) setbit(q, 0);
+	for (u32 q = paths.v[p].parent; q != NONE; q = paths.v[q].parent) setbit(q, 0);
+}
+
+/* own bindings of the scopes from `mark` up must be consumed */
+static void check_consumed_from(u32 mark, u32 tok, const char *where) {
+	if (!reach) return;
+	for (u32 i = mark; i < locals.n; i++) {
+		Decl *d = &decls.v[locals.v[i].decl];
+		if ((d->kind == D_LOCAL || d->kind == D_PARAM) && d->aux != NONE && !(d->flags & DF_BORROW)) {
+			u32 p = d->aux;
+			if (!bit(p)) {
+				u32 l = first_live(p);
+				error_at(tok, "%s not consumed %s", path_name(l), where);
+				note_at(d->tok, "%s is declared here", str_of(d->name));
+			}
+		}
+	}
+}
+
+static void scope_push(void) { vpush(scope_marks, locals.n); }
+static void scope_pop(u32 tok) {
+	u32 mark = scope_marks.v[--scope_marks.n];
+	check_consumed_from(mark, tok, "at end of scope");
+	locals.n = mark;
+}
+
+static u32 declare_local(int kind, StrId name, TypeId type, u32 tok, int flags) {
+	u32 d = new_decl(kind, cur_mod, name, NONE, tok);
+	decls.v[d].type = type;
+	decls.v[d].flags = (u16)flags;
+	decls.v[d].aux2 = arena_depth;
+	if (type_is_own(type) && !(flags & DF_BORROW)) decls.v[d].aux = add_path(NONE, type, name, d);
+	Local l = {name, d};
+	vpush(locals, l);
+	return d;
+}
+
+static int lookup_local(StrId name) {
+	for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name == name) return (int)locals.v[i].decl;
+	return -1;
+}
+
+/* loops */
+enum { LK_LOOP, LK_BLOCK };
+typedef struct {
+	int kind;
+	StrId label;
+	u32 locals_mark;
+	Snap entry;
+	Snap brk; int has_brk;
+	int is_while;          /* the loop has an exit test: exit state is the entry state */
+	int own_block;         /* a #block with own parameters */
+	int block_breakable;   /* break inside the block reaches a loop in the inline function */
+	u32 arena;
+	TypeId block_ret;
+} LoopCtx;
+static VEC(LoopCtx) loops;
+
+static void loop_state_check(LoopCtx *lc, u32 tok, const char *what) {
+	if (!reach) return;
+	for (u32 p = 0; p < lc->entry.n; p++) if (snap_bit(&lc->entry, p) != bit(p)) {
+		if (bit(p)) error_at(tok, "%s body consumes outer path %s", what, path_name(p));
+		else error_at(tok, "%s body revives outer path %s", what, path_name(p));
+		break;
+	}
+}
+
+/* ======================================================================
+ * Expressions
+ * ====================================================================== */
+
+enum { MV_BORROW, MV_MOVE, MV_RET };
+
+static int suppress_use;
+static int in_unsafe;
+static u32 for_block_body = NONE;   /* body supplied by a for loop to the call being checked */
+static u32 for_node_cur = NONE;
+
+typedef struct { u32 place; TypeId vt; u32 off; int via_ptr; int ptr_mut; } Narrow;
+static VEC(Narrow) narrows;
+
+static TypeId check_expr(u32 n, TypeId exp);
+static TypeId check_value(u32 n, TypeId exp, int mv);
+static void check_stmt(u32 n);
+static TypeId check_block(u32 n);
+static TypeId check_block_value(u32 n, TypeId exp);
+static TypeId check_if(u32 n, TypeId exp, int as_value);
+static TypeId check_match(u32 n, TypeId exp, int as_value);
+static TypeId check_call(u32 n, TypeId exp);
+static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out);
+
+static TypeId set_type(u32 n, TypeId t) { node_type[n] = t; return t; }
+
+static int is_lit(u32 n) {
+	int k = NK(n);
+	if (k == N_INT || k == N_FLOAT) return 1;
+	if (k == N_UN && NX(n) == T_MINUS) return is_lit(NA(n));
+	return 0;
+}
+
+static int is_place(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: {
+		u32 d = node_ref[n];
+		if (d == NONE || (node_cfl[n] & C_BUILTIN)) return 0;
+		int k = decls.v[d].kind;
+		return k == D_LOCAL || k == D_PARAM || k == D_STATIC;
+	}
+	case N_FIELDX: case N_INDEX: case N_DEREF: return 1;
+	}
+	return 0;
+}
+
+static int writable(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: {
+		u32 d = node_ref[n];
+		if (d == NONE) return 0;
+		if (node_cfl[n] & C_NARROW_PTR) return types.v[node_type[n]].b != 0;
+		return (decls.v[d].flags & DF_MUT) != 0;
+	}
+	case N_FIELDX:
+		if (node_cfl[n] & C_NARROW_PTR) return types.v[node_type[n]].b != 0;
+		if (node_cfl[n] & C_AUTODEREF) return types.v[node_type[NA(n)]].b != 0;
+		return writable(NA(n));
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		if (types.v[bt].kind == TY_PTR) return types.v[bt].b != 0 && types.v[types.v[bt].a].kind != TY_STR;
+		if (types.v[bt].kind == TY_STR) return 0;
+		return writable(NA(n));
+	}
+	case N_DEREF: return types.v[node_type[NA(n)]].b != 0;
+	}
+	return 0;
+}
+
+/* the ownership path a place names; exact = the place is the path itself */
+static u32 place_path(u32 n, int *exact) {
+	*exact = 0;
+	switch (NK(n)) {
+	case N_IDENT: {
+		u32 d = node_ref[n];
+		if (d == NONE || (node_cfl[n] & (C_BUILTIN | C_NARROW))) return NONE;
+		if (decls.v[d].kind != D_LOCAL && decls.v[d].kind != D_PARAM) return NONE;
+		if (decls.v[d].aux == NONE) return NONE;
+		*exact = 1;
+		return decls.v[d].aux;
+	}
+	case N_FIELDX: {
+		if (node_cfl[n] & (C_AUTODEREF | C_NARROW)) return NONE;
+		int ex;
+		u32 b = place_path(NA(n), &ex);
+		if (b == NONE) return NONE;
+		if (!ex) return b;
+		StrId f = TOKSTR(NT(n));
+		for (u32 c = b + 1; c < paths.v[b].end; c = paths.v[c].end) if (paths.v[c].name == f) { *exact = 1; return c; }
+		return b;
+	}
+	}
+	return NONE;
+}
+
+static int place_root_depth(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; if (d == NONE) return 0; return decls.v[d].kind == D_LOCAL ? (int)decls.v[d].aux2 : 0; }
+	case N_FIELDX: case N_INDEX: return (node_cfl[n] & C_AUTODEREF) ? 0 : place_root_depth(NA(n));
+	case N_MARK: return place_root_depth(NA(n));
+	}
+	return 0;
+}
+/* the arena depth a value's memory may belong to */
+static int value_depth(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth(n);
+	case N_MARK: return value_depth(NA(n));
+	case N_STR: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
+	case N_TYPEREF: return 0;
+	}
+	return (int)arena_depth;
+}
+static void check_escape(u32 val, TypeId t, int target_depth, u32 tok) {
+	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
+	int vd = value_depth(val);
+	if (vd > target_depth) error_at(tok, "this value holds memory of an inner arena block and cannot leave it, use copy");
+}
+
+static void check_launder(u32 n, TypeId t, u32 tok) {
+	if ((node_cfl[n] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(n))
+		error_at(tok, "read-only value cannot be stored as %s: it holds a *mut", type_str(t));
+}
+
+static int widen_ok(TypeId from, TypeId to) {
+	if (type_is_int(from) && type_is_int(to)) {
+		int sf = type_is_signed(from), st2 = type_is_signed(to);
+		if (sf == st2) return type_bits(to) >= type_bits(from);
+		if (!sf && st2) return type_bits(to) > type_bits(from);
+		return 0;
+	}
+	if (type_is_int(from) && type_is_float(to)) return types.v[to].kind == TY_F64 || type_bits(from) <= 16;
+	if (types.v[from].kind == TY_F32 && types.v[to].kind == TY_F64) return 1;
+	return 0;
+}
+
+static int convertible(TypeId from, TypeId to) {
+	if (from == to) return 1;
+	Type *f = &types.v[from], *t = &types.v[to];
+	if (f->kind == TY_NEVER || f->kind == TY_BAD || t->kind == TY_BAD) return 1;
+	if (type_is_num(from) && type_is_num(to)) return widen_ok(from, to);
+	if ((f->flags & TF_VARIANT) && f->a == to) return 1;
+	if (t->kind == TY_ERRSET && ((f->flags & TF_ERROR) || f->kind == TY_ERRSET)) return errset_contains(to, from);
+	if (t->kind == TY_OPT) { if (f->kind == TY_NONE_LIT) return 1; return convertible(from, t->a); }
+	if (f->kind == TY_STRING && t->kind == TY_STR) return 1;
+	if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && f->b && !t->b) return 1;
+	return 0;
+}
+
+static int coerce(u32 n, TypeId from, TypeId to, u32 tok) {
+	if (to == NONE || from == to) return 1;
+	if (convertible(from, to)) {
+		if (types.v[from].kind != TY_NEVER && types.v[from].kind != TY_BAD && types.v[to].kind != TY_BAD) node_conv[n] = to;
+		return 1;
+	}
+	Type *f = &types.v[from], *t = &types.v[to];
+	if (type_is_num(from) && type_is_num(to))
+		error_at(tok, "%s to %s %s, use #cast", type_str(from), type_str(to), type_is_float(from) && type_is_int(to) ? "loses precision" : "may lose information");
+	else if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && !f->b && t->b) error_at(tok, "*T does not convert to *mut T");
+	else if (type_is_int(from) && t->kind == TY_UNION) error_at(tok, "%s does not convert to %s", type_str(from), type_str(to));
+	else if (t->kind == TY_ERRSET && (f->flags & TF_ERROR)) error_at(tok, "%s is not in %s", type_str(from), type_str(to));
+	else if (f->kind == TY_NONE_LIT) error_at(tok, "none needs an optional type, not %s", type_str(to));
+	else error_at(tok, "expected %s, found %s", type_str(to), type_str(from));
+	return 0;
+}
+
+static int fits(u64 v, TypeId t, int neg) {
+	if (type_is_float(t)) return 1;
+	int bits = type_bits(t);
+	if (type_is_signed(t)) {
+		if (neg) return bits == 64 ? v <= (1ull << 63) : v <= (1ull << (bits - 1));
+		return bits == 64 ? v <= (u64)INT64_MAX : v < (1ull << (bits - 1));
+	}
+	if (neg) return v == 0;
+	return bits == 64 ? 1 : v < (1ull << bits);
+}
+
+static TypeId lit_target(TypeId exp) {
+	if (exp == NONE) return NONE;
+	if (types.v[exp].kind == TY_OPT) exp = types.v[exp].a;
+	return type_is_num(exp) ? exp : NONE;
+}
+
+static TypeId check_int_lit(u32 n, TypeId exp, int neg) {
+	u64 v = nums.v[NA(n)];
+	TypeId t = lit_target(exp);
+	if (t == NONE) t = T_INT_ID;
+	if (!fits(v, t, neg)) error_at(NT(n), "%s%llu does not fit %s", neg ? "-" : "", (unsigned long long)v, type_str(t));
+	return set_type(n, t);
+}
+
+static void narrow_lookup(u32 n) {
+	for (u32 i = narrows.n; i-- > 0;) {
+		Narrow *w = &narrows.v[i];
+		u32 a = n, b = w->place;
+		int same = 1;
+		for (;;) {
+			if (NK(a) != NK(b)) { same = 0; break; }
+			if (NK(a) == N_IDENT) { same = node_ref[a] == node_ref[b] && node_ref[a] != NONE; break; }
+			if (NK(a) == N_FIELDX) { if (TOKSTR(NT(a)) != TOKSTR(NT(b))) { same = 0; break; } a = NA(a); b = NA(b); continue; }
+			same = 0; break;
+		}
+		if (!same) continue;
+		node_type[n] = w->via_ptr ? type_ptr(w->vt, w->ptr_mut) : w->vt;
+		node_cfl[n] |= C_NARROW | (w->via_ptr ? C_NARROW_PTR : 0);
+		/* field accesses keep their field offset in the low bits */
+		node_aux[n] = (NK(n) == N_FIELDX ? (node_aux[n] & 0xFFFFFu) : 0) | (w->off << 20);
+		return;
+	}
+}
+
+static void use_place(u32 n) {
+	if (suppress_use) return;
+	int ex; u32 p = place_path(n, &ex);
+	if (p != NONE) path_use(p, ex, NT(n));
+}
+
+static TypeId static_type(u32 d);
+
+static TypeId check_ident(u32 n, TypeId exp) {
+	StrId name = NA(n);
+	int d = lookup_local(name);
+	if (d < 0) d = module_lookup(cur_mod, name);
+	if (d < 0) {
+		if (name == S_none) {
+			node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_NONE_V;
+			if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
+			return set_type(n, T_NONELIT_ID);
+		}
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
+		error_at(NT(n), "unknown name %s", str_of(name));
+		return set_type(n, T_BAD_ID);
+	}
+	node_ref[n] = (u32)d;
+	Decl *dd = &decls.v[d];
+	switch (dd->kind) {
+	case D_LOCAL: case D_PARAM: {
+		if (types.v[dd->type].kind == TY_BLOCK) { error_at(NT(n), "%s is a #block and cannot be used as a value", str_of(name)); return set_type(n, T_BAD_ID); }
+		TypeId t = dd->type;
+		if (dd->flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+		set_type(n, t);
+		narrow_lookup(n);
+		use_place(n);
+		return node_type[n];
+	}
+	case D_STATIC: {
+		TypeId t = static_type((u32)d);
+		if (dd->flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+		set_type(n, t);
+		narrow_lookup(n);
+		return node_type[n];
+	}
+	case D_FN: case D_EXTERN: error_at(NT(n), "%s is a function; functions are not values", str_of(name)); break;
+	case D_TYPE: error_at(NT(n), "%s is a type", str_of(name)); break;
+	case D_IMPORT: error_at(NT(n), "%s is a module, write %s::name", str_of(name), str_of(name)); break;
+	}
+	return set_type(n, T_BAD_ID);
+}
+
+static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
+	int k = types.v[bt].kind;
+	if (k == TY_STR || k == TY_STRING || k == TY_ARRAY) {
+		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, 0); }
+	}
+	return NONE;
+}
+
+static TypeId check_field(u32 n) {
+	int sup = suppress_use;
+	TypeId bt = check_expr(NA(n), NONE);
+	suppress_use = sup;
+	int ro = (node_cfl[NA(n)] & C_RO) != 0;
+	if (types.v[bt].kind == TY_PTR) {
+		node_cfl[n] |= C_AUTODEREF;
+		if (!types.v[bt].b) ro = 1;
+		bt = types.v[bt].a;
+	}
+	StrId f = TOKSTR(NT(n));
+	u32 off = 0;
+	TypeId ft = NONE;
+	Type *b = &types.v[bt];
+	if (b->kind == TY_STRUCT) ft = tfield_type(bt, f, &off, NULL);
+	else ft = builtin_field(bt, f, &off);
+	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
+	if (ft == NONE) {
+		if (b->kind == TY_UNION) error_at(NT(n), "%s is a union; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
+		else error_at(NT(n), "%s has no field %s", type_str(bt), str_of(f));
+		return set_type(n, T_BAD_ID);
+	}
+	node_aux[n] = off;
+	if (ro) { node_cfl[n] |= C_RO; ft = type_strip_mut(ft); }
+	set_type(n, ft);
+	narrow_lookup(n);
+	if (!(node_cfl[n] & C_AUTODEREF)) use_place(n);
+	return node_type[n];
+}
+
+static TypeId check_index(u32 n) {
+	int sup = suppress_use;
+	TypeId bt = check_expr(NA(n), NONE);
+	suppress_use = 0;
+	TypeId it = check_value(NB(n), NONE, MV_BORROW);
+	suppress_use = sup;
+	if (!type_is_int(it) && types.v[it].kind != TY_BAD) error_at(NT(NB(n)), "an index must be an integer, not %s", type_str(it));
+	else coerce(NB(n), it, T_INT_ID, NT(NB(n)));
+	if (type_is_int(it) && !widen_ok(it, T_INT_ID)) node_conv[NB(n)] = NONE; /* u64 indexes are fine */
+	int ro = (node_cfl[NA(n)] & C_RO) != 0;
+	if (types.v[bt].kind == TY_PTR) { if (!types.v[bt].b) ro = 1; bt = types.v[bt].a; node_cfl[n] |= C_AUTODEREF; }
+	TypeId et;
+	switch (types.v[bt].kind) {
+	case TY_ARRAY: et = types.v[bt].a; break;
+	case TY_STR: case TY_STRING: et = T_U8_ID; break;
+	case TY_BAD: return set_type(n, T_BAD_ID);
+	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
+	}
+	if (ro) { node_cfl[n] |= C_RO; et = type_strip_mut(et); }
+	return set_type(n, et);
+}
+
+/* a builtin container argument; want_mut: needs &mut c or mut p. Returns the container type. */
+static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
+	if (want_mut) {
+		if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { TypeId t = check_expr(a, NONE); return types.v[t].kind == TY_PTR ? types.v[t].a : T_BAD_ID; }
+		if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
+			TypeId t = check_expr(NA(a), NONE);
+			set_type(a, t);
+			if (types.v[t].kind != TY_PTR || !types.v[t].b) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a *mut pointer, write &mut x", type_str(t)); return T_BAD_ID; }
+			return types.v[t].a;
+		}
+		TypeId t = check_expr(a, NONE);
+		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, write %s(mut p, ...)", fname, type_str(types.v[t].a), fname);
+		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x, ...)", fname, type_str(t), fname);
+		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
+	}
+	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
+	if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { error_at(NT(a), "nothing to mutate"); }
+	TypeId t = check_expr(a, NONE);
+	if (types.v[t].kind == TY_PTR) return types.v[t].a;
+	node_cfl[a] |= C_ADDR;
+	if (!is_place(a)) {
+		node_cfl[a] |= C_TEMP;
+		if (type_is_own(t) && NK(a) != N_MARK) error_at(NT(a), "result not consumed");
+	}
+	return t;
+}
+
+/* ---- calls ---- */
+
+static u32 *call_args;   /* scratch: argument nodes of the call being checked */
+static u32 call_nargs;
+static VEC(u32) argbuf;
+
+static void gather_args(u32 n, u32 recv) {
+	argbuf.n = 0;
+	if (recv != NONE) vpush(argbuf, recv);
+	u32 rec = NB(n);
+	u32 na = extra.v[rec];
+	for (u32 i = 0; i < na; i++) vpush(argbuf, extra.v[rec + 1 + i]);
+	call_args = argbuf.v; call_nargs = argbuf.n;
+}
+
+static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
+	TypeId P = types.v[pt].a; int m = types.v[pt].b != 0;
+	if (NK(a) == N_MARK && NX(a) == MARK_OWN) { error_at(NT(a), "%s only borrows this argument, drop the own", fname); }
+	if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
+		TypeId t = check_expr(NA(a), NONE);
+		set_type(a, t);
+		if (types.v[t].kind != TY_PTR) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a pointer, write &mut %s", type_str(t), "x"); return; }
+		if (!m) { error_at(NT(a), "nothing to mutate"); return; }
+		if (!types.v[t].b) { error_at(NT(a), "%s is read-only; declare it let mut, or take *mut", type_str(t)); return; }
+		coerce(a, t, pt, NT(a));
+		return;
+	}
+	TypeId t = check_expr(a, NONE);
+	if (NK(a) == N_ADDR) {
+		if (m && !(NF(a) & F_MUT)) error_at(NT(a), "%s takes *mut %s, write &mut", fname, type_str(P));
+		else if (!m && (NF(a) & F_MUT)) error_at(NT(a), "nothing to mutate");
+		coerce(a, t, pt, NT(a));
+		return;
+	}
+	if (types.v[t].kind == TY_PTR) {
+		if (m) {
+			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, write %s(mut p)", fname, type_str(P), fname);
+			else coerce(a, t, pt, NT(a));
+			return;
+		}
+		coerce(a, t, pt, NT(a));
+		return;
+	}
+	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x)", fname, type_str(P), fname); return; }
+	if (t != P && types.v[t].kind != TY_BAD) {
+		/* a String passed where *Str is wanted, or a variant where *Union is: not a place of the right type */
+		error_at(NT(a), "expected %s or a %s, found %s", type_str(pt), type_str(P), type_str(t));
+		return;
+	}
+	node_cfl[a] |= C_ADDR;
+	if (!is_place(a)) {
+		node_cfl[a] |= C_TEMP;
+		if (type_is_own(t)) error_at(NT(a), "result not consumed");
+	}
+}
+
+/* match call_args to sig params; returns the extra index of the resolved list */
+static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) {
+	Sig s = sigs.v[sig_id];
+	u32 res[64]; u32 np = s.np > 64 ? 64 : s.np;
+	for (u32 i = 0; i < np; i++) res[i] = NONE;
+	u32 pos = 0;
+	int named_seen = 0;
+	for (u32 i = 0; i < call_nargs; i++) {
+		u32 a = call_args[i];
+		if (NK(a) == N_NAMED) {
+			named_seen = 1;
+			StrId nm = TOKSTR(NT(a));
+			u32 j;
+			for (j = 0; j < np; j++) if (sparams.v[s.pstart + j].name == nm) break;
+			if (j == np) { error_at(NT(a), "%s has no parameter %s", fname, str_of(nm)); continue; }
+			if (res[j] != NONE) { error_at(NT(a), "%s passed twice", str_of(nm)); continue; }
+			res[j] = NA(a);
+			continue;
+		}
+		if (named_seen) { error_at(NT(a), "positional arguments come before named ones"); continue; }
+		while (pos < np && types.v[sparams.v[s.pstart + pos].type].kind == TY_BLOCK && NK(a) != N_BLOCKEXPR && 0) pos++;
+		if (pos >= np) { error_at(NT(a), "too many arguments to %s", fname); break; }
+		if (sparams.v[s.pstart + pos].def != NONE) { error_at(NT(a), "%s has a default, pass it by name", str_of(sparams.v[s.pstart + pos].name)); pos++; continue; }
+		res[pos++] = a;
+	}
+	for (u32 j = 0; j < np; j++) {
+		SigParam *sp = &sparams.v[s.pstart + j];
+		TypeId pt = sp->type;
+		if (types.v[pt].kind == TY_BLOCK && j == np - 1 && block_from_for) { res[j] = for_block_body; continue; }
+		if (res[j] == NONE) {
+			if (sp->def != NONE) { res[j] = sp->def; continue; }
+			error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);
+			continue;
+		}
+		u32 a = res[j];
+		if (types.v[pt].kind == TY_BLOCK) {
+			if (NK(a) != N_BLOCKEXPR) { error_at(NT(a), "%s takes a block here: { x => ... }", fname); check_expr(a, NONE); continue; }
+			u32 rec = NA(a);
+			u32 bnp = extra.v[rec];
+			if (bnp != types.v[pt].count) error_at(NT(a), "the block takes %u parameters, not %u", types.v[pt].count, bnp);
+			int own_block = 0;
+			for (u32 k = 0; k < types.v[pt].count; k++) if (tfields.v[types.v[pt].fields + k].offset && type_is_own(tfields.v[types.v[pt].fields + k].type)) own_block = 1;
+			int breakable = (sigs.v[sig_id].block_in_loop >> j) & 1;
+			u32 drec = extra.n;
+			for (u32 k = 0; k < bnp; k++) vpush(extra, NONE);
+			check_block_body(&extra.v[rec + 1], bnp < types.v[pt].count ? bnp : types.v[pt].count, extra.v[rec + 1 + bnp], pt, 1, own_block, breakable, NT(a), drec);
+			node_aux[a] = drec;
+			set_type(a, pt);
+			continue;
+		}
+		if (types.v[pt].kind == TY_PTR) { check_ptr_arg(a, pt, fname); continue; }
+		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
+		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value", fname, type_str(pt)); check_expr(a, NONE); continue; }
+		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
+		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
+		if (type_is_own(pt)) check_escape(a, t, 0, NT(a));
+	}
+	u32 rec = extra.n;
+	for (u32 j = 0; j < np; j++) vpush(extra, res[j]);
+	return rec;
+}
+
+static TypeId check_builtin(u32 n, int bi, TypeId exp);
+static TypeId check_constructor(u32 n, u32 tyref, TypeId exp);
+
+static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
+	int d = module_lookup(cur_mod, name);
+	if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN)) return (u32)d;
+	TypeId t = recv_t;
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
+	if (types.v[t].decl != NONE) {
+		u32 m = decls.v[types.v[t].decl].mod;
+		d = module_lookup(m, name);
+		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
+	}
+	return NONE;
+}
+
+static TypeId recv_type_peek(u32 r) {
+	/* the receiver's type without checking twice: check it once, args are checked later */
+	if (NK(r) == N_MARK) r = NA(r);
+	if (NK(r) == N_ADDR) r = NA(r);
+	int sup = suppress_use; suppress_use = 1;
+	TypeId t = check_expr(r, NONE);
+	suppress_use = sup;
+	return t;
+}
+
+static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	(void)exp;
+	Sig *s = &sigs.v[decls.v[d].aux];
+	const char *fname = str_of(decls.v[d].name);
+	if (s->is_extern && !in_unsafe) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
+	in_unsafe = 0;
+	if (s->is_inline) node_cfl[n] |= C_INLINE;
+	int from_for = for_node_cur != NONE;
+	if (s->is_inline && !from_for) {
+		TypeId last = s->np ? sparams.v[s->pstart + s->np - 1].type : NONE;
+		(void)last;
+	}
+	node_ref[n] = d;
+	u32 fb = for_block_body; u32 fnode = for_node_cur;
+	for_node_cur = NONE;
+	node_aux[n] = check_args(n, decls.v[d].aux, fname, from_for && s->is_inline);
+	for_block_body = fb; (void)fnode;
+	TypeId rt = sigs.v[decls.v[d].aux].ret;
+	if (types.v[rt].kind == TY_NEVER) reach = 0;
+	return set_type(n, rt);
+}
+
+static TypeId check_call(u32 n, TypeId exp) {
+	if (NK(n) == N_DOTCALL) {
+		StrId name = TOKSTR(NT(n));
+		u32 recv = NA(n);
+		TypeId rt = recv_type_peek(recv);
+		u32 d = lookup_fn_for_dot(name, rt);
+		gather_args(n, recv);
+		if (d != NONE) {
+			/* reset types the peek computed, the real check follows */
+			return finish_user_call(n, d, exp);
+		}
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
+		for (u32 i = 1; i < call_nargs; i++) check_expr(call_args[i], NONE);
+		return set_type(n, T_BAD_ID);
+	}
+	u32 callee = NA(n);
+	gather_args(n, NONE);
+	if (NK(callee) == N_TYPEREF) return check_constructor(n, callee, exp);
+	if (NK(callee) == N_IDENT) {
+		StrId name = NA(callee);
+		int d = lookup_local(name);
+		if (d >= 0 && types.v[decls.v[d].type].kind == TY_BLOCK) {
+			/* calling a #block parameter */
+			TypeId bt = decls.v[d].type;
+			node_ref[n] = (u32)d; node_cfl[n] |= C_BLOCKCALL; node_ref[callee] = (u32)d;
+			if (call_nargs != types.v[bt].count) error_at(NT(n), "%s takes %u arguments", str_of(name), types.v[bt].count);
+			u32 rec = extra.n;
+			for (u32 i = 0; i < types.v[bt].count; i++) vpush(extra, i < call_nargs ? call_args[i] : NONE);
+			u32 *args = xrealloc(NULL, (call_nargs + 1) * 4); memcpy(args, call_args, call_nargs * 4);
+			u32 cn = call_nargs;
+			for (u32 i = 0; i < types.v[bt].count && i < cn; i++) {
+				TField f = tfields.v[types.v[bt].fields + i];
+				if (types.v[f.type].kind == TY_PTR) check_ptr_arg(args[i], f.type, str_of(name));
+				else check_value(args[i], f.type, type_is_own(f.type) ? MV_MOVE : MV_BORROW);
+			}
+			free(args);
+			node_aux[n] = rec;
+			return set_type(n, types.v[bt].b);
+		}
+		if (d < 0) d = module_lookup(cur_mod, name);
+		if (d >= 0) {
+			Decl *dd = &decls.v[d];
+			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; return finish_user_call(n, (u32)d, exp); }
+			error_at(NT(callee), "%s is not a function", str_of(name));
+			for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE);
+			return set_type(n, T_BAD_ID);
+		}
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+		error_at(NT(callee), "unknown function %s", str_of(name));
+		for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE);
+		return set_type(n, T_BAD_ID);
+	}
+	if (NK(callee) == N_QUAL) {
+		u32 m = lookup_import(cur_mod, NA(callee), NT(callee));
+		if (m == NONE) return set_type(n, T_BAD_ID);
+		int d = module_lookup(m, NB(callee));
+		if (d < 0 || (decls.v[d].kind != D_FN && decls.v[d].kind != D_EXTERN)) {
+			error_at(NT(callee), "%s has no function %s", str_of(NA(callee)), str_of(NB(callee)));
+			return set_type(n, T_BAD_ID);
+		}
+		visible((u32)d, NT(callee));
+		node_ref[callee] = (u32)d;
+		return finish_user_call(n, (u32)d, exp);
+	}
+	error_at(NT(n), "this cannot be called");
+	return set_type(n, T_BAD_ID);
+}
+
+static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
+	(void)exp;
+	TypeId t = resolve_type_name(NA(tyref), 1);
+	set_type(tyref, t);
+	Type *ty = &types.v[t];
+	if (ty->kind == TY_BAD) { for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE); return set_type(n, T_BAD_ID); }
+	if (ty->kind != TY_STRUCT) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
+	type_layout(t, NT(n));
+	u32 nf = types.v[t].count;
+	u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
+	int single = (types.v[t].flags & TF_VARIANT) && nf == 1 && tfields.v[types.v[t].fields].name == S_value;
+	for (u32 i = 0; i < call_nargs; i++) {
+		u32 a = call_args[i];
+		if (NK(a) != N_NAMED) {
+			if (single && i == 0) { res[0] = a; continue; }
+			error_at(NT(a), "a %s literal names every field: %s(field = value)", type_str(t), type_str(t));
+			continue;
+		}
+		int idx = -1; tfield_type(t, TOKSTR(NT(a)), NULL, &idx);
+		if (idx < 0) { error_at(NT(a), "%s has no field %s", type_str(t), str_of(TOKSTR(NT(a)))); continue; }
+		if (res[idx] != NONE) { error_at(NT(a), "field %s given twice", str_of(TOKSTR(NT(a)))); continue; }
+		res[idx] = NA(a);
+	}
+	for (u32 i = 0; i < nf && i < 64; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		if (res[i] == NONE) { error_at(NT(n), "%s literal is missing %s", type_str(t), str_of(f.name)); continue; }
+		TypeId vt = check_value(res[i], f.type, type_is_own(f.type) ? MV_MOVE : MV_BORROW);
+		check_launder(res[i], vt, NT(res[i]));
+	}
+	u32 rec = extra.n;
+	for (u32 i = 0; i < nf; i++) vpush(extra, res[i]);
+	node_aux[n] = rec;
+	node_ref[n] = NONE;
+	return set_type(n, t);
+}
+
+/* ---- builtins ---- */
+
+static TypeId arith_unify(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
+	if (ta == tb) return ta;
+	if (types.v[ta].kind == TY_BAD || types.v[tb].kind == TY_BAD) return T_BAD_ID;
+	if (types.v[ta].kind == TY_NEVER) return tb;
+	if (types.v[tb].kind == TY_NEVER) return ta;
+	if (type_is_num(ta) && type_is_num(tb)) {
+		if (widen_ok(ta, tb)) { node_conv[a] = tb; return tb; }
+		if (widen_ok(tb, ta)) { node_conv[b] = ta; return ta; }
+	}
+	error_at(tok, "mixed types %s and %s, use #cast", type_str(ta), type_str(tb));
+	return T_BAD_ID;
+}
+
+/* check two operands, the literal one after the other so it takes its type */
+static TypeId check_pair(u32 a, u32 b, TypeId exp, u32 tok) {
+	TypeId ta, tb;
+	if (is_lit(a) && !is_lit(b)) { tb = check_value(b, lit_target(exp) != NONE && is_lit(a) ? NONE : NONE, MV_BORROW); ta = check_value(a, type_is_num(tb) ? tb : NONE, MV_BORROW); }
+	else { ta = check_value(a, is_lit(a) ? lit_target(exp) : NONE, MV_BORROW); tb = check_value(b, type_is_num(ta) ? ta : NONE, MV_BORROW); }
+	if (is_lit(a) && is_lit(b) && lit_target(exp) != NONE) { ta = check_value(a, lit_target(exp), MV_BORROW); tb = check_value(b, lit_target(exp), MV_BORROW); }
+	return arith_unify(a, ta, b, tb, tok);
+}
+
+static int is_strlit(u32 n) { return NK(n) == N_STR; }
+
+static u32 count_placeholders(StrId s, u32 tok) {
+	const char *p = str_of(s); u32 len = str_len(s), c = 0;
+	for (u32 i = 0; i < len; i++) {
+		if (p[i] == '{') {
+			if (i + 1 < len && p[i + 1] == '{') { i++; continue; }
+			u32 j = i + 1;
+			while (j < len && p[j] != '}') j++;
+			if (j >= len) { error_at(tok, "unclosed { in format string"); return c; }
+			c++; i = j;
+		} else if (p[i] == '}' && i + 1 < len && p[i + 1] == '}') i++;
+	}
+	return c;
+}
+
+static int fmt_arg_ok(TypeId t) {
+	Type *ty = &types.v[t];
+	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR
+		|| (ty->kind == TY_STRUCT && (ty->flags & TF_ERROR) && ty->count == 0) || ty->kind == TY_ERRSET;
+}
+
+static TypeId check_fmt_args(u32 n, u32 *call_args, u32 call_nargs, u32 first) {
+	if (first >= call_nargs) { error_at(NT(n), "missing format string"); return T_BAD_ID; }
+	u32 pat = call_args[first];
+	if (!is_strlit(pat)) {
+		if (call_nargs - first == 1) {
+			TypeId t = check_value(pat, NONE, MV_BORROW);
+			if (types.v[t].kind != TY_STR && types.v[t].kind != TY_STRING && types.v[t].kind != TY_BAD) error_at(NT(pat), "expected a Str, found %s", type_str(t));
+			else coerce(pat, t, T_STR_ID, NT(pat));
+			return T_NOTHING_ID;
+		}
+		error_at(NT(pat), "the format must be a string literal");
+		return T_BAD_ID;
+	}
+	set_type(pat, T_STR_ID);
+	u32 c = count_placeholders(NA(pat), NT(pat));
+	if (c != call_nargs - first - 1) error_at(NT(n), "the format has %u placeholders but %u arguments follow", c, call_nargs - first - 1);
+	for (u32 i = first + 1; i < call_nargs; i++) {
+		TypeId t = check_value(call_args[i], NONE, MV_BORROW);
+		if (!fmt_arg_ok(t)) error_at(NT(call_args[i]), "%s cannot be formatted", type_str(t));
+	}
+	return T_NOTHING_ID;
+}
+
+static TypeId float_arg(u32 a, TypeId exp) {
+	TypeId t = check_value(a, lit_target(exp) != NONE && type_is_float(lit_target(exp)) ? lit_target(exp) : (is_lit(a) ? T_F64_ID : NONE), MV_BORROW);
+	if (type_is_int(t)) { coerce(a, t, T_F64_ID, NT(a)); return T_F64_ID; }
+	if (!type_is_float(t) && types.v[t].kind != TY_BAD) error_at(NT(a), "expected a float, found %s", type_str(t));
+	return t;
+}
+
+static TypeId store_args(u32 n, TypeId t) {
+	u32 rec = extra.n;
+	vpush(extra, call_nargs);
+	for (u32 i = 0; i < call_nargs; i++) vpush(extra, call_args[i]);
+	node_aux[n] = rec;
+	return set_type(n, t);
+}
+
+static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_nargs) {
+	if (call_nargs != want) { error_at(NT(n), "%s takes %u argument%s", name, want, want == 1 ? "" : "s"); for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE); return 0; }
+	return 1;
+}
+
+#define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
+static TypeId check_builtin(u32 n, int bi, TypeId exp) {
+	const char *nm = bi_names[bi];
+	u32 *A;
+	u32 cn = call_nargs;
+	u32 local[16]; for (u32 i = 0; i < cn && i < 16; i++) local[i] = call_args[i];
+	A = local; call_args = local;
+	TypeId r = T_NOTHING_ID;
+	switch (bi) {
+	case BI_PUSH: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind == TY_ARRAY) {
+			TypeId et = types.v[c].a;
+			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
+			check_launder(A[1], vt, NT(A[1]));
+			check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
+		} else if (types.v[c].kind == TY_STRING) {
+			check_value(A[1], T_U8_ID, MV_BORROW);
+		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "push needs an Array or a String, not %s", type_str(c));
+		break;
+	}
+	case BI_POP: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "pop needs an Array"); r = T_BAD_ID; }
+		else r = type_opt(types.v[c].a);
+		break;
+	}
+	case BI_LEN: case BI_CAP: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 0, nm);
+		int k = types.v[c].kind;
+		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && !(k == TY_STR && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
+		r = T_INT_ID;
+		break;
+	}
+	case BI_CLEAR: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		int k = types.v[c].kind;
+		if (k == TY_ARRAY && type_is_own(types.v[c].a)) error_at(NT(n), "no clear for %s: elements are own, use drain", type_str(c));
+		else if (k == TY_MAP && type_is_own(types.v[c].b)) error_at(NT(n), "no clear for %s: values are own", type_str(c));
+		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
+		break;
+	}
+	case BI_AT: case BI_AT_MUT: case BI_GET: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], bi == BI_AT_MUT, nm);
+		int k = types.v[c].kind;
+		if (k == TY_MAP && bi == BI_GET) {
+			check_value(A[1], types.v[c].a, MV_BORROW);
+			if (type_is_own(types.v[c].b)) error_at(NT(n), "no get for %s: values are own, use get_ptr or remove", type_str(c));
+			r = type_opt(types.v[c].b);
+			break;
+		}
+		if (k != TY_ARRAY) { if (k != TY_BAD) error_at(NT(n), "%s needs an Array, not %s", nm, type_str(c)); check_value(A[1], T_INT_ID, MV_BORROW); r = T_BAD_ID; break; }
+		check_value(A[1], T_INT_ID, MV_BORROW);
+		TypeId et = types.v[c].a;
+		if (bi == BI_GET && type_is_own(et)) error_at(NT(n), "no get for %s: elements are own, use at or pop", type_str(c));
+		r = bi == BI_GET ? et : type_ptr(et, bi == BI_AT_MUT);
+		break;
+	}
+	case BI_SWAP_REMOVE: case BI_REMOVE_AT: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		check_value(A[1], T_INT_ID, MV_BORROW);
+		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs an Array", nm); r = T_BAD_ID; }
+		else r = types.v[c].a;
+		break;
+	}
+	case BI_INSERT_AT: {
+		if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		check_value(A[1], T_INT_ID, MV_BORROW);
+		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "insert_at needs an Array"); break; }
+		check_value(A[2], types.v[c].a, type_is_own(types.v[c].a) ? MV_MOVE : MV_BORROW);
+		break;
+	}
+	case BI_RESIZE: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		check_value(A[1], T_INT_ID, MV_BORROW);
+		if ((types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_STRING) || (types.v[c].kind == TY_ARRAY && type_is_own(types.v[c].a)))
+			if (types.v[c].kind != TY_BAD) error_at(NT(n), "resize needs an Array of plain elements or a String");
+		break;
+	}
+	case BI_SLICE: {
+		if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 0, nm);
+		check_value(A[1], T_INT_ID, MV_BORROW); check_value(A[2], T_INT_ID, MV_BORROW);
+		int k = types.v[c].kind;
+		if (k == TY_ARRAY) { if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements"); r = c; }
+		else if (k == TY_STR || k == TY_STRING) r = T_STR_ID;
+		else { if (k != TY_BAD) error_at(NT(n), "slice of %s", type_str(c)); r = T_BAD_ID; }
+		break;
+	}
+	case BI_LAST: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 0, nm);
+		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "last needs an Array"); r = T_BAD_ID; break; }
+		if (type_is_own(types.v[c].a)) error_at(NT(n), "no last for own elements, use at");
+		r = type_opt(types.v[c].a);
+		break;
+	}
+	case BI_FREE: case BI_DRAIN: {
+		error_at(NT(n), "%s hands out each element: write for x in %s(...) { ... }", nm, nm);
+		for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+		r = T_BAD_ID; break;
+	}
+	case BI_PUT: {
+		if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind != TY_MAP) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "put needs a Map"); check_expr(A[1], NONE); check_expr(A[2], NONE); r = T_BAD_ID; break; }
+		check_value(A[1], types.v[c].a, MV_BORROW);
+		TypeId vt = check_value(A[2], types.v[c].b, type_is_own(types.v[c].b) ? MV_MOVE : MV_BORROW);
+		check_launder(A[2], vt, NT(A[2]));
+		check_escape(A[1], types.v[c].a, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1]));
+		check_escape(A[2], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[2]));
+		r = type_opt(types.v[c].b);
+		break;
+	}
+	case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], bi != BI_HAS, nm);
+		if (types.v[c].kind != TY_MAP) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs a Map", nm); check_expr(A[1], NONE); r = T_BAD_ID; break; }
+		check_value(A[1], types.v[c].a, MV_BORROW);
+		r = bi == BI_HAS ? T_BOOL_ID : bi == BI_REMOVE ? type_opt(types.v[c].b) : type_opt(type_ptr(types.v[c].b, 1));
+		break;
+	}
+	case BI_EQ: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_FIND: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		for (int i = 0; i < 2; i++) {
+			TypeId t = check_value(A[i], NONE, MV_BORROW);
+			if (types.v[t].kind == TY_STRING) coerce(A[i], t, T_STR_ID, NT(A[i]));
+			else if (types.v[t].kind == TY_PTR && (types.v[types.v[t].a].kind == TY_STR)) { /* *Str is fine */ }
+			else if (types.v[t].kind != TY_STR && types.v[t].kind != TY_BAD) error_at(NT(A[i]), "%s needs Str arguments, not %s", nm, type_str(t));
+		}
+		r = bi == BI_FIND ? type_opt(T_INT_ID) : T_BOOL_ID;
+		break;
+	}
+	case BI_PUSH_STR: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 1, nm);
+		if (types.v[c].kind != TY_STRING && types.v[c].kind != TY_BAD) error_at(NT(n), "push_str needs a String");
+		TypeId t = check_value(A[1], T_STR_ID, MV_BORROW); (void)t;
+		break;
+	}
+	case BI_AS_STR: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId c = check_container_arg(A[0], 0, nm);
+		if (!(types.v[c].kind == TY_ARRAY && types.v[c].a == T_U8_ID) && types.v[c].kind != TY_STRING && types.v[c].kind != TY_BAD) error_at(NT(n), "as_str needs an Array(u8) or a String");
+		r = T_STR_ID; break;
+	}
+	case BI_BYTES: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		check_value(A[0], T_STR_ID, MV_BORROW);
+		r = type_array(T_U8_ID); break;
+	}
+	case BI_PARSE_INT: case BI_PARSE_FLOAT: case BI_TRIM: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		check_value(A[0], T_STR_ID, MV_BORROW);
+		r = bi == BI_PARSE_INT ? type_opt(T_INT_ID) : bi == BI_PARSE_FLOAT ? type_opt(T_F64_ID) : T_STR_ID;
+		break;
+	}
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: check_fmt_args(n, A, cn, 0); r = T_NOTHING_ID; break;
+	case BI_FMT: check_fmt_args(n, A, cn, 0); r = T_STRING_ID; break;
+	case BI_PANIC:
+		if (cn == 0) error_at(NT(n), "panic needs a message");
+		else check_fmt_args(n, A, cn, 0);
+		r = T_NEVER_ID;
+		break;
+	case BI_ASSERT:
+		if (cn < 1 || cn > 2) { error_at(NT(n), "assert(cond) or assert(cond, msg)"); break; }
+		check_value(A[0], T_BOOL_ID, MV_BORROW);
+		if (cn == 2) check_value(A[1], T_STR_ID, MV_BORROW);
+		break;
+	case BI_COPY: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId t = check_value(A[0], NONE, MV_BORROW);
+		if (type_is_own(t)) error_at(NT(n), "cannot copy %s: it is own", type_str(t));
+		else if (types.v[t].flags & TF_HAS_MUT) error_at(NT(n), "cannot copy %s: it holds a *mut", type_str(t));
+		r = t; if (types.v[t].kind == TY_STRING) r = T_STRING_ID;
+		break;
+	}
+	case BI_FORGET: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		check_value(A[0], NONE, MV_MOVE);
+		break;
+	}
+	case BI_SOME: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId inner = exp != NONE && types.v[exp].kind == TY_OPT ? types.v[exp].a : NONE;
+		TypeId t = check_value(A[0], inner, inner != NONE && type_is_own(inner) ? MV_MOVE : MV_MOVE);
+		r = type_opt(inner != NONE ? inner : t);
+		break;
+	}
+	case BI_OK: case BI_ERR: {
+		if (exp == NONE || types.v[exp].kind != TY_RESULT) {
+			error_at(NT(n), "cannot infer the Result type of %s(...), the context must give it", nm);
+			for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+			r = T_BAD_ID; break;
+		}
+		TypeId want = bi == BI_OK ? types.v[exp].a : types.v[exp].b;
+		if (bi == BI_OK && want == T_NOTHING_ID) { if (cn != 0) error_at(NT(n), "ok() takes no value for Result(Nothing, E)"); }
+		else if (argc_is(n, 1, nm)) { TypeId vt = check_value(A[0], want, MV_MOVE); check_escape(A[0], vt, 0, NT(A[0])); }
+		r = exp;
+		break;
+	}
+	case BI_REPLACE: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		if (!(NK(A[0]) == N_ADDR && (NF(A[0]) & F_MUT))) error_at(NT(A[0]), "replace takes the place as &mut place");
+		TypeId pt = check_expr(A[0], NONE);
+		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
+		check_value(A[1], t, MV_MOVE);
+		r = t; break;
+	}
+	case BI_TAKE: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		if (!(NK(A[0]) == N_ADDR && (NF(A[0]) & F_MUT))) error_at(NT(A[0]), "take takes the place as &mut place");
+		TypeId pt = check_expr(A[0], NONE);
+		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
+		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
+		r = t; break;
+	}
+	case BI_MIN: case BI_MAX: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		r = check_pair(A[0], A[1], exp, NT(n));
+		if (!type_is_num(r) && types.v[r].kind != TY_BAD) error_at(NT(n), "%s needs numbers", nm);
+		break;
+	}
+	case BI_ABS: {
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		r = check_value(A[0], lit_target(exp), MV_BORROW);
+		if (!type_is_num(r) && types.v[r].kind != TY_BAD) error_at(NT(n), "abs needs a number");
+		break;
+	}
+	case BI_CLAMP: {
+		if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+		TypeId t = check_value(A[0], lit_target(exp), MV_BORROW);
+		check_value(A[1], t, MV_BORROW); check_value(A[2], t, MV_BORROW);
+		r = t;
+		if (!type_is_num(r) && types.v[r].kind != TY_BAD) error_at(NT(n), "clamp needs numbers");
+		break;
+	}
+	case BI_SQRT: case BI_SIN: case BI_COS: case BI_TAN: case BI_FLOOR: case BI_CEIL: case BI_ROUND: case BI_EXP: case BI_LOG:
+	case BI_ASIN: case BI_ACOS: case BI_ATAN:
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		r = float_arg(A[0], exp);
+		break;
+	case BI_ATAN2: case BI_POW: case BI_FMOD: {
+		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+		TypeId a = float_arg(A[0], exp), b = float_arg(A[1], exp);
+		r = arith_unify(A[0], a, A[1], b, NT(n));
+		break;
+	}
+	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:
+		error_at(NT(n), "%s is only for for loops: for x in %s(...)", nm, nm);
+		for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+		r = T_BAD_ID; break;
+	default:
+		error_at(NT(n), "%s cannot be called here", nm);
+		r = T_BAD_ID;
+	}
+	call_args = local; call_nargs = cn;
+	TypeId res = store_args(n, r);
+	call_args = argbuf.v;
+	return res;
+}
+
+/* ---- joins ---- */
+typedef struct { Snap s; int has; const char *name; } Acc;
+static void acc_add(Acc *a, u32 limit, u32 tok, const char *name) {
+	if (!reach) return;
+	if (!a->has) { a->s = snap_take(); a->has = 1; a->name = name; return; }
+	for (u32 p = 0; p < limit && p < a->s.n; p++) if (snap_bit(&a->s, p) != bit(p)) {
+		int ca = snap_bit(&a->s, p);
+		error_at(tok, "%s consumed in %s but not in %s", path_name(p), ca ? a->name : name, ca ? name : a->name);
+		break;
+	}
+}
+static void acc_finish(Acc *a) {
+	if (a->has) { snap_restore(a->s); reach = 1; snap_free(&a->s); }
+	else reach = 0;
+}
+
+static TypeId unify_branches(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
+	if (ta == tb) return ta;
+	if (types.v[ta].kind == TY_NEVER) return tb;
+	if (types.v[tb].kind == TY_NEVER) return ta;
+	if (types.v[ta].kind == TY_BAD || types.v[tb].kind == TY_BAD) return T_BAD_ID;
+	if (type_is_num(ta) && type_is_num(tb)) return arith_unify(a, ta, b, tb, tok);
+	if (convertible(tb, ta)) { coerce(b, tb, ta, tok); return ta; }
+	if (convertible(ta, tb)) { coerce(a, ta, tb, tok); return tb; }
+	error_at(tok, "the branches have different types, %s and %s", type_str(ta), type_str(tb));
+	return T_BAD_ID;
+}
+
+static int is_stmt_kind(u32 n) {
+	switch (NK(n)) { case N_RETURN: case N_BREAK: case N_CONTINUE: case N_SET: case N_LET: case N_LOOP: case N_WHILE: case N_FOR: case N_ARENA: case N_IFLET: return 1; }
+	return 0;
+}
+
+static TypeId check_branch(u32 b, TypeId exp, int as_value) {
+	if (NK(b) == N_BLOCK) return as_value ? check_block_value(b, exp) : check_block(b);
+	if (is_stmt_kind(b)) { check_stmt(b); return reach ? T_NOTHING_ID : T_NEVER_ID; }
+	if (as_value) return check_value(b, exp, MV_MOVE);
+	TypeId t = check_expr(b, NONE);
+	if (reach && type_is_own(t) && !is_place(b) && NK(b) != N_MARK && NK(b) != N_IF && NK(b) != N_MATCH) error_at(NT(b), "result not consumed");
+	return reach ? T_NOTHING_ID : T_NEVER_ID;
+}
+
+static TypeId check_if(u32 n, TypeId exp, int as_value) {
+	check_value(NA(n), T_BOOL_ID, MV_BORROW);
+	u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+	u32 limit = paths.n;
+	Snap s0 = snap_take(); int r0 = reach;
+	Acc acc = {0};
+	TypeId tt = check_branch(then, exp, as_value);
+	acc_add(&acc, limit, NT(n), "the then-branch");
+	snap_restore(s0); reach = r0;
+	TypeId te = T_NOTHING_ID;
+	if (els != NONE) te = check_branch(els, exp, as_value);
+	else if (as_value) error_at(NT(n), "if used as a value needs an else");
+	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), els != NONE ? "the else-branch" : "the missing else");
+	snap_free(&s0);
+	acc_finish(&acc);
+	if (!as_value) return set_type(n, reach ? T_NOTHING_ID : T_NEVER_ID);
+	TypeId r = exp != NONE ? exp : unify_branches(then, tt, els, te, NT(n));
+	if (types.v[tt].kind == TY_NEVER && types.v[te].kind == TY_NEVER) r = T_NEVER_ID;
+	return set_type(n, r);
+}
+
+/* variant of a union or member of an error set, by name */
+static int variant_index(TypeId u, StrId name, TypeId *vt) {
+	Type *t = &types.v[u];
+	for (u32 i = 0; i < t->count; i++) if (tfields.v[t->fields + i].name == name) { *vt = tfields.v[t->fields + i].type; return (int)i; }
+	return -1;
+}
+static u32 variant_tag(TypeId u, int idx) {
+	if (types.v[u].kind == TY_ERRSET) return types.v[tfields.v[types.v[u].fields + idx].type].tag;
+	return (u32)idx;
+}
+
+static TypeId scrutinee(u32 scrut, int own, TypeId *ut, int *via_ptr, int *ptr_mut, u32 tok) {
+	TypeId t;
+	if (own) t = check_value(scrut, NONE, MV_RET);
+	else t = check_expr(scrut, NONE);
+	*via_ptr = 0; *ptr_mut = 0;
+	TypeId u = t;
+	if (types.v[u].kind == TY_PTR) { *via_ptr = 1; *ptr_mut = types.v[u].b; u = types.v[u].a; if (own) error_at(tok, "own needs a value, not a pointer"); }
+	*ut = u;
+	if (types.v[u].kind != TY_UNION && types.v[u].kind != TY_ERRSET && types.v[u].kind != TY_BAD) {
+		error_at(tok, "%s is not a union or an error set", type_str(u));
+		*ut = T_BAD_ID;
+	}
+	if (!own && type_is_own(u) && !is_place(scrut) && !*via_ptr && reach) error_at(tok, "result not consumed: match it with if own ... as");
+	return t;
+}
+
+static TypeId check_match(u32 n, TypeId exp, int as_value) {
+	u32 scrut = NA(n);
+	u32 rec = NB(n);
+	int own = (NF(n) & F_OWN) != 0;
+	TypeId u; int via_ptr, ptr_mut;
+	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
+	TypeId named = resolve_type_name(extra.v[rec], 0);
+	if (types.v[u].kind != TY_BAD && named != u && types.v[named].kind != TY_BAD) error_at(NT(extra.v[rec]), "the match names %s but the value is %s", type_str(named), type_str(u));
+	if (types.v[u].kind == TY_BAD) u = named;
+	if (types.v[u].kind != TY_UNION && types.v[u].kind != TY_ERRSET) { set_type(n, T_BAD_ID); return T_BAD_ID; }
+	type_layout(u, NT(n));
+	u32 narms = extra.v[rec + 1];
+	u32 seen_mask_n = types.v[u].count;
+	u8 *seen = xcalloc(seen_mask_n + 1);
+	int has_else = 0;
+	u32 limit = paths.n;
+	Snap s0 = snap_take(); int r0 = reach;
+	Acc acc = {0};
+	TypeId rt = NONE; u32 rt_node = NONE;
+	for (u32 i = 0; i < narms; i++) {
+		u32 arm = extra.v[rec + 2 + i];
+		snap_restore(s0); reach = r0;
+		TypeId vt = NONE; int idx = -1;
+		if (NX(arm)) { if (has_else) error_at(NT(arm), "else given twice"); has_else = 1; node_aux[arm] = NONE; }
+		else {
+			idx = variant_index(u, TOKSTR(NT(arm)), &vt);
+			if (idx < 0) error_at(NT(arm), "%s has no variant %s", type_str(u), str_of(TOKSTR(NT(arm))));
+			else { if (seen[idx]) error_at(NT(arm), "%s handled twice", str_of(TOKSTR(NT(arm)))); seen[idx] = 1; node_aux[arm] = variant_tag(u, idx); node_type[arm] = vt; }
+		}
+		scope_push();
+		u32 nmark = narrows.n;
+		if (vt != NONE) {
+			if (own) {
+				if (NK(scrut) == N_IDENT) {
+					u32 d = declare_local(D_LOCAL, NA(scrut), vt, NT(arm), DF_MUT);
+					node_ref[arm] = d;
+				} else node_ref[arm] = NONE;
+			} else if (is_place(scrut) || via_ptr) {
+				Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut};
+				if (is_place(scrut)) vpush(narrows, w);
+			}
+		}
+		TypeId bt = check_branch(NA(arm), exp, as_value);
+		if (as_value) {
+			if (rt == NONE || types.v[rt].kind == TY_NEVER) { rt = bt; rt_node = NA(arm); }
+			else if (exp == NONE) rt = unify_branches(rt_node, rt, NA(arm), bt, NT(arm));
+		}
+		narrows.n = nmark;
+		scope_pop(NT(arm));
+		acc_add(&acc, limit, NT(arm), NX(arm) ? "the else arm" : str_of(TOKSTR(NT(arm))));
+	}
+	if (!has_else) for (u32 i = 0; i < types.v[u].count; i++) if (!seen[i]) { error_at(NT(n), "%s.%s not handled", type_str(u), str_of(tfields.v[types.v[u].fields + i].name)); break; }
+	free(seen);
+	snap_free(&s0);
+	acc_finish(&acc);
+	if (!as_value) return set_type(n, reach ? T_NOTHING_ID : T_NEVER_ID);
+	if (exp != NONE) rt = exp;
+	return set_type(n, rt == NONE ? T_BAD_ID : rt);
+}
+
+static void check_ifas(u32 n) {
+	u32 scrut = NA(n);
+	u32 rec = NB(n);
+	int own = (NF(n) & F_OWN) != 0;
+	TypeId u; int via_ptr, ptr_mut;
+	scrutinee(scrut, own, &u, &via_ptr, &ptr_mut, NT(n));
+	u32 tn = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
+	TypeId vt = resolve_type_name(tn, 1);
+	int idx = -1;
+	if (types.v[u].kind == TY_UNION) {
+		if ((types.v[vt].flags & TF_VARIANT) && types.v[vt].a == u) idx = (int)types.v[vt].b;
+		else if (types.v[vt].kind != TY_BAD) error_at(NT(tn), "%s is not a variant of %s", type_str(vt), type_str(u));
+	} else if (types.v[u].kind == TY_ERRSET) {
+		TypeId x;
+		idx = (types.v[vt].flags & TF_ERROR) ? variant_index(u, types.v[vt].name, &x) : -1;
+		if (idx < 0 && types.v[vt].kind != TY_BAD) error_at(NT(tn), "%s is not in %s", type_str(vt), type_str(u));
+	}
+	if (idx >= 0) { node_aux[n] = variant_tag(u, idx); type_layout(u, NT(n)); }
+	u32 limit = paths.n;
+	Snap s0 = snap_take(); int r0 = reach;
+	Acc acc = {0};
+	scope_push();
+	u32 nmark = narrows.n;
+	node_ref[n] = NONE;
+	if (idx >= 0) {
+		if (own) {
+			if (NK(scrut) == N_IDENT) node_ref[n] = declare_local(D_LOCAL, NA(scrut), vt, NT(n), DF_MUT);
+		} else if (is_place(scrut)) {
+			Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut};
+			vpush(narrows, w);
+		}
+	}
+	node_type[n] = vt;
+	check_block(then);
+	narrows.n = nmark;
+	scope_pop(NT(then));
+	acc_add(&acc, limit, NT(n), "the matching branch");
+	snap_restore(s0); reach = r0;
+	if (own && els == NONE) error_at(NT(n), "if own x as V needs an else that consumes the other variants");
+	if (els != NONE) {
+		if (own && NK(scrut) == N_IDENT) {
+			/* the rest is still the whole value */
+			scope_push();
+			u32 d = declare_local(D_LOCAL, NA(scrut), u, NT(els), DF_MUT);
+			node_aux[els] = d;
+			check_branch(els, NONE, 0);
+			scope_pop(NT(els));
+		} else check_branch(els, NONE, 0);
+	}
+	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), "the else-branch");
+	snap_free(&s0);
+	acc_finish(&acc);
+}
+
+static void check_iflet(u32 n) {
+	u32 rec = NA(n);
+	u32 val = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2], ebind = extra.v[rec + 3];
+	int own = (NF(n) & F_OWN) != 0;
+	TypeId t = own ? check_value(val, NONE, MV_RET) : check_expr(val, NONE);
+	int consumed = own || (type_is_own(t) && !is_place(val));
+	TypeId T = T_BAD_ID, E = NONE;
+	if (types.v[t].kind == TY_OPT) T = types.v[t].a;
+	else if (types.v[t].kind == TY_RESULT) { T = types.v[t].a; E = types.v[t].b; }
+	else if (types.v[t].kind != TY_BAD) error_at(NT(val), "if let needs an optional or a Result, not %s", type_str(t));
+	u32 limit = paths.n;
+	Snap s0 = snap_take(); int r0 = reach;
+	Acc acc = {0};
+	scope_push();
+	int fl = consumed ? DF_MUT : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
+	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
+	check_block(then);
+	scope_pop(NT(then));
+	acc_add(&acc, limit, NT(n), "the then-branch");
+	snap_restore(s0); reach = r0;
+	node_aux[n] = NONE;
+	scope_push();
+	if (ebind != NONE) {
+		if (E == NONE) error_at(ebind, "none has nothing to bind");
+		else node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), E, ebind, consumed ? DF_MUT : (DF_RO | (type_is_own(E) ? DF_BORROW : 0)));
+	} else if (E != NONE && consumed && type_is_own(E)) error_at(NT(n), "the error is own and not consumed, bind it: else e { ... }");
+	if (els != NONE) check_branch(els, NONE, 0);
+	scope_pop(els != NONE ? NT(els) : NT(n));
+	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), "the else-branch");
+	snap_free(&s0);
+	acc_finish(&acc);
+}
+
+static TypeId check_orelse(u32 n, TypeId exp) {
+	u32 rec = NB(n);
+	u32 kind = extra.v[rec], bind = extra.v[rec + 1], rhs = extra.v[rec + 2];
+	TypeId lt = check_value(NA(n), NONE, MV_MOVE);
+	TypeId T = T_BAD_ID, E = NONE;
+	if (types.v[lt].kind == TY_OPT) T = types.v[lt].a;
+	else if (types.v[lt].kind == TY_RESULT) { T = types.v[lt].a; E = types.v[lt].b; }
+	else if (types.v[lt].kind != TY_BAD) error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
+	(void)exp;
+	u32 limit = paths.n;
+	Acc acc = {0};
+	acc_add(&acc, limit, NT(n), "the value path");
+	node_aux[n] = NONE;
+	if (kind == ORELSE_EXPR) {
+		if (is_stmt_kind(rhs)) check_stmt(rhs);
+		else check_value(rhs, T, MV_MOVE);
+		if (E != NONE && type_is_own(E)) error_at(NT(n), "e not consumed, bind it: orelse e { ... }");
+	} else {
+		scope_push();
+		if (bind != NONE) {
+			if (E == NONE) error_at(bind, "none has nothing to bind");
+			else node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), E, bind, type_is_own(E) ? DF_MUT : DF_RO);
+		} else if (E != NONE && type_is_own(E)) error_at(NT(n), "e not consumed, bind it: orelse e { ... }");
+		check_block_value(rhs, T);
+		scope_pop(NT(rhs));
+	}
+	acc_add(&acc, limit, NT(rhs), "the orelse branch");
+	acc_finish(&acc);
+	return set_type(n, T);
+}
+
+static TypeId check_newcont(u32 n) {
+	u32 rec = NA(n);
+	u32 nty = extra.v[rec];
+	TypeId tys[2] = {T_BAD_ID, T_BAD_ID};
+	for (u32 i = 0; i < nty && i < 2; i++) tys[i] = resolve_type(extra.v[rec + 1 + i]);
+	u32 na = extra.v[rec + 1 + nty];
+	const char *nm = str_of(TOKSTR(NT(n)));
+	TypeId t;
+	if (nm[0] == 'A') t = type_array(tys[0]);
+	else if (nm[0] == 'M') { t = type_map(tys[0], tys[1]); if (type_is_own(tys[0])) error_at(NT(n), "Map keys must be plain"); }
+	else t = T_STRING_ID;
+	int got = 0;
+	for (u32 i = 0; i < na; i++) {
+		u32 a = extra.v[rec + 2 + nty + i];
+		if (NK(a) != N_NAMED) { error_at(NT(a), "write %s(..., cap = n)", nm); check_expr(a, NONE); continue; }
+		const char *an = str_of(TOKSTR(NT(a)));
+		if (strcmp(an, "cap") && !(strcmp(an, "len") == 0 && nm[0] != 'M')) error_at(NT(a), "%s takes cap = n%s", nm, nm[0] != 'M' ? " or len = n" : "");
+		if (!strcmp(an, "len") && nm[0] == 'A' && type_is_own(tys[0])) error_at(NT(a), "len = n fills with zero values; own elements must be pushed");
+		check_value(NA(a), T_INT_ID, MV_BORROW);
+		got++;
+	}
+	if (!got) error_at(NT(n), "%s needs a capacity: %s(..., cap = n)", nm, nm);
+	return set_type(n, t);
+}
+
+static TypeId check_arraylit(u32 n, TypeId exp) {
+	TypeId et = NONE;
+	if (exp != NONE && types.v[exp].kind == TY_ARRAY) et = types.v[exp].a;
+	for (u32 i = 0; i < NB(n); i++) {
+		u32 e = extra.v[NA(n) + i];
+		if (et == NONE) et = check_value(e, NONE, MV_MOVE);
+		else check_value(e, et, MV_MOVE);
+	}
+	if (et == NONE) { error_at(NT(n), "cannot infer the element type of []"); return set_type(n, T_BAD_ID); }
+	if (types.v[et].kind == TY_NONE_LIT) error_at(NT(n), "cannot infer the element type");
+	return set_type(n, type_array(et));
+}
+
+static TypeId check_anonlit(u32 n, TypeId exp) {
+	u32 na = NB(n);
+	TypeId t = NONE;
+	if (exp != NONE && types.v[exp].kind == TY_STRUCT && types.v[exp].name == NONE) t = exp;
+	u32 rec = extra.n;
+	if (t == NONE) {
+		t = type_new(TY_STRUCT, NONE);
+		types.v[t].fields = tfields.n; types.v[t].count = na;
+		for (u32 i = 0; i < na; i++) { u32 a = extra.v[NA(n) + i]; TField f = {NK(a) == N_NAMED ? TOKSTR(NT(a)) : NONE, T_BAD_ID, 0, NT(a)}; vpush(tfields, f); }
+		for (u32 i = 0; i < na; i++) {
+			u32 a = extra.v[NA(n) + i];
+			if (NK(a) != N_NAMED) { error_at(NT(a), "struct literals name every field"); continue; }
+			tfields.v[types.v[t].fields + i].type = check_value(NA(a), NONE, MV_MOVE);
+		}
+		/* intern by shape */
+		for (TypeId o = T_FIXED_COUNT; o < t; o++) {
+			Type *a = &types.v[o], *b = &types.v[t];
+			if (a->kind != TY_STRUCT || a->name != NONE || a->count != b->count || (a->flags & TF_VARIANT)) continue;
+			int same = 1;
+			for (u32 i = 0; i < a->count && same; i++)
+				same = tfields.v[a->fields + i].name == tfields.v[b->fields + i].name && tfields.v[a->fields + i].type == tfields.v[b->fields + i].type;
+			if (same) { types.n--; tfields.n -= na; t = o; break; }
+		}
+		type_layout(t, NT(n));
+		for (u32 i = 0; i < na; i++) vpush(extra, NA(extra.v[NA(n) + i]));
+	} else {
+		u32 nf = types.v[t].count;
+		u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
+		for (u32 i = 0; i < na; i++) {
+			u32 a = extra.v[NA(n) + i];
+			int idx = -1;
+			if (NK(a) == N_NAMED) tfield_type(t, TOKSTR(NT(a)), NULL, &idx);
+			if (idx < 0) { error_at(NT(a), "%s has no field %s", type_str(t), NK(a) == N_NAMED ? str_of(TOKSTR(NT(a))) : "?"); continue; }
+			res[idx] = NA(a);
+			check_value(NA(a), tfields.v[types.v[t].fields + idx].type, MV_MOVE);
+		}
+		for (u32 i = 0; i < nf; i++) { if (res[i] == NONE) error_at(NT(n), "missing field %s", str_of(tfields.v[types.v[t].fields + i].name)); vpush(extra, res[i]); }
+	}
+	node_aux[n] = rec;
+	return set_type(n, t);
+}
+
+static TypeId check_cast(u32 n) {
+	TypeId to = resolve_type(NA(n));
+	TypeId from = check_value(NB(n), NONE, MV_BORROW);
+	Type *f = &types.v[from], *t = &types.v[to];
+	if (f->kind == TY_BAD || t->kind == TY_BAD) return set_type(n, to);
+	if (NX(n)) { /* #bitcast */
+		if (!type_is_scalar(from) || !type_is_scalar(to) || f->size != t->size) error_at(NT(n), "#bitcast between sizes %u and %u", f->size, t->size);
+		return set_type(n, to);
+	}
+	int ok = 0;
+	if ((type_is_num(from) || f->kind == TY_BOOL) && type_is_num(to)) ok = 1;
+	if (f->kind == TY_PTR && t->kind == TY_PTR) ok = 1;
+	if (f->kind == TY_PTR && type_is_int(to) && type_bits(to) == 64) ok = 1;
+	if (type_is_int(from) && t->kind == TY_PTR) ok = 1;
+	if (type_is_int(from) && t->kind == TY_BOOL) ok = 1;
+	if (type_payloadless(from) && type_is_int(to)) ok = 1;
+	if (!ok) error_at(NT(n), "#cast cannot turn %s into %s", type_str(from), type_str(to));
+	return set_type(n, to);
+}
+
+static TypeId check_bin(u32 n, TypeId exp) {
+	int op = NX(n);
+	u32 a = NA(n), b = NB(n);
+	switch (op) {
+	case T_AND: case T_OR:
+		check_value(a, T_BOOL_ID, MV_BORROW);
+		check_value(b, T_BOOL_ID, MV_BORROW);
+		return set_type(n, T_BOOL_ID);
+	case T_DOTDOT:
+		error_at(NT(n), "a range is only valid in for: for i in a..b");
+		check_expr(a, NONE); check_expr(b, NONE);
+		return set_type(n, T_BAD_ID);
+	case T_EQEQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: {
+		TypeId ta, tb;
+		if (is_lit(a) && !is_lit(b)) { tb = check_value(b, NONE, MV_BORROW); ta = check_value(a, type_is_num(tb) ? tb : NONE, MV_BORROW); }
+		else { ta = check_value(a, NONE, MV_BORROW); tb = check_value(b, type_is_num(ta) || types.v[ta].kind == TY_UNION ? ta : NONE, MV_BORROW); }
+		TypeId t;
+		if (type_is_num(ta) && type_is_num(tb)) t = arith_unify(a, ta, b, tb, NT(n));
+		else t = unify_branches(a, ta, b, tb, NT(n));
+		Type *ty = &types.v[t];
+		int eq = op == T_EQEQ || op == T_NE;
+		if (ty->kind == TY_BAD) {}
+		else if (type_is_num(t)) {}
+		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || type_payloadless(t))) {}
+		else if (ty->kind == TY_STR || ty->kind == TY_STRING) error_at(NT(n), "Str has no %s, use eq", tok_name(op));
+		else if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) error_at(NT(n), "%s has no %s, write eq", type_str(t), tok_name(op));
+		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
+		return set_type(n, T_BOOL_ID);
+	}
+	default: {
+		TypeId t = check_pair(a, b, exp, NT(n));
+		int bitwise = op == T_AMP || op == T_PIPE || op == T_CARET || op == T_SHL || op == T_SHR;
+		if (types.v[t].kind == TY_BAD) return set_type(n, t);
+		if (bitwise && !type_is_int(t)) error_at(NT(n), "%s needs integers, not %s", tok_name(op), type_str(t));
+		else if (!bitwise && !type_is_num(t)) error_at(NT(n), "%s needs numbers, not %s", tok_name(op), type_str(t));
+		if (op == T_PERCENT && type_is_float(t)) error_at(NT(n), "%% needs integers, use fmod");
+		return set_type(n, t);
+	}
+	}
+}
+
+static TypeId check_expr(u32 n, TypeId exp) {
+	sema_tables_grow();
+	int k = NK(n);
+	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_NEWCONT || k == N_ARRAYLIT || k == N_ANONLIT ||
+		k == N_IF || k == N_MATCH || k == N_ORELSE || k == N_CAST || k == N_UNSAFE || k == N_BIN))
+		return node_type[n];
+	int sup = suppress_use;
+	if (k != N_IDENT && k != N_FIELDX && k != N_INDEX && k != N_DEREF) suppress_use = 0;
+	TypeId t = T_BAD_ID;
+	switch (k) {
+	case N_INT: t = check_int_lit(n, exp, 0); break;
+	case N_FLOAT: { TypeId lt = lit_target(exp); t = set_type(n, lt != NONE && type_is_float(lt) ? lt : T_F64_ID); break; }
+	case N_CHAR: t = set_type(n, T_U8_ID); break;
+	case N_STR: t = set_type(n, T_STR_ID); break;
+	case N_BOOL: t = set_type(n, T_BOOL_ID); break;
+	case N_IDENT: t = check_ident(n, exp); break;
+	case N_QUAL: {
+		u32 m = lookup_import(cur_mod, NA(n), NT(n));
+		if (m == NONE) { t = set_type(n, T_BAD_ID); break; }
+		int d = module_lookup(m, NB(n));
+		if (d < 0 || decls.v[d].kind != D_STATIC) { error_at(NT(n), "%s has no static %s", str_of(NA(n)), str_of(NB(n))); t = set_type(n, T_BAD_ID); break; }
+		visible((u32)d, NT(n));
+		node_ref[n] = (u32)d;
+		t = static_type((u32)d);
+		if (decls.v[d].flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+		t = set_type(n, t);
+		break;
+	}
+	case N_FIELDX: t = check_field(n); break;
+	case N_INDEX: t = check_index(n); break;
+	case N_DEREF: {
+		TypeId pt = check_expr(NA(n), NONE);
+		if (types.v[pt].kind != TY_PTR) { if (types.v[pt].kind != TY_BAD) error_at(NT(n), "%s is not a pointer", type_str(pt)); t = set_type(n, T_BAD_ID); break; }
+		t = types.v[pt].a;
+		if (!types.v[pt].b || (node_cfl[NA(n)] & C_RO)) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+		t = set_type(n, t);
+		break;
+	}
+	case N_ADDR: {
+		u32 in = NA(n);
+		int m = (NF(n) & F_MUT) != 0;
+		TypeId it = check_expr(in, NONE);
+		if (!is_place(in)) {
+			if (m) error_at(NT(n), "cannot take &mut of a temporary");
+			node_cfl[n] |= C_TEMP;
+			if (type_is_own(it) && reach) error_at(NT(n), "result not consumed");
+		} else if (m && !writable(in)) {
+			if (NK(in) == N_IDENT && decls.v[node_ref[in]].kind == D_PARAM) error_at(NT(n), "cannot take &mut of %s: parameters are read-only", str_of(NA(in)));
+			else if (NK(in) == N_IDENT) error_at(NT(n), "cannot take &mut of %s: it is not let mut", str_of(NA(in)));
+			else error_at(NT(n), "cannot take &mut of a read-only place");
+		}
+		if (NK(in) == N_IDENT && node_ref[in] != NONE && decls.v[node_ref[in]].kind == D_STATIC) {}
+		t = set_type(n, type_ptr(it, m));
+		break;
+	}
+	case N_MARK: {
+		if (NX(n) == MARK_MUT) {
+			error_at(NT(n), "mut marks a pointer argument: f(mut p)");
+			t = set_type(n, check_expr(NA(n), exp));
+			break;
+		}
+		u32 in = NA(n);
+		TypeId it = check_expr(in, exp);
+		if (reach && type_is_own(it)) {
+			int ex; u32 p = place_path(in, &ex);
+			if (p != NONE && ex) path_consume(p, NT(n));
+			else if (p != NONE) error_at(NT(n), "cannot consume a part of %s that is not own", path_name(p));
+			else if (is_place(in)) {
+				u32 d = NK(in) == N_IDENT ? node_ref[in] : NONE;
+				if (d != NONE && (decls.v[d].flags & DF_BORROW)) error_at(NT(n), "%s is borrowed here and cannot be consumed; match with own", str_of(decls.v[d].name));
+				else if (d != NONE && decls.v[d].kind == D_STATIC) error_at(NT(n), "a static cannot be consumed");
+				else if (node_cfl[in] & C_NARROW) error_at(NT(n), "cannot consume a narrowed view; match with own");
+				else error_at(NT(n), "cannot consume through *mut, use replace, pop or swap_remove");
+			}
+		}
+		t = set_type(n, it);
+		if (node_conv[in] != NONE) { node_type[n] = node_conv[in]; t = node_conv[in]; }
+		break;
+	}
+	case N_UN: {
+		int op = NX(n);
+		if (op == T_MINUS) {
+			if (NK(NA(n)) == N_INT) { t = check_int_lit(NA(n), exp, 1); if (!type_is_signed(t)) error_at(NT(n), "-%llu does not fit %s", (unsigned long long)nums.v[NA(NA(n))], type_str(t)); }
+			else t = check_value(NA(n), lit_target(exp), MV_BORROW);
+			if (!type_is_num(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "- needs a number");
+		} else if (op == T_NOT) { check_value(NA(n), T_BOOL_ID, MV_BORROW); t = T_BOOL_ID; }
+		else { t = check_value(NA(n), lit_target(exp), MV_BORROW); if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "~ needs an integer"); }
+		t = set_type(n, t);
+		break;
+	}
+	case N_BIN: t = check_bin(n, exp); break;
+	case N_CALL: case N_DOTCALL: t = check_call(n, exp); break;
+	case N_TYPEREF: {
+		TypeId ty = resolve_type_name(NA(n), 1);
+		Type *tt = &types.v[ty];
+		if (tt->kind == TY_STRUCT) type_layout(ty, NT(n));
+		if (tt->kind == TY_BAD) t = T_BAD_ID;
+		else if (tt->kind == TY_STRUCT && types.v[ty].count == 0) t = ty;
+		else { error_at(NT(n), "%s is a type; build a value with %s(...)", type_str(ty), type_str(ty)); t = T_BAD_ID; }
+		t = set_type(n, t);
+		break;
+	}
+	case N_IF: t = check_if(n, exp, 1); break;
+	case N_MATCH: t = check_match(n, exp, 1); break;
+	case N_ORELSE: t = check_orelse(n, exp); break;
+	case N_NEWCONT: t = check_newcont(n); break;
+	case N_ARRAYLIT: t = check_arraylit(n, exp); break;
+	case N_ANONLIT: t = check_anonlit(n, exp); break;
+	case N_CAST: t = check_cast(n); break;
+	case N_HERE: t = set_type(n, T_SOURCELOC); break;
+	case N_SIZEOF: { TypeId st = resolve_type(NA(n)); type_layout(st, NT(n)); node_aux[n] = types.v[st].size; t = set_type(n, T_INT_ID); break; }
+	case N_UNSAFE: {
+		u32 in = NA(n);
+		if (NK(in) != N_CALL && NK(in) != N_DOTCALL) { error_at(NT(n), "#unsafe marks a call to an extern"); t = check_expr(in, exp); break; }
+		in_unsafe = 1;
+		t = check_expr(in, exp);
+		if (in_unsafe) { in_unsafe = 0; }
+		if (!(node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && decls.v[node_ref[in]].kind == D_EXTERN)) error_at(NT(n), "#unsafe marks a call to an extern");
+		t = set_type(n, t);
+		break;
+	}
+	case N_BLOCKEXPR: error_at(NT(n), "a block is only an argument to a #block parameter"); t = set_type(n, T_BAD_ID); break;
+	case N_NAMED: error_at(NT(n), "a named argument outside a call"); t = check_expr(NA(n), exp); break;
+	default: error_at(NT(n), "expected an expression"); t = set_type(n, T_BAD_ID); break;
+	}
+	suppress_use = sup;
+	node_cfl[n] |= 4096;
+	return t;
+}
+
+static TypeId check_value(u32 n, TypeId exp, int mv) {
+	TypeId t = check_expr(n, exp);
+	if (reach && type_is_own(t) && NK(n) != N_MARK) {
+		if (is_place(n)) {
+			if (mv == MV_MOVE) {
+				const char *nm = NK(n) == N_IDENT ? str_of(NA(n)) : "x";
+				error_at(NT(n), "%s is own, write own %s", type_str(t), nm);
+			} else if (mv == MV_RET) {
+				int ex; u32 p = place_path(n, &ex);
+				if (p != NONE && ex) path_consume(p, NT(n));
+				else error_at(NT(n), "cannot move this own value out, use replace or pop");
+			}
+		} else if (mv == MV_BORROW && NK(n) != N_IF && NK(n) != N_MATCH && NK(n) != N_ORELSE) {
+			error_at(NT(n), "result not consumed");
+		}
+	}
+	if (exp != NONE && types.v[t].kind != TY_NEVER) {
+		if (coerce(n, t, exp, NT(n))) return exp;
+	}
+	return t;
+}
+
+/* ======================================================================
+ * Statements
+ * ====================================================================== */
+
+static TypeId check_block(u32 n) {
+	if (NK(n) != N_BLOCK) { check_branch(n, NONE, 0); return reach ? T_NOTHING_ID : T_NEVER_ID; }
+	scope_push();
+	for (u32 i = 0; i < NB(n); i++) check_stmt(extra.v[NA(n) + i]);
+	scope_pop(NT(n));
+	return set_type(n, reach ? T_NOTHING_ID : T_NEVER_ID);
+}
+
+static TypeId check_block_value(u32 n, TypeId exp) {
+	if (NK(n) != N_BLOCK) return check_value(n, exp, MV_MOVE);
+	scope_push();
+	u32 cnt = NB(n);
+	TypeId t = T_NOTHING_ID;
+	for (u32 i = 0; i + 1 < cnt; i++) check_stmt(extra.v[NA(n) + i]);
+	if (cnt) {
+		u32 last = extra.v[NA(n) + cnt - 1];
+		if (NK(last) == N_EXPRSTMT) { t = check_value(NA(last), exp, MV_MOVE); node_type[last] = t; node_aux[n] = 1; }
+		else {
+			check_stmt(last);
+			if (reach) { if (exp != NONE && exp != T_NOTHING_ID) error_at(NT(last), "the block must end in a value of type %s, or leave", type_str(exp)); t = T_NOTHING_ID; }
+			else t = T_NEVER_ID;
+		}
+	} else if (exp != NONE && exp != T_NOTHING_ID) error_at(NT(n), "the block must end in a value of type %s, or leave", type_str(exp));
+	if (!reach) t = T_NEVER_ID;
+	scope_pop(NT(n));
+	return set_type(n, t);
+}
+
+static void check_let(u32 n) {
+	TypeId dt = NB(n) != NONE ? resolve_type(NB(n)) : NONE;
+	TypeId t = check_value(NA(n), dt, MV_MOVE);
+	if (dt == NONE) {
+		dt = t;
+		if (types.v[t].kind == TY_NONE_LIT) { error_at(NT(n), "cannot infer the type of none, write let x: ?T = none"); dt = T_BAD_ID; }
+		if (types.v[t].kind == TY_NOTHING) error_at(NT(n), "%s has no value", "this expression");
+		if (types.v[t].kind == TY_NEVER) dt = T_BAD_ID;
+	}
+	int mut = (NF(n) & F_MUT) != 0;
+	if (mut) check_launder(NA(n), t, NT(NA(n)));
+	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
+	node_type[n] = dt;
+}
+
+static void check_set(u32 n) {
+	u32 place = NA(n), val = NB(n);
+	int op = NX(n);
+	suppress_use = 1;
+	TypeId pt = check_expr(place, NONE);
+	suppress_use = 0;
+	if (!is_place(place)) { error_at(NT(place), "cannot assign to this"); check_expr(val, NONE); return; }
+	if (!writable(place)) {
+		if (NK(place) == N_IDENT) {
+			u32 d = node_ref[place];
+			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(NA(place)));
+			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is not static mut", str_of(NA(place)));
+			else error_at(NT(place), "%s is not let mut", str_of(NA(place)));
+		} else if (node_cfl[place] & C_RO) error_at(NT(place), "read-only, reached through a read-only value");
+		else error_at(NT(place), "read-only place");
+	}
+	if (op != T_EQ) {
+		TypeId vt = check_value(val, type_is_num(pt) ? pt : NONE, MV_BORROW);
+		if (!type_is_num(pt) && types.v[pt].kind != TY_BAD) error_at(NT(n), "%s needs a number", tok_name(op));
+		else if (type_is_num(vt) && !widen_ok(vt, pt) && vt != pt) {}
+		use_place(place);
+		return;
+	}
+	TypeId vt = check_value(val, pt, MV_MOVE);
+	check_launder(val, vt, NT(val));
+	check_escape(val, pt, place_root_depth(place), NT(val));
+	if (type_is_own(pt) && reach) {
+		int ex; u32 p = place_path(place, &ex);
+		if (p != NONE && ex) path_assign(p, NT(n));
+		else error_at(NT(n), "cannot overwrite an own value through a pointer or an index, use replace");
+	}
+}
+
+static void check_jump(u32 n, int is_break) {
+	StrId label = NB(n);
+	int target = -1, crossed_own = 0;
+	for (u32 i = loops.n; i-- > 0;) {
+		LoopCtx *l = &loops.v[i];
+		if (label != NONE) {
+			if (l->kind == LK_LOOP && l->label == label) { target = (int)i; break; }
+			if (l->kind == LK_BLOCK && l->own_block) crossed_own = 1;
+			continue;
+		}
+		target = (int)i; break;
+	}
+	if (target < 0) {
+		if (label != NONE) error_at(NT(n), "no loop labelled %s", str_of(label));
+		else error_at(NT(n), "nothing to %s", is_break ? "break" : "continue");
+		reach = 0;
+		return;
+	}
+	LoopCtx *l = &loops.v[target];
+	if (l->kind == LK_BLOCK && is_break) {
+		if (!l->block_breakable) error_at(NT(n), "nothing to break: the block is not called inside a loop");
+		if (l->own_block) error_at(NT(n), "break would leave the remaining own values unconsumed");
+	}
+	if (crossed_own) error_at(NT(n), "break would leave the remaining own values unconsumed");
+	check_consumed_from(l->locals_mark, NT(n), is_break ? "before break" : "before continue");
+	if (reach) {
+		if (!is_break || l->is_while || l->kind == LK_BLOCK) loop_state_check(l, NT(n), is_break ? "break: the loop" : "continue: the loop");
+		else if (!l->has_brk) { l->brk = snap_take(); l->has_brk = 1; }
+		else for (u32 p = 0; p < l->brk.n; p++) if (snap_bit(&l->brk, p) != bit(p)) { error_at(NT(n), "%s consumed at one break but not at another", path_name(p)); break; }
+	}
+	reach = 0;
+}
+
+static void push_loop(int kind, StrId label, int is_while) {
+	LoopCtx lc = {0};
+	lc.kind = kind; lc.label = label; lc.locals_mark = locals.n; lc.entry = snap_take(); lc.is_while = is_while;
+	lc.arena = arena_depth; lc.block_ret = T_NOTHING_ID;
+	vpush(loops, lc);
+}
+static void pop_loop(u32 tok, int is_while) {
+	LoopCtx *l = &loops.v[loops.n - 1];
+	if (reach) loop_state_check(l, tok, "the loop");
+	if (is_while) { snap_restore(l->entry); reach = 1; }
+	else if (l->has_brk) { snap_restore(l->brk); reach = 1; }
+	else reach = 0;
+	snap_free(&l->entry); if (l->has_brk) snap_free(&l->brk);
+	loops.n--;
+}
+
+static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out) {
+	push_loop(kind_block ? LK_BLOCK : LK_LOOP, NONE, 1);
+	LoopCtx *l = &loops.v[loops.n - 1];
+	l->own_block = own_block; l->block_breakable = breakable;
+	TypeId ret = types.v[bt].b;
+	l->block_ret = ret;
+	scope_push();
+	for (u32 i = 0; i < np && i < types.v[bt].count; i++) {
+		TField f = tfields.v[types.v[bt].fields + i];
+		int own = f.offset && type_is_own(f.type);
+		int fl = own ? DF_MUT : (types.v[f.type].kind == TY_PTR ? 0 : DF_RO);
+		u32 d = declare_local(D_LOCAL, TOKSTR(ptoks[i]), f.type, ptoks[i], fl);
+		if (rec_out != NONE) extra.v[rec_out + i] = d;
+	}
+	if (ret != T_NOTHING_ID && ret != NONE) check_block_value(body, ret);
+	else check_block(body);
+	scope_pop(tok);
+	pop_loop(tok, 1);
+}
+
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+
+static int builtin_iter_name(u32 call, StrId *name, int *is_dot) {
+	if (NK(call) == N_CALL && NK(NA(call)) == N_IDENT) {
+		StrId nm = NA(NA(call));
+		if (lookup_local(nm) >= 0 || module_lookup(cur_mod, nm) >= 0) return 0;
+		*name = nm; *is_dot = 0; return 1;
+	}
+	if (NK(call) == N_DOTCALL) { *name = TOKSTR(NT(call)); *is_dot = 1; return 1; }
+	return 0;
+}
+
+static void check_for(u32 n) {
+	u32 rec = NA(n);
+	u32 nv = extra.v[rec];
+	u32 *vtoks = &extra.v[rec + 1];
+	u32 iter = extra.v[rec + 1 + nv], body = extra.v[rec + 2 + nv];
+	StrId label = extra.v[rec + 3 + nv];
+	int kind = -1;
+	TypeId vtypes[4] = {T_BAD_ID, T_BAD_ID, T_BAD_ID, T_BAD_ID};
+	int vflags[4] = {DF_RO, DF_RO, DF_RO, DF_RO};
+	u32 cont = iter;
+	int mutp = 0;
+	StrId bname; int is_dot;
+	if (NK(iter) == N_BIN && NX(iter) == T_DOTDOT) {
+		kind = FK_RANGE;
+		TypeId t = check_pair(NA(iter), NB(iter), NONE, NT(iter));
+		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(iter), "a range needs integers");
+		set_type(iter, t);
+		vtypes[0] = t;
+		if (nv != 1) error_at(NT(n), "a range gives one variable");
+	} else if ((NK(iter) == N_CALL || NK(iter) == N_DOTCALL) && builtin_iter_name(iter, &bname, &is_dot)) {
+		const char *nm = str_of(bname);
+		int is_free = !strcmp(nm, "free"), is_drain = !strcmp(nm, "drain"), is_split = !strcmp(nm, "split"), is_chars = !strcmp(nm, "chars");
+		int is_each = !strcmp(nm, "each"), is_eachi = !strcmp(nm, "each_indexed");
+		int user = 0;
+		if (is_dot && !(is_free || is_drain || is_split || is_chars || is_each || is_eachi)) user = 1;
+		if (is_dot && (is_free || is_drain || is_split || is_chars || is_each || is_eachi)) {
+			TypeId rt = recv_type_peek(NA(iter));
+			if (lookup_fn_for_dot(bname, rt) != NONE) user = 1;
+		}
+		if (!user && (is_free || is_drain || is_split || is_chars || is_each || is_eachi)) {
+			gather_args(iter, is_dot ? NA(iter) : NONE);
+			u32 args[4]; u32 na = call_nargs; for (u32 i = 0; i < na && i < 4; i++) args[i] = call_args[i];
+			node_cfl[iter] |= C_BUILTIN;
+			if (is_free || is_drain) {
+				kind = is_free ? FK_FREE : FK_DRAIN;
+				node_ref[iter] = is_free ? BI_FREE : BI_DRAIN;
+				if (na != 1) error_at(NT(iter), "%s takes the array", nm);
+				TypeId c;
+				if (is_free) {
+					if (NK(args[0]) != N_MARK || NX(args[0]) != MARK_OWN) error_at(NT(args[0]), "free consumes the array: free(own x)");
+					c = check_value(args[0], NONE, MV_MOVE);
+					node_cfl[args[0]] |= C_ADDR;
+					if (!is_place(NK(args[0]) == N_MARK ? NA(args[0]) : args[0])) node_cfl[args[0]] |= C_TEMP;
+				} else c = check_container_arg(args[0], 1, nm);
+				if (types.v[c].kind == TY_ARRAY) {
+					if (!type_is_own(types.v[c].a)) error_at(NT(iter), "%s is plain, nothing to %s: its memory belongs to the arena", type_str(c), nm);
+					vtypes[0] = types.v[c].a; vflags[0] = DF_MUT;
+				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array, not %s", nm, type_str(c));
+				cont = args[0];
+				if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
+			} else if (is_split || is_chars) {
+				kind = is_split ? FK_SPLIT : FK_CHARS;
+				node_ref[iter] = is_split ? BI_SPLIT : BI_CHARS;
+				if (na != (is_split ? 2u : 1u)) error_at(NT(iter), is_split ? "split(s, sep)" : "chars(s)");
+				if (na >= 1) check_value(args[0], T_STR_ID, MV_BORROW);
+				if (is_split && na >= 2) check_value(args[1], T_U8_ID, MV_BORROW);
+				vtypes[0] = is_split ? T_STR_ID : T_U32_ID;
+				cont = args[0];
+			} else {
+				/* explicit each / each_indexed: same as the plain forms */
+				if (na != 1) error_at(NT(iter), "%s takes one container", nm);
+				cont = args[0];
+				iter = args[0];
+				goto plain_iter;
+			}
+			store_args(iter, T_NOTHING_ID);
+		} else {
+			/* a user inline function */
+			for_block_body = body; for_node_cur = n;
+			TypeId rt = check_call(iter, NONE); (void)rt;
+			for_node_cur = NONE;
+			u32 d = node_ref[iter];
+			kind = FK_INLINE;
+			if (d == NONE || (node_cfl[iter] & C_BUILTIN) || !(decls.v[d].flags & DF_INLINE)) { error_at(NT(iter), "for needs a range, a container, or a function whose last parameter is a #block"); return; }
+			Sig *s = &sigs.v[decls.v[d].aux];
+			TypeId bt = sparams.v[s->pstart + s->np - 1].type;
+			if (types.v[bt].kind != TY_BLOCK) { error_at(NT(iter), "the last parameter of %s is not a #block", str_of(decls.v[d].name)); return; }
+			if (nv != types.v[bt].count) error_at(NT(n), "the block of %s takes %u variables", str_of(decls.v[d].name), types.v[bt].count);
+			int own_block = 0;
+			for (u32 k = 0; k < types.v[bt].count; k++) if (tfields.v[types.v[bt].fields + k].offset && type_is_own(tfields.v[types.v[bt].fields + k].type)) own_block = 1;
+			int breakable = (s->block_in_loop >> (s->np - 1)) & 1;
+			u32 drec = extra.n;
+			vpush(extra, (u32)FK_INLINE); vpush(extra, nv);
+			for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
+			push_loop(LK_LOOP, label, 1); /* a labelled break may leave the whole for */
+			check_block_body(vtoks, nv, body, bt, 1, own_block, breakable, NT(n), drec + 2);
+			pop_loop(NT(n), 1);
+			node_aux[n] = drec;
+			return;
+		}
+	} else {
+	plain_iter:;
+		TypeId c;
+		if (NK(iter) == N_ADDR) {
+			TypeId pt = check_expr(iter, NONE);
+			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
+			mutp = (NF(iter) & F_MUT) != 0;
+			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
+			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+		} else {
+			c = check_container_arg(iter, 0, "for");
+			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+			else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
+			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+		}
+		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
+		Type *ct = &types.v[c];
+		if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR) {
+			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
+			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use &arr, &mut arr, or free");
+			TypeId vt = kind == FK_ARRAY_PTR ? type_ptr(et, mutp) : et;
+			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; if (kind == FK_ARRAY_PTR) vflags[1] = 0; }
+			else { vtypes[0] = vt; if (kind == FK_ARRAY_PTR) vflags[0] = 0; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
+		} else {
+			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use &map or &mut map");
+			vtypes[0] = ct->a;
+			vtypes[1] = kind == FK_MAP_PTR ? type_ptr(ct->b, mutp) : ct->b;
+			if (kind == FK_MAP_PTR) vflags[1] = 0;
+			if (nv < 1 || nv > 2) error_at(NT(n), "for over a Map gives k or k, v");
+		}
+		cont = iter;
+	}
+	/* builtin loops: the body is a loop body */
+	u32 drec = extra.n;
+	vpush(extra, (u32)kind); vpush(extra, nv);
+	for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
+	vpush(extra, cont);
+	int own_elems = kind == FK_FREE || kind == FK_DRAIN;
+	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
+	LoopCtx *l = &loops.v[loops.n - 1];
+	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
+	scope_push();
+	for (u32 k = 0; k < nv && k < 4; k++) {
+		u32 d = declare_local(D_LOCAL, TOKSTR(vtoks[k]), vtypes[k], vtoks[k], vflags[k]);
+		extra.v[drec + 2 + k] = d;
+	}
+	check_block(body);
+	scope_pop(NT(body));
+	pop_loop(NT(n), 1);
+	node_aux[n] = drec;
+}
+
+static void check_stmt(u32 n) {
+	sema_tables_grow();
+	switch (NK(n)) {
+	case N_LET: check_let(n); break;
+	case N_SET: check_set(n); break;
+	case N_IF: check_if(n, NONE, 0); node_cfl[n] |= 4096; break;
+	case N_MATCH: check_match(n, NONE, 0); node_cfl[n] |= 4096; break;
+	case N_IFAS: check_ifas(n); break;
+	case N_IFLET: check_iflet(n); break;
+	case N_BLOCK: check_block(n); break;
+	case N_LOOP: {
+		push_loop(LK_LOOP, NB(n), 0);
+		check_block(NA(n));
+		pop_loop(NT(n), 0);
+		break;
+	}
+	case N_WHILE: {
+		u32 rec = NB(n);
+		check_value(NA(n), T_BOOL_ID, MV_BORROW);
+		push_loop(LK_LOOP, extra.v[rec + 1], 1);
+		check_block(extra.v[rec]);
+		pop_loop(NT(n), 1);
+		break;
+	}
+	case N_FOR: check_for(n); break;
+	case N_ARENA:
+		arena_depth++;
+		check_block(NA(n));
+		arena_depth--;
+		break;
+	case N_BREAK: check_jump(n, 1); break;
+	case N_CONTINUE: check_jump(n, 0); break;
+	case N_RETURN: {
+		for (u32 i = loops.n; i-- > 0;) if (loops.v[i].kind == LK_BLOCK && loops.v[i].own_block) { error_at(NT(n), "return would leave the remaining own values unconsumed"); break; }
+		if (NA(n) != NONE) {
+			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[fsig->decl].name) : "this");
+			TypeId t = check_value(NA(n), fret, MV_RET);
+			check_escape(NA(n), t, 0, NT(n));
+		} else if (fret != T_NOTHING_ID && fret != T_BAD_ID) error_at(NT(n), "return needs a value of type %s", type_str(fret));
+		check_consumed_from(0, NT(n), "before return");
+		reach = 0;
+		break;
+	}
+	case N_EXPRSTMT: {
+		u32 e = NA(n);
+		TypeId t;
+		if (NK(e) == N_IF) t = check_if(e, NONE, 0);
+		else if (NK(e) == N_MATCH) t = check_match(e, NONE, 0);
+		else t = check_expr(e, NONE);
+		node_cfl[e] |= 4096;
+		if (reach && type_is_own(t) && NK(e) != N_MARK && NK(e) != N_IF && NK(e) != N_MATCH) {
+			if (is_place(e)) error_at(NT(e), "this value is not used");
+			else error_at(NT(e), "result not consumed");
+		}
+		break;
+	}
+	default: error_at(NT(n), "expected a statement"); break;
+	}
+}
+
+/* ======================================================================
+ * Functions, statics, the program
+ * ====================================================================== */
+
+static void reset_fn_state(void) {
+	locals.n = 0; scope_marks.n = 0; paths.n = 0; st.n = 0; loops.n = 0; narrows.n = 0;
+	vpush(st, 0);
+	reach = 1; arena_depth = 0; suppress_use = 0; in_unsafe = 0;
+}
+
+static void check_fn(u32 d) {
+	Decl *dd = &decls.v[d];
+	cur_mod = dd->mod;
+	fsig_id = dd->aux;
+	fsig = &sigs.v[fsig_id];
+	fret = fsig->ret;
+	reset_fn_state();
+	fsig->local_first = decls.n;
+	scope_push();
+	for (u32 i = 0; i < fsig->np; i++) {
+		SigParam *sp = &sparams.v[fsig->pstart + i];
+		TypeId pt = sp->type;
+		int fl;
+		if (types.v[pt].kind == TY_BLOCK) fl = 0;
+		else if (type_is_own(pt)) fl = DF_MUT | DF_OWNPARAM;
+		else if (types.v[pt].kind == TY_PTR) fl = 0;
+		else fl = DF_RO;
+		u32 pd = declare_local(D_PARAM, sp->name, pt, sp->tok, fl);
+		sparams.v[fsig->pstart + i].decl = pd;
+		fsig = &sigs.v[fsig_id];
+	}
+	u32 body = extra.v[NA(dd->node) + 3];
+	check_block(body);
+	fsig = &sigs.v[fsig_id];
+	if (reach && fret != T_NOTHING_ID && types.v[fret].kind != TY_BAD) {
+		if (fret == T_NEVER_ID) error_at(NT(body), "%s returns Never but its end is reachable", str_of(dd->name));
+		else error_at(NT(body), "missing return at the end of %s", str_of(dd->name));
+	}
+	scope_pop(NT(body));
+	fsig = &sigs.v[fsig_id];
+	fsig->local_end = decls.n;
+	fsig = NULL;
+}
+
+static TypeId static_type(u32 d) {
+	Decl *dd = &decls.v[d];
+	if (dd->flags & DF_CHECKED) return dd->type;
+	if (dd->flags & DF_BUSY) { error_at(dd->tok, "static %s depends on itself", str_of(dd->name)); return T_BAD_ID; }
+	decls.v[d].flags |= DF_BUSY;
+	u32 save_mod = cur_mod; int save_reach = reach; Sig *save_sig = fsig; TypeId save_ret = fret;
+	u32 save_locals = locals.n;
+	cur_mod = dd->mod; reach = 1; fsig = NULL; fret = T_NOTHING_ID;
+	u32 n = dd->node;
+	TypeId dt = NB(n) != NONE ? resolve_type(NB(n)) : NONE;
+	TypeId t = check_value(NA(n), dt, MV_MOVE);
+	if (dt == NONE) dt = t;
+	if (type_is_own(dt)) error_at(dd->tok, "a static cannot be own: nothing could consume it");
+	if (types.v[dt].kind == TY_NONE_LIT) { error_at(dd->tok, "cannot infer the type of none"); dt = T_BAD_ID; }
+	cur_mod = save_mod; reach = save_reach; fsig = save_sig; fret = save_ret; locals.n = save_locals;
+	decls.v[d].type = dt;
+	decls.v[d].flags = (u16)((decls.v[d].flags & ~DF_BUSY) | DF_CHECKED);
+	vpush(static_order, d);
+	return dt;
+}
+
+/* does the body call #block parameter `name` inside a loop? syntactic */
+static int scan_block_calls(u32 n, StrId name, int depth) {
+	if (n == NONE) return 0;
+	switch (NK(n)) {
+	case N_BLOCK: { int r = 0; for (u32 i = 0; i < NB(n); i++) r |= scan_block_calls(extra.v[NA(n) + i], name, depth); return r; }
+	case N_EXPRSTMT: return scan_block_calls(NA(n), name, depth);
+	case N_LET: return scan_block_calls(NA(n), name, depth);
+	case N_SET: return scan_block_calls(NB(n), name, depth);
+	case N_RETURN: return scan_block_calls(NA(n), name, depth);
+	case N_IF: return scan_block_calls(extra.v[NB(n)], name, depth) | scan_block_calls(extra.v[NB(n) + 1], name, depth);
+	case N_IFLET: return scan_block_calls(extra.v[NA(n) + 1], name, depth) | scan_block_calls(extra.v[NA(n) + 2], name, depth);
+	case N_IFAS: return scan_block_calls(extra.v[NB(n) + 1], name, depth) | scan_block_calls(extra.v[NB(n) + 2], name, depth);
+	case N_MATCH: { int r = 0; u32 c = extra.v[NB(n) + 1]; for (u32 i = 0; i < c; i++) r |= scan_block_calls(NA(extra.v[NB(n) + 2 + i]), name, depth); return r; }
+	case N_LOOP: return scan_block_calls(NA(n), name, depth + 1);
+	case N_WHILE: return scan_block_calls(extra.v[NB(n)], name, depth + 1);
+	case N_FOR: { u32 nv = extra.v[NA(n)]; return scan_block_calls(extra.v[NA(n) + 2 + nv], name, depth + 1); }
+	case N_ARENA: return scan_block_calls(NA(n), name, depth);
+	case N_CALL:
+		if (NK(NA(n)) == N_IDENT && NA(NA(n)) == name) return depth > 0;
+		return 0;
+	}
+	return 0;
+}
+
+void check_program(void) {
+	sema_tables_grow();
+	S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
+	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
+	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
+	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
+	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
+	for (u32 m = 0; m < mods.n; m++) collect_module(m);
+	u32 nd = decls.n;
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
+	resolve_sigs();
+	/* defaults, checked once in an empty function */
+	for (u32 s = 0; s < sigs.n; s++) for (u32 i = 0; i < sigs.v[s].np; i++) {
+		SigParam *sp = &sparams.v[sigs.v[s].pstart + i];
+		if (sp->def == NONE) continue;
+		cur_mod = decls.v[sigs.v[s].decl].mod;
+		reset_fn_state(); fsig = NULL; fret = T_NOTHING_ID;
+		check_value(sp->def, sp->type, MV_BORROW);
+	}
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_STATIC) { reset_fn_state(); static_type(d); }
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE)) {
+		Sig *s = &sigs.v[decls.v[d].aux];
+		u32 body = extra.v[NA(decls.v[d].node) + 3];
+		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
+			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
+	}
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN) {
+		check_fn(d);
+		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
+	}
+	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
+	else {
+		Sig *s = &sigs.v[decls.v[main_decl].aux];
+		if (s->np || (s->ret != T_NOTHING_ID && s->ret != T_INT_ID)) error_at(decls.v[main_decl].tok, "main takes no parameters and returns nothing or int");
+	}
+}

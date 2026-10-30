@@ -1,0 +1,1946 @@
+/* The code generator: one walk per function over the checked AST, emitting tinygen calls.
+ * Scalars are tinygen values; everything else lives in memory and is passed around as an
+ * address. Inline functions (with #block parameters) are expanded at every call. */
+#include "sema.h"
+#include "tinygen.h"
+
+static tyg_module *M;
+static tyg_proc *P;
+static tyg_file *mod_file;
+
+/* ---- storage of declarations ---- */
+enum { ST_NONE, ST_LOCAL, ST_VAL, ST_SYM };
+typedef struct { u8 kind; i32 base; } Store;
+static Store *dstore;      /* per decl */
+static tyg_sym *dsym;      /* per decl: functions, statics, externs */
+static tyg_sig **sigcache; /* per sig */
+static u32 dcap;
+
+typedef struct { u32 body; u32 drec; u32 np; u32 frame; TypeId bt; } BlockBind;
+static VEC(BlockBind) binds;
+static u32 *dbind;         /* per decl: block binding index */
+
+static tyg_addr store_addr(Store s) {
+	switch (s.kind) {
+	case ST_LOCAL: return tyg_at_local(s.base, 0);
+	case ST_VAL: return tyg_at_val((tyg_val)s.base, 0);
+	case ST_SYM: return tyg_at_sym(s.base, 0);
+	}
+	fprintf(stderr, "internal: declaration without storage\n");
+	abort();
+}
+
+/* ---- frames and loops ---- */
+typedef struct { int is_inline; tyg_block exit; tyg_addr result; int has_result; TypeId ret; u32 arena; } Frame;
+static VEC(Frame) frames;
+static u32 cur_frame;
+static u32 cur_arena;
+enum { GL_LOOP, GL_BLOCKRUN };
+typedef struct { int kind; StrId label; u32 frame; tyg_block brk, cont; u32 arena; int inline_for; } GLoop;
+static VEC(GLoop) gloops;
+static u32 here_tok = NONE;
+
+/* ---- types ---- */
+static tyg_scalar sc(TypeId t) {
+	switch (types.v[t].kind) {
+	case TY_BOOL: case TY_I8: case TY_U8: return TYG_I8;
+	case TY_I16: case TY_U16: return TYG_I16;
+	case TY_I32: case TY_U32: return TYG_I32;
+	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: return TYG_I64;
+	case TY_F32: return TYG_F32;
+	case TY_F64: return TYG_F64;
+	}
+	return TYG_VOID;
+}
+static int is_scalar(TypeId t) { return type_is_scalar(t); }
+static u32 tsize(TypeId t) { type_layout(t, NONE); return types.v[t].size; }
+static u32 talign(TypeId t) { type_layout(t, NONE); return types.v[t].align ? types.v[t].align : 1; }
+
+static const tyg_type *tgtype(TypeId t) {
+	Type *ty = &types.v[t];
+	if (ty->tg) return ty->tg;
+	const tyg_type *r;
+	switch (ty->kind) {
+	case TY_BOOL: case TY_U8: r = tyg_type_int(M, TYG_I8, 0); break;
+	case TY_I8: r = tyg_type_int(M, TYG_I8, 1); break;
+	case TY_I16: r = tyg_type_int(M, TYG_I16, 1); break;
+	case TY_U16: r = tyg_type_int(M, TYG_I16, 0); break;
+	case TY_I32: r = tyg_type_int(M, TYG_I32, 1); break;
+	case TY_U32: r = tyg_type_int(M, TYG_I32, 0); break;
+	case TY_I64: r = tyg_type_int(M, TYG_I64, 1); break;
+	case TY_U64: r = tyg_type_int(M, TYG_I64, 0); break;
+	case TY_F32: r = tyg_type_scalar(M, TYG_F32); break;
+	case TY_F64: r = tyg_type_scalar(M, TYG_F64); break;
+	case TY_PTR: case TY_MAP: r = tyg_type_ptr(M); break;
+	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
+	default: {
+		type_layout(t, NONE);
+		ty = &types.v[t];
+		tyg_field f[64]; int n = 0;
+		const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *pt = tyg_type_ptr(M), *i32t = tyg_type_scalar(M, TYG_I32);
+		switch (ty->kind) {
+		case TY_STR: f[n].type = pt; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
+		case TY_STRING: case TY_ARRAY: f[n].type = pt; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
+		case TY_STRUCT:
+			for (u32 i = 0; i < ty->count && n < 64; i++) {
+				TField fl = tfields.v[ty->fields + i];
+				if (!tsize(fl.type)) continue;
+				f[n].type = tgtype(fl.type); f[n++].offset = fl.offset;
+			}
+			break;
+		case TY_OPT: f[n].type = i32t; f[n++].offset = 0; if (tsize(ty->a)) { f[n].type = tgtype(ty->a); f[n++].offset = ty->payload_off; } break;
+		case TY_RESULT:
+			f[n].type = i32t; f[n++].offset = 0;
+			if (tsize(ty->a)) { f[n].type = tgtype(ty->a); f[n++].offset = ty->payload_off; }
+			if (tsize(ty->b)) { f[n].type = tgtype(ty->b); f[n++].offset = ty->payload_off; }
+			break;
+		case TY_UNION: case TY_ERRSET:
+			f[n].type = i32t; f[n++].offset = 0;
+			for (u32 i = 0; i < ty->count && n < 64; i++) {
+				TypeId vt = tfields.v[ty->fields + i].type;
+				if (!tsize(vt)) continue;
+				f[n].type = tgtype(vt); f[n++].offset = ty->payload_off;
+			}
+			break;
+		}
+		u32 size = ty->size ? ty->size : 1;
+		r = tyg_type_record(M, size, ty->align ? ty->align : 1, f, n);
+	}
+	}
+	types.v[t].tg = r;
+	return r;
+}
+
+static tyg_sig *sig_of(u32 s) {
+	if (sigcache[s]) return sigcache[s];
+	Sig *sg = &sigs.v[s];
+	const tyg_type *ps[64]; int n = 0;
+	for (u32 i = 0; i < sg->np; i++) {
+		TypeId pt = sparams.v[sg->pstart + i].type;
+		if (types.v[pt].kind == TY_BLOCK) continue;
+		ps[n++] = tgtype(pt);
+	}
+	unsigned fl = sg->ret == T_NEVER_ID ? TYG_SIG_NORETURN : 0;
+	sigcache[s] = tyg_sig_new(M, tgtype(sg->ret), ps, n, fl);
+	return sigcache[s];
+}
+
+/* ---- small helpers ---- */
+typedef struct { tyg_val v; tyg_addr a; int mem; } GV;
+
+static tyg_val ic(i64 v) { return tyg_iconst(P, TYG_I64, v); }
+static tyg_addr addr_off(tyg_addr a, i64 off) { a.offset += off; return a; }
+static tyg_addr temp(TypeId t) { u32 s = tsize(t); return tyg_at_local(tyg_local_new(P, s ? s : 1, talign(t)), 0); }
+static GV gv_val(tyg_val v) { GV g; memset(&g, 0, sizeof g); g.v = v; return g; }
+static GV gv_mem(tyg_addr a) { GV g; memset(&g, 0, sizeof g); g.a = a; g.mem = 1; return g; }
+
+static GV load(tyg_addr a, TypeId t) {
+	if (is_scalar(t)) return gv_val(tyg_load(P, sc(t), a, 0));
+	return gv_mem(a);
+}
+static void store(tyg_addr dst, GV g, TypeId t) {
+	if (is_scalar(t)) { tyg_store(P, sc(t), dst, g.v, 0); return; }
+	u32 s = tsize(t);
+	if (s) tyg_move(P, dst, g.a, s);
+}
+static tyg_addr to_mem(GV g, TypeId t) {
+	if (g.mem) return g.a;
+	tyg_addr a = temp(t);
+	tyg_store(P, sc(t), a, g.v, 0);
+	return a;
+}
+static GV dummy(TypeId t) {
+	if (is_scalar(t)) { tyg_scalar s = sc(t); return gv_val(s == TYG_F32 || s == TYG_F64 ? tyg_fconst(P, s, 0) : tyg_iconst(P, s, 0)); }
+	tyg_addr a = temp(t);
+	return gv_mem(a);
+}
+static int terminated(void) { return tyg_block_terminated(P); }
+
+/* ---- runtime calls ---- */
+typedef struct { const char *name; tyg_sym sym; } RtFn;
+static RtFn rtfns[128]; static int nrt;
+static tyg_sym rt_sym(const char *name) {
+	for (int i = 0; i < nrt; i++) if (!strcmp(rtfns[i].name, name)) return rtfns[i].sym;
+	rtfns[nrt].name = name;
+	rtfns[nrt].sym = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
+	return rtfns[nrt++].sym;
+}
+/* argument kinds: 'l' i64, 'p' pointer, 'd' f64, 'f' f32 */
+static tyg_val rtcall(const char *name, char ret, const char *kinds, ...) {
+	const tyg_type *ps[16]; tyg_arg args[16];
+	int n = (int)strlen(kinds);
+	va_list ap; va_start(ap, kinds);
+	for (int i = 0; i < n; i++) {
+		tyg_val v = va_arg(ap, tyg_val);
+		memset(&args[i], 0, sizeof args[i]);
+		args[i].val = v;
+		ps[i] = kinds[i] == 'd' ? tyg_type_scalar(M, TYG_F64) : kinds[i] == 'f' ? tyg_type_scalar(M, TYG_F32) : kinds[i] == 'p' ? tyg_type_ptr(M) : tyg_type_scalar(M, TYG_I64);
+	}
+	va_end(ap);
+	const tyg_type *rt = ret == 'v' ? tyg_type_scalar(M, TYG_VOID) : ret == 'd' ? tyg_type_scalar(M, TYG_F64) : ret == 'f' ? tyg_type_scalar(M, TYG_F32) : ret == 'p' ? tyg_type_ptr(M) : tyg_type_scalar(M, TYG_I64);
+	tyg_sig *s = tyg_sig_new(M, rt, ps, n, ret == 'n' ? TYG_SIG_NORETURN : 0);
+	if (ret == 'n') s = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, n, TYG_SIG_NORETURN);
+	return tyg_call(P, s, tyg_direct(rt_sym(name)), args, n, NULL, NULL);
+}
+
+/* string literals, NUL terminated so they double as C strings */
+static tyg_sym *strsyms; static u32 strsyms_cap;
+static tyg_sym str_sym(StrId s) {
+	if (s >= strsyms_cap) {
+		u32 nc = s + 1024;
+		strsyms = xrealloc(strsyms, nc * sizeof *strsyms);
+		for (u32 i = strsyms_cap; i < nc; i++) strsyms[i] = TYG_NO_SYM;
+		strsyms_cap = nc;
+	}
+	if (strsyms[s] != TYG_NO_SYM) return strsyms[s];
+	char name[32]; snprintf(name, sizeof name, ".Lstr%u", s);
+	tyg_sym sym = tyg_symbol(M, name, 0);
+	tyg_data(M, sym, TYG_SECTION_RODATA, str_of(s), str_len(s) + 1, 1);
+	strsyms[s] = sym;
+	return sym;
+}
+static tyg_val str_ptr(StrId s) { return tyg_addr_of(P, tyg_at_sym(str_sym(s), 0)); }
+static tyg_val cstr(const char *s) { return str_ptr(intern_c(s)); }
+
+static StrId file_str(u32 tok) { return intern_c(mods.v[toks.v[tok].mod].path); }
+static i64 line_of(u32 tok) { u32 l, c; tok_pos(tok, &l, &c); return l; }
+
+static void panic_at(u32 tok, const char *msg) {
+	rtcall("rt_panic", 'n', "plpl", cstr(msg), ic((i64)strlen(msg)), str_ptr(file_str(tok)), ic(line_of(tok)));
+	tyg_unreachable(P);
+}
+/* if !ok, panic */
+static void check_or_panic(tyg_val ok, u32 tok, const char *msg) {
+	tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+	tyg_branch(P, ok, good, bad);
+	tyg_block_set(P, bad);
+	panic_at(tok, msg);
+	tyg_block_set(P, good);
+}
+static void bounds(tyg_val i, tyg_val len, u32 tok) {
+	tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_ULT, i, len), good, bad);
+	tyg_block_set(P, bad);
+	rtcall("rt_panic_bounds", 'n', "llpl", i, len, str_ptr(file_str(tok)), ic(line_of(tok)));
+	tyg_unreachable(P);
+	tyg_block_set(P, good);
+}
+
+static GV gen_expr(u32 n);
+static GV gen_value(u32 n);
+static tyg_addr gen_place(u32 n);
+static void gen_stmt(u32 n);
+static void gen_block(u32 n);
+static GV convert(GV g, TypeId from, TypeId to, u32 tok);
+
+/* ---- conversions ---- */
+static tyg_val num_convert(tyg_val v, TypeId from, TypeId to) {
+	if (from == to) return v;
+	tyg_scalar fs = sc(from), ts = sc(to);
+	int fi = type_is_int(from) || types.v[from].kind == TY_BOOL || types.v[from].kind == TY_PTR;
+	int ti = type_is_int(to) || types.v[to].kind == TY_BOOL || types.v[to].kind == TY_PTR;
+	if (fi && ti) {
+		int fb = type_bits(from), tb = type_bits(to);
+		if (types.v[from].kind == TY_PTR) fb = 64;
+		if (types.v[to].kind == TY_PTR) tb = 64;
+		if (types.v[to].kind == TY_BOOL) return tyg_cmp(P, TYG_NE, v, tyg_iconst(P, fs, 0));
+		if (fb == tb) return v;
+		if (tb < fb) return tyg_convert(P, TYG_TRUNC, ts, v);
+		return tyg_convert(P, type_is_signed(from) ? TYG_SEXT : TYG_ZEXT, ts, v);
+	}
+	if (fi && !ti) return tyg_convert(P, type_is_signed(from) ? TYG_SITOF : TYG_UITOF, ts, v);
+	if (!fi && ti) return tyg_convert(P, type_is_signed(to) ? TYG_FTOSI : TYG_FTOUI, ts, v);
+	if (fs == ts) return v;
+	return tyg_convert(P, fs == TYG_F32 ? TYG_FEXT : TYG_FTRUNC, ts, v);
+}
+
+static void store_tag(tyg_addr a, i64 tag) { tyg_store(P, TYG_I32, a, tyg_iconst(P, TYG_I32, tag), 0); }
+
+static GV convert(GV g, TypeId from, TypeId to, u32 tok) {
+	if (from == to || to == NONE) return g;
+	Type *f = &types.v[from], *t = &types.v[to];
+	if (f->kind == TY_NEVER || f->kind == TY_BAD) return dummy(to);
+	if ((type_is_num(from) || f->kind == TY_BOOL) && type_is_num(to)) return gv_val(num_convert(g.v, from, to));
+	if (f->kind == TY_PTR && t->kind == TY_PTR) return g;
+	if ((f->flags & TF_VARIANT) && f->a == to) {
+		type_layout(to, NONE);
+		tyg_addr a = temp(to);
+		tyg_zero(P, a, tsize(to));
+		store_tag(a, f->b);
+		if (tsize(from)) tyg_copy(P, addr_off(a, types.v[to].payload_off), g.a, tsize(from));
+		return gv_mem(a);
+	}
+	if (t->kind == TY_ERRSET && (f->flags & TF_ERROR)) {
+		type_layout(to, NONE);
+		tyg_addr a = temp(to);
+		tyg_zero(P, a, tsize(to));
+		store_tag(a, f->tag);
+		if (tsize(from)) tyg_copy(P, addr_off(a, types.v[to].payload_off), g.a, tsize(from));
+		return gv_mem(a);
+	}
+	if (t->kind == TY_ERRSET && f->kind == TY_ERRSET) {
+		tyg_addr a = temp(to);
+		tyg_zero(P, a, tsize(to));
+		tyg_copy(P, a, g.a, 4);
+		u32 ps = f->size - f->payload_off;
+		if (ps) tyg_copy(P, addr_off(a, t->payload_off), addr_off(g.a, f->payload_off), ps);
+		return gv_mem(a);
+	}
+	if (t->kind == TY_OPT) {
+		type_layout(to, NONE);
+		tyg_addr a = temp(to);
+		tyg_zero(P, a, tsize(to));
+		if (f->kind == TY_NONE_LIT) return gv_mem(a);
+		GV inner = convert(g, from, types.v[to].a, tok);
+		store_tag(a, 1);
+		store(addr_off(a, types.v[to].payload_off), inner, types.v[to].a);
+		return gv_mem(a);
+	}
+	if (f->kind == TY_STRING && t->kind == TY_STR) {
+		tyg_addr a = temp(to);
+		tyg_copy(P, a, g.a, 16);
+		return gv_mem(a);
+	}
+	fprintf(stderr, "internal: no conversion from %s to %s\n", type_str(from), type_str(to));
+	abort();
+}
+
+/* ---- places ---- */
+static tyg_addr addr_of_expr(u32 n);
+
+static u32 narrow_off(u32 n) { return node_aux[n] >> 20; }
+static u32 field_off(u32 n) { return node_aux[n] & 0xFFFFFu; }
+static GV narrow_value(u32 n, tyg_addr a) {
+	/* a is the address of the original (a union, or a pointer to one) */
+	if (node_cfl[n] & C_NARROW_PTR) {
+		tyg_val p = tyg_load(P, TYG_I64, a, 0);
+		return gv_val(tyg_bin(P, TYG_ADD, p, ic(narrow_off(n))));
+	}
+	return load(addr_off(a, narrow_off(n)), node_type[n]);
+}
+
+static tyg_addr ident_addr(u32 n) {
+	u32 d = node_ref[n];
+	if (decls.v[d].kind == D_STATIC) return tyg_at_sym(dsym[d], 0);
+	return store_addr(dstore[d]);
+}
+
+static tyg_addr gen_place(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: {
+		tyg_addr a = ident_addr(n);
+		if (node_cfl[n] & C_NARROW) {
+			if (node_cfl[n] & C_NARROW_PTR) return tyg_at_val(narrow_value(n, a).v, 0);
+			return addr_off(a, narrow_off(n));
+		}
+		return a;
+	}
+	case N_FIELDX: {
+		tyg_addr a;
+		if (node_cfl[n] & C_AUTODEREF) a = tyg_at_val(gen_value(NA(n)).v, 0);
+		else a = addr_of_expr(NA(n));
+		a = addr_off(a, field_off(n));
+		if (node_cfl[n] & C_NARROW) {
+			if (node_cfl[n] & C_NARROW_PTR) return tyg_at_val(narrow_value(n, a).v, 0);
+			return addr_off(a, narrow_off(n));
+		}
+		return a;
+	}
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		tyg_addr h;
+		if (types.v[bt].kind == TY_PTR) { h = tyg_at_val(gen_value(NA(n)).v, 0); bt = types.v[bt].a; }
+		else h = addr_of_expr(NA(n));
+		tyg_val idx = gen_value(NB(n)).v;
+		if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
+		tyg_val ptr = tyg_load(P, TYG_I64, h, 0);
+		tyg_val len = tyg_load(P, TYG_I64, addr_off(h, 8), 0);
+		bounds(idx, len, NT(n));
+		u32 es = tsize(node_type[n]);
+		tyg_val off = es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es));
+		return tyg_at_val(tyg_bin(P, TYG_ADD, ptr, off), 0);
+	}
+	case N_DEREF: return tyg_at_val(gen_value(NA(n)).v, 0);
+	case N_MARK: return gen_place(NA(n));
+	}
+	/* not a place: materialize */
+	GV g = gen_value(n);
+	return to_mem(g, node_conv[n] != NONE ? node_conv[n] : node_type[n]);
+}
+
+static int gen_is_place(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: { u32 d = node_ref[n]; return d != NONE && !(node_cfl[n] & C_BUILTIN) && (decls.v[d].kind == D_LOCAL || decls.v[d].kind == D_PARAM || decls.v[d].kind == D_STATIC) && !(node_cfl[n] & C_NARROW_PTR); }
+	case N_FIELDX: return !(node_cfl[n] & C_NARROW_PTR);
+	case N_INDEX: case N_DEREF: return 1;
+	case N_MARK: return gen_is_place(NA(n));
+	}
+	return 0;
+}
+
+/* the address of an aggregate-valued expression without converting it */
+static tyg_addr addr_of_expr(u32 n) {
+	if (gen_is_place(n)) return gen_place(n);
+	GV g = gen_expr(n);
+	return to_mem(g, node_type[n]);
+}
+
+/* ======================================================================
+ * Expressions
+ * ====================================================================== */
+
+static TypeId vtype(u32 n) { return node_conv[n] != NONE ? node_conv[n] : node_type[n]; }
+
+static GV gen_value(u32 n) {
+	GV g = gen_expr(n);
+	if (node_conv[n] != NONE && node_conv[n] != node_type[n] && NK(n) != N_MARK) g = convert(g, node_type[n], node_conv[n], NT(n));
+	else if (NK(n) == N_MARK && node_conv[n] != NONE && node_conv[n] != node_type[n]) g = convert(g, node_type[n], node_conv[n], NT(n));
+	return g;
+}
+
+/* a pointer argument: an implicit address, or a pointer value */
+static tyg_val gen_ptr_arg(u32 a) {
+	if (node_cfl[a] & C_ADDR) {
+		if ((node_cfl[a] & C_TEMP) || !gen_is_place(a)) {
+			GV g = gen_expr(a);
+			return tyg_addr_of(P, to_mem(g, node_type[a]));
+		}
+		return tyg_addr_of(P, gen_place(a));
+	}
+	return gen_value(a).v;
+}
+
+static GV gen_block_value(u32 b);
+static GV gen_call(u32 n);
+static GV gen_if(u32 n, int as_value);
+static GV gen_match(u32 n, int as_value);
+static GV gen_orelse(u32 n);
+
+static tyg_cond cmp_cond(int op, TypeId t) {
+	int f = type_is_float(t), s = type_is_signed(t) && !f;
+	switch (op) {
+	case T_EQEQ: return f ? TYG_FEQ : TYG_EQ;
+	case T_NE: return f ? TYG_FNE : TYG_NE;
+	case T_LT: return f ? TYG_FLT : s ? TYG_SLT : TYG_ULT;
+	case T_LE: return f ? TYG_FLE : s ? TYG_SLE : TYG_ULE;
+	case T_GT: return f ? TYG_FGT : s ? TYG_SGT : TYG_UGT;
+	default: return f ? TYG_FGE : s ? TYG_SGE : TYG_UGE;
+	}
+}
+
+static tyg_val arith(int op, tyg_val a, tyg_val b, TypeId t) {
+	int f = type_is_float(t), s = type_is_signed(t);
+	switch (op) {
+	case T_PLUS: return tyg_bin(P, f ? TYG_FADD : TYG_ADD, a, b);
+	case T_MINUS: return tyg_bin(P, f ? TYG_FSUB : TYG_SUB, a, b);
+	case T_STAR: return tyg_bin(P, f ? TYG_FMUL : TYG_MUL, a, b);
+	case T_SLASH: return tyg_bin(P, f ? TYG_FDIV : s ? TYG_SDIV : TYG_UDIV, a, b);
+	case T_PERCENT: return tyg_bin(P, s ? TYG_SREM : TYG_UREM, a, b);
+	case T_AMP: return tyg_bin(P, TYG_AND, a, b);
+	case T_PIPE: return tyg_bin(P, TYG_OR, a, b);
+	case T_CARET: return tyg_bin(P, TYG_XOR, a, b);
+	case T_SHL: return tyg_bin(P, TYG_SHL, a, b);
+	case T_SHR: return tyg_bin(P, s ? TYG_ASHR : TYG_LSHR, a, b);
+	}
+	return a;
+}
+
+static GV gen_bin(u32 n) {
+	int op = NX(n);
+	if (op == T_AND || op == T_OR) {
+		tyg_addr r = temp(T_BOOL_ID);
+		tyg_val a = gen_value(NA(n)).v;
+		tyg_store(P, TYG_I8, r, a, 0);
+		tyg_block more = tyg_block_new(P), done = tyg_block_new(P);
+		if (op == T_AND) tyg_branch(P, a, more, done); else tyg_branch(P, a, done, more);
+		tyg_block_set(P, more);
+		tyg_val b = gen_value(NB(n)).v;
+		tyg_store(P, TYG_I8, r, b, 0);
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return gv_val(tyg_load(P, TYG_I8, r, 0));
+	}
+	GV a = gen_value(NA(n));
+	GV b = gen_value(NB(n));
+	if (op == T_EQEQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
+		TypeId t = vtype(NA(n));
+		if (!is_scalar(t)) {
+			/* enum-like unions compare their tags */
+			tyg_val ta = tyg_load(P, TYG_I32, a.a, 0), tb = tyg_load(P, TYG_I32, b.a, 0);
+			return gv_val(tyg_cmp(P, op == T_EQEQ ? TYG_EQ : TYG_NE, ta, tb));
+		}
+		return gv_val(tyg_cmp(P, cmp_cond(op, t), a.v, b.v));
+	}
+	return gv_val(arith(op, a.v, b.v, node_type[n]));
+}
+
+static GV gen_construct(u32 n) {
+	TypeId t = node_type[n];
+	tyg_addr a = temp(t);
+	if (tsize(t)) tyg_zero(P, a, tsize(t));
+	u32 rec = node_aux[n];
+	Type *ty = &types.v[t];
+	for (u32 i = 0; i < ty->count; i++) {
+		u32 arg = extra.v[rec + i];
+		if (arg == NONE) continue;
+		TField f = tfields.v[types.v[t].fields + i];
+		GV v = gen_value(arg);
+		if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
+	}
+	return gv_mem(a);
+}
+
+static GV gen_strlit(StrId s) {
+	tyg_addr a = temp(T_STR_ID);
+	tyg_store(P, TYG_I64, a, str_ptr(s), 0);
+	tyg_store(P, TYG_I64, addr_off(a, 8), ic(str_len(s)), 0);
+	return gv_mem(a);
+}
+
+static GV gen_expr(u32 n) {
+	switch (NK(n)) {
+	case N_INT: {
+		u64 v = nums.v[NA(n)];
+		TypeId t = node_type[n];
+		if (type_is_float(t)) return gv_val(tyg_fconst(P, sc(t), (double)v));
+		return gv_val(tyg_iconst(P, sc(t), (i64)v));
+	}
+	case N_FLOAT: { double d; memcpy(&d, &nums.v[NA(n)], 8); return gv_val(tyg_fconst(P, sc(node_type[n]), d)); }
+	case N_CHAR: return gv_val(tyg_iconst(P, TYG_I8, (i64)nums.v[NA(n)]));
+	case N_BOOL: return gv_val(tyg_iconst(P, TYG_I8, NX(n)));
+	case N_STR: return gen_strlit(NA(n));
+	case N_IDENT: case N_QUAL:
+		if (node_cfl[n] & C_BUILTIN) { tyg_addr a = temp(node_type[n]); tyg_zero(P, a, tsize(node_type[n])); return gv_mem(a); }
+		if (node_cfl[n] & C_NARROW_PTR) return narrow_value(n, ident_addr(n));
+		return load(gen_place(n), node_type[n]);
+	case N_FIELDX:
+		if (node_cfl[n] & C_NARROW_PTR) {
+			tyg_addr a = (node_cfl[n] & C_AUTODEREF) ? tyg_at_val(gen_value(NA(n)).v, 0) : addr_of_expr(NA(n));
+			return narrow_value(n, addr_off(a, field_off(n)));
+		}
+		return load(gen_place(n), node_type[n]);
+	case N_INDEX: case N_DEREF: return load(gen_place(n), node_type[n]);
+	case N_ADDR: {
+		u32 in = NA(n);
+		if ((node_cfl[n] & C_TEMP) || !gen_is_place(in)) return gv_val(tyg_addr_of(P, to_mem(gen_value(in), vtype(in))));
+		return gv_val(tyg_addr_of(P, gen_place(in)));
+	}
+	case N_MARK: return gen_value(NA(n));
+	case N_UN: {
+		GV a = gen_value(NA(n));
+		TypeId t = node_type[n];
+		if (NX(n) == T_MINUS) return gv_val(tyg_un(P, type_is_float(t) ? TYG_FNEG : TYG_NEG, a.v));
+		if (NX(n) == T_NOT) return gv_val(tyg_bin(P, TYG_XOR, a.v, tyg_iconst(P, TYG_I8, 1)));
+		return gv_val(tyg_un(P, TYG_NOT, a.v));
+	}
+	case N_BIN: return gen_bin(n);
+	case N_CALL: case N_DOTCALL: return gen_call(n);
+	case N_TYPEREF: { tyg_addr a = temp(node_type[n]); return gv_mem(a); }
+	case N_IF: return gen_if(n, 1);
+	case N_MATCH: return gen_match(n, 1);
+	case N_ORELSE: return gen_orelse(n);
+	case N_NEWCONT: {
+		u32 rec = NA(n);
+		u32 nty = extra.v[rec];
+		u32 na = extra.v[rec + 1 + nty];
+		TypeId t = node_type[n];
+		tyg_val cap = ic(0); int has_len = 0;
+		for (u32 i = 0; i < na; i++) {
+			u32 a = extra.v[rec + 2 + nty + i];
+			cap = gen_value(NA(a)).v;
+			if (!strcmp(str_of(TOKSTR(NT(a))), "len")) has_len = 1;
+		}
+		tyg_local cl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), cap, 0);
+		check_or_panic(tyg_cmp(P, TYG_SGE, cap, ic(0)), NT(n), "negative capacity");
+		if (types.v[t].kind == TY_MAP) {
+			TypeId k = types.v[t].a, v = types.v[t].b;
+			int kstr = types.v[k].kind == TY_STR || types.v[k].kind == TY_STRING;
+			return gv_val(rtcall("rt_map_new", 'p', "llll", tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), ic(tsize(k)), ic(tsize(v)), ic(kstr)));
+		}
+		TypeId et = types.v[t].kind == TY_ARRAY ? types.v[t].a : T_U8_ID;
+		u32 es = tsize(et);
+		tyg_val c = tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0);
+		tyg_val p = rtcall("rt_alloc", 'p', "ll", es == 1 ? c : tyg_bin(P, TYG_MUL, c, ic(es)), ic(talign(et)));
+		tyg_addr a = temp(t);
+		tyg_store(P, TYG_I64, a, p, 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), has_len ? c : ic(0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
+		return gv_mem(a);
+	}
+	case N_ARRAYLIT: {
+		TypeId t = node_type[n], et = types.v[t].a;
+		u32 cnt = NB(n), es = tsize(et);
+		tyg_val p = rtcall("rt_alloc", 'p', "ll", ic((i64)cnt * es), ic(talign(et)));
+		tyg_local pl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
+		for (u32 i = 0; i < cnt; i++) {
+			GV v = gen_value(extra.v[NA(n) + i]);
+			tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0);
+			store(tyg_at_val(base, (i64)i * es), v, et);
+		}
+		tyg_addr a = temp(t);
+		tyg_store(P, TYG_I64, a, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), ic(cnt), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 16), ic(cnt), 0);
+		return gv_mem(a);
+	}
+	case N_ANONLIT: {
+		TypeId t = node_type[n];
+		tyg_addr a = temp(t);
+		if (tsize(t)) tyg_zero(P, a, tsize(t));
+		u32 rec = node_aux[n];
+		for (u32 i = 0; i < types.v[t].count; i++) {
+			u32 arg = extra.v[rec + i];
+			if (arg == NONE) continue;
+			TField f = tfields.v[types.v[t].fields + i];
+			GV v = gen_value(arg);
+			if (tsize(f.type)) store(addr_off(a, f.offset), v, f.type);
+		}
+		return gv_mem(a);
+	}
+	case N_CAST: {
+		GV v = gen_value(NB(n));
+		TypeId from = vtype(NB(n)), to = node_type[n];
+		if (NX(n)) {
+			tyg_scalar fs = sc(from), ts = sc(to);
+			if (fs == ts) return v;
+			int ff = fs == TYG_F32 || fs == TYG_F64, tf = ts == TYG_F32 || ts == TYG_F64;
+			if (ff != tf) return gv_val(tyg_convert(P, TYG_BITCAST, ts, v.v));
+			return v;
+		}
+		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
+		return gv_val(num_convert(v.v, from, to));
+	}
+	case N_HERE: {
+		u32 t = here_tok != NONE ? here_tok : NT(n);
+		tyg_addr a = temp(T_SOURCELOC);
+		GV s = gen_strlit(file_str(t));
+		tyg_copy(P, a, s.a, 16);
+		tyg_store(P, TYG_I64, addr_off(a, 16), ic(line_of(t)), 0);
+		return gv_mem(a);
+	}
+	case N_SIZEOF: return gv_val(ic(node_aux[n]));
+	case N_UNSAFE: return gen_value(NA(n));
+	}
+	fprintf(stderr, "internal: cannot generate node kind %d\n", NK(n));
+	abort();
+}
+
+/* ---- calls ---- */
+static GV gen_builtin(u32 n, int bi);
+static GV gen_inline(u32 call, u32 for_node);
+static GV gen_block_run(u32 call);
+
+static void push_arg(tyg_arg *args, int *na, GV g, TypeId t) {
+	memset(&args[*na], 0, sizeof args[*na]);
+	if (is_scalar(t)) args[*na].val = g.v;
+	else args[*na].mem = g.a;
+	(*na)++;
+}
+
+static GV gen_call(u32 n) {
+	if (node_cfl[n] & C_BUILTIN) return gen_builtin(n, (int)node_ref[n]);
+	if (node_cfl[n] & C_BLOCKCALL) return gen_block_run(n);
+	if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF) return gen_construct(n);
+	if (node_cfl[n] & C_INLINE) return gen_inline(n, NONE);
+	u32 d = node_ref[n];
+	Sig *s = &sigs.v[decls.v[d].aux];
+	u32 rec = node_aux[n];
+	tyg_arg args[64]; int na = 0;
+	for (u32 i = 0; i < s->np; i++) {
+		TypeId pt = sparams.v[s->pstart + i].type;
+		u32 a = extra.v[rec + i];
+		u32 save = here_tok;
+		if (a == sparams.v[s->pstart + i].def) here_tok = NT(n);
+		if (types.v[pt].kind == TY_PTR) { tyg_val v = gen_ptr_arg(a); memset(&args[na], 0, sizeof args[na]); args[na++].val = v; }
+		else push_arg(args, &na, gen_value(a), pt);
+		here_tok = save;
+	}
+	TypeId rt = s->ret;
+	tyg_sig *sg = sig_of(decls.v[d].aux);
+	if (is_scalar(rt)) return gv_val(tyg_call(P, sg, tyg_direct(dsym[d]), args, na, NULL, NULL));
+	if (rt == T_NOTHING_ID || rt == T_NEVER_ID) {
+		tyg_call(P, sg, tyg_direct(dsym[d]), args, na, NULL, NULL);
+		if (rt == T_NEVER_ID) tyg_unreachable(P);
+		return gv_val(0);
+	}
+	tyg_addr r = temp(rt);
+	tyg_call(P, sg, tyg_direct(dsym[d]), args, na, NULL, &r);
+	return gv_mem(r);
+}
+
+/* inline expansion: the callee's body in place, its parameters bound to the arguments */
+static GV gen_inline(u32 call, u32 for_node) {
+	u32 d = node_ref[call];
+	Sig *s = &sigs.v[decls.v[d].aux];
+	u32 rec = node_aux[call];
+	u32 np = s->np;
+	/* evaluate the arguments in the caller's bindings first */
+	Store vals[64]; int isblock[64];
+	for (u32 i = 0; i < np; i++) {
+		TypeId pt = sparams.v[s->pstart + i].type;
+		isblock[i] = types.v[pt].kind == TY_BLOCK;
+		if (isblock[i]) continue;
+		u32 a = extra.v[rec + i];
+		u32 save = here_tok;
+		if (a == sparams.v[s->pstart + i].def) here_tok = NT(call);
+		tyg_local l = tyg_local_new(P, tsize(pt) ? tsize(pt) : 1, talign(pt));
+		if (types.v[pt].kind == TY_PTR) tyg_store(P, TYG_I64, tyg_at_local(l, 0), gen_ptr_arg(a), 0);
+		else store(tyg_at_local(l, 0), gen_value(a), pt);
+		here_tok = save;
+		vals[i].kind = ST_LOCAL; vals[i].base = l;
+	}
+	u32 lo = s->local_first, hi = s->local_end;
+	Store *saved = xrealloc(NULL, (hi - lo + 1) * sizeof(Store));
+	u32 *savedb = xrealloc(NULL, (hi - lo + 1) * sizeof(u32));
+	memcpy(saved, dstore + lo, (hi - lo) * sizeof(Store));
+	memcpy(savedb, dbind + lo, (hi - lo) * sizeof(u32));
+	for (u32 i = 0; i < np; i++) {
+		u32 pd = sparams.v[s->pstart + i].decl;
+		if (!isblock[i]) { dstore[pd] = vals[i]; continue; }
+		BlockBind b;
+		b.frame = cur_frame; b.bt = sparams.v[s->pstart + i].type;
+		if (for_node != NONE && i == np - 1) {
+			u32 frec = NA(for_node);
+			u32 nv = extra.v[frec];
+			b.body = extra.v[frec + 2 + nv];
+			b.drec = node_aux[for_node] + 2; b.np = nv;
+		} else {
+			u32 a = extra.v[rec + i];
+			u32 brec = NA(a);
+			b.np = extra.v[brec];
+			b.body = extra.v[brec + 1 + b.np];
+			b.drec = node_aux[a];
+		}
+		vpush(binds, b);
+		dbind[pd] = binds.n - 1;
+	}
+	TypeId rt = s->ret;
+	Frame f; memset(&f, 0, sizeof f);
+	f.is_inline = 1; f.exit = tyg_block_new(P); f.ret = rt; f.arena = cur_arena;
+	if (rt != T_NOTHING_ID && rt != T_NEVER_ID) { f.has_result = 1; f.result = temp(rt); }
+	vpush(frames, f);
+	u32 old = cur_frame; cur_frame = frames.n - 1;
+	u32 body = extra.v[NA(decls.v[d].node) + 3];
+	gen_block(body);
+	Frame fr = frames.v[cur_frame];
+	if (!terminated()) tyg_jump(P, fr.exit);
+	tyg_block_set(P, fr.exit);
+	cur_frame = old; frames.n--;
+	memcpy(dstore + lo, saved, (hi - lo) * sizeof(Store));
+	memcpy(dbind + lo, savedb, (hi - lo) * sizeof(u32));
+	free(saved); free(savedb);
+	if (fr.has_result) return load(fr.result, rt);
+	return gv_val(0);
+}
+
+static GV gen_block_run(u32 call) {
+	u32 pd = node_ref[call];
+	BlockBind b = binds.v[dbind[pd]];
+	u32 rec = node_aux[call];
+	Type *bt = &types.v[b.bt];
+	u32 cnt = bt->count;
+	Store vals[16];
+	for (u32 i = 0; i < cnt && i < 16; i++) {
+		TypeId pt = tfields.v[types.v[b.bt].fields + i].type;
+		u32 a = extra.v[rec + i];
+		tyg_local l = tyg_local_new(P, tsize(pt) ? tsize(pt) : 1, talign(pt));
+		if (types.v[pt].kind == TY_PTR) tyg_store(P, TYG_I64, tyg_at_local(l, 0), gen_ptr_arg(a), 0);
+		else store(tyg_at_local(l, 0), gen_value(a), pt);
+		vals[i].kind = ST_LOCAL; vals[i].base = l;
+	}
+	for (u32 i = 0; i < cnt && i < b.np; i++) { u32 bd = extra.v[b.drec + i]; if (bd != NONE) dstore[bd] = vals[i]; }
+	GLoop g; memset(&g, 0, sizeof g);
+	g.kind = GL_BLOCKRUN; g.label = NONE; g.frame = b.frame; g.cont = tyg_block_new(P); g.brk = -1; g.arena = cur_arena;
+	vpush(gloops, g);
+	u32 old = cur_frame; cur_frame = b.frame;
+	TypeId rt = types.v[b.bt].b;
+	GV res = gv_val(0);
+	tyg_addr ra; int has = rt != T_NOTHING_ID && rt != NONE;
+	if (has) ra = temp(rt);
+	if (has) { GV v = gen_block_value(b.body); if (!terminated()) store(ra, v, rt); }
+	else gen_block(b.body);
+	tyg_block cont = gloops.v[gloops.n - 1].cont;
+	if (!terminated()) tyg_jump(P, cont);
+	tyg_block_set(P, cont);
+	cur_frame = old; gloops.n--;
+	if (has) res = load(ra, rt);
+	return res;
+}
+
+/* ---- branches ---- */
+static int is_stmt_node(u32 n) {
+	switch (NK(n)) { case N_RETURN: case N_BREAK: case N_CONTINUE: case N_SET: case N_LET: case N_LOOP: case N_WHILE: case N_FOR: case N_ARENA: case N_IFLET: case N_IFAS: return 1; }
+	return 0;
+}
+
+static void gen_branch(u32 b, tyg_addr *res, TypeId rt) {
+	if (NK(b) == N_BLOCK) {
+		if (res) { GV v = gen_block_value(b); if (!terminated()) store(*res, v, rt); }
+		else gen_block(b);
+		return;
+	}
+	if (is_stmt_node(b)) { gen_stmt(b); return; }
+	if (NK(b) == N_IF && !res) { gen_if(b, 0); return; }
+	if (NK(b) == N_MATCH && !res) { gen_match(b, 0); return; }
+	GV v = gen_value(b);
+	if (res && !terminated()) store(*res, v, rt);
+}
+
+static int has_value_type(TypeId t) { return t != T_NOTHING_ID && t != T_NEVER_ID && t != T_BAD_ID && t != NONE; }
+
+static GV gen_if(u32 n, int as_value) {
+	TypeId rt = node_type[n];
+	int val = as_value && has_value_type(rt);
+	tyg_addr res; if (val) res = temp(rt);
+	tyg_val c = gen_value(NA(n)).v;
+	u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+	tyg_block tb = tyg_block_new(P), eb = tyg_block_new(P), jb = tyg_block_new(P);
+	tyg_branch(P, c, tb, eb);
+	tyg_block_set(P, tb);
+	gen_branch(then, val ? &res : NULL, rt);
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, eb);
+	if (els != NONE) gen_branch(els, val ? &res : NULL, rt);
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, jb);
+	if (val) return load(res, rt);
+	return gv_val(0);
+}
+
+static tyg_addr scrut_addr(u32 scrut, TypeId *u) {
+	TypeId t = node_type[scrut];
+	if (types.v[t].kind == TY_PTR) { *u = types.v[t].a; return tyg_at_val(gen_value(scrut).v, 0); }
+	*u = t;
+	if (gen_is_place(scrut)) return gen_place(scrut);
+	return to_mem(gen_value(scrut), t);
+}
+
+static void bind_copy(u32 d, tyg_addr src, TypeId t) {
+	tyg_addr l = temp(t);
+	if (tsize(t)) tyg_copy(P, l, src, tsize(t));
+	dstore[d].kind = ST_LOCAL; dstore[d].base = l.base;
+}
+
+static GV gen_match(u32 n, int as_value) {
+	TypeId rt = node_type[n];
+	int val = as_value && has_value_type(rt);
+	tyg_addr res; if (val) res = temp(rt);
+	TypeId u;
+	tyg_addr ua = scrut_addr(NA(n), &u);
+	/* keep the address in a local: arms may re-evaluate places, but the own binding copies from here */
+	tyg_local ul = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(ul, 0), tyg_addr_of(P, ua), 0);
+	tyg_val tag = tyg_load(P, TYG_I32, ua, 0);
+	u32 rec = NB(n);
+	u32 narms = extra.v[rec + 1];
+	i64 vals[256]; tyg_block tg[256]; u32 nv = 0;
+	tyg_block def = tyg_block_new(P), join = tyg_block_new(P);
+	tyg_block arm_blocks[256];
+	int else_arm = -1;
+	for (u32 i = 0; i < narms && i < 256; i++) {
+		u32 arm = extra.v[rec + 2 + i];
+		arm_blocks[i] = tyg_block_new(P);
+		if (NX(arm)) { else_arm = (int)i; continue; }
+		vals[nv] = node_aux[arm]; tg[nv] = arm_blocks[i]; nv++;
+	}
+	if (else_arm >= 0) def = arm_blocks[else_arm];
+	if (nv) tyg_switch(P, tyg_convert(P, TYG_SEXT, TYG_I64, tag), (int)nv, vals, tg, def);
+	else tyg_jump(P, def);
+	for (u32 i = 0; i < narms && i < 256; i++) {
+		u32 arm = extra.v[rec + 2 + i];
+		tyg_block_set(P, arm_blocks[i]);
+		if (!NX(arm) && (NF(n) & F_OWN) && node_ref[arm] != NONE) {
+			tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
+			bind_copy(node_ref[arm], tyg_at_val(base, types.v[u].payload_off), node_type[arm]);
+		}
+		gen_branch(NA(arm), val ? &res : NULL, rt);
+		if (!terminated()) tyg_jump(P, join);
+	}
+	if (else_arm < 0) { tyg_block_set(P, def); tyg_unreachable(P); }
+	tyg_block_set(P, join);
+	if (val) return load(res, rt);
+	return gv_val(0);
+}
+
+static void gen_ifas(u32 n) {
+	TypeId u;
+	tyg_addr ua = scrut_addr(NA(n), &u);
+	tyg_local ul = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(ul, 0), tyg_addr_of(P, ua), 0);
+	tyg_val tag = tyg_load(P, TYG_I32, ua, 0);
+	u32 rec = NB(n);
+	u32 then = extra.v[rec + 1], els = extra.v[rec + 2];
+	tyg_block tb = tyg_block_new(P), eb = tyg_block_new(P), jb = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, node_aux[n])), tb, eb);
+	tyg_block_set(P, tb);
+	if (node_ref[n] != NONE) {
+		tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
+		bind_copy(node_ref[n], tyg_at_val(base, types.v[u].payload_off), node_type[n]);
+	}
+	gen_block(then);
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, eb);
+	if (els != NONE) {
+		if ((NF(n) & F_OWN) && node_aux[els] != NONE && NK(NA(n)) == N_IDENT) {
+			tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
+			bind_copy(node_aux[els], tyg_at_val(base, 0), u);
+		}
+		gen_branch(els, NULL, T_NOTHING_ID);
+	}
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, jb);
+}
+
+static void gen_iflet(u32 n) {
+	u32 rec = NA(n);
+	u32 val = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
+	TypeId t = vtype(val);
+	tyg_addr a;
+	if (gen_is_place(val)) a = gen_place(val);
+	else a = to_mem(gen_value(val), t);
+	tyg_local al = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
+	int is_opt = types.v[t].kind == TY_OPT;
+	tyg_val tag = tyg_load(P, TYG_I32, a, 0);
+	tyg_block tb = tyg_block_new(P), eb = tyg_block_new(P), jb = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, is_opt ? 1 : 0)), tb, eb);
+	tyg_block_set(P, tb);
+	TypeId T = types.v[t].a;
+	bind_copy(node_ref[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), T);
+	gen_block(then);
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, eb);
+	if (node_aux[n] != NONE) bind_copy(node_aux[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), types.v[t].b);
+	if (els != NONE) gen_branch(els, NULL, T_NOTHING_ID);
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, jb);
+}
+
+static GV gen_orelse(u32 n) {
+	u32 rec = NB(n);
+	u32 kind = extra.v[rec], rhs = extra.v[rec + 2];
+	TypeId lt = vtype(NA(n));
+	TypeId T = node_type[n];
+	tyg_addr a = to_mem(gen_value(NA(n)), lt);
+	tyg_local al = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
+	int is_opt = types.v[lt].kind == TY_OPT;
+	tyg_addr res = temp(T);
+	tyg_val tag = tyg_load(P, TYG_I32, a, 0);
+	tyg_block okb = tyg_block_new(P), eb = tyg_block_new(P), jb = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, is_opt ? 1 : 0)), okb, eb);
+	tyg_block_set(P, okb);
+	if (tsize(T)) tyg_copy(P, res, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[lt].payload_off), tsize(T));
+	tyg_jump(P, jb);
+	tyg_block_set(P, eb);
+	if (kind == ORELSE_EXPR) {
+		if (is_stmt_node(rhs)) gen_stmt(rhs);
+		else { GV v = gen_value(rhs); if (!terminated()) store(res, v, T); }
+	} else {
+		if (node_aux[n] != NONE) bind_copy(node_aux[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[lt].payload_off), types.v[lt].b);
+		GV v = gen_block_value(rhs);
+		if (!terminated() && has_value_type(T)) store(res, v, T);
+	}
+	if (!terminated()) tyg_jump(P, jb);
+	tyg_block_set(P, jb);
+	return load(res, T);
+}
+
+static GV gen_block_value(u32 b) {
+	if (NK(b) != N_BLOCK) return gen_value(b);
+	u32 cnt = NB(b);
+	for (u32 i = 0; i + 1 < cnt; i++) { if (terminated()) break; gen_stmt(extra.v[NA(b) + i]); }
+	if (!cnt || terminated()) return dummy(node_type[b] == T_NEVER_ID ? T_INT_ID : node_type[b]);
+	u32 last = extra.v[NA(b) + cnt - 1];
+	if (NK(last) == N_EXPRSTMT) return gen_value(NA(last));
+	gen_stmt(last);
+	return gv_val(0);
+}
+
+/* ======================================================================
+ * Statements
+ * ====================================================================== */
+
+static void pop_arenas(u32 to) { for (u32 i = cur_arena; i > to; i--) rtcall("rt_arena_pop", 'v', ""); }
+
+static void gen_return(u32 n) {
+	Frame *f = &frames.v[cur_frame];
+	GV g = gv_val(0);
+	int has = NA(n) != NONE;
+	if (has) g = gen_value(NA(n));
+	if (terminated()) return;
+	f = &frames.v[cur_frame];
+	pop_arenas(f->arena);
+	if (f->is_inline) {
+		if (has && f->has_result) store(f->result, g, f->ret);
+		tyg_jump(P, f->exit);
+		return;
+	}
+	if (!has || f->ret == T_NOTHING_ID) { tyg_ret(P, 0); return; }
+	if (is_scalar(f->ret)) tyg_ret(P, g.v);
+	else tyg_ret_mem(P, g.a);
+}
+
+static void gen_jump(u32 n, int is_break) {
+	StrId label = NB(n);
+	int target = -1;
+	for (u32 i = gloops.n; i-- > 0;) {
+		GLoop *l = &gloops.v[i];
+		if (label != NONE) {
+			if (l->kind == GL_LOOP && l->label == label && l->frame == cur_frame) {
+				if (!is_break && l->inline_for) {
+					/* continue on an inline for: end this run of its block */
+					for (u32 j = i + 1; j < gloops.n; j++) if (gloops.v[j].kind == GL_BLOCKRUN) { target = (int)j; break; }
+				} else target = (int)i;
+				break;
+			}
+			continue;
+		}
+		if (is_break && l->kind == GL_BLOCKRUN) continue;
+		if (is_break && l->inline_for) continue;
+		target = (int)i;
+		break;
+	}
+	if (target < 0) { tyg_unreachable(P); return; }
+	GLoop *l = &gloops.v[target];
+	pop_arenas(l->arena);
+	tyg_jump(P, is_break ? l->brk : l->cont);
+}
+
+static void push_gloop(StrId label, tyg_block brk, tyg_block cont) {
+	GLoop g; memset(&g, 0, sizeof g);
+	g.kind = GL_LOOP; g.label = label; g.frame = cur_frame; g.brk = brk; g.cont = cont; g.arena = cur_arena;
+	vpush(gloops, g);
+}
+
+static void set_decl_local(u32 d, TypeId t) {
+	tyg_local l = tyg_local_new(P, tsize(t) ? tsize(t) : 1, talign(t));
+	dstore[d].kind = ST_LOCAL; dstore[d].base = l;
+}
+
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+
+/* address of a container header (Array, String, Str) or of a Map handle */
+static tyg_val container_ptr(u32 a) {
+	if (NK(a) == N_MARK && NX(a) == MARK_OWN) {
+		u32 in = NA(a);
+		if (gen_is_place(in)) return tyg_addr_of(P, gen_place(in));
+		return tyg_addr_of(P, to_mem(gen_value(in), node_type[in]));
+	}
+	return gen_ptr_arg(a);
+}
+
+static void gen_for(u32 n) {
+	u32 rec = NA(n);
+	u32 nv = extra.v[rec];
+	u32 body = extra.v[rec + 2 + nv];
+	StrId label = extra.v[rec + 3 + nv];
+	u32 iter = extra.v[rec + 1 + nv];
+	u32 drec = node_aux[n];
+	int kind = (int)extra.v[drec];
+	if (kind == FK_INLINE) {
+		tyg_block after = tyg_block_new(P);
+		push_gloop(label, after, after);
+		gloops.v[gloops.n - 1].inline_for = 1;
+		gen_inline(iter, n);
+		gloops.n--;
+		if (!terminated()) tyg_jump(P, after);
+		tyg_block_set(P, after);
+		return;
+	}
+	u32 *vd = &extra.v[drec + 2];
+	u32 cont_node = extra.v[drec + 2 + nv];
+	tyg_block head = tyg_block_new(P), bodyb = tyg_block_new(P), step = tyg_block_new(P), done = tyg_block_new(P);
+	tyg_local i = tyg_local_new(P, 8, 8);
+	tyg_local lim = tyg_local_new(P, 8, 8);
+	tyg_local hp = tyg_local_new(P, 8, 8);   /* header pointer */
+	tyg_local aux = tyg_local_new(P, 8, 8);
+	for (u32 k = 0; k < nv; k++) set_decl_local(vd[k], decls.v[vd[k]].type);
+	TypeId ct = NONE;
+	switch (kind) {
+	case FK_RANGE: {
+		TypeId t = node_type[iter];
+		tyg_val lo = gen_value(NA(iter)).v, hi = gen_value(NB(iter)).v;
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), num_convert(lo, t, T_INT_ID), 0);
+		tyg_store(P, TYG_I64, tyg_at_local(lim, 0), num_convert(hi, t, T_INT_ID), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_branch(P, tyg_cmp(P, type_is_signed(t) ? TYG_SLT : TYG_ULT, iv, tyg_load(P, TYG_I64, tyg_at_local(lim, 0), 0)), bodyb, done);
+		tyg_block_set(P, bodyb);
+		tyg_store(P, sc(t), store_addr(dstore[vd[0]]), num_convert(tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), T_INT_ID, t), 0);
+		break;
+	}
+	case FK_ARRAY: case FK_ARRAY_PTR: case FK_STR: case FK_FREE: case FK_DRAIN: {
+		if (kind == FK_ARRAY_PTR || (kind == FK_STR && NK(cont_node) == N_ADDR)) {
+			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), gen_value(cont_node).v, 0);
+			ct = types.v[node_type[cont_node]].a;
+		} else {
+			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), container_ptr(cont_node), 0);
+			ct = node_type[NK(cont_node) == N_MARK ? NA(cont_node) : cont_node];
+			if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		}
+		if (kind == FK_FREE) {
+			/* the array is consumed: copy its header so later code cannot see it */
+			tyg_addr h = temp(ct);
+			tyg_copy(P, h, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0), 0), 24);
+			tyg_store(P, TYG_I64, tyg_at_local(hp, 0), tyg_addr_of(P, h), 0);
+		}
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_val len = tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, len), bodyb, done);
+		tyg_block_set(P, bodyb);
+		TypeId et = kind == FK_STR ? T_U8_ID : types.v[ct].a;
+		u32 es = tsize(et);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), es == 1 ? iv : tyg_bin(P, TYG_MUL, iv, ic(es)));
+		u32 ev = vd[nv - 1];
+		if (nv == 2) tyg_store(P, TYG_I64, store_addr(dstore[vd[0]]), iv, 0);
+		if (kind == FK_ARRAY_PTR) tyg_store(P, TYG_I64, store_addr(dstore[ev]), ep, 0);
+		else store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
+		break;
+	}
+	case FK_MAP: case FK_MAP_PTR: {
+		tyg_val mp;
+		if (kind == FK_MAP_PTR) mp = tyg_load(P, TYG_I64, tyg_at_val(gen_value(cont_node).v, 0), 0);
+		else mp = tyg_load(P, TYG_I64, tyg_at_val(container_ptr(cont_node), 0), 0);
+		ct = node_type[cont_node]; if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), mp, 0);
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val m = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_block chk = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, tyg_load(P, TYG_I64, tyg_at_val(m, 40), 0)), chk, done);
+		tyg_block_set(P, chk);
+		m = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val used = tyg_load(P, TYG_I8, tyg_at_val(tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 16), 0), iv), 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, used, tyg_iconst(P, TYG_I8, 1)), bodyb, step);
+		tyg_block_set(P, bodyb);
+		TypeId kt = types.v[ct].a, vt = types.v[ct].b;
+		m = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val kp = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 0), 0), tyg_bin(P, TYG_MUL, iv, ic(tsize(kt))));
+		store(store_addr(dstore[vd[0]]), load(tyg_at_val(kp, 0), kt), kt);
+		if (nv == 2) {
+			tyg_val vp = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 8), 0), tyg_bin(P, TYG_MUL, iv, ic(tsize(vt))));
+			if (kind == FK_MAP_PTR) tyg_store(P, TYG_I64, store_addr(dstore[vd[1]]), vp, 0);
+			else store(store_addr(dstore[vd[1]]), load(tyg_at_val(vp, 0), vt), vt);
+		}
+		break;
+	}
+	case FK_SPLIT: {
+		/* i: start of the piece, aux: its end */
+		u32 rec2 = node_aux[iter];
+		u32 s_node = extra.v[rec2 + 1], sep_node = extra.v[rec2 + 2];
+		tyg_addr s = to_mem(gen_value(s_node), T_STR_ID);
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), tyg_addr_of(P, s), 0);
+		tyg_local sepl = tyg_local_new(P, 1, 1);
+		tyg_store(P, TYG_I8, tyg_at_local(sepl, 0), gen_value(sep_node).v, 0);
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_val len = tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_block find = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SLE, iv, len), find, done);
+		tyg_block_set(P, find);
+		/* aux = position of the next separator, or len */
+		tyg_store(P, TYG_I64, tyg_at_local(aux, 0), iv, 0);
+		tyg_block fh = tyg_block_new(P), fb = tyg_block_new(P), fn = tyg_block_new(P);
+		tyg_jump(P, fh);
+		tyg_block_set(P, fh);
+		tyg_val j = tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, j, tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0)), fb, bodyb);
+		tyg_block_set(P, fb);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		j = tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0);
+		tyg_val c = tyg_load(P, TYG_I8, tyg_at_val(tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), j), 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, c, tyg_load(P, TYG_I8, tyg_at_local(sepl, 0), 0)), bodyb, fn);
+		tyg_block_set(P, fn);
+		tyg_store(P, TYG_I64, tyg_at_local(aux, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(1)), 0);
+		tyg_jump(P, fh);
+		tyg_block_set(P, bodyb);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		j = tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0);
+		tyg_addr part = store_addr(dstore[vd[0]]);
+		tyg_store(P, TYG_I64, part, tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), iv), 0);
+		tyg_store(P, TYG_I64, addr_off(part, 8), tyg_bin(P, TYG_SUB, j, iv), 0);
+		break;
+	}
+	case FK_CHARS: {
+		tyg_addr s = to_mem(gen_value(cont_node), T_STR_ID);
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), tyg_addr_of(P, s), 0);
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0)), bodyb, done);
+		tyg_block_set(P, bodyb);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_local cp = tyg_local_new(P, 8, 8);
+		tyg_val adv = rtcall("rt_utf8_decode", 'l', "pllp", tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0),
+			tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), tyg_addr_of(P, tyg_at_local(cp, 0)));
+		tyg_store(P, TYG_I64, tyg_at_local(aux, 0), adv, 0);
+		tyg_store(P, TYG_I32, store_addr(dstore[vd[0]]), tyg_convert(P, TYG_TRUNC, TYG_I32, tyg_load(P, TYG_I64, tyg_at_local(cp, 0), 0)), 0);
+		break;
+	}
+	}
+	push_gloop(label, done, step);
+	gen_block(body);
+	gloops.n--;
+	if (!terminated()) tyg_jump(P, step);
+	tyg_block_set(P, step);
+	if (kind == FK_SPLIT) tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(1)), 0);
+	else if (kind == FK_CHARS) tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0)), 0);
+	else tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), ic(1)), 0);
+	tyg_jump(P, head);
+	tyg_block_set(P, done);
+	if (kind == FK_DRAIN) tyg_store(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0), 8), ic(0), 0);
+}
+
+static void gen_set(u32 n) {
+	u32 place = NA(n), val = NB(n);
+	int op = NX(n);
+	TypeId pt = node_type[place];
+	if (op == T_EQ) {
+		GV v = gen_value(val);
+		if (terminated()) return;
+		tyg_addr a = gen_place(place);
+		store(a, v, pt);
+		return;
+	}
+	tyg_addr a = gen_place(place);
+	tyg_local al = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(al, 0), tyg_addr_of(P, a), 0);
+	GV v = gen_value(val);
+	tyg_val rhs = num_convert(v.v, vtype(val), pt);
+	tyg_addr pa = tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), 0);
+	tyg_val cur = tyg_load(P, sc(pt), pa, 0);
+	int bop = op == T_PLUSEQ ? T_PLUS : op == T_MINUSEQ ? T_MINUS : op == T_STAREQ ? T_STAR : T_SLASH;
+	tyg_store(P, sc(pt), pa, arith(bop, cur, rhs, pt), 0);
+}
+
+static void gen_stmt(u32 n) {
+	if (terminated()) return;
+	{
+		u32 line, col; tok_pos(NT(n), &line, &col);
+		tyg_loc(P, mod_file[toks.v[NT(n)].mod], (int)line, (int)col);
+	}
+	switch (NK(n)) {
+	case N_LET: {
+		u32 d = node_ref[n];
+		TypeId t = decls.v[d].type;
+		GV v = gen_value(NA(n));
+		if (terminated()) return;
+		set_decl_local(d, t);
+		if (tsize(t)) store(store_addr(dstore[d]), v, t);
+		break;
+	}
+	case N_SET: gen_set(n); break;
+	case N_IF: gen_if(n, 0); break;
+	case N_MATCH: gen_match(n, 0); break;
+	case N_IFAS: gen_ifas(n); break;
+	case N_IFLET: gen_iflet(n); break;
+	case N_BLOCK: gen_block(n); break;
+	case N_LOOP: {
+		tyg_block head = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		push_gloop(NB(n), done, head);
+		gen_block(NA(n));
+		gloops.n--;
+		if (!terminated()) tyg_jump(P, head);
+		tyg_block_set(P, done);
+		break;
+	}
+	case N_WHILE: {
+		u32 rec = NB(n);
+		tyg_block head = tyg_block_new(P), body = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val c = gen_value(NA(n)).v;
+		tyg_branch(P, c, body, done);
+		tyg_block_set(P, body);
+		push_gloop(extra.v[rec + 1], done, head);
+		gen_block(extra.v[rec]);
+		gloops.n--;
+		if (!terminated()) tyg_jump(P, head);
+		tyg_block_set(P, done);
+		break;
+	}
+	case N_FOR: gen_for(n); break;
+	case N_ARENA:
+		rtcall("rt_arena_push", 'v', "");
+		cur_arena++;
+		gen_block(NA(n));
+		if (!terminated()) rtcall("rt_arena_pop", 'v', "");
+		cur_arena--;
+		break;
+	case N_BREAK: gen_jump(n, 1); break;
+	case N_CONTINUE: gen_jump(n, 0); break;
+	case N_RETURN: gen_return(n); break;
+	case N_EXPRSTMT: {
+		u32 e = NA(n);
+		if (NK(e) == N_IF) gen_if(e, 0);
+		else if (NK(e) == N_MATCH) gen_match(e, 0);
+		else gen_value(e);
+		break;
+	}
+	}
+}
+
+static void gen_block(u32 n) {
+	if (NK(n) != N_BLOCK) { gen_branch(n, NULL, T_NOTHING_ID); return; }
+	for (u32 i = 0; i < NB(n); i++) {
+		if (terminated()) break;
+		gen_stmt(extra.v[NA(n) + i]);
+	}
+}
+
+/* ======================================================================
+ * Builtins
+ * ====================================================================== */
+
+static u32 bargs[16]; static u32 bnargs;
+
+static tyg_val hdr_field(tyg_val h, int off) { return tyg_load(P, TYG_I64, tyg_at_val(h, off), 0); }
+
+/* a Str value from an argument that is a Str, a String, or a pointer to one */
+static tyg_addr str_arg(u32 a) {
+	TypeId t = vtype(a);
+	if (types.v[t].kind == TY_PTR) return tyg_at_val(gen_value(a).v, 0);
+	return to_mem(gen_value(a), t);
+}
+
+static void put_name_switch(tyg_val tag, TypeId u) {
+	Type *ty = &types.v[u];
+	tyg_block done = tyg_block_new(P);
+	for (u32 i = 0; i < ty->count; i++) {
+		TField f = tfields.v[types.v[u].fields + i];
+		i64 tv = ty->kind == TY_ERRSET ? types.v[f.type].tag : i;
+		tyg_block yes = tyg_block_new(P), no = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, tv)), yes, no);
+		tyg_block_set(P, yes);
+		rtcall("rt_put_str", 'v', "pl", str_ptr(f.name), ic(str_len(f.name)));
+		tyg_jump(P, done);
+		tyg_block_set(P, no);
+	}
+	tyg_jump(P, done);
+	tyg_block_set(P, done);
+}
+
+static void gen_put(u32 a, const char *spec, u32 speclen) {
+	GV g = gen_value(a);
+	TypeId t = vtype(a);
+	Type *ty = &types.v[t];
+	int prec = -1, hex = 0;
+	if (speclen >= 2 && spec[0] == '.') prec = atoi(spec + 1);
+	if (speclen == 1 && spec[0] == 'x') hex = 1;
+	if (type_is_int(t)) {
+		tyg_val v = num_convert(g.v, t, type_is_signed(t) ? T_INT_ID : T_U64_ID);
+		if (hex) rtcall("rt_put_hex", 'v', "l", v);
+		else if (type_is_signed(t)) rtcall("rt_put_i64", 'v', "l", v);
+		else rtcall("rt_put_u64", 'v', "l", v);
+	} else if (type_is_float(t)) {
+		rtcall("rt_put_f64", 'v', "dl", num_convert(g.v, t, T_F64_ID), ic(prec));
+	} else if (ty->kind == TY_BOOL) {
+		rtcall("rt_put_bool", 'v', "l", num_convert(g.v, T_U8_ID, T_U64_ID));
+	} else if (ty->kind == TY_STR || ty->kind == TY_STRING) {
+		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, g.a, 0), tyg_load(P, TYG_I64, addr_off(g.a, 8), 0));
+	} else if (ty->kind == TY_PTR) {
+		rtcall("rt_put_hex", 'v', "l", g.v);
+	} else if (ty->kind == TY_UNION || ty->kind == TY_ERRSET) {
+		put_name_switch(tyg_load(P, TYG_I32, g.a, 0), t);
+	} else if (ty->flags & TF_ERROR) {
+		rtcall("rt_put_str", 'v', "pl", str_ptr(ty->name), ic(str_len(ty->name)));
+	}
+}
+
+static void gen_fmt_args(u32 first) {
+	u32 pat = bargs[first];
+	if (NK(pat) != N_STR) {
+		tyg_addr s = str_arg(pat);
+		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
+		return;
+	}
+	StrId ps = NA(pat);
+	const char *p = str_of(ps); u32 len = str_len(ps);
+	u32 argi = first + 1;
+	char buf[4096]; u32 bl = 0;
+#define FLUSH() do { if (bl) { StrId ss = intern(buf, bl); rtcall("rt_put_str", 'v', "pl", str_ptr(ss), ic(bl)); bl = 0; } } while (0)
+	for (u32 i = 0; i < len; i++) {
+		if (p[i] == '{' && i + 1 < len && p[i + 1] == '{') { if (bl < sizeof buf) buf[bl++] = '{'; i++; continue; }
+		if (p[i] == '}' && i + 1 < len && p[i + 1] == '}') { if (bl < sizeof buf) buf[bl++] = '}'; i++; continue; }
+		if (p[i] == '{') {
+			u32 j = i + 1;
+			while (j < len && p[j] != '}') j++;
+			FLUSH();
+			if (argi < bnargs) gen_put(bargs[argi++], p + i + 1, j - i - 1);
+			i = j;
+			continue;
+		}
+		if (bl < sizeof buf) buf[bl++] = p[i];
+		if (bl == sizeof buf) FLUSH();
+	}
+	FLUSH();
+#undef FLUSH
+}
+
+
+static const char *math_fn(int bi, int f32) {
+	static const char *d[] = {"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log", "asin", "acos", "atan", "fmod"};
+	static const char *f[] = {"sqrtf", "sinf", "cosf", "tanf", "atan2f", "floorf", "ceilf", "roundf", "powf", "expf", "logf", "asinf", "acosf", "atanf", "fmodf"};
+	int i;
+	switch (bi) {
+	case BI_SQRT: i = 0; break; case BI_SIN: i = 1; break; case BI_COS: i = 2; break; case BI_TAN: i = 3; break;
+	case BI_ATAN2: i = 4; break; case BI_FLOOR: i = 5; break; case BI_CEIL: i = 6; break; case BI_ROUND: i = 7; break;
+	case BI_POW: i = 8; break; case BI_EXP: i = 9; break; case BI_LOG: i = 10; break; case BI_ASIN: i = 11; break;
+	case BI_ACOS: i = 12; break; case BI_ATAN: i = 13; break; default: i = 14; break;
+	}
+	return f32 ? f[i] : d[i];
+}
+
+static GV gen_builtin(u32 n, int bi) {
+	u32 rec = node_aux[n];
+	bnargs = extra.v[rec];
+	for (u32 i = 0; i < bnargs && i < 16; i++) bargs[i] = extra.v[rec + 1 + i];
+	u32 A[16]; u32 na = bnargs; memcpy(A, bargs, sizeof A);
+	TypeId rt = node_type[n];
+	u32 tok = NT(n);
+	switch (bi) {
+	case BI_PUSH: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		TypeId et = types.v[ct].kind == TY_ARRAY ? types.v[ct].a : T_U8_ID;
+		GV v = gen_value(A[1]);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val len = hdr_field(h, 8), cap = hdr_field(h, 16);
+		tyg_block full = tyg_block_new(P), ok = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, len, cap), ok, full);
+		tyg_block_set(P, full);
+		rtcall("rt_panic_full", 'n', "ppl", cstr(type_str(ct)), str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_unreachable(P);
+		tyg_block_set(P, ok);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		len = hdr_field(h, 8);
+		u32 es = tsize(et);
+		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), es == 1 ? len : tyg_bin(P, TYG_MUL, len, ic(es)));
+		store(tyg_at_val(ep, 0), v, et);
+		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_bin(P, TYG_ADD, len, ic(1)), 0);
+		return gv_val(0);
+	}
+	case BI_POP: case BI_LAST: {
+		tyg_val h = container_ptr(A[0]);
+		TypeId et = types.v[rt].a;
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		tyg_val len = hdr_field(h, 8);
+		tyg_block some = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SGT, len, ic(0)), some, done);
+		tyg_block_set(P, some);
+		tyg_val nl = tyg_bin(P, TYG_SUB, len, ic(1));
+		u32 es = tsize(et);
+		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, nl, ic(es)));
+		store_tag(r, 1);
+		if (es) tyg_copy(P, addr_off(r, types.v[rt].payload_off), tyg_at_val(ep, 0), es);
+		if (bi == BI_POP) tyg_store(P, TYG_I64, tyg_at_val(h, 8), nl, 0);
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return gv_mem(r);
+	}
+	case BI_LEN: case BI_CAP: {
+		tyg_val h = container_ptr(A[0]);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		if (types.v[ct].kind == TY_MAP) return gv_val(hdr_field(tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), bi == BI_LEN ? 24 : 32));
+		return gv_val(hdr_field(h, bi == BI_LEN ? 8 : 16));
+	}
+	case BI_CLEAR: {
+		tyg_val h = container_ptr(A[0]);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		if (types.v[ct].kind == TY_MAP) rtcall("rt_map_clear", 'v', "p", tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0));
+		else tyg_store(P, TYG_I64, tyg_at_val(h, 8), ic(0), 0);
+		return gv_val(0);
+	}
+	case BI_AT: case BI_AT_MUT: case BI_GET: {
+		tyg_val h = container_ptr(A[0]);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		if (types.v[ct].kind == TY_MAP) {
+			TypeId vt = types.v[ct].b;
+			tyg_addr k = to_mem(gen_value(A[1]), types.v[ct].a);
+			tyg_val m = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0), 0);
+			tyg_val slot = rtcall("rt_map_find", 'l', "pp", m, tyg_addr_of(P, k));
+			tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+			tyg_block yes = tyg_block_new(P), done = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_SGE, slot, ic(0)), yes, done);
+			tyg_block_set(P, yes);
+			m = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0), 0);
+			tyg_val vp = tyg_bin(P, TYG_ADD, hdr_field(m, 8), tyg_bin(P, TYG_MUL, slot, ic(tsize(vt))));
+			store_tag(r, 1);
+			if (tsize(vt)) tyg_copy(P, addr_off(r, types.v[rt].payload_off), tyg_at_val(vp, 0), tsize(vt));
+			tyg_jump(P, done);
+			tyg_block_set(P, done);
+			return gv_mem(r);
+		}
+		tyg_val idx = gen_value(A[1]).v;
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		bounds(idx, hdr_field(h, 8), tok);
+		TypeId et = types.v[ct].a;
+		u32 es = tsize(et);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es)));
+		if (bi == BI_GET) return load(tyg_at_val(ep, 0), et);
+		return gv_val(ep);
+	}
+	case BI_SWAP_REMOVE: case BI_REMOVE_AT: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		TypeId et = rt; u32 es = tsize(et);
+		tyg_local il = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(il, 0), gen_value(A[1]).v, 0);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val idx = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+		tyg_val len = hdr_field(h, 8);
+		bounds(idx, len, tok);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		idx = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+		len = hdr_field(h, 8);
+		tyg_val base = hdr_field(h, 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(es)));
+		tyg_addr r = temp(et);
+		if (es) tyg_copy(P, r, tyg_at_val(ep, 0), es);
+		tyg_val nl = tyg_bin(P, TYG_SUB, len, ic(1));
+		if (bi == BI_SWAP_REMOVE) {
+			tyg_val lp = tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, nl, ic(es)));
+			if (es) tyg_move(P, tyg_at_val(ep, 0), tyg_at_val(lp, 0), es);
+		} else {
+			tyg_val next = tyg_bin(P, TYG_ADD, ep, ic(es));
+			tyg_val cnt = tyg_bin(P, TYG_MUL, tyg_bin(P, TYG_SUB, nl, idx), ic(es));
+			tyg_move_dyn(P, ep, next, cnt);
+		}
+		tyg_store(P, TYG_I64, tyg_at_val(h, 8), nl, 0);
+		return load(r, et);
+	}
+	case BI_INSERT_AT: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		TypeId et = types.v[ct].a; u32 es = tsize(et);
+		tyg_local il = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(il, 0), gen_value(A[1]).v, 0);
+		GV v = gen_value(A[2]);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val idx = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+		tyg_val len = hdr_field(h, 8);
+		bounds(idx, tyg_bin(P, TYG_ADD, len, ic(1)), tok);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		check_or_panic(tyg_cmp(P, TYG_SLT, hdr_field(h, 8), hdr_field(h, 16)), tok, "Array full");
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		idx = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+		len = hdr_field(h, 8);
+		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, idx, ic(es)));
+		tyg_move_dyn(P, tyg_bin(P, TYG_ADD, ep, ic(es)), ep, tyg_bin(P, TYG_MUL, tyg_bin(P, TYG_SUB, len, idx), ic(es)));
+		store(tyg_at_val(ep, 0), v, et);
+		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_bin(P, TYG_ADD, len, ic(1)), 0);
+		return gv_val(0);
+	}
+	case BI_RESIZE: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		u32 es = types.v[ct].kind == TY_ARRAY ? tsize(types.v[ct].a) : 1;
+		tyg_local nl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(nl, 0), gen_value(A[1]).v, 0);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val nv = tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0);
+		check_or_panic(tyg_cmp(P, TYG_ULE, nv, hdr_field(h, 16)), tok, "resize beyond the capacity");
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		nv = tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0);
+		tyg_val len = hdr_field(h, 8);
+		tyg_block grow = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SGT, nv, len), grow, done);
+		tyg_block_set(P, grow);
+		tyg_val start = tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, len, ic(es)));
+		tyg_set_dyn(P, start, tyg_iconst(P, TYG_I8, 0), tyg_bin(P, TYG_MUL, tyg_bin(P, TYG_SUB, nv, len), ic(es)));
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0), 0);
+		return gv_val(0);
+	}
+	case BI_SLICE: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		tyg_local fl = tyg_local_new(P, 8, 8), tl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(fl, 0), gen_value(A[1]).v, 0);
+		tyg_store(P, TYG_I64, tyg_at_local(tl, 0), gen_value(A[2]).v, 0);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val from = tyg_load(P, TYG_I64, tyg_at_local(fl, 0), 0), to = tyg_load(P, TYG_I64, tyg_at_local(tl, 0), 0);
+		tyg_val ok1 = tyg_cmp(P, TYG_ULE, from, to);
+		tyg_val ok2 = tyg_cmp(P, TYG_ULE, to, hdr_field(h, 8));
+		check_or_panic(tyg_bin(P, TYG_AND, ok1, ok2), tok, "slice out of range");
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		from = tyg_load(P, TYG_I64, tyg_at_local(fl, 0), 0); to = tyg_load(P, TYG_I64, tyg_at_local(tl, 0), 0);
+		u32 es = types.v[ct].kind == TY_ARRAY ? tsize(types.v[ct].a) : 1;
+		tyg_addr r = temp(rt);
+		tyg_store(P, TYG_I64, r, tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, from, ic(es))), 0);
+		tyg_val nlen = tyg_bin(P, TYG_SUB, to, from);
+		tyg_store(P, TYG_I64, addr_off(r, 8), nlen, 0);
+		if (types.v[rt].kind == TY_ARRAY) tyg_store(P, TYG_I64, addr_off(r, 16), nlen, 0);
+		return gv_mem(r);
+	}
+	case BI_PUT: case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local ml = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(ml, 0), tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), 0);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		TypeId kt = types.v[ct].a, vt = types.v[ct].b;
+		tyg_addr k = to_mem(gen_value(A[1]), kt);
+		if (bi == BI_HAS) {
+			tyg_val slot = rtcall("rt_map_find", 'l', "pp", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k));
+			return gv_val(tyg_cmp(P, TYG_SGE, slot, ic(0)));
+		}
+		if (bi == BI_PUT) {
+			GV v = gen_value(A[2]);
+			tyg_addr vm = to_mem(v, vt);
+			tyg_local fresh = tyg_local_new(P, 8, 8);
+			tyg_val slot = rtcall("rt_map_insert", 'l', "pppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
+				tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(tok)), ic(line_of(tok)));
+			tyg_local sl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
+			tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+			tyg_val m = tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0);
+			tyg_val vp = tyg_bin(P, TYG_ADD, hdr_field(m, 8), tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), ic(tsize(vt))));
+			tyg_local vpl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(vpl, 0), vp, 0);
+			tyg_block old = tyg_block_new(P), wr = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(fresh, 0), 0), ic(0)), old, wr);
+			tyg_block_set(P, old);
+			store_tag(r, 1);
+			if (tsize(vt)) tyg_copy(P, addr_off(r, types.v[rt].payload_off), tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(vpl, 0), 0), 0), tsize(vt));
+			tyg_jump(P, wr);
+			tyg_block_set(P, wr);
+			if (tsize(vt)) tyg_copy(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(vpl, 0), 0), 0), vm, tsize(vt));
+			return gv_mem(r);
+		}
+		tyg_val slot = rtcall(bi == BI_REMOVE ? "rt_map_remove" : "rt_map_find", 'l', "pp", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k));
+		tyg_local sl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		tyg_block yes = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SGE, slot, ic(0)), yes, done);
+		tyg_block_set(P, yes);
+		tyg_val m = tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0);
+		tyg_val vp = tyg_bin(P, TYG_ADD, hdr_field(m, 8), tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), ic(tsize(vt))));
+		store_tag(r, 1);
+		if (bi == BI_GET_PTR) tyg_store(P, TYG_I64, addr_off(r, types.v[rt].payload_off), vp, 0);
+		else if (tsize(vt)) tyg_copy(P, addr_off(r, types.v[rt].payload_off), tyg_at_val(vp, 0), tsize(vt));
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return gv_mem(r);
+	}
+	case BI_EQ: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_FIND: {
+		tyg_addr a = str_arg(A[0]);
+		tyg_local al = tyg_local_new(P, 16, 8); tyg_copy(P, tyg_at_local(al, 0), a, 16);
+		tyg_addr b = str_arg(A[1]);
+		tyg_val ap = tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), an = tyg_load(P, TYG_I64, tyg_at_local(al, 8), 0);
+		tyg_val bp = tyg_load(P, TYG_I64, b, 0), bn = tyg_load(P, TYG_I64, addr_off(b, 8), 0);
+		if (bi == BI_EQ) return gv_val(tyg_convert(P, TYG_TRUNC, TYG_I8, rtcall("rt_str_eq", 'l', "plpl", ap, an, bp, bn)));
+		if (bi == BI_FIND) {
+			tyg_val pos = rtcall("rt_str_find", 'l', "plpl", ap, an, bp, bn);
+			tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), pos, 0);
+			tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+			tyg_block yes = tyg_block_new(P), done = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_SGE, pos, ic(0)), yes, done);
+			tyg_block_set(P, yes);
+			store_tag(r, 1);
+			tyg_store(P, TYG_I64, addr_off(r, types.v[rt].payload_off), tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
+			tyg_jump(P, done);
+			tyg_block_set(P, done);
+			return gv_mem(r);
+		}
+		/* starts_with / ends_with: compare the prefix or suffix of a */
+		tyg_local res = tyg_local_new(P, 1, 1);
+		tyg_store(P, TYG_I8, tyg_at_local(res, 0), tyg_iconst(P, TYG_I8, 0), 0);
+		tyg_block cmpb = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SGE, an, bn), cmpb, done);
+		tyg_block_set(P, cmpb);
+		tyg_val start = bi == BI_STARTS_WITH ? ap : tyg_bin(P, TYG_ADD, ap, tyg_bin(P, TYG_SUB, an, bn));
+		tyg_val e = rtcall("rt_str_eq", 'l', "plpl", start, bn, bp, bn);
+		tyg_store(P, TYG_I8, tyg_at_local(res, 0), tyg_convert(P, TYG_TRUNC, TYG_I8, e), 0);
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return gv_val(tyg_load(P, TYG_I8, tyg_at_local(res, 0), 0));
+	}
+	case BI_PUSH_STR: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		tyg_addr s = str_arg(A[1]);
+		tyg_local sl = tyg_local_new(P, 16, 8); tyg_copy(P, tyg_at_local(sl, 0), s, 16);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val sn = tyg_load(P, TYG_I64, tyg_at_local(sl, 8), 0);
+		tyg_val len = hdr_field(h, 8);
+		check_or_panic(tyg_cmp(P, TYG_SLE, tyg_bin(P, TYG_ADD, len, sn), hdr_field(h, 16)), tok, "String full");
+		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		len = hdr_field(h, 8);
+		sn = tyg_load(P, TYG_I64, tyg_at_local(sl, 8), 0);
+		tyg_copy_dyn(P, tyg_bin(P, TYG_ADD, hdr_field(h, 0), len), tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), sn);
+		tyg_store(P, TYG_I64, tyg_at_val(h, 8), tyg_bin(P, TYG_ADD, len, sn), 0);
+		return gv_val(0);
+	}
+	case BI_AS_STR: {
+		tyg_val h = container_ptr(A[0]);
+		tyg_addr r = temp(T_STR_ID);
+		tyg_copy(P, r, tyg_at_val(h, 0), 16);
+		return gv_mem(r);
+	}
+	case BI_BYTES: {
+		tyg_addr s = str_arg(A[0]);
+		tyg_addr r = temp(rt);
+		tyg_copy(P, r, s, 16);
+		tyg_store(P, TYG_I64, addr_off(r, 16), tyg_load(P, TYG_I64, addr_off(s, 8), 0), 0);
+		return gv_mem(r);
+	}
+	case BI_PARSE_INT: case BI_PARSE_FLOAT: {
+		tyg_addr s = str_arg(A[0]);
+		tyg_local out = tyg_local_new(P, 8, 8);
+		tyg_val ok = rtcall(bi == BI_PARSE_INT ? "rt_parse_int" : "rt_parse_float", 'l', "plp", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0), tyg_addr_of(P, tyg_at_local(out, 0)));
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		tyg_block yes = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_NE, ok, ic(0)), yes, done);
+		tyg_block_set(P, yes);
+		store_tag(r, 1);
+		tyg_copy(P, addr_off(r, types.v[rt].payload_off), tyg_at_local(out, 0), 8);
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		return gv_mem(r);
+	}
+	case BI_TRIM: {
+		tyg_addr s = str_arg(A[0]);
+		tyg_addr r = temp(T_STR_ID);
+		tyg_copy(P, r, s, 16);
+		tyg_val rp = tyg_addr_of(P, r);
+		rtcall("rt_str_trim", 'v', "p", rp);
+		return gv_mem(r);
+	}
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN:
+		if (bi == BI_EPRINTLN) rtcall("rt_sink_stderr", 'v', "");
+		gen_fmt_args(0);
+		if (bi != BI_PRINT) rtcall("rt_put_str", 'v', "pl", cstr("\n"), ic(1));
+		rtcall("rt_sink_end", 'v', "");
+		return gv_val(0);
+	case BI_FMT: case BI_PANIC: {
+		tyg_addr s = temp(T_STRING_ID);
+		rtcall("rt_sink_string", 'v', "p", tyg_addr_of(P, s));
+		gen_fmt_args(0);
+		rtcall("rt_sink_end", 'v', "");
+		if (bi == BI_FMT) return gv_mem(s);
+		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_unreachable(P);
+		return gv_val(0);
+	}
+	case BI_ASSERT: {
+		tyg_val c = gen_value(A[0]).v;
+		tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+		tyg_branch(P, c, good, bad);
+		tyg_block_set(P, bad);
+		if (na == 2) {
+			tyg_addr m = str_arg(A[1]);
+			rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
+			tyg_unreachable(P);
+		} else panic_at(tok, "assertion failed");
+		tyg_block_set(P, good);
+		return gv_val(0);
+	}
+	case BI_COPY: {
+		GV v = gen_value(A[0]);
+		TypeId t = vtype(A[0]);
+		if (is_scalar(t)) return v;
+		tyg_addr r = temp(rt);
+		tyg_copy(P, r, v.a, tsize(t) < tsize(rt) ? tsize(t) : tsize(rt));
+		Type *ty = &types.v[t];
+		if (ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY) {
+			u32 es = ty->kind == TY_ARRAY ? tsize(ty->a) : 1;
+			tyg_val len = tyg_load(P, TYG_I64, addr_off(r, 8), 0);
+			tyg_val cap = ty->kind == TY_STR ? len : tyg_load(P, TYG_I64, addr_off(r, 16), 0);
+			tyg_val bytes = es == 1 ? cap : tyg_bin(P, TYG_MUL, cap, ic(es));
+			tyg_val np = rtcall("rt_alloc_outer", 'p', "ll", bytes, ic(ty->kind == TY_ARRAY ? talign(ty->a) : 1));
+			tyg_val lb = es == 1 ? tyg_load(P, TYG_I64, addr_off(r, 8), 0) : tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, addr_off(r, 8), 0), ic(es));
+			tyg_copy_dyn(P, np, tyg_load(P, TYG_I64, r, 0), lb);
+			tyg_store(P, TYG_I64, r, np, 0);
+		}
+		return gv_mem(r);
+	}
+	case BI_FORGET: gen_value(A[0]); return gv_val(0);
+	case BI_SOME: {
+		GV v = gen_value(A[0]);
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		store_tag(r, 1);
+		store(addr_off(r, types.v[rt].payload_off), v, types.v[rt].a);
+		return gv_mem(r);
+	}
+	case BI_OK: case BI_ERR: {
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		store_tag(r, bi == BI_OK ? 0 : 1);
+		if (na == 1) {
+			TypeId pt = bi == BI_OK ? types.v[rt].a : types.v[rt].b;
+			GV v = gen_value(A[0]);
+			if (tsize(pt)) store(addr_off(r, types.v[rt].payload_off), v, pt);
+		}
+		return gv_mem(r);
+	}
+	case BI_REPLACE: case BI_TAKE: {
+		tyg_val p = gen_value(A[0]).v;
+		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
+		tyg_addr r = temp(rt);
+		tyg_copy(P, r, tyg_at_val(p, 0), tsize(rt));
+		if (bi == BI_TAKE) tyg_zero(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), tsize(rt));
+		else {
+			GV v = gen_value(A[1]);
+			store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), v, rt);
+		}
+		return load(r, rt);
+	}
+	case BI_MIN: case BI_MAX: {
+		tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;
+		tyg_val c = tyg_cmp(P, cmp_cond(T_LT, rt), a, b);
+		return gv_val(bi == BI_MIN ? tyg_select(P, c, a, b) : tyg_select(P, c, b, a));
+	}
+	case BI_ABS: {
+		tyg_val a = gen_value(A[0]).v;
+		if (!type_is_signed(rt)) return gv_val(a);
+		int f = type_is_float(rt);
+		tyg_val neg = tyg_un(P, f ? TYG_FNEG : TYG_NEG, a);
+		tyg_val c = tyg_cmp(P, f ? TYG_FLT : TYG_SLT, a, f ? tyg_fconst(P, sc(rt), 0) : tyg_iconst(P, sc(rt), 0));
+		return gv_val(tyg_select(P, c, neg, a));
+	}
+	case BI_CLAMP: {
+		tyg_val x = gen_value(A[0]).v, lo = gen_value(A[1]).v, hi = gen_value(A[2]).v;
+		tyg_val c1 = tyg_cmp(P, cmp_cond(T_LT, rt), x, lo);
+		tyg_val y = tyg_select(P, c1, lo, x);
+		tyg_val c2 = tyg_cmp(P, cmp_cond(T_GT, rt), y, hi);
+		return gv_val(tyg_select(P, c2, hi, y));
+	}
+	default:
+		if (bi >= BI_SQRT && bi <= BI_FMOD) {
+			int f32 = sc(rt) == TYG_F32;
+			const char *fn = math_fn(bi, f32);
+			char k = f32 ? 'f' : 'd';
+			if (na == 2) {
+				char kinds[3] = {k, k, 0};
+				tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;
+				return gv_val(rtcall(fn, k, kinds, a, b));
+			}
+			char kinds[2] = {k, 0};
+			return gv_val(rtcall(fn, k, kinds, gen_value(A[0]).v));
+		}
+	}
+	fprintf(stderr, "internal: builtin %s not generated\n", bi_names[bi]);
+	abort();
+}
+
+/* ======================================================================
+ * Functions and the program
+ * ====================================================================== */
+
+static void gen_fn(u32 d) {
+	Sig *s = &sigs.v[decls.v[d].aux];
+	P = tyg_proc_begin(M, dsym[d], sig_of(decls.v[d].aux));
+	frames.n = 0; gloops.n = 0; cur_arena = 0;
+	Frame f; memset(&f, 0, sizeof f); f.ret = s->ret;
+	vpush(frames, f); cur_frame = 0;
+	u32 tok = decls.v[d].tok;
+	u32 line, col; tok_pos(tok, &line, &col);
+	tyg_loc(P, mod_file[decls.v[d].mod], (int)line, (int)col);
+	int pi = 0;
+	for (u32 i = 0; i < s->np; i++) {
+		SigParam *sp = &sparams.v[s->pstart + i];
+		if (types.v[sp->type].kind == TY_BLOCK) continue;
+		tyg_val v = tyg_param(P, pi++);
+		if (is_scalar(sp->type)) {
+			tyg_local l = tyg_local_new(P, tsize(sp->type), talign(sp->type));
+			tyg_store(P, sc(sp->type), tyg_at_local(l, 0), v, 0);
+			dstore[sp->decl].kind = ST_LOCAL; dstore[sp->decl].base = l;
+		} else {
+			tyg_local l = tyg_local_new(P, 8, 8);
+			tyg_store(P, TYG_I64, tyg_at_local(l, 0), v, 0);
+			/* the param is an address the procedure may write; keep it in a local so it survives */
+			dstore[sp->decl].kind = ST_VAL; dstore[sp->decl].base = (i32)tyg_load(P, TYG_I64, tyg_at_local(l, 0), 0);
+		}
+	}
+	u32 body = extra.v[NA(decls.v[d].node) + 3];
+	gen_block(body);
+	if (!terminated()) {
+		if (s->ret == T_NOTHING_ID) tyg_ret(P, 0);
+		else tyg_unreachable(P);
+	}
+	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }
+}
+
+static void gen_entry(void) {
+	const tyg_type *ps[1];
+	tyg_sig *sg = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 0, 0);
+	P = tyg_proc_begin(M, tyg_symbol(M, "pmr_entry", TYG_SYM_FUNC | TYG_SYM_GLOBAL), sg);
+	frames.n = 0; gloops.n = 0; cur_arena = 0;
+	Frame f; memset(&f, 0, sizeof f); f.ret = T_NOTHING_ID;
+	vpush(frames, f); cur_frame = 0;
+	for (u32 i = 0; i < static_order.n; i++) {
+		u32 d = static_order.v[i];
+		TypeId t = decls.v[d].type;
+		GV v = gen_value(NA(decls.v[d].node));
+		if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+	}
+	Sig *ms = &sigs.v[decls.v[main_decl].aux];
+	tyg_val r = tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, NULL);
+	if (ms->ret == T_INT_ID) rtcall("rt_exit", 'v', "l", r);
+	tyg_ret(P, 0);
+	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in entry)\n", tyg_error(M)); exit(1); }
+}
+
+int gen_program(const char *obj_path, int emit_c) {
+	tyg_target tg = tyg_host_target();
+	tg.debug_info = TYG_DEBUG_DEFAULT;
+	if (emit_c) tg.output = TYG_OUTPUT_C;
+	M = tyg_module_new(tg, mods.v[0].path);
+	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); return 1; }
+	dcap = decls.n + 1;
+	dstore = xcalloc(dcap * sizeof *dstore);
+	dsym = xcalloc(dcap * sizeof *dsym);
+	dbind = xcalloc(dcap * sizeof *dbind);
+	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
+	mod_file = xcalloc(mods.n * sizeof *mod_file);
+	for (u32 m = 0; m < mods.n; m++) mod_file[m] = tyg_debug_file(M, mods.v[m].path);
+	char name[512];
+	for (u32 d = 0; d < decls.n; d++) {
+		Decl *dd = &decls.v[d];
+		const char *mn = str_of(mods.v[dd->mod].name);
+		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
+			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
+			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | ((dd->flags & DF_PUB) && 0 ? TYG_SYM_GLOBAL : TYG_SYM_GLOBAL));
+		} else if (dd->kind == D_EXTERN) {
+			Sig *s = &sigs.v[dd->aux];
+			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
+		} else if (dd->kind == D_STATIC) {
+			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
+			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL);
+			TypeId t = dd->type;
+			tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
+		}
+	}
+	for (u32 i = 0; i < fn_order.n; i++) gen_fn(fn_order.v[i]);
+	gen_entry();
+	if (tyg_module_write(M, obj_path)) { fprintf(stderr, "tinygen: %s\n", tyg_error(M)); return 1; }
+	tyg_module_free(M);
+	return 0;
+}

@@ -1,0 +1,249 @@
+# Compiler architecture
+
+C99, one binary, tinygen as the backend. Everything is arrays indexed by
+small integers. No tree of heap nodes, no hash map on the hot path, no IR
+of our own between the AST and tinygen.
+
+## 1. Pipeline
+
+```
+files ──lex──▶ tokens ──parse──▶ nodes ──collect──▶ decls
+      ──signatures──▶ types ──check──▶ side tables ──gen──▶ tinygen ──▶ .o
+```
+
+| Pass        | Unit       | Reads                       | Writes                          |
+|-------------|------------|-----------------------------|---------------------------------|
+| lex         | module     | bytes                       | `Tok[]`, line starts            |
+| parse       | module     | `Tok[]`                     | `Node[]`, `extra[]`             |
+| collect     | module     | top-level nodes             | `Decl[]`, module name table     |
+| signatures  | program    | decls, in import order      | `Type[]`, decl types            |
+| check       | function   | nodes, types                | `node_type[]`, `node_ref[]`, flags, errors |
+| gen         | function   | nodes, side tables          | tinygen calls                   |
+| write       | module     | tinygen module              | object file                     |
+
+Lex, parse, collect, check, and gen touch one module and never another
+module's mutable state, so each can run per module on a thread. The
+signatures pass is sequential in import order and is small. Version one
+is single-threaded with the same structure.
+
+## 2. Core ids
+
+```c
+typedef uint32_t TokId, NodeId, TypeId, StrId, DeclId, ModId;
+#define NONE UINT32_MAX
+```
+
+Every reference between tables is one of these. Equality of names and of
+types is an integer compare.
+
+## 3. Strings
+
+One global interner. `StrId` is an index into `str_off[]`/`str_len[]`;
+bytes live in one growing buffer. The interner is the only hash table in
+the compiler, and it is filled by the lexer, so later passes compare ids.
+
+## 4. Tokens
+
+```c
+typedef struct { uint8_t kind; uint32_t off; } Tok;   /* 8 bytes */
+```
+
+`off` is a byte offset into the module's source. Length is recomputed when
+needed (identifiers and literals are re-lexed on demand, which is rare:
+error messages and literal values). Identifiers carry their `StrId` in a
+parallel array `tok_str[]`, filled by the lexer. Line and column come from
+a binary search in `line_start[]`, only when printing an error.
+
+The newline rule lives in the lexer: it emits `TOK_NL` unless the previous
+token is in the continuation set (grammar chapter).
+
+## 5. Nodes
+
+```c
+typedef struct {
+    uint8_t  kind;      /* NodeKind */
+    uint8_t  flags;     /* own / mut / &mut marks, let mut, pub, ... */
+    uint16_t aux;       /* small payload: binop, numeric type, arg count */
+    TokId    tok;       /* for errors and for the identifier's StrId */
+    uint32_t a, b;      /* meaning per kind: child NodeId, or extra range */
+} Node;                 /* 16 bytes */
+```
+
+Per module: `Node nodes[]`, `uint32_t extra[]`. A node with a fixed shape
+puts its children in `a` and `b`. A node with a list (call args, block
+statements, struct fields, match arms) stores `a = start, b = end` into
+`extra[]`, which holds `NodeId`s.
+
+**Post-order.** The parser appends a node after its children, so the
+subtree of node `n` is the contiguous range `[first_child(n), n]`. Walking
+a subtree is a loop over a range. The root of a function body is the last
+node of that function.
+
+Types in source (`*mut Array(int)`) are nodes too, kind `N_TYPE_*`,
+resolved to a `TypeId` by the signatures or check pass and stored in
+`node_type[]`.
+
+## 6. Declarations
+
+```c
+typedef struct {
+    uint8_t  kind;      /* fn, struct, union, error, error set, static, extern, param, local */
+    uint8_t  flags;     /* pub, own, mut, inline (has #block) */
+    StrId    name;
+    ModId    mod;
+    NodeId   node;
+    TypeId   type;      /* fn signature type, struct type, static's type */
+} Decl;
+```
+
+Per module: `Decl decls[]` and a sorted `(StrId, DeclId)` array for lookup
+by name, built once by collect. Lookup is a binary search; modules are
+small. Locals and parameters are decls too, appended during check and
+discarded after the function.
+
+## 7. Types
+
+```c
+typedef struct {
+    uint8_t  kind;      /* int kinds, bool, Str, ptr, array, map, opt, result, struct, union, error set, fn, block, nothing, never */
+    uint8_t  flags;     /* OWN, HOLDS_MEM, HAS_MUT_PTR, PACKED */
+    uint16_t count;     /* fields, variants, params */
+    uint32_t size, align;
+    TypeId   a, b;      /* pointee, element, key/value, ok/err, return */
+    uint32_t extra;     /* fields/variants/params in type_extra[] */
+    DeclId   decl;      /* for nominal types */
+} Type;
+```
+
+One global `Type types[]`. Structural types (`*mut T`, `Array(T)`, `?T`,
+`Result(T, E)`, `#block(...)`) are interned through a small hash on
+`(kind, a, b)`, so each exists once and `TypeId` equality is type
+equality. Nominal types are created by their declaration.
+
+The three flags the spec leans on, `OWN`, `HOLDS_MEM`, `HAS_MUT_PTR`, are
+computed when the type is created, from its parts. Size and alignment are
+computed then too, after all field types are known; the signatures pass
+orders struct declarations by dependency within a module.
+
+Error tags are numbered globally in the signatures pass. An error set type
+keeps its members as a sorted `TypeId` list in `type_extra[]`; widening
+is a subset check on two sorted lists.
+
+## 8. Check
+
+One recursive walk per function body. For each node it computes and
+stores:
+
+| Table              | Per   | Holds                                  |
+|--------------------|-------|----------------------------------------|
+| `node_type[]`      | node  | `TypeId` of the expression or place    |
+| `node_ref[]`       | node  | `DeclId` an identifier resolved to     |
+| `node_flags[]`     | node  | READONLY, IS_PLACE, CONSUMES, NEEDS_WIDEN |
+
+And carries on the stack, not in tables:
+
+- **Scope**: a stack of `(StrId, DeclId)` for locals, searched backwards.
+  The arena depth of each local sits in its `Decl`.
+- **Readonly bit**: passed down while typing a place (mutation chapter).
+- **Ownership state**: the path tree of the function, built when the
+  function's locals are declared, and one bitset `uint64_t live[N]`.
+  Fork: copy the bitset. Join: compare. Scope exit: mask and test.
+- **Loop and label stack**: for `break`/`continue` targets.
+
+**Inline functions.** A call to a function with `#block` parameters does
+not copy nodes. The checker enters the callee's body with an
+*environment*: callee parameter decls bound to the caller's argument
+nodes, and the `#block` parameter bound to the caller's block node. When
+the walk reaches `body(x)` inside the callee it walks the caller's block
+node with the block parameters bound to the call's arguments. The
+callee's `node_type[]` was already filled by its own check, so this walk
+only runs the ownership and control-flow rules, which are stateful per
+call site. `break` depth and `return` resolve against the environment's
+owner, the caller.
+
+Errors are appended to one array `(ModId, TokId, message)` and printed
+sorted at the end. The messages are the ones in the spec tables, exact.
+
+## 9. Gen
+
+One walk per function, emitting tinygen calls as it goes. There is no
+other IR.
+
+| Language                    | tinygen                                        |
+|-----------------------------|------------------------------------------------|
+| local, parameter            | `tyg_local_typed`, `tyg_param`                 |
+| place                       | `tyg_addr` through `tyg_at_local/val/sym`, `tyg_at_field`, `tyg_at_elem` |
+| read of a scalar            | `tyg_load`; aggregate reads stay addresses     |
+| `set`                       | `tyg_store` or `tyg_copy`                      |
+| `if`, `if … then`           | `tyg_if`/`tyg_else`/`tyg_endif`, `tyg_select` for scalars |
+| `loop`, `while`, `for`      | `tyg_loop`/`tyg_endloop`, `break` depth from the loop stack |
+| union match                 | `tyg_switch_begin` on the tag                  |
+| call                        | `tyg_call`, aggregates by address, results in memory via `result` |
+| inline function             | walked in place with the same environment as check, no call |
+| `arena { }`                 | `rt_arena_mark` / `rt_arena_reset` calls around the block |
+| `Array`, `Map`, `String`    | inline address arithmetic plus a bounds check and `tyg_trap` |
+| `panic`                     | call `rt_panic`, then `tyg_unreachable`        |
+| `extern`                    | `tyg_symbol(TYG_SYM_FOREIGN)`, same `tyg_call` |
+| `static`                    | `tyg_data` in `DATA` or `BSS`, initialised by a generated `mod_init` proc |
+
+Value layout: a struct is a `tyg_type_record` with natural offsets; a
+union is a record with a tag at 0 and the payload at the aligned offset,
+built with overlapping fields; `?T` and `Result(T, E)` are unions;
+`Str` is `{ptr, len}`; `Array(T)` is `{ptr, len, cap}`.
+
+Debug info: `tyg_loc` on every statement, `tyg_debug_var` for every local,
+`tyg_dt_*` for every type, built once per type next to `Type`.
+
+## 10. Runtime
+
+A small C file linked into every program, `rt.c`: the image reservation,
+the arena stack, `rt_alloc`, `rt_arena_mark`, `rt_arena_reset`, `rt_panic`
+with file and line, and `memcpy`/`memset` wrappers. Under a hundred lines.
+On wasm the same file compiles with the image being the linear memory.
+
+## 11. Driver
+
+```
+<compiler> build main.src -o prog
+```
+
+Reads the root module, follows imports, runs the pipeline, writes one
+object per module into a cache directory named by a hash of the source,
+and links with the system `cc` for now. Unchanged modules are not
+recompiled: the signatures of its imports and its own source hash decide.
+
+## 12. Memory inside the compiler
+
+Every array grows by doubling and is never freed before exit. Per-module
+arrays are owned by the module record. There is no `free` call in the
+compiler except in tests. A compile of a large program is a few dozen
+large arrays, not millions of small objects.
+
+## 13. Layout of the repository
+
+```
+src/
+  main.c        driver, file loading, link step
+  str.c         interner
+  lex.c         tokens, newline rule
+  parse.c       recursive descent, post-order nodes
+  collect.c     decl tables per module
+  types.c       type table, flags, size and align, interning
+  check.c       the single checking walk, ownership, arena depth
+  gen.c         tinygen emission
+  diag.c        error list, line lookup, printing
+  rt/rt.c       runtime linked into programs
+test/
+  ok/           programs that compile and run, with expected stdout
+  err/          programs with the expected error lines
+  run.sh
+third_party/tinygen/   as a git submodule
+```
+
+## 14. What is not here, on purpose
+
+- No CFG, no SSA, no optimisation passes. tinygen does its local ones.
+- No AST copies for inline functions, no separate "expanded" tree.
+- No generic instantiation machinery. The intrinsics are code in
+  `check.c` and `gen.c` with the `where` cases as `if`s.
+- No incremental checking inside a module. The unit is the module.

@@ -1,0 +1,111 @@
+# Blocks and loops
+
+Iteration has one mechanism: a function with a `#block` parameter is
+expanded at every call site and the block is spliced in. There are no
+iterator objects, no closures, no function pointers.
+
+## 1. `#block` parameters
+
+```
+fn each_line(f: *File, body: #block(line: Str)) {
+    loop {
+        let l = read_line(f) orelse break
+        body(l)
+    }
+}
+
+fn sort(xs: *mut Array(T), less: #block(a: T, b: T) -> bool)
+fn free(own arr: Array(T), body: #block(own x: T))    where own T
+fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T
+```
+
+A `#block` parameter is a compile-time entity, not a value. It may be called
+any number of times and passed to another function's `#block` parameter.
+It cannot be stored, returned, compared, or passed where a value is
+expected. A function with a `#block` parameter is an **inline function**:
+it has no address and no runtime body of its own.
+
+Block parameters use the normal parameter modes. `#block(own x: T)` means
+each call hands the block an own value, which the block must consume on
+every path.
+
+## 2. Calling with a block
+
+A block is an expression in the argument list, parameters before `=>`:
+
+```
+sort(&mut xs, { a, b => a > b })
+each_line(f, { line => set count += 1 })
+```
+
+`for` is sugar for a call whose last parameter is a `#block`: the loop
+variables are the block's parameters.
+
+```
+for line in each_line(f) { set count += 1 }
+for n in each_node(&mut world) { set n.visited = false }
+for f in free(own files) { close(own f) }
+```
+
+Arrays, maps, `Str`, and ranges are builtin inline functions, so the plain
+forms are the same sugar:
+
+| Written            | Means                | Yields         |
+|--------------------|----------------------|----------------|
+| `for x in arr`     | `each(arr)`          | `T`, a copy, plain `T` only |
+| `for x in &arr`    | `each(&arr)`         | `*T`           |
+| `for x in &mut arr`| `each(&mut arr)`     | `*mut T`       |
+| `for i, x in arr`  | `each_indexed(arr)`  | `int`, `T`     |
+| `for k, v in map`  | `each(map)`          | `K`, `V`       |
+| `for b in s`       | `each(s)`, `s: Str`  | `u8`           |
+| `for i in 0..n`    | `range(0, n)`        | `int`          |
+
+`for x in arr` on an `Array(File)` is the error `elements are own, use
+&arr, &mut arr, or free`.
+
+## 3. The block sees its surroundings
+
+The block is code inside the function it is written in. It reads and
+writes the enclosing `let mut` bindings directly, with the usual `set`.
+There is no capture and nothing to think about.
+
+## 4. Control flow in a block
+
+- `continue` ends this run of the block. The inline function goes on.
+- `break` leaves the innermost loop inside the inline function that
+  contains the `body()` call. The author of the inline function decides
+  what `break` means by where `body` is called. A `#block` called outside
+  any loop makes `break` the error `nothing to break`.
+- `return` returns from the function the block is written in. The rest of
+  the inline function is skipped.
+- Labels work across the boundary: `outer: for … { for … { break outer } }`.
+
+Ownership is checked on the expanded code, so no extra rule is needed:
+`return` inside `free(own files) { … }` is the usual `files not consumed`.
+
+## 5. Other loops
+
+`loop { }` runs until `break`. `while c { }` is `loop { if not c then break; … }`.
+Both take labels.
+
+## 6. Compilation
+
+- An inline function is checked once by itself, with each `#block` as an
+  opaque callable of the declared signature. Errors in the function land at
+  its definition.
+- Each call site is expanded: the function body is copied in, the block is
+  spliced at each `body()` call, and the result is checked as part of the
+  caller. This is the same per-instantiation pass as the `where` containers.
+  Errors in the block land at the call site.
+- The backend never sees a block, only the loop it became. No call, no
+  indirect jump, no allocation.
+- Expansion depth is bounded: an inline function may not call itself.
+
+## 7. Errors
+
+| Message                                          | Section |
+|--------------------------------------------------|---------|
+| `body is a #block and cannot be stored`          | 1       |
+| `elements are own, use &arr, &mut arr, or free`  | 2       |
+| `nothing to break`                               | 4       |
+| `inline function each_line calls itself`         | 6       |

@@ -1,0 +1,204 @@
+# Mutation and pointers
+
+Every mutation is visible in the source at the place it happens and at the
+call site that allows it. There is no `mut` keyword on bindings or
+parameters. The marks are:
+
+| Mark          | Meaning                                              |
+|---------------|------------------------------------------------------|
+| `set p = v`   | a write to the place `p`                             |
+| `f(&mut x)`   | the address of `x` is taken and the call may write through it |
+| `f(mut p)`    | the pointer `p` is passed forward as `*mut`           |
+| `&mut x`      | a mutable pointer to `x` is created in an expression |
+| `own x`       | `x` is handed over, it is gone after this            |
+
+## 1. Bindings
+
+`let x = v` creates a read-only binding. `let mut x = v` creates a writable
+one. Only a writable binding may be assigned with `set`, and read-only is
+deep: nothing reachable from a `let` binding can be written, through any
+pointer (section 5).
+
+```
+let mut total = 0
+set total = total + 1
+set total += 1          // sugar for the line above
+set p.x = 5             // p is let mut
+set arr[i] = 5          // arr is let mut
+
+let r = push(&mut nodes, n)   // r: Ref(mut nodes), but r is read-only
+set r.value = 5               // error: r is not let mut
+```
+
+`set` is the only assignment form. `=` outside `let`, `set`, named arguments,
+and struct literals is a syntax error.
+
+Every writable root has `mut` or `own` written at it: `let mut x`, a
+parameter of type `*mut T` or `Ref(mut …)` (the caller wrote `&mut` or
+`mut`), or an own by-value parameter (the caller wrote `own`).
+
+## 2. Parameters
+
+A by-value parameter of a plain type is read-only. `set` on it is an error,
+`&mut` of it is an error, and every `*mut` reached through it reads as `*`
+(section 5). The caller passed it without a mark, so nothing reachable from
+it may change, through any depth.
+
+```
+struct Slice { ptr: *mut u8, len: int }
+
+fn fill(s: Slice, v: u8) {
+    set s.ptr[0] = v     // error: read-only, s is a by-value parameter
+}
+fn fill(s: *mut Slice, v: u8) {
+    set s.ptr[0] = v     // ok, called as fill(&mut buf, v)
+}
+```
+
+A by-value parameter of an own type belongs to the callee. It is a writable
+root, as if declared `let mut`: `set` works, `&mut` may be taken of it, and
+its `*mut` fields keep `mut`. The caller marked it `own`, so it gave up
+everything reachable from it.
+
+A parameter of type `*mut T` or `Ref(mut …)` is a writable root too: the
+caller wrote `&mut` or `mut`. Every other parameter is read-only.
+
+```
+fn close_all(own arr: Array(File)) {
+    while let f = pop(&mut arr) { close(own f) }
+    free(own arr)
+}
+```
+
+## 3. Pointer types
+
+`*T` is a read-only pointer, `*mut T` a mutable one. They are plain types:
+first-class, copyable, storable in locals, fields, and containers.
+
+| Expression   | Type                                              |
+|--------------|---------------------------------------------------|
+| `&x`         | `*T` where `x: T`                                 |
+| `&mut x`     | `*mut T`, requires `x` to be writable (section 5) |
+| `*p`         | `T`, a place; writable only if `p: *mut T`        |
+| `p.f`        | auto-deref, same as `(*p).f`                      |
+| `p[i]`       | auto-deref for pointers to arrays                 |
+
+`*mut T` converts to `*T` implicitly. `*T` never converts to `*mut T`.
+`#cast` can do it, is unchecked, and is greppable.
+
+So the pointer kind stored in a field decides what can ever be done through
+that field. A `next: ?*Node` field can be reassigned, but the node behind it
+is frozen for everyone who reaches it this way. A list that is mutated
+through its links needs `next: ?*mut Node`, and every function that fills
+it takes `*mut Node`.
+
+Pointers are not checked for lifetime or aliasing. A pointer to a freed
+buffer, or to an own value that was later consumed, dangles and nothing
+reports it. Ownership protects own values; pointers are the programmer's job,
+as in C.
+
+## 4. Call sites
+
+Every `*mut T` argument is marked. This is the central rule of the
+language. The mark also says what is passed: `&mut x` takes the address of
+`x`, `mut p` passes the pointer `p` forward. A reader never has to know
+whether a name is a value or a pointer to tell what the callee receives.
+
+| Parameter type       | Argument       | Mark required        |
+|----------------------|----------------|----------------------|
+| `T`, plain           | `f(x)`         | none, `x` is copied. `f(own x)` is allowed and makes `x` dead after |
+| `T`, own             | `f(own x)`     | `own`                |
+| `*T`                 | `f(x)`         | none, the address is taken implicitly |
+| `*mut T`, argument is a binding `x: T` | `f(&mut x)` | `&mut`, the address is taken |
+| `*mut T`, argument is already a `*mut T` | `f(mut p)` | `mut`, the pointer is passed along |
+| `*T`, argument is a `*mut T` | `f(p)`   | none, it converts to `*T` and the callee cannot write |
+
+A mark on a parameter that is not `*mut T` is an error: `nothing to mutate`.
+A missing mark is an error that names the fix: `g takes *mut Buf, write
+g(&mut buf)` or `write g(mut p)`, depending on the argument's type. `mut x`
+on a value that is not a pointer is an error: `x is not a pointer, write
+&mut x`. `&mut p` on a pointer gives a `*mut *mut T`, which the normal type
+check rejects.
+
+A plain struct that holds a `*mut` field is passed by value without a mark.
+The callee may write through that field; the field's type already says so.
+
+## 5. Deep read-only
+
+A value is **read-only** if its root is a `let` binding or a read-only
+parameter, or it is reached through a `*T`, or it was copied from a
+read-only value. Read-only is
+deep: a field or element of a read-only value is read-only, and a
+pointer-typed field read from it yields `*`, never `*mut`.
+
+```
+struct Pool { buf: *mut Buf, n: int }
+
+fn inspect(p: *Pool) {
+    set p.n = 1          // error: read-only, reached through *Pool
+    set p.buf.x = 1      // error: p.buf is *Buf here, not *mut Buf
+    let b = p.buf        // b: *Buf
+}
+
+fn bump(p: *mut Pool) {
+    set p.n = 1          // ok
+    set p.buf.x = 1      // ok
+}
+```
+
+Indexing follows the same rule: `arr[i]` through `*Array(T)` is read-only,
+through `*mut Array(T)` writable.
+
+A read-only value can be read, copied into a `let` (the copy stays
+read-only), and passed by value to another function (where it is read-only
+again by section 2). It cannot escape into a place where its `*mut` would
+come back: storing it into a field, returning it, or using it in a struct
+literal is an error when its type contains a `*mut`. For types without a
+`*mut` inside, read-only changes nothing and is not tracked.
+
+A place is **writable** if its root is a writable binding (section 1), and
+it is reached from there through fields, elements, and `*mut` only. `set`
+and `&mut` require a writable place.
+
+## 6. The invariant
+
+For a call `f(x)` with no `&mut x`, no `mut x`, and no `own x`:
+nothing reachable from `x` is changed by the call, through any number of
+pointers and fields, anywhere down the call tree.
+
+The ways around it are `#cast` from `*T` to `*mut T`, which is greppable,
+and globals: a callee may `set` a global without the call site showing it.
+Globals are left as is for now.
+
+## 7. Errors
+
+| Message                                        | Section |
+|------------------------------------------------|---------|
+| `assignment outside set`                       | 1       |
+| `read-only, reached through *T`                | 5       |
+| `read-only, s is a by-value parameter`        | 2       |
+| `r is not let mut`                             | 1       |
+| `read-only value cannot be stored as Slice`    | 5       |
+| `cannot take &mut of a read-only place`        | 5       |
+| `g takes *mut Buf, write g(&mut buf)`          | 4       |
+| `x is not a pointer, write &mut x`             | 4       |
+| `nothing to mutate`                            | 4       |
+| `*T does not convert to *mut T`                | 3       |
+
+## 8. Implementation
+
+Pointer types carry one `mut` bit. Every type carries one "contains `*mut`"
+bit, computed when the type is built, exactly like own-ness.
+
+The checker carries one `readonly` bit on each value it types. The bit
+starts set for a `let` binding and a read-only parameter, clear for `let
+mut`, a `*mut` or `Ref(mut …)` parameter, and an own parameter. It is set
+when a `*T` is dereferenced. It is
+copied through field access, indexing, and `let`. With the bit set,
+pointer-typed results lose `mut`. `set` and `&mut` check the bit. Storing,
+returning, or placing in a literal a read-only value whose type contains
+`*mut` is rejected. At a call, the parameter type being `*mut T` decides
+whether a mark is required, and the argument's type decides which one.
+
+No flow analysis is involved. For types without a `*mut` inside, the bit is
+never consulted, so the common case costs nothing.

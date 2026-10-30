@@ -1,0 +1,97 @@
+/* The flat AST. Nodes live in one global array; children are node ids in a/b, or a range
+ * of node ids in `extra` (a = start, b = count). Nodes are appended after their children. */
+#ifndef PMR_AST_H
+#define PMR_AST_H
+#include "common.h"
+
+enum {
+	N_NONE,
+	/* declarations */
+	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body, where_kind, where_tok] */
+	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN */
+	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED */
+	N_FIELD,     /* tok=name; a=type */
+	N_UNION,     /* tok=name; a,b = variants list; flags F_OWN */
+	N_VARIANT,   /* tok=name; a=payload type (NONE), b=fields list start (extra) with aux=count, flags F_HASFIELDS */
+	N_ERROR,     /* tok=name; a,b = fields list; flags F_OWN */
+	N_ERRSET,    /* tok=name; a,b = member type list */
+	N_STATIC,    /* tok=name; a=init, b=type or NONE; flags F_MUT */
+	N_EXTERN,    /* tok=name; a=extra[params_start, params_n, ret_type, link_name_str] */
+	N_IMPORT,    /* tok=string; aux: has alias; b=alias StrId or NONE */
+	/* types */
+	N_TY_NAME,   /* tok=first name tok; a=qualifier module StrId or NONE; b=extra[nnames, names..., nargs, args...] */
+	N_TY_NUM,    /* aux=numeric kind */
+	N_TY_PTR,    /* a=pointee; flags F_MUT */
+	N_TY_OPT,    /* a=inner */
+	N_TY_ANON,   /* a,b = fields */
+	N_TY_BLOCK,  /* a=extra[params_start, params_n, ret] */
+	/* statements */
+	N_BLOCK,     /* a,b = statements */
+	N_LET,       /* tok=name; a=init, b=type or NONE; flags F_MUT, F_OWN (init marked own) */
+	N_SET,       /* aux=op token; a=place, b=value; flags F_OWN */
+	N_IF,        /* a=cond; b=extra[then, else]; then/else are blocks, exprs or statements */
+	N_IFLET,     /* tok=name; a=extra[value, then, else, else_bind_tok]; flags F_OWN */
+	N_MATCH,     /* a=scrutinee; b=extra[type, narms, arms...]; flags F_OWN */
+	N_ARM,       /* tok=variant name or else tok; aux: 1 if else; a=body */
+	N_IFAS,      /* a=scrutinee; b=extra[type, then, else]; flags F_OWN */
+	N_LOOP,      /* a=body; b=label StrId or NONE */
+	N_WHILE,     /* a=cond, b=extra[body, label] */
+	N_FOR,       /* a=extra[nvars, var toks..., iter, body, label] */
+	N_ARENA,     /* a=body */
+	N_BREAK,     /* b=label StrId or NONE */
+	N_CONTINUE,  /* b=label StrId or NONE */
+	N_RETURN,    /* a=value or NONE */
+	N_EXPRSTMT,  /* a=expr */
+	/* expressions */
+	N_INT, N_FLOAT,  /* a=index into nums */
+	N_STR,       /* a=StrId */
+	N_CHAR,      /* a=index into nums */
+	N_BOOL,      /* aux=value */
+	N_IDENT,     /* tok=name, a=StrId */
+	N_QUAL,      /* a=module StrId, b=name StrId; tok=name tok */
+	N_TYPEREF,   /* a=type node (N_TY_NAME); a Camel path used as a value: constructor or variant */
+	N_CALL,      /* a=callee, b=extra[nargs, args...] */
+	N_DOTCALL,   /* tok=name; a=receiver; b=extra[nargs, args...] */
+	N_FIELDX,    /* tok=name; a=base */
+	N_INDEX,     /* a=base, b=index */
+	N_BIN,       /* aux=op token; a,b */
+	N_UN,        /* aux=op token (T_MINUS, T_NOT, T_TILDE); a */
+	N_ADDR,      /* a=place; flags F_MUT */
+	N_DEREF,     /* a=ptr */
+	N_MARK,      /* aux: MARK_OWN / MARK_MUT; a=expr */
+	N_NAMED,     /* tok=name; a=expr */
+	N_IFEXPR,    /* unused: N_IF doubles as expression */
+	N_ORELSE,    /* a=value; b=extra[kind, bind tok, rhs] */
+	N_BLOCKEXPR, /* a=extra[nparams, param toks..., body] */
+	N_CAST,      /* a=type, b=expr; aux: 1 for #bitcast */
+	N_HERE,
+	N_UNSAFE,    /* a=call */
+	N_ARRAYLIT,  /* a,b = elements */
+	N_NEWCONT,   /* tok=Array/Map/String; a=extra[ntypes, types..., nargs, args...] */
+	N_ANONLIT,   /* a,b = named args */
+	N_LIST,      /* a,b = items (module top level) */
+	N_SIZEOF,    /* a=type */
+	N_COUNT
+};
+
+enum { F_OWN = 1, F_MUT = 2, F_PACKED = 4, F_PUB = 8, F_HASFIELDS = 16, F_INLINE = 32 };
+enum { MARK_OWN = 1, MARK_MUT = 2 };
+enum { ORELSE_EXPR, ORELSE_BLOCK };
+
+typedef struct { u8 kind; u8 flags; uint16_t aux; u32 tok; u32 a, b; } Node;
+
+typedef VEC(Node) VecNode;
+extern VecNode nodes;
+extern VecU32 extra;
+
+u32 parse_module(u32 mod);
+
+#define NK(n) (nodes.v[n].kind)
+#define NA(n) (nodes.v[n].a)
+#define NB(n) (nodes.v[n].b)
+#define NT(n) (nodes.v[n].tok)
+#define NF(n) (nodes.v[n].flags)
+#define NX(n) (nodes.v[n].aux)
+#define TOKSTR(t) (tok_val.v[t])
+
+#endif

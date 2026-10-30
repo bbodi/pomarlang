@@ -1,0 +1,165 @@
+# Grammar
+
+The grammar is context free and reads left to right with one token of
+lookahead. What a name is, a type, a value, a module, a variant, is
+visible in its spelling and position; the parser never consults a symbol
+table.
+
+## 1. Lexical
+
+**Casing.** `CamelCase` is a type, a union variant, or an error name.
+`snake_case` is a value, function, field, module, or label. The numeric
+type names are keywords. A `CamelCase` name followed by `(` is a
+constructor, by `.CamelCase` a nested type, by `.{` a match table.
+
+**Keywords.**
+```
+fn let mut set own if then else as loop while for in break continue return
+struct union error import pub static extern arena and or not orelse
+true false
+int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
+```
+`none`, `some`, `ok`, `err`, `copy`, `forget`, `panic`, `fmt` are
+builtin functions, not keywords.
+
+**Literals.** Integer `123`, `0xff`, `0b1010`, with `_` separators. Float
+`1.0`, `1e9`, always with a digit on both sides of the dot. String
+`"…"` with escapes `\n \t \\ \" \' \xNN`. Byte `c'a'`, one token. Range
+`a..b` is an operator, so `1..2` lexes as `1`, `..`, `2`.
+
+**Comments.** `//` to end of line. No block comments.
+
+**Directives.** `#` followed by a name is one token: `#cast #bitcast
+#here #block #unsafe #packed #link`.
+
+**Newlines.** A newline ends a statement unless the previous token is one
+of: a binary operator, `,`, `(`, `[`, `{`, `=>`, `=`, `.`, `::`, or the
+keywords `then`, `else`, `in`, `as`, `orelse`. The lexer emits a `NL`
+token in every other case, and the parser treats `NL` as the statement
+terminator. `;` is not a token.
+
+## 2. Module
+
+```
+module      = { NL } { import NL } { decl NL }
+import      = "import" string [ "as" snake ]
+decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
+            | static_decl | extern_decl )
+```
+
+## 3. Declarations
+
+```
+fn_decl     = "fn" snake "(" [ params ] ")" [ "->" type ] [ where ] block
+params      = param { "," param } [ "," ]
+param       = [ "own" ] snake ":" type [ "=" expr ]
+where       = "where" ( "own" | "plain" ) Camel
+struct_decl = [ "own" ] "struct" Camel "{" NL { field NL } "}"
+field       = snake ":" type
+union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
+variant     = Camel [ ":" type | "{" NL { field NL } "}" ]
+error_decl  = [ "own" ] "error" Camel [ "{" NL { field NL } "}" | "=" Camel { "|" Camel } ]
+static_decl = "static" [ "mut" ] snake "=" expr
+extern_decl = [ "#link" "(" string ")" ] "extern" "fn" snake "(" [ params ] ")" [ "->" type ]
+```
+
+A `#packed` directive may precede `struct`.
+
+## 4. Types
+
+```
+type        = ptr_type | named_type | numeric | "struct" "{" NL { field NL } "}"
+ptr_type    = "*" [ "mut" ] type
+named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
+            | "#block" "(" [ params ] ")" [ "->" type ]
+type_args   = type { "," type }
+numeric     = "int" | "uint" | … | "f64"
+```
+
+`?T` binds tighter than `*`: `*?T` is a pointer to an optional. Module
+qualification on a type is `snake "::" named_type`.
+
+## 5. Statements
+
+```
+block       = "{" NL { stmt NL } "}"
+stmt        = let_stmt | set_stmt | if_stmt | loop_stmt | while_stmt
+            | for_stmt | arena_stmt | "break" [ snake ] | "continue" [ snake ]
+            | "return" [ expr ] | label stmt | expr
+let_stmt    = "let" [ "mut" ] snake [ ":" type ] "=" expr
+            | "let" [ "mut" ] snake "=" "own" expr
+set_stmt    = "set" place ( "=" | "+=" | "-=" | "*=" | "/=" ) [ "own" ] expr
+if_stmt     = "if" cond block [ "else" ( if_stmt | block ) ]
+            | "if" "let" snake "=" [ "own" ] expr block [ "else" [ snake ] block ]
+            | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
+            | "if" [ "own" ] expr "as" named_type block [ "else" block ]
+arm         = ( Camel | "else" ) "then" ( expr | block )
+cond        = expr
+loop_stmt   = "loop" block
+while_stmt  = "while" expr block
+for_stmt    = "for" snake { "," snake } "in" expr block
+arena_stmt  = "arena" block
+label       = snake ":"
+place       = snake { "." snake | "[" expr "]" } | "*" place
+```
+
+`if … then expr else expr` is an expression, section 6. A statement that
+starts with `if` is the statement form.
+
+## 6. Expressions
+
+No precedence. A chain mixes at most one binary operator; mixing needs
+parentheses.
+
+```
+expr        = unary { binop unary }            // all binops in a chain must be the same
+unary       = [ "-" | "not" | "*" | "&" [ "mut" ] | "mut" | "own" ] postfix
+postfix     = primary { "." snake [ call_args ] | "." Camel | "[" expr "]" | call_args }
+call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
+arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
+primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
+            | "(" expr ")" | "struct" call_args | block_expr | if_expr
+            | directive | "[" [ expr { "," expr } ] "]"
+block_expr  = "{" [ snake { "," snake } "=>" ] { stmt NL } "}"
+if_expr     = "if" expr "then" expr "else" expr
+directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
+            | "#here" | "#unsafe" postfix
+binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
+            | "and" | "or" | "&" | "|" | "^" | "<<" | ">>" | ".." | "orelse"
+```
+
+- `expr orelse expr` and `expr orelse snake block` are the two `orelse`
+  forms. `orelse` is a binary operator for the chain rule, so
+  `a + b orelse 0` needs parentheses.
+- `Camel { "." Camel } call_args` is a constructor or a variant with a
+  payload: `Point(x = 1)`, `Packet.Ping(42)`. Without `call_args` it is a
+  payload-less variant: `Packet.Empty`.
+- `snake "::" snake` is a module-qualified function or static.
+  `snake "::" Camel` is a module-qualified type and lives in `type`.
+- A `block_expr` is only valid as an argument to a `#block` parameter;
+  the checker enforces that, the parser only parses it.
+- `&` at operand start is address-of; after an operand it is bitwise and.
+  Same for `*`.
+
+## 7. Why it is context free
+
+| Question               | Answered by                                    |
+|------------------------|------------------------------------------------|
+| type or value?         | casing, or position after `:` and `->`         |
+| module or value?       | the `::` that follows                          |
+| constructor or call?   | casing of the name before `(`                  |
+| variant or type?       | same thing: a variant is a nested type          |
+| block or literal?      | `{` is always a block; literals use `(`         |
+| deref or multiply?     | operand start or after an operand               |
+| label or let?          | `snake ":"` at statement start                  |
+| statement end?         | the `NL` token, by the lexer's previous-token rule |
+
+## 8. Errors the parser reports
+
+| Message                                          |
+|--------------------------------------------------|
+| `mixed operators need parentheses`               |
+| `expected a type, found snake_case name`         |
+| `write c'a' for a byte or "a" for a Str`         |
+| `struct literal uses parentheses: Point(x = 1)`  |
+| `unexpected newline, line ends in an operand`    |

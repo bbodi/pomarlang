@@ -1,0 +1,248 @@
+# Ownership
+
+This chapter defines own types, what it means to consume a value, and the
+rules the checker enforces. Pointer syntax (`*T`, `*mut T`) is used as
+defined in the mutation chapter and may still change; the ownership rules
+do not depend on it.
+
+## 1. Own and plain types
+
+Every type is either **own** or **plain**.
+
+- A plain value may be copied and dropped freely.
+- An own value may be neither copied nor dropped. It must be **consumed**
+  exactly once on every control-flow path from the point it comes into
+  existence.
+
+Own-ness is decided by the type alone:
+
+| Type                            | Own?                              |
+|---------------------------------|-----------------------------------|
+| `int`, `f64`, `bool`, `Str`     | plain                             |
+| `*T`, `*mut T`                  | plain                             |
+| `struct`                        | plain                             |
+| `own struct`                    | own                               |
+| `union`                         | own if any variant is own         |
+| `?T`                            | own if `T` is own                 |
+| `String`                        | plain                             |
+| `Array(T)`                      | own if `T` is own                 |
+| `Map(K, V)`                     | own if `V` is own, keys are plain |
+
+Memory is not a resource here: containers are freed by their arena (memory
+chapter). A container is own only because of what it holds.
+
+A `struct` that has a field of an own type must be declared `own struct`.
+Otherwise the compiler reports `own field in plain struct`. This keeps every
+own type greppable by the word `own`.
+
+```
+own struct File { fd: int }
+own struct Pool { conns: Array(Conn), name: String, hits: int }
+struct Point { x: int, y: int }
+```
+
+## 2. Consuming
+
+A value is consumed by exactly these actions:
+
+1. Passing it by value to a function. The call site must mark it:
+   `close(own f)`.
+2. Moving it into a binding, a field, or a container:
+   `let g = own f`, `set p.name = own s`, `Pool(name = own s, …)`,
+   `push(&mut arr, own x)`.
+3. Returning it: `return f`. No marker, returning always transfers ownership.
+4. Matching it by `own` (section 6).
+5. For a composite: consuming every own part of it (section 4).
+6. By being handed to a `#block(own x: T)` parameter, which runs the block
+   once per value (section 7).
+
+The marker `own` is required at the call site whenever the argument's type is
+own. For a plain type the marker is optional and means "this binding is dead
+after the call", which prevents accidental reuse. A missing marker on an own
+argument is an error that names the fix: `File is own, write close(own f)`.
+
+Returned values of an own type belong to the caller. There is no `own` in
+return types.
+
+## 3. Paths
+
+The checker does not track variables, it tracks **paths**. A path is a local
+binding of an own type, or an own field reachable from one through field
+access only:
+
+```
+p          Pool
+p.conns    Array(Conn)
+p.name     String
+```
+
+`p.hits` is plain, so it is not a path. The set of paths of a function is a
+finite tree, known from the types alone before the body is checked.
+
+Paths never go through an index or a pointer. `arr[i]`, `*ptr`, `r.field`
+where `r: *mut T`, are not paths and cannot be consumed. Use `pop`,
+`swap_remove`, `replace`, or a drain instead.
+
+## 4. Rules
+
+Each path is in state **live** or **consumed**.
+
+1. **Consuming a path** moves it to consumed, together with every path below
+   it. Consuming the last live child of a composite moves the parent to
+   consumed as well.
+2. **Use after consume** is an error: reading, borrowing, or consuming a path
+   that is consumed, or that has any consumed path below it. Sibling paths are
+   unaffected: after `p.conns` is consumed, `p.name` is usable, `p` is not.
+3. **Assignment** `set path = value` requires the path to be consumed; the
+   value then makes it live. Assigning over a live own path is an error,
+   because the old value would be dropped.
+4. **Scope exit.** At the end of a block, and at every `return`, `break`, and
+   `continue` that leaves it, every path rooted in that block must be
+   consumed. The error names the first live path.
+5. **Join.** After `if`/`else`, `if ... as { }`, and every other branch point,
+   each path must be in the same state in every branch that reaches the join.
+   Branches that end in `return`, `break`, `continue`, or a call returning
+   `Never` do not reach it. The error points at the branch that differs.
+6. **Loops.** The state at the end of the loop body must equal the state at
+   loop entry, for every path declared outside the loop. A body may consume
+   an outer path only if it assigns it again before the body ends.
+7. **Parameters.** A by-value parameter of an own type belongs to the callee:
+   it is writable, and it is a path rooted in the
+   function body: the callee must consume it. A `*T` or `*mut T` parameter
+   is not a path: nothing behind it can be consumed. To take an own value out
+   through `*mut`, use `replace(&mut r.field, own new) -> old` or
+   `take(&mut r.maybe) -> ?T`.
+8. **No implicit drop anywhere.** Not at scope end, not on reassignment, not
+   on panic. The only escape hatch is the intrinsic `forget(own x)`, which
+   marks the path consumed and does nothing. It exists for FFI and is
+   greppable.
+
+## 5. Containers
+
+Containers are plain unless their elements are own. The element type decides
+which operations exist. The intrinsics below are written as they would look
+with generics; for now the compiler implements each rule directly.
+
+```
+fn push(arr: *mut Array(T), own x: T)                      // both kinds
+fn pop(arr: *mut Array(T)) -> ?T                           // both kinds, caller owns the result
+fn swap_remove(arr: *mut Array(T), i: int) -> T            // both kinds
+fn at(arr: *Array(T), i: int) -> *T                        // both kinds
+fn at_mut(arr: *mut Array(T), i: int) -> *mut T            // both kinds
+fn len(arr: *Array(T)) -> int                              // both kinds
+fn get(arr: *Array(T), i: int) -> T          where plain T // copy out
+fn clear(arr: *mut Array(T))                 where plain T
+fn free(own arr: Array(T), body: #block(own x: T))    where own T   // consume, see section 7
+fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T   // empty it, keep using it
+```
+
+Two declarations with mutually exclusive `where` clauses are one function
+with two cases, not an overload. When no case matches, the error says which
+operation to use instead: `no get for Array(File): elements are own, use at or
+pop`. `free` on a plain container is the error `Array(int) is plain, nothing
+to free`: its memory belongs to the arena.
+
+`Map(K, V)` follows the same pattern. Keys must be plain.
+
+## 6. Unions and `?T`
+
+An own union or `?T` is consumed by matching it with `own`. Every branch then
+owns its binding and must consume it. A branch with no binding, such as the
+`none` case, has nothing to consume.
+
+```
+if let f = own maybe_file {
+    close(own f)
+}
+// maybe_file is consumed on both paths
+```
+
+Matching without `own` borrows the variant for the branch and consumes
+nothing.
+
+## 7. Draining
+
+A container of own elements is consumed by `free`, which hands every
+element to a block as an own value. `drain` does the same but leaves the
+container usable and empty. Both are ordinary inline functions (blocks
+chapter); nothing here is special to the checker.
+
+```
+for f in free(own files) {
+    if f.dirty then flush_and_close(own f)
+    else close(own f)
+}
+// files is consumed
+```
+
+- The block parameter `f` is a path rooted in the block. Every path through
+  the block must consume it. `continue` is allowed only after it is
+  consumed.
+- `break` and `return` inside the block are checked on the expanded code:
+  they leave with the remaining elements unconsumed, so they are the usual
+  `files not consumed` error. No separate rule exists.
+
+Nesting works with no extra rule: an `Array(Array(File))` is consumed by a
+`for` inside a `for`.
+
+## 8. Composites by example
+
+```
+fn shutdown(own p: Pool) {
+    for c in free(own p.conns) { close(own c) }
+    free(own p.name)
+}                                   // p consumed: all its own paths are
+```
+
+```
+fn bad(own p: Pool, cond: bool) {
+    if cond { free(own p.name) }    // error: p.name consumed here but not in the else branch
+    for c in free(own p.conns) { close(own c) }
+}
+```
+
+```
+fn rotate(p: *mut Pool, own fresh: String) {
+    let old = replace(&mut p.name, own fresh)   // the only way out through *mut
+    free(own old)
+}
+```
+
+## 9. Errors
+
+| Message                                        | Rule |
+|------------------------------------------------|------|
+| `own field in plain struct`                    | 1    |
+| `X is own, write f(own x)`                     | 2    |
+| `use of consumed path p.name`                  | 4.2  |
+| `p is partially consumed`                      | 4.2  |
+| `assignment would drop live own value p.name`  | 4.3  |
+| `p.name not consumed at end of scope`          | 4.4  |
+| `p.name consumed in then-branch but not in else` | 4.5 |
+| `loop body consumes outer path p.name`         | 4.6  |
+| `cannot consume through *mut, use replace`     | 4.7  |
+| `no get for Array(File), use at or pop`        | 5    |
+| `break inside a draining loop`                 | 7    |
+
+## 10. Implementation
+
+Ownership is checked in one linear walk over the function body, after types
+are known.
+
+- Before the walk, collect the path tree: one entry per path, holding its
+  parent index and its first/last child index. Paths are numbered in
+  preorder, so a subtree is a contiguous range.
+- The state is one bit per path. Most functions fit in a `u64`; a small
+  inline vector covers the rest. No allocation on the common path.
+- Consume: set the bits of the subtree range, then walk up while all children
+  of the parent are set.
+- Use check: test the path's own bit and its subtree range.
+- Branch: copy the bitset at the fork, walk each branch, compare at the join.
+  Branches that end in a non-returning statement are skipped.
+- Loop: copy at entry, walk the body, compare.
+- Scope exit: mask the bits of the paths rooted in the scope, test for all
+  set.
+
+Nothing here needs a fixed point, a dataflow lattice, or an allocation per
+statement. The cost is proportional to the number of statements plus the
+number of paths.

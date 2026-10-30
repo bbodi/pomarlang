@@ -1,0 +1,97 @@
+# Functions, calls, numbers
+
+## 1. Declaration
+
+```
+fn draw(img: *Image, x: int, y: int, alpha: f32 = 1.0, loc: SourceLoc = #here) -> Result(Nothing, DrawError)
+```
+
+Parameter modes are in the type (mutation chapter): `T` by value, `*T`,
+`*mut T`. An own type by value is consumed by the callee. There is no
+overloading: one name, one function. The built-in containers are the
+exception, and their `where` cases are not visible to user code.
+
+## 2. Calls
+
+Positional arguments come first, then named ones. A parameter with a
+default can only be passed by name, so adding a default never shifts
+existing calls.
+
+```
+draw(img, 10, 20)
+draw(img, 10, 20, alpha = 0.5)
+draw(img, x = 10, y = 20)
+```
+
+Call-site marks are mandatory and are the mutation chapter's table:
+`f(&mut x)`, `f(mut p)`, `f(own x)`.
+
+`#here` evaluates to the call site's `SourceLoc` when used as a default,
+which is the whole mechanism for logging and asserts.
+
+## 3. Dot-call is sugar
+
+`x.f(y)` is `f(x, y)`, for any function `f` whose first parameter accepts
+`x`. There are no methods, receivers, or `self`. The mark stays on the
+operand:
+
+```
+(&mut arr).push(x)        // push(&mut arr, x)
+(mut p).rename("a")       // rename(mut p, "a")
+(own f).close()           // close(own f)
+arr.len()                 // len(arr)
+```
+
+Resolution is by the first parameter's type, then by name. Two functions
+with the same name and different first parameter types are still an
+overload, and an error.
+
+## 4. Return
+
+`return v` transfers ownership for an own type. A function whose body ends
+without `return` returns `Nothing`. The type `Never` is for `panic` and
+functions that do not return; a branch of type `Never` is skipped by the
+ownership join rule.
+
+## 5. Numbers
+
+Types: `int` and `uint` are 64-bit, plus `i8 i16 i32 i64 u8 u16 u32 u64
+f32 f64`. `usize` exists for FFI only.
+
+- Integer literals are untyped and take the type the context asks for:
+  `let x: u8 = 200`. A literal that does not fit is a compile error:
+  `300 does not fit u8`.
+- Lossless widening is implicit: `u8` to `int`, `i32` to `i64`, any
+  integer to `f64` when it fits exactly, `f32` to `f64`.
+- Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
+- Everything lossy needs `#cast(T, v)`: narrowing, signed to unsigned,
+  float to integer. `#cast` panics in debug builds if the value does not
+  fit, and truncates otherwise.
+- Overflow of a typed integer panics in debug builds and wraps otherwise.
+  `wrapping_add` and friends exist for code that means it.
+
+## 6. Operators
+
+No precedence. Mixing different binary operators without parentheses is a
+syntax error: `a + b * c` is rejected, `a + (b * c)` is required. Chains of
+one operator are fine: `a + b + c`. Comparison chains are not: `a < b < c`
+is an error.
+
+Boolean operators are the words `and`, `or`, `not`. They follow the same
+no-mixing rule.
+
+## 7. `if` as an expression
+
+`if c then a else b` is an expression. The block form `if c { } else { }`
+is a statement. There is no other expression form of `if`, and no ternary.
+
+## 8. Errors
+
+| Message                                     | Section |
+|---------------------------------------------|---------|
+| `f already declared`                        | 1       |
+| `alpha has a default, pass it by name`      | 2       |
+| `no push for *Map(int, int)`                | 3       |
+| `300 does not fit u8`                       | 5       |
+| `f64 to int loses precision, use #cast`     | 5       |
+| `mixed operators need parentheses`          | 6       |

@@ -1,0 +1,669 @@
+/* Hand-written recursive descent parser. One token of lookahead except where noted.
+ * Produces flat nodes; children are appended before their parent. */
+#include "ast.h"
+
+VecNode nodes;
+VecU32 extra;
+
+static u32 P;          /* current token */
+static u32 mod_id;
+
+#define K(i) (toks.v[i].kind)
+static int cur(void) { return K(P); }
+static int at(int k) { return K(P) == k; }
+static u32 adv(void) { u32 t = P; if (K(P) != T_EOF) P++; return t; }
+static int accept(int k) { if (at(k)) { adv(); return 1; } return 0; }
+static u32 expect(int k, const char *what) {
+	if (!at(k)) {
+		error_at(P, "expected %s, found %s", what ? what : tok_name(k), tok_name(cur()));
+		return P;
+	}
+	return adv();
+}
+static void skip_nl(void) { while (at(T_NL) || at(T_SEMI)) adv(); }
+/* `else` may start the next line. */
+static int peek_past_nl(int k) {
+	u32 q = P;
+	while (K(q) == T_NL) q++;
+	if (K(q) == k) { P = q; return 1; }
+	return 0;
+}
+
+static u32 mk(int kind, u32 tok, u32 a, u32 b) {
+	Node n = {(u8)kind, 0, 0, tok, a, b};
+	vpush(nodes, n);
+	return nodes.n - 1;
+}
+static u32 mkf(int kind, u32 tok, u32 a, u32 b, int flags, int aux) {
+	u32 n = mk(kind, tok, a, b); nodes.v[n].flags = (u8)flags; nodes.v[n].aux = (uint16_t)aux; return n;
+}
+
+/* Lists are collected on a scratch stack and copied to extra in one piece. */
+static VEC(u32) scratch;
+static u32 list_begin(void) { return scratch.n; }
+static u32 list_end(u32 mark, u32 *count) {
+	u32 n = scratch.n - mark;
+	u32 start = extra.n;
+	vgrow(extra, n);
+	memcpy(extra.v + extra.n, scratch.v + mark, n * sizeof(u32));
+	extra.n += n;
+	scratch.n = mark;
+	*count = n;
+	return start;
+}
+static u32 xput(u32 v) { vpush(extra, v); return extra.n - 1; }
+
+static u32 parse_type(void);
+static u32 parse_expr(void);
+static u32 parse_block(void);
+static u32 parse_stmt(void);
+static u32 parse_unary(void);
+
+static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
+
+/* name: type pairs inside { }, separated by , or newlines */
+static void parse_fields(u32 *start, u32 *count) {
+	expect(T_LBRACE, "{");
+	u32 mark = list_begin();
+	skip_nl();
+	while (!at(T_RBRACE) && !at(T_EOF)) {
+		u32 name = expect(T_IDENT, "field name");
+		expect(T_COLON, ":");
+		u32 ty = parse_type();
+		vpush(scratch, mk(N_FIELD, name, ty, NONE));
+		if (!accept(T_COMMA)) { if (!at(T_NL) && !at(T_RBRACE)) { error_at(P, "expected , or newline after field"); break; } }
+		skip_nl();
+	}
+	expect(T_RBRACE, "}");
+	*start = list_end(mark, count);
+}
+
+static u32 parse_params(u32 *count, int allow_default) {
+	expect(T_LPAREN, "(");
+	u32 mark = list_begin();
+	while (!at(T_RPAREN) && !at(T_EOF)) {
+		int fl = accept(T_OWN) ? F_OWN : 0;
+		u32 name = expect(T_IDENT, "parameter name");
+		expect(T_COLON, ":");
+		u32 ty = parse_type();
+		u32 def = NONE;
+		if (allow_default && accept(T_EQ)) def = parse_expr();
+		vpush(scratch, mkf(N_PARAM, name, ty, def, fl, 0));
+		if (!accept(T_COMMA)) break;
+	}
+	expect(T_RPAREN, ")");
+	return list_end(mark, count);
+}
+
+/* Camel { . Camel } [ ( type, ... ) ]; qualifier already consumed */
+static u32 parse_type_name(u32 qual, int with_args) {
+	u32 first = expect(T_TIDENT, "type name");
+	u32 mark = list_begin();
+	vpush(scratch, TOKSTR(first));
+	while (at(T_DOT) && K(P + 1) == T_TIDENT) { adv(); vpush(scratch, TOKSTR(adv())); }
+	u32 nnames = scratch.n - mark;
+	u32 names[16]; for (u32 i = 0; i < nnames && i < 16; i++) names[i] = scratch.v[mark + i];
+	scratch.n = mark;
+	u32 args[16]; u32 nargs = 0;
+	if (with_args && at(T_LPAREN)) {
+		adv();
+		while (!at(T_RPAREN) && !at(T_EOF)) {
+			u32 t = parse_type();
+			if (nargs < 16) args[nargs++] = t;
+			if (!accept(T_COMMA)) break;
+		}
+		expect(T_RPAREN, ")");
+	}
+	u32 start = extra.n;
+	xput(nnames);
+	for (u32 i = 0; i < nnames; i++) xput(names[i]);
+	xput(nargs);
+	for (u32 i = 0; i < nargs; i++) xput(args[i]);
+	return mk(N_TY_NAME, first, qual, start);
+}
+
+static u32 parse_type(void) {
+	u32 t = P;
+	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
+	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
+	if (accept(T_QUESTION)) { u32 in = parse_type(); return mk(N_TY_OPT, t, in, 0); }
+	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c); return mk(N_TY_ANON, t, s, c); }
+	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
+		adv(); u32 c; u32 s = parse_params(&c, 0);
+		u32 ret = NONE;
+		if (accept(T_ARROW)) ret = parse_type();
+		u32 rec = extra.n; xput(s); xput(c); xput(ret);
+		return mk(N_TY_BLOCK, t, rec, 0);
+	}
+	if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) {
+		u32 q = TOKSTR(adv()); adv();
+		return parse_type_name(q, 1);
+	}
+	if (at(T_TIDENT)) return parse_type_name(NONE, 1);
+	error_at(P, "expected a type, found %s", at(T_IDENT) ? "snake_case name" : tok_name(cur()));
+	adv();
+	return mkf(N_TY_NUM, t, 0, 0, 0, 0);
+}
+
+/* ---- expressions ---- */
+
+static int binop_kind(int k) {
+	switch (k) {
+	case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_EQEQ: case T_NE:
+	case T_LT: case T_LE: case T_GT: case T_GE: case T_AND: case T_OR: case T_AMP: case T_PIPE:
+	case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT:
+		return 1;
+	}
+	return 0;
+}
+
+static u32 parse_args(u32 *count) {
+	expect(T_LPAREN, "(");
+	u32 mark = list_begin();
+	while (!at(T_RPAREN) && !at(T_EOF)) {
+		u32 a;
+		if (at(T_IDENT) && K(P + 1) == T_EQ) { u32 name = adv(); adv(); a = mk(N_NAMED, name, parse_expr(), 0); }
+		else a = parse_expr();
+		vpush(scratch, a);
+		if (!accept(T_COMMA)) break;
+	}
+	expect(T_RPAREN, ")");
+	return list_end(mark, count);
+}
+static u32 args_record(u32 start, u32 count) {
+	u32 r = extra.n;
+	xput(count);
+	for (u32 i = 0; i < count; i++) xput(extra.v[start + i]);
+	return r;
+}
+
+static u32 parse_then_body(void);
+static u32 parse_if(int as_expr);
+
+static u32 parse_block_expr(void) {
+	u32 t = adv(); /* { */
+	/* parameters: name {, name} => */
+	u32 q = P; int has_params = 0;
+	while (K(q) == T_NL) q++;
+	{
+		u32 r = q;
+		while (K(r) == T_IDENT || K(r) == T_OWN) { if (K(r) == T_OWN) r++; r++; if (K(r) == T_COMMA) r++; else break; }
+		if (K(r) == T_FATARROW && r != q) has_params = 1;
+	}
+	u32 ptoks[16]; u32 np = 0;
+	if (has_params) {
+		P = q;
+		while (!at(T_FATARROW)) { accept(T_OWN); u32 nt = expect(T_IDENT, "block parameter"); if (np < 16) ptoks[np++] = nt; if (!accept(T_COMMA)) break; }
+		expect(T_FATARROW, "=>");
+	}
+	u32 mark = list_begin();
+	skip_nl();
+	while (!at(T_RBRACE) && !at(T_EOF)) {
+		vpush(scratch, parse_stmt());
+		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI)) { error_at(P, "expected newline after statement, found %s", tok_name(cur())); adv(); }
+		skip_nl();
+	}
+	expect(T_RBRACE, "}");
+	u32 c; u32 s = list_end(mark, &c);
+	u32 body = mk(N_BLOCK, t, s, c);
+	u32 rec = extra.n;
+	xput(np);
+	for (u32 i = 0; i < np; i++) xput(ptoks[i]);
+	xput(body);
+	return mk(N_BLOCKEXPR, t, rec, 0);
+}
+
+static u32 parse_primary(void) {
+	u32 t = P;
+	switch (cur()) {
+	case T_INT: adv(); return mk(N_INT, t, TOKSTR(t), 0);
+	case T_FLOAT: adv(); return mk(N_FLOAT, t, TOKSTR(t), 0);
+	case T_CHAR: adv(); return mk(N_CHAR, t, TOKSTR(t), 0);
+	case T_STR: adv(); return mk(N_STR, t, TOKSTR(t), 0);
+	case T_TRUE: adv(); return mkf(N_BOOL, t, 0, 0, 0, 1);
+	case T_FALSE: adv(); return mkf(N_BOOL, t, 0, 0, 0, 0);
+	case T_IDENT:
+		adv();
+		if (at(T_COLONCOLON)) {
+			adv();
+			if (at(T_TIDENT)) { u32 ty = parse_type_name(TOKSTR(t), 0); return mk(N_TYPEREF, NT(ty), ty, 0); }
+			u32 nt = expect(T_IDENT, "name after ::");
+			return mk(N_QUAL, nt, TOKSTR(t), TOKSTR(nt));
+		}
+		return mk(N_IDENT, t, TOKSTR(t), 0);
+	case T_TIDENT: {
+		StrId s = TOKSTR(t);
+		const char *nm = str_of(s);
+		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String"))) {
+			adv(); adv();
+			u32 mark = list_begin();
+			int ntypes = !strcmp(nm, "Array") ? 1 : !strcmp(nm, "Map") ? 2 : 0;
+			for (int i = 0; i < ntypes; i++) {
+				vpush(scratch, parse_type());
+				if (!accept(T_COMMA)) break;
+			}
+			u32 tys[4]; u32 nty = scratch.n - mark; for (u32 i = 0; i < nty; i++) tys[i] = scratch.v[mark + i];
+			scratch.n = mark;
+			u32 args[8]; u32 na = 0;
+			while (!at(T_RPAREN) && !at(T_EOF)) {
+				u32 a;
+				if (at(T_IDENT) && K(P + 1) == T_EQ) { u32 name = adv(); adv(); a = mk(N_NAMED, name, parse_expr(), 0); }
+				else a = parse_expr();
+				if (na < 8) args[na++] = a;
+				if (!accept(T_COMMA)) break;
+			}
+			expect(T_RPAREN, ")");
+			u32 rec = extra.n;
+			xput(nty); for (u32 i = 0; i < nty; i++) xput(tys[i]);
+			xput(na); for (u32 i = 0; i < na; i++) xput(args[i]);
+			return mk(N_NEWCONT, t, rec, 0);
+		}
+		u32 ty = parse_type_name(NONE, 0);
+		return mk(N_TYPEREF, t, ty, 0);
+	}
+	case T_LPAREN: {
+		adv();
+		u32 e = parse_expr();
+		expect(T_RPAREN, ")");
+		return e;
+	}
+	case T_LBRACK: {
+		adv();
+		u32 mark = list_begin();
+		while (!at(T_RBRACK) && !at(T_EOF)) { vpush(scratch, parse_expr()); if (!accept(T_COMMA)) break; }
+		expect(T_RBRACK, "]");
+		u32 c; u32 s = list_end(mark, &c);
+		return mk(N_ARRAYLIT, t, s, c);
+	}
+	case T_LBRACE: return parse_block_expr();
+	case T_IF: return parse_if(1);
+	case T_STRUCT: {
+		adv();
+		u32 c; u32 s = parse_args(&c);
+		return mk(N_ANONLIT, t, s, c);
+	}
+	case T_DIRECTIVE: {
+		const char *d = str_of(TOKSTR(t));
+		adv();
+		if (!strcmp(d, "#cast") || !strcmp(d, "#bitcast")) {
+			expect(T_LPAREN, "(");
+			u32 ty = parse_type();
+			expect(T_COMMA, ",");
+			u32 e = parse_expr();
+			expect(T_RPAREN, ")");
+			return mkf(N_CAST, t, ty, e, 0, d[1] == 'b');
+		}
+		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
+		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
+		if (!strcmp(d, "#unsafe")) { u32 e = parse_unary(); return mk(N_UNSAFE, t, e, 0); }
+		error_at(t, "unknown directive %s", d);
+		return mk(N_BOOL, t, 0, 0);
+	}
+	}
+	error_at(P, "expected an expression, found %s", tok_name(cur()));
+	adv();
+	return mk(N_BOOL, t, 0, 0);
+}
+
+static u32 parse_postfix(void) {
+	u32 e = parse_primary();
+	for (;;) {
+		if (at(T_DOT) && K(P + 1) == T_IDENT) {
+			adv(); u32 name = adv();
+			if (at(T_LPAREN)) { u32 c; u32 s = parse_args(&c); e = mk(N_DOTCALL, name, e, args_record(s, c)); }
+			else e = mk(N_FIELDX, name, e, 0);
+		} else if (at(T_LBRACK)) {
+			u32 t = adv();
+			u32 i = parse_expr();
+			expect(T_RBRACK, "]");
+			e = mk(N_INDEX, t, e, i);
+		} else if (at(T_LPAREN)) {
+			u32 t = P;
+			u32 c; u32 s = parse_args(&c);
+			e = mk(N_CALL, t, e, args_record(s, c));
+		} else break;
+	}
+	return e;
+}
+
+static u32 parse_unary(void) {
+	u32 t = P;
+	switch (cur()) {
+	case T_MINUS: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_MINUS);
+	case T_NOT: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_NOT);
+	case T_TILDE: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_TILDE);
+	case T_STAR: adv(); return mk(N_DEREF, t, parse_unary(), 0);
+	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
+	case T_OWN: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_OWN);
+	case T_MUT: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_MUT);
+	}
+	return parse_postfix();
+}
+
+/* The right side of orelse: return/break/continue, a block, `name block`, or an expression. */
+static u32 parse_orelse_rhs(u32 *kind, u32 *bind) {
+	*bind = NONE;
+	if (at(T_IDENT) && K(P + 1) == T_LBRACE) { *bind = adv(); *kind = ORELSE_BLOCK; return parse_block(); }
+	if (at(T_LBRACE)) { *kind = ORELSE_BLOCK; return parse_block(); }
+	*kind = ORELSE_EXPR;
+	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE)) return parse_stmt();
+	return parse_unary();
+}
+
+static u32 parse_expr(void) {
+	u32 lhs = parse_unary();
+	int op = -1; u32 optok = NONE;
+	for (;;) {
+		if (at(T_ORELSE)) {
+			u32 t = adv();
+			if (op != -1 && op != T_ORELSE) error_at(t, "mixed operators need parentheses");
+			op = T_ORELSE;
+			u32 kind, bind;
+			u32 rhs = parse_orelse_rhs(&kind, &bind);
+			u32 rec = extra.n; xput(kind); xput(bind); xput(rhs);
+			lhs = mk(N_ORELSE, t, lhs, rec);
+			continue;
+		}
+		if (!binop_kind(cur())) break;
+		int k = cur();
+		u32 t = adv();
+		if (op != -1 && op != k) { error_at(t, "mixed operators need parentheses"); }
+		if (op == k && (k == T_LT || k == T_LE || k == T_GT || k == T_GE || k == T_EQEQ || k == T_NE || k == T_DOTDOT))
+			error_at(t, "comparison chains are not allowed, use parentheses");
+		op = k; optok = t;
+		u32 rhs = parse_unary();
+		lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
+	}
+	(void)optok;
+	return lhs;
+}
+
+/* ---- statements ---- */
+
+static u32 parse_block(void) {
+	u32 t = expect(T_LBRACE, "{");
+	u32 mark = list_begin();
+	skip_nl();
+	while (!at(T_RBRACE) && !at(T_EOF)) {
+		vpush(scratch, parse_stmt());
+		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI)) {
+			error_at(P, "expected newline after statement, found %s", tok_name(cur()));
+			while (!at(T_NL) && !at(T_RBRACE) && !at(T_EOF)) adv();
+		}
+		skip_nl();
+	}
+	expect(T_RBRACE, "}");
+	u32 c; u32 s = list_end(mark, &c);
+	return mk(N_BLOCK, t, s, c);
+}
+
+static u32 parse_then_body(void) {
+	if (at(T_LBRACE)) return parse_block();
+	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET)) return parse_stmt();
+	return parse_expr();
+}
+
+static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
+	expect(T_LBRACE, "{");
+	u32 mark = list_begin();
+	skip_nl();
+	while (!at(T_RBRACE) && !at(T_EOF)) {
+		u32 at_tok = P;
+		int is_else = 0;
+		if (accept(T_ELSE)) is_else = 1;
+		else expect(T_TIDENT, "variant name");
+		u32 body;
+		if (accept(T_THEN)) body = parse_then_body();
+		else if (at(T_LBRACE)) body = parse_block();
+		else if (is_else) body = parse_then_body();
+		else { error_at(P, "expected then or { after variant"); body = mk(N_BLOCK, P, 0, 0); }
+		vpush(scratch, mkf(N_ARM, at_tok, body, 0, 0, is_else));
+		accept(T_COMMA);
+		skip_nl();
+	}
+	expect(T_RBRACE, "}");
+	u32 c; u32 s = list_end(mark, &c);
+	u32 rec = extra.n;
+	xput(ty); xput(c);
+	for (u32 i = 0; i < c; i++) xput(extra.v[s + i]);
+	return mkf(N_MATCH, t, scrut, rec, fl, 0);
+}
+
+static u32 parse_if(int as_expr) {
+	u32 t = expect(T_IF, "if");
+	(void)as_expr;
+	if (accept(T_LET)) {
+		u32 name = expect(T_IDENT, "name");
+		expect(T_EQ, "=");
+		int fl = 0;
+		if (accept(T_OWN)) fl = F_OWN;
+		u32 val = parse_expr();
+		u32 then = parse_block();
+		u32 els = NONE, ebind = NONE;
+		if (peek_past_nl(T_ELSE)) {
+			adv();
+			if (at(T_IDENT)) ebind = adv();
+			if (at(T_IF)) els = parse_if(0); else els = parse_block();
+		}
+		u32 rec = extra.n; xput(val); xput(then); xput(els); xput(ebind);
+		return mkf(N_IFLET, name, rec, 0, fl, 0);
+	}
+	int fl = 0;
+	if (at(T_OWN) && K(P + 1) != T_LPAREN) { /* `if own x as` */
+		u32 q = P + 1; (void)q; adv(); fl = F_OWN;
+	}
+	u32 cond = parse_expr();
+	if (accept(T_AS)) {
+		u32 ty;
+		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); ty = parse_type_name(q, 0); }
+		else ty = parse_type_name(NONE, 0);
+		if (at(T_DOT) && K(P + 1) == T_LBRACE) { adv(); return parse_match_arms(cond, ty, fl, t); }
+		u32 then = parse_block();
+		u32 els = NONE;
+		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_block(); }
+		u32 rec = extra.n; xput(ty); xput(then); xput(els);
+		return mkf(N_IFAS, t, cond, rec, fl, 0);
+	}
+	if (fl) error_at(t, "own here needs `as`");
+	u32 then, els = NONE;
+	if (accept(T_THEN)) {
+		then = parse_then_body();
+		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_then_body(); }
+	} else {
+		then = parse_block();
+		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_block(); }
+	}
+	u32 rec = extra.n; xput(then); xput(els);
+	return mk(N_IF, t, cond, rec);
+}
+
+static u32 parse_label_target(void) {
+	if (at(T_IDENT)) return TOKSTR(adv());
+	return NONE;
+}
+
+static u32 parse_loopish(StrId label) {
+	u32 t = P;
+	if (accept(T_LOOP)) { u32 b = parse_block(); return mk(N_LOOP, t, b, label); }
+	if (accept(T_WHILE)) { u32 c = parse_expr(); u32 b = parse_block(); u32 rec = extra.n; xput(b); xput(label); return mk(N_WHILE, t, c, rec); }
+	if (accept(T_FOR)) {
+		u32 vars[8]; u32 nv = 0;
+		do { accept(T_OWN); u32 v = expect(T_IDENT, "loop variable"); if (nv < 8) vars[nv++] = v; } while (accept(T_COMMA));
+		expect(T_IN, "in");
+		u32 it = parse_expr();
+		u32 b = parse_block();
+		u32 rec = extra.n;
+		xput(nv); for (u32 i = 0; i < nv; i++) xput(vars[i]);
+		xput(it); xput(b); xput(label);
+		return mk(N_FOR, t, rec, 0);
+	}
+	error_at(P, "expected loop, while or for after a label");
+	return mk(N_BLOCK, t, 0, 0);
+}
+
+static u32 parse_stmt(void) {
+	u32 t = P;
+	switch (cur()) {
+	case T_LET: {
+		adv();
+		int fl = accept(T_MUT) ? F_MUT : 0;
+		u32 name = expect(T_IDENT, "name");
+		u32 ty = NONE;
+		if (accept(T_COLON)) ty = parse_type();
+		expect(T_EQ, "=");
+		u32 init = parse_expr();
+		return mkf(N_LET, name, init, ty, fl, 0);
+	}
+	case T_SET: {
+		adv();
+		u32 place = parse_unary();
+		int op = cur();
+		if (op != T_EQ && op != T_PLUSEQ && op != T_MINUSEQ && op != T_STAREQ && op != T_SLASHEQ) { error_at(P, "expected = after set target"); op = T_EQ; }
+		else adv();
+		u32 val = parse_expr();
+		return mkf(N_SET, t, place, val, 0, op);
+	}
+	case T_IF: return parse_if(0);
+	case T_LOOP: case T_WHILE: case T_FOR: return parse_loopish(NONE);
+	case T_ARENA: adv(); return mk(N_ARENA, t, parse_block(), 0);
+	case T_BREAK: adv(); return mk(N_BREAK, t, 0, parse_label_target());
+	case T_CONTINUE: adv(); return mk(N_CONTINUE, t, 0, parse_label_target());
+	case T_RETURN: {
+		adv();
+		u32 v = NONE;
+		if (!at(T_NL) && !at(T_RBRACE) && !at(T_SEMI) && !at(T_ELSE) && !at(T_COMMA)) v = parse_expr();
+		return mk(N_RETURN, t, v, 0);
+	}
+	case T_LBRACE: return parse_block();
+	case T_IDENT:
+		if (K(P + 1) == T_COLON && (K(P + 2) == T_LOOP || K(P + 2) == T_WHILE || K(P + 2) == T_FOR)) {
+			StrId l = TOKSTR(adv()); adv();
+			return parse_loopish(l);
+		}
+		break;
+	}
+	u32 e = parse_expr();
+	if (at(T_EQ)) error_at(P, "assignment outside set");
+	return mk(N_EXPRSTMT, t, e, 0);
+}
+
+/* ---- declarations ---- */
+
+static u32 parse_decl(void) {
+	int fl = 0;
+	u32 link = NONE;
+	int packed = 0;
+	for (;;) {
+		if (at(T_DIRECTIVE)) {
+			const char *d = str_of(TOKSTR(P));
+			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
+			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
+		}
+		if (accept(T_PUB)) { fl |= F_PUB; continue; }
+		break;
+	}
+	if (at(T_OWN) && (K(P + 1) == T_STRUCT || K(P + 1) == T_UNION || K(P + 1) == T_ERROR)) { adv(); fl |= F_OWN; }
+	u32 t = P;
+	switch (cur()) {
+	case T_FN: {
+		adv();
+		u32 name = expect(T_IDENT, "function name");
+		u32 np; u32 ps = parse_params(&np, 1);
+		u32 ret = NONE;
+		if (accept(T_ARROW)) ret = parse_type();
+		u32 wk = 0, wt = NONE;
+		if (accept(T_WHERE)) { wk = accept(T_OWN) ? 1 : (expect(T_PLAIN, "own or plain"), 2); wt = expect(T_TIDENT, "type parameter"); }
+		u32 body = parse_block();
+		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body); xput(wk); xput(wt);
+		return mkf(N_FN, name, rec, 0, fl, 0);
+	}
+	case T_STRUCT: {
+		adv();
+		u32 name = expect(T_TIDENT, "struct name");
+		u32 s, c; parse_fields(&s, &c);
+		return mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), 0);
+	}
+	case T_UNION: {
+		adv();
+		u32 name = expect(T_TIDENT, "union name");
+		expect(T_LBRACE, "{");
+		u32 mark = list_begin();
+		skip_nl();
+		while (!at(T_RBRACE) && !at(T_EOF)) {
+			u32 vn = expect(T_TIDENT, "variant name");
+			u32 v;
+			if (accept(T_COLON)) v = mk(N_VARIANT, vn, parse_type(), NONE);
+			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
+			else v = mk(N_VARIANT, vn, NONE, NONE);
+			vpush(scratch, v);
+			accept(T_COMMA);
+			skip_nl();
+		}
+		expect(T_RBRACE, "}");
+		u32 c; u32 s = list_end(mark, &c);
+		return mkf(N_UNION, name, s, c, fl, 0);
+	}
+	case T_ERROR: {
+		adv();
+		u32 name = expect(T_TIDENT, "error name");
+		if (accept(T_EQ)) {
+			u32 mark = list_begin();
+			do {
+				if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); vpush(scratch, parse_type_name(q, 0)); }
+				else vpush(scratch, parse_type_name(NONE, 0));
+			} while (accept(T_PIPE));
+			u32 c; u32 s = list_end(mark, &c);
+			return mkf(N_ERRSET, name, s, c, fl, 0);
+		}
+		u32 s = 0, c = 0;
+		if (at(T_LBRACE)) parse_fields(&s, &c);
+		return mkf(N_ERROR, name, s, c, fl, 0);
+	}
+	case T_STATIC: {
+		adv();
+		int m = accept(T_MUT) ? F_MUT : 0;
+		u32 name = expect(T_IDENT, "name");
+		u32 ty = NONE;
+		if (accept(T_COLON)) ty = parse_type();
+		expect(T_EQ, "=");
+		u32 init = parse_expr();
+		return mkf(N_STATIC, name, init, ty, fl | m, 0);
+	}
+	case T_EXTERN: {
+		adv();
+		expect(T_FN, "fn");
+		u32 name = expect(T_IDENT, "function name");
+		u32 np; u32 ps = parse_params(&np, 0);
+		u32 ret = NONE;
+		if (accept(T_ARROW)) ret = parse_type();
+		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(link);
+		return mkf(N_EXTERN, name, rec, 0, fl, 0);
+	}
+	case T_IMPORT: {
+		adv();
+		u32 path = expect(T_STR, "import path");
+		u32 alias = NONE;
+		if (accept(T_AS)) alias = TOKSTR(expect(T_IDENT, "module name"));
+		return mk(N_IMPORT, path, TOKSTR(path), alias);
+	}
+	}
+	(void)t;
+	error_at(P, "expected a declaration, found %s", tok_name(cur()));
+	while (!at(T_NL) && !at(T_EOF)) adv();
+	return NONE;
+}
+
+u32 parse_module(u32 mi) {
+	mod_id = mi;
+	P = mods.v[mi].tok_first;
+	u32 mark = list_begin();
+	skip_nl();
+	while (!at(T_EOF)) {
+		u32 d = parse_decl();
+		if (d != NONE) vpush(scratch, d);
+		if (!at(T_NL) && !at(T_EOF) && !at(T_SEMI)) { error_at(P, "expected newline after declaration, found %s", tok_name(cur())); while (!at(T_NL) && !at(T_EOF)) adv(); }
+		skip_nl();
+	}
+	u32 c; u32 s = list_end(mark, &c);
+	return mods.v[mi].root = mk(N_LIST, mods.v[mi].tok_first, s, c);
+}

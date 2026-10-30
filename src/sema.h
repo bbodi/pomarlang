@@ -1,0 +1,153 @@
+/* Types, declarations, and the side tables the checker fills for the code generator. */
+#ifndef PMR_SEMA_H
+#define PMR_SEMA_H
+#include "ast.h"
+
+typedef u32 TypeId;
+
+enum {
+	TY_BAD, TY_NOTHING, TY_NEVER, TY_BOOL,
+	TY_I8, TY_I16, TY_I32, TY_I64, TY_U8, TY_U16, TY_U32, TY_U64, TY_F32, TY_F64,
+	TY_NONE_LIT,  /* `none` before the context gives it a type */
+	TY_STR, TY_STRING, TY_PTR, TY_ARRAY, TY_MAP, TY_OPT, TY_RESULT,
+	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK,
+};
+
+enum {
+	TF_OWN = 1, TF_HOLDS_MEM = 2, TF_HAS_MUT = 4, TF_PACKED = 8, TF_ERROR = 16, TF_VARIANT = 32,
+	TF_ENUMLIKE = 64, TF_DONE = 128, TF_BUSY = 256, TF_DECLOWN = 512,
+};
+
+typedef struct {
+	u8 kind;
+	uint16_t flags;
+	u32 count;        /* fields, variants, members, block params */
+	u32 size, align;
+	TypeId a, b;      /* ptr: pointee, mut; array: elem; map: key, val; opt: inner; result: ok, err;
+	                     variant struct: parent union, variant index; block: -, ret */
+	u32 fields;       /* index into tfields */
+	u32 decl;         /* declaring decl for nominal types */
+	StrId name;
+	u32 tag;          /* global tag of an error struct */
+	u32 payload_off;  /* unions, optionals, results, error sets */
+	const void *tg;   /* tinygen type, built lazily by the code generator */
+} Type;
+
+typedef struct { StrId name; TypeId type; u32 offset; u32 tok; } TField;
+
+typedef VEC(Type) VecType;
+typedef VEC(TField) VecTField;
+extern VecType types;
+extern VecTField tfields;
+
+/* fixed type ids, created first */
+enum { T_BAD_ID = 0, T_NOTHING_ID, T_NEVER_ID, T_BOOL_ID, T_I8_ID, T_I16_ID, T_I32_ID, T_INT_ID,
+       T_U8_ID, T_U16_ID, T_U32_ID, T_U64_ID, T_F32_ID, T_F64_ID, T_NONELIT_ID, T_STR_ID, T_STRING_ID,
+       T_FIXED_COUNT };
+extern TypeId T_SOURCELOC;
+
+void types_init(void);
+TypeId type_ptr(TypeId to, int mut);
+TypeId type_array(TypeId elem);
+TypeId type_map(TypeId k, TypeId v);
+TypeId type_opt(TypeId t);
+TypeId type_result(TypeId ok, TypeId err);
+TypeId type_new(int kind, StrId name);
+void type_layout(TypeId t, u32 tok);
+const char *type_str(TypeId t);
+int type_is_int(TypeId t);
+int type_is_float(TypeId t);
+int type_is_num(TypeId t);
+int type_is_signed(TypeId t);
+int type_bits(TypeId t);
+int type_is_scalar(TypeId t);   /* lives in a register */
+int type_is_own(TypeId t);
+TypeId type_strip_mut(TypeId t);
+int type_payloadless(TypeId t); /* enum-like union */
+TypeId num_type_of_kw(int numkind);
+int errset_contains(TypeId set, TypeId member); /* member: error struct or set */
+TypeId tfield_type(TypeId st, StrId name, u32 *offset, int *index);
+
+/* ---- declarations ---- */
+enum { D_FN, D_EXTERN, D_TYPE, D_STATIC, D_IMPORT, D_LOCAL, D_PARAM, D_BLOCKPARAM };
+enum {
+	DF_PUB = 1, DF_MUT = 2, DF_RO = 4, DF_INLINE = 8, DF_BORROW = 16, DF_OWNPARAM = 32,
+	DF_CHECKED = 64, DF_BUSY = 128,
+};
+typedef struct {
+	u8 kind; u16 flags; u16 mod;
+	StrId name;
+	u32 node;
+	TypeId type;
+	u32 aux;    /* fn/extern: sig; import: module; local: path root */
+	u32 aux2;   /* local: arena depth */
+	u32 tok;
+} Decl;
+typedef VEC(Decl) VecDecl;
+extern VecDecl decls;
+
+typedef struct { StrId name; TypeId type; u8 own; u32 def; u32 tok; u32 decl; } SigParam;
+typedef struct {
+	u32 pstart, np;
+	TypeId ret;
+	u32 node, decl;
+	u32 local_first, local_end;   /* decl range of params and locals, for inline expansion */
+	u8 is_inline, is_extern;
+	StrId link;
+	u32 block_in_loop;            /* bit i: #block param i is called inside a loop of the body */
+} Sig;
+typedef VEC(SigParam) VecSigParam;
+typedef VEC(Sig) VecSig;
+extern VecSigParam sparams;
+extern VecSig sigs;
+
+/* ---- builtins ---- */
+enum {
+	BI_NONE,
+	BI_PUSH, BI_POP, BI_LEN, BI_CAP, BI_CLEAR, BI_AT, BI_AT_MUT, BI_GET, BI_SWAP_REMOVE, BI_SLICE,
+	BI_LAST, BI_FREE, BI_DRAIN, BI_RESIZE, BI_INSERT_AT, BI_REMOVE_AT,
+	BI_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
+	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_PARSE_INT, BI_PARSE_FLOAT,
+	BI_TRIM, BI_BYTES,
+	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_COPY, BI_FORGET,
+	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE,
+	BI_MIN, BI_MAX, BI_ABS, BI_CLAMP,
+	BI_SQRT, BI_SIN, BI_COS, BI_TAN, BI_ATAN2, BI_FLOOR, BI_CEIL, BI_ROUND, BI_POW, BI_EXP, BI_LOG,
+	BI_ASIN, BI_ACOS, BI_ATAN, BI_FMOD,
+	/* iteration */
+	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
+	BI_COUNT
+};
+extern const char *bi_names[];
+
+/* ---- side tables, one entry per node ---- */
+enum {
+	C_ADDR = 1,       /* pass the address of this place (implicit &) */
+	C_NARROW = 2,     /* a narrowed view: aux = payload offset */
+	C_NARROW_PTR = 4, /* the narrowed thing is a pointer: add the offset to its value */
+	C_BUILTIN = 8,    /* node_ref is a builtin id */
+	C_AUTODEREF = 16, /* field access through a pointer */
+	C_ARENA_DEPTH = 32,
+	C_INLINE = 64,    /* call of an inline function */
+	C_BLOCKCALL = 128,/* call of a #block parameter */
+	C_DOTREF = 256,   /* dot-call receiver taken by address */
+	C_RO = 512,       /* a read-only value */
+	C_TEMP = 1024,    /* an implicit address of a temporary */
+	C_UNSAFE = 2048,
+};
+extern u32 *node_type;    /* type of the expression */
+extern u32 *node_ref;     /* resolved decl, or builtin id */
+extern u32 *node_conv;    /* convert the value to this type, or NONE */
+extern u32 *node_cfl;     /* C_* flags */
+extern u32 *node_aux;     /* misc per node */
+void sema_tables_grow(void);
+
+/* the program */
+extern u32 main_decl;
+extern VecU32 fn_order;      /* fn decls to generate */
+extern VecU32 static_order;
+extern VecU32 module_init_order;  /* static decls in init order */
+void check_program(void);
+int module_lookup(u32 mod, StrId name);   /* decl or -1 */
+
+#endif

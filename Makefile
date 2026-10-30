@@ -1,0 +1,27 @@
+# pomarlang: the compiler is C99 and links tinygen from TINYGEN (a checkout of github.com/bbodi/tinygen).
+TINYGEN ?= $(HOME)/dev/misc/tinygen
+CC ?= cc
+CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -D_POSIX_C_SOURCE=200809L
+SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/gen.c src/main.c
+
+all: build/pomar build/rt.o
+
+build/tinygen.o: $(TINYGEN)/src/*.c $(TINYGEN)/src/*.h $(TINYGEN)/include/tinygen.h
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -c $(TINYGEN)/src/tinygen.c -I$(TINYGEN)/include -o $@
+
+build/pomar: $(SRC) src/*.h build/tinygen.o
+	@mkdir -p build
+	$(CC) $(CFLAGS) -I$(TINYGEN)/include $(SRC) build/tinygen.o -o $@
+
+build/rt.o: rt/rt.c
+	@mkdir -p build
+	$(CC) -std=c99 -O2 -g -D_GNU_SOURCE -c rt/rt.c -o $@
+
+test: all
+	./test/run.sh
+
+clean:
+	rm -rf build
+
+.PHONY: all test clean

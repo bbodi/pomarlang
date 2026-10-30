@@ -1,0 +1,101 @@
+/* Allocation, the string interner, and diagnostics. */
+#include "common.h"
+
+void *xrealloc(void *p, size_t n) {
+	p = realloc(p, n ? n : 1);
+	if (!p) { fprintf(stderr, "out of memory\n"); exit(2); }
+	return p;
+}
+void *xcalloc(size_t n) {
+	void *p = calloc(1, n ? n : 1);
+	if (!p) { fprintf(stderr, "out of memory\n"); exit(2); }
+	return p;
+}
+char *xstrdup(const char *s) { size_t n = strlen(s); char *d = xrealloc(NULL, n + 1); memcpy(d, s, n + 1); return d; }
+char *xfmt(const char *f, ...) {
+	va_list ap; va_start(ap, f);
+	char buf[4096]; vsnprintf(buf, sizeof buf, f, ap);
+	va_end(ap);
+	return xstrdup(buf);
+}
+
+/* ---- interner: open addressing over (offset, length) into one byte buffer ---- */
+static VEC(char) sbytes;
+static VEC(u32) soff;
+static VEC(u32) slen;
+static u32 *stab; static u32 stab_cap;
+
+static u32 hash_bytes(const char *s, u32 n) {
+	u32 h = 2166136261u;
+	for (u32 i = 0; i < n; i++) { h ^= (u8)s[i]; h *= 16777619u; }
+	return h;
+}
+static void stab_grow(void) {
+	u32 ncap = stab_cap ? stab_cap * 2 : 4096;
+	u32 *nt = xrealloc(NULL, ncap * sizeof *nt);
+	memset(nt, 0xff, ncap * sizeof *nt);
+	for (u32 i = 0; i < soff.n; i++) {
+		u32 h = hash_bytes(sbytes.v + soff.v[i], slen.v[i]) & (ncap - 1);
+		while (nt[h] != NONE) h = (h + 1) & (ncap - 1);
+		nt[h] = i;
+	}
+	free(stab); stab = nt; stab_cap = ncap;
+}
+StrId intern(const char *s, u32 len) {
+	if ((soff.n + 1) * 2 >= stab_cap) stab_grow();
+	u32 h = hash_bytes(s, len) & (stab_cap - 1);
+	while (stab[h] != NONE) {
+		u32 id = stab[h];
+		if (slen.v[id] == len && memcmp(sbytes.v + soff.v[id], s, len) == 0) return id;
+		h = (h + 1) & (stab_cap - 1);
+	}
+	u32 id = soff.n;
+	vgrow(sbytes, len + 1);
+	memcpy(sbytes.v + sbytes.n, s, len);
+	sbytes.v[sbytes.n + len] = 0;
+	vpush(soff, sbytes.n);
+	vpush(slen, len);
+	sbytes.n += len + 1;
+	stab[h] = id;
+	return id;
+}
+StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
+const char *str_of(StrId id) { return sbytes.v + soff.v[id]; }
+u32 str_len(StrId id) { return slen.v[id]; }
+
+/* ---- diagnostics ---- */
+int n_errors;
+
+void tok_pos(u32 tok, u32 *line, u32 *col) {
+	Module *m = &mods.v[toks.v[tok].mod];
+	u32 off = toks.v[tok].off;
+	if (!m->line_start) {
+		VecU32 ls = {0};
+		vpush(ls, 0);
+		for (u32 i = 0; i < m->src_len; i++) if (m->src[i] == '\n') vpush(ls, i + 1);
+		m->line_start = ls.v; m->nlines = ls.n;
+	}
+	u32 lo = 0, hi = m->nlines;
+	while (hi - lo > 1) { u32 mid = (lo + hi) / 2; if (m->line_start[mid] <= off) lo = mid; else hi = mid; }
+	*line = lo + 1; *col = off - m->line_start[lo] + 1;
+}
+
+static void vreport(const char *kind, u32 tok, const char *fmt, va_list ap) {
+	if (tok == NONE || tok >= toks.n) fprintf(stderr, "%s: ", kind);
+	else {
+		u32 line, col; tok_pos(tok, &line, &col);
+		fprintf(stderr, "%s:%u:%u: %s: ", mods.v[toks.v[tok].mod].path, line, col, kind);
+	}
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+}
+void error_at(u32 tok, const char *fmt, ...) {
+	va_list ap; va_start(ap, fmt); vreport("error", tok, fmt, ap); va_end(ap);
+	if (++n_errors > 50) { fprintf(stderr, "too many errors\n"); exit(1); }
+}
+void note_at(u32 tok, const char *fmt, ...) { va_list ap; va_start(ap, fmt); vreport("note", tok, fmt, ap); va_end(ap); }
+void fatal(const char *fmt, ...) {
+	va_list ap; va_start(ap, fmt);
+	fprintf(stderr, "pomar: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+	va_end(ap); exit(1);
+}

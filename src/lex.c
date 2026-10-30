@@ -1,0 +1,215 @@
+/* The lexer. One pass over a module's bytes, appending to the global token array.
+ * Newlines become T_NL only where they can end a statement: inside ( or [ they are
+ * whitespace, and after a token that needs a continuation they are skipped. */
+#include "common.h"
+
+VecTok toks;
+VecU32 tok_val;
+VecU64 nums;
+
+static const char *kw_names[] = {
+	"fn", "let", "mut", "set", "own", "if", "then", "else", "as", "loop", "while",
+	"for", "in", "break", "continue", "return", "struct", "union", "error", "import", "pub",
+	"static", "extern", "arena", "and", "or", "not", "orelse", "true", "false", "where", "plain",
+	"int", "uint", "usize", "isize", "i8", "i16", "i32", "i64",
+	"u8", "u16", "u32", "u64", "f32", "f64", "bool",
+};
+static const char *punct_names[] = {
+	"end of file", "newline", "name", "type name", "integer", "float", "string", "byte", "directive",
+	"(", ")", "[", "]", "{", "}", ",", ".", ":", "::", ";", "=>", "->", "+", "-", "*", "/", "%",
+	"==", "!=", "<", "<=", ">", ">=", "=", "+=", "-=", "*=", "/=", "&", "|", "^", "<<", ">>", "..", "?", "~",
+};
+const char *tok_name(int k) {
+	if (k >= T_KW_FIRST && k < T_COUNT) return kw_names[k - T_KW_FIRST];
+	if (k < T_KW_FIRST) return punct_names[k];
+	return "?";
+}
+
+static StrId kw_ids[T_COUNT - T_KW_FIRST];
+static int kw_ready;
+
+/* Tokens after which a newline does not end the statement. */
+static int continues(int k) {
+	switch (k) {
+	case T_NL: case T_COMMA: case T_LPAREN: case T_LBRACK: case T_LBRACE: case T_FATARROW: case T_EQ:
+	case T_DOT: case T_COLONCOLON: case T_THEN: case T_ELSE: case T_IN: case T_AS: case T_ORELSE:
+	case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_EQEQ: case T_NE:
+	case T_LT: case T_LE: case T_GT: case T_GE: case T_PLUSEQ: case T_MINUSEQ: case T_STAREQ:
+	case T_SLASHEQ: case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT:
+	case T_AND: case T_OR: case T_ARROW: case T_SEMI: case T_COLON:
+		return 1;
+	}
+	return 0;
+}
+
+static int is_ident(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+
+static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx) {
+	char c = s[*i];
+	(*i)++;
+	switch (c) {
+	case 'n': return '\n'; case 't': return '\t'; case 'r': return '\r'; case '0': return 0;
+	case '\\': return '\\'; case '"': return '"'; case '\'': return '\'';
+	case 'x': {
+		int v = 0;
+		for (int k = 0; k < 2 && *i < n; k++) {
+			char h = s[*i]; (*i)++;
+			v = v * 16 + (h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 0);
+		}
+		return v;
+	}
+	}
+	error_at(tokidx, "unknown escape \\%c", c);
+	return c;
+}
+
+int lex_module(u32 mi) {
+	if (!kw_ready) {
+		for (int k = T_KW_FIRST; k < T_COUNT; k++) kw_ids[k - T_KW_FIRST] = intern_c(kw_names[k - T_KW_FIRST]);
+		kw_ready = 1;
+	}
+	Module *m = &mods.v[mi];
+	const char *s = m->src;
+	u32 n = m->src_len, i = 0;
+	char stack[256]; int sp = 0;  /* open brackets */
+	m->tok_first = toks.n;
+	int last = T_NL;
+	VEC(char) sb = {0};
+#define EMIT(k, o, v) do { Tok t_ = {(u8)(k), 0, (uint16_t)mi, (o)}; vpush(toks, t_); vpush(tok_val, (v)); last = (k); } while (0)
+	while (i < n) {
+		char c = s[i];
+		if (c == '\n') {
+			if (!continues(last) && (sp == 0 || stack[sp - 1] == '{')) EMIT(T_NL, i, 0);
+			i++; continue;
+		}
+		if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
+		if (c == '/' && i + 1 < n && s[i + 1] == '/') { while (i < n && s[i] != '\n') i++; continue; }
+		u32 start = i;
+		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+			if (c == 'c' && i + 1 < n && s[i + 1] == '\'') {
+				i += 2;
+				u32 tk = toks.n;
+				int v;
+				if (i < n && s[i] == '\\') { i++; v = decode_escape(s, &i, n, tk); }
+				else { v = (u8)s[i]; i++; if (v >= 0x80) { Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "not a single byte"); toks.n--; tok_val.n--; while (i < n && s[i] != '\'') i++; } }
+				if (i >= n || s[i] != '\'') { Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "not a single byte"); toks.n--; tok_val.n--; while (i < n && s[i] != '\'' && s[i] != '\n') i++; }
+				i++;
+				u64 bits = (u64)v; vpush(nums, bits);
+				EMIT(T_CHAR, start, nums.n - 1);
+				continue;
+			}
+			while (i < n && is_ident(s[i])) i++;
+			StrId id = intern(s + start, i - start);
+			int kind = (c >= 'A' && c <= 'Z') ? T_TIDENT : T_IDENT;
+			if (kind == T_IDENT) for (int k = 0; k < T_COUNT - T_KW_FIRST; k++) if (kw_ids[k] == id) { kind = T_KW_FIRST + k; break; }
+			EMIT(kind, start, id);
+			continue;
+		}
+		if (c >= '0' && c <= '9') {
+			int is_float = 0;
+			u64 v = 0;
+			if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'b')) {
+				int base = s[i + 1] == 'x' ? 16 : 2;
+				i += 2;
+				while (i < n && (is_ident(s[i]))) {
+					char h = s[i];
+					if (h == '_') { i++; continue; }
+					int d = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : 99;
+					if (d >= base) break;
+					v = v * base + d; i++;
+				}
+			} else {
+				char buf[128]; int bl = 0;
+				while (i < n && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_')) { if (s[i] != '_' && bl < 120) buf[bl++] = s[i]; i++; }
+				if (i + 1 < n && s[i] == '.' && s[i + 1] >= '0' && s[i + 1] <= '9') {
+					is_float = 1; buf[bl++] = s[i++];
+					while (i < n && ((s[i] >= '0' && s[i] <= '9') || s[i] == '_')) { if (s[i] != '_' && bl < 120) buf[bl++] = s[i]; i++; }
+				}
+				if (i < n && (s[i] == 'e' || s[i] == 'E') && i + 1 < n && ((s[i + 1] >= '0' && s[i + 1] <= '9') || ((s[i + 1] == '-' || s[i + 1] == '+') && i + 2 < n && s[i + 2] >= '0' && s[i + 2] <= '9'))) {
+					is_float = 1; buf[bl++] = s[i++];
+					if (s[i] == '-' || s[i] == '+') buf[bl++] = s[i++];
+					while (i < n && s[i] >= '0' && s[i] <= '9') { if (bl < 120) buf[bl++] = s[i]; i++; }
+				}
+				buf[bl] = 0;
+				if (is_float) { double d = strtod(buf, NULL); memcpy(&v, &d, 8); }
+				else v = strtoull(buf, NULL, 10);
+			}
+			vpush(nums, v);
+			EMIT(is_float ? T_FLOAT : T_INT, start, nums.n - 1);
+			continue;
+		}
+		if (c == '"') {
+			i++;
+			sb.n = 0;
+			u32 tk = toks.n;
+			while (i < n && s[i] != '"') {
+				if (s[i] == '\n') break;
+				if (s[i] == '\\') { i++; char e = (char)decode_escape(s, &i, n, tk ? tk - 1 : 0); vpush(sb, e); }
+				else { vpush(sb, s[i]); i++; }
+			}
+			if (i >= n || s[i] != '"') { Tok t_ = {T_STR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "unterminated string"); toks.n--; tok_val.n--; }
+			i++;
+			EMIT(T_STR, start, intern(sb.v ? sb.v : "", sb.n));
+			continue;
+		}
+		if (c == '\'') {
+			Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0);
+			error_at(toks.n - 1, "write c'a' for a byte or \"a\" for a Str");
+			toks.n--; tok_val.n--;
+			i++; while (i < n && s[i] != '\'' && s[i] != '\n') i++;
+			if (i < n && s[i] == '\'') i++;
+			continue;
+		}
+		if (c == '#') {
+			i++;
+			while (i < n && is_ident(s[i])) i++;
+			EMIT(T_DIRECTIVE, start, intern(s + start, i - start));
+			continue;
+		}
+		int k = -1;
+		char d = i + 1 < n ? s[i + 1] : 0;
+		switch (c) {
+		case '(': k = T_LPAREN; if (sp < 255) stack[sp++] = '('; break;
+		case '[': k = T_LBRACK; if (sp < 255) stack[sp++] = '['; break;
+		case '{': k = T_LBRACE; if (sp < 255) stack[sp++] = '{'; break;
+		case ')': k = T_RPAREN; if (sp) sp--; break;
+		case ']': k = T_RBRACK; if (sp) sp--; break;
+		case '}':
+			k = T_RBRACE; if (sp) sp--;
+			if (last != T_NL && last != T_LBRACE && last != T_SEMI) EMIT(T_NL, i, 0);
+			break;
+		case ',': k = T_COMMA; break;
+		case ';': k = T_SEMI; break;
+		case '?': k = T_QUESTION; break;
+		case '~': k = T_TILDE; break;
+		case '.': if (d == '.') { k = T_DOTDOT; i++; } else k = T_DOT; break;
+		case ':': if (d == ':') { k = T_COLONCOLON; i++; } else k = T_COLON; break;
+		case '=': if (d == '>') { k = T_FATARROW; i++; } else if (d == '=') { k = T_EQEQ; i++; } else k = T_EQ; break;
+		case '-': if (d == '>') { k = T_ARROW; i++; } else if (d == '=') { k = T_MINUSEQ; i++; } else k = T_MINUS; break;
+		case '+': if (d == '=') { k = T_PLUSEQ; i++; } else k = T_PLUS; break;
+		case '*': if (d == '=') { k = T_STAREQ; i++; } else k = T_STAR; break;
+		case '/': if (d == '=') { k = T_SLASHEQ; i++; } else k = T_SLASH; break;
+		case '%': k = T_PERCENT; break;
+		case '!': if (d == '=') { k = T_NE; i++; } break;
+		case '<': if (d == '=') { k = T_LE; i++; } else if (d == '<') { k = T_SHL; i++; } else k = T_LT; break;
+		case '>': if (d == '=') { k = T_GE; i++; } else if (d == '>') { k = T_SHR; i++; } else k = T_GT; break;
+		case '&': k = T_AMP; break;
+		case '|': k = T_PIPE; break;
+		case '^': k = T_CARET; break;
+		}
+		i++;
+		if (k < 0) {
+			Tok t_ = {T_EOF, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0);
+			error_at(toks.n - 1, "unexpected character '%c'", c);
+			toks.n--; tok_val.n--;
+			continue;
+		}
+		EMIT(k, start, 0);
+	}
+	if (last != T_NL) EMIT(T_NL, n, 0);
+	EMIT(T_EOF, n, 0);
+	m->tok_end = toks.n;
+	free(sb.v);
+	return 0;
+#undef EMIT
+}

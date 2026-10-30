@@ -1,0 +1,92 @@
+/* Shared declarations for the pomarlang compiler. */
+#ifndef PMR_COMMON_H
+#define PMR_COMMON_H
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+
+#define NONE 0xffffffffu
+
+typedef uint32_t u32;
+typedef int32_t i32;
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef int64_t i64;
+typedef uint64_t u64;
+
+/* Growable arrays: a pointer, a length and a capacity next to it. */
+#define VEC(T) struct { T *v; u32 n, cap; }
+#define vpush(a, x) do { if ((a).n == (a).cap) { (a).cap = (a).cap ? (a).cap * 2 : 64; \
+	(a).v = xrealloc((a).v, (size_t)(a).cap * sizeof *(a).v); } (a).v[(a).n++] = (x); } while (0)
+#define vgrow(a, k) do { while ((a).n + (k) > (a).cap) { (a).cap = (a).cap ? (a).cap * 2 : 64; \
+	(a).v = xrealloc((a).v, (size_t)(a).cap * sizeof *(a).v); } } while (0)
+
+void *xrealloc(void *p, size_t n);
+void *xcalloc(size_t n);
+char *xstrdup(const char *s);
+char *xfmt(const char *f, ...);
+
+/* ---- strings ---- */
+typedef u32 StrId;
+StrId intern(const char *s, u32 len);
+StrId intern_c(const char *s);
+const char *str_of(StrId id);
+u32 str_len(StrId id);
+
+/* ---- tokens ---- */
+enum {
+	T_EOF, T_NL, T_IDENT, T_TIDENT, T_INT, T_FLOAT, T_STR, T_CHAR, T_DIRECTIVE,
+	/* punctuation */
+	T_LPAREN, T_RPAREN, T_LBRACK, T_RBRACK, T_LBRACE, T_RBRACE, T_COMMA, T_DOT, T_COLON,
+	T_COLONCOLON, T_SEMI, T_FATARROW, T_ARROW, T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT,
+	T_EQEQ, T_NE, T_LT, T_LE, T_GT, T_GE, T_EQ, T_PLUSEQ, T_MINUSEQ, T_STAREQ, T_SLASHEQ,
+	T_AMP, T_PIPE, T_CARET, T_SHL, T_SHR, T_DOTDOT, T_QUESTION, T_TILDE,
+	/* keywords */
+	T_KW_FIRST,
+	T_FN = T_KW_FIRST, T_LET, T_MUT, T_SET, T_OWN, T_IF, T_THEN, T_ELSE, T_AS, T_LOOP, T_WHILE,
+	T_FOR, T_IN, T_BREAK, T_CONTINUE, T_RETURN, T_STRUCT, T_UNION, T_ERROR, T_IMPORT, T_PUB,
+	T_STATIC, T_EXTERN, T_ARENA, T_AND, T_OR, T_NOT, T_ORELSE, T_TRUE, T_FALSE, T_WHERE, T_PLAIN,
+	/* numeric type keywords, in NumKind order */
+	T_INT_T, T_UINT_T, T_USIZE_T, T_ISIZE_T, T_I8_T, T_I16_T, T_I32_T, T_I64_T,
+	T_U8_T, T_U16_T, T_U32_T, T_U64_T, T_F32_T, T_F64_T, T_BOOL_T,
+	T_COUNT
+};
+
+typedef struct { u8 kind; u8 pad; uint16_t mod; u32 off; } Tok;
+
+typedef VEC(Tok) VecTok;
+typedef VEC(u32) VecU32;
+typedef VEC(u64) VecU64;
+extern VecTok toks;
+extern VecU32 tok_val;     /* per token: StrId for names and strings, index into nums for numbers */
+extern VecU64 nums;        /* integer and float literal bits */
+const char *tok_name(int kind);
+
+/* ---- modules ---- */
+typedef struct {
+	char *path;       /* file path */
+	char *src;        /* source text, NUL terminated */
+	u32 src_len;
+	StrId name;       /* last path segment */
+	StrId import_path;
+	u32 tok_first, tok_end;
+	u32 root;         /* list node of top-level declarations */
+	u32 *line_start; u32 nlines;
+	int checked_sigs;
+} Module;
+typedef VEC(Module) VecModule;
+extern VecModule mods;
+
+int lex_module(u32 mod);
+
+/* ---- diagnostics ---- */
+extern int n_errors;
+void error_at(u32 tok, const char *fmt, ...);
+void note_at(u32 tok, const char *fmt, ...);
+void fatal(const char *fmt, ...);
+void tok_pos(u32 tok, u32 *line, u32 *col);
+
+#endif
