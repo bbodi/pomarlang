@@ -3558,6 +3558,7 @@ static TypeId static_type(u32 d) {
 	u32 n = dd->node;
 	TypeId dt = NB(n) != NONE ? resolve_type(NB(n)) : NONE;
 	TypeId t = check_value(NA(n), dt, MV_MOVE);
+	dd = &decls.v[d];   /* checking the initializer may have grown decls */
 	if (dt == NONE) { dt = decay(t); if (dt != t) coerce(NA(n), t, dt, dd->tok); }
 	if (type_is_own(dt)) error_at(dd->tok, "a static cannot be own: nothing could consume it");
 	if (types.v[dt].kind == TY_NONE_LIT) { error_at(dd->tok, "cannot infer the type of none"); dt = T_BAD_ID; }
