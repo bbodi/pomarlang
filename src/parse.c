@@ -580,6 +580,10 @@ static u32 parse_decl(void) {
 			const char *d = str_of(TOKSTR(P));
 			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
 			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
+			if (!strcmp(d, "#library")) {
+				u32 t = adv(); expect(T_LPAREN, "("); u32 s = expect(T_STR, "library name"); expect(T_RPAREN, ")");
+				return mk(N_LIBRARY, t, TOKSTR(s), 0);
+			}
 		}
 		if (accept(T_PUB)) { fl |= F_PUB; continue; }
 		break;

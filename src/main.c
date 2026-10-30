@@ -156,7 +156,20 @@ int main(int argc, char **argv) {
 	double t3 = now_ms();
 	char cmdline[16384];
 	snprintf(cmdline, sizeof cmdline, "cc %s%s %s %s/rt.o -lm -o %s", emit_c ? "-O1 -w -I" : "", emit_c ? exe_dir : "", obj, exe_dir, exe);
-	if (emit_c) snprintf(cmdline, sizeof cmdline, "cc -O1 -w %s %s/rt.o -lm -o %s", obj, exe_dir, exe);
+	/* #library("x") in any module links -lx */
+	char libs[2048] = "";
+	for (u32 mi = 0; mi < mods.n; mi++) {
+		u32 root = mods.v[mi].root;
+		for (u32 i = 0; i < NB(root); i++) {
+			u32 d = extra.v[NA(root) + i];
+			if (NK(d) != N_LIBRARY) continue;
+			if (wasm) { fprintf(stderr, "pomar: #library(\"%s\") cannot link for wasm\n", str_of(NA(d))); return 1; }
+			size_t l = strlen(libs);
+			snprintf(libs + l, sizeof libs - l, " -l%s", str_of(NA(d)));
+		}
+	}
+	snprintf(cmdline, sizeof cmdline, "cc %s %s/rt.o -lm%s -o %s", obj, exe_dir, libs, exe);
+	if (emit_c) snprintf(cmdline, sizeof cmdline, "cc -O1 -w %s %s/rt.o -lm%s -o %s", obj, exe_dir, libs, exe);
 	if (wasm) {
 		/* tinygen writes x86-64 C; the code only assumes 8-byte pointer slots, which wasm32 code reads as uintptr_t */
 		snprintf(cmdline, sizeof cmdline,

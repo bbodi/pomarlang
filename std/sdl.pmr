@@ -1,0 +1,182 @@
+// A window that shows an RGB pixel array, with keyboard, mouse and quit, over SDL2.
+// The window is own: open it, then close it on every path.
+#library("SDL2")
+
+#link("SDL_Init") extern fn sdl_init(flags: u32) -> i32
+#link("SDL_Quit") extern fn sdl_quit()
+#link("SDL_CreateWindow") extern fn sdl_create_window(title: *u8, x: i32, y: i32, w: i32, h: i32, flags: u32) -> *u8
+#link("SDL_DestroyWindow") extern fn sdl_destroy_window(w: *u8)
+#link("SDL_CreateRenderer") extern fn sdl_create_renderer(w: *u8, index: i32, flags: u32) -> *u8
+#link("SDL_DestroyRenderer") extern fn sdl_destroy_renderer(r: *u8)
+#link("SDL_CreateTexture") extern fn sdl_create_texture(r: *u8, format: u32, access: i32, w: i32, h: i32) -> *u8
+#link("SDL_DestroyTexture") extern fn sdl_destroy_texture(t: *u8)
+#link("SDL_UpdateTexture") extern fn sdl_update_texture(t: *u8, rect: *u8, pixels: *u8, pitch: i32) -> i32
+#link("SDL_RenderClear") extern fn sdl_render_clear(r: *u8) -> i32
+#link("SDL_RenderCopy") extern fn sdl_render_copy(r: *u8, t: *u8, src: *u8, dst: *u8) -> i32
+#link("SDL_RenderPresent") extern fn sdl_render_present(r: *u8)
+#link("SDL_PollEvent") extern fn sdl_poll_event(ev: *mut u8) -> i32
+#link("SDL_GetKeyboardState") extern fn sdl_get_keyboard_state(n: *mut i32) -> *u8
+#link("SDL_SetRelativeMouseMode") extern fn sdl_set_relative_mouse_mode(on: i32) -> i32
+#link("SDL_GetRelativeMouseState") extern fn sdl_get_relative_mouse_state(x: *mut i32, y: *mut i32) -> u32
+#link("SDL_SetWindowTitle") extern fn sdl_set_window_title(w: *u8, title: *u8)
+#link("SDL_GetError") extern fn sdl_get_error() -> *u8
+#link("rt_strlen") extern fn c_strlen(p: *u8) -> int
+
+static INIT_VIDEO: u32 = 0x20
+static WINDOW_RESIZABLE: u32 = 0x20
+static WINDOWPOS_CENTERED: i32 = 0x2FFF0000
+static RENDERER_PRESENTVSYNC: u32 = 4
+static PIXELFORMAT_RGB24: u32 = 0x17101803
+static TEXTUREACCESS_STREAMING: i32 = 1
+
+// Event types and the byte offsets of the fields read from an SDL_Event.
+static EV_QUIT: u32 = 0x100
+static EV_WINDOW: u32 = 0x200
+static EV_KEYDOWN: u32 = 0x300
+static EV_MOUSEDOWN: u32 = 0x401
+static EV_MOUSEUP: u32 = 0x402
+static EV_WHEEL: u32 = 0x403
+static WINDOWEVENT_FOCUS_LOST: u8 = 13
+
+// Scancodes: the physical keys, whatever the layout.
+pub static KEY_A = 4
+pub static KEY_C = 6
+pub static KEY_D = 7
+pub static KEY_E = 8
+pub static KEY_H = 11
+pub static KEY_Q = 20
+pub static KEY_S = 22
+pub static KEY_W = 26
+pub static KEY_1 = 30
+pub static KEY_RETURN = 40
+pub static KEY_ESCAPE = 41
+pub static KEY_TAB = 43
+pub static KEY_SPACE = 44
+pub static KEY_F5 = 62
+pub static KEY_F9 = 66
+pub static KEY_F12 = 69
+pub static KEY_RIGHT = 79
+pub static KEY_LEFT = 80
+pub static KEY_DOWN = 81
+pub static KEY_UP = 82
+pub static KEY_LCTRL = 224
+pub static KEY_LSHIFT = 225
+pub static KEY_LALT = 226
+pub static KEY_RCTRL = 228
+pub static KEY_RSHIFT = 229
+
+pub error OpenFailed { reason: Str }
+
+pub own struct Window {
+    win: *u8
+    ren: *u8
+    tex: *u8
+    w: int
+    h: int
+    keys: Array(u8)       // the keyboard state, by scancode, owned by SDL
+    pressed: Array(int)   // scancodes pressed since the last poll
+    buttons: u32          // mouse buttons held: 1 left, 2 middle, 4 right
+    clicked: u32          // mouse buttons pressed since the last poll
+    wheel: int            // wheel steps since the last poll
+    mouse_dx: int
+    mouse_dy: int
+    focus_lost: bool
+    event: Array(u8)
+}
+
+fn cstr(s: Str) -> *u8 {
+    let mut b = Array(u8, cap = s.len() + 1)
+    for c in s { push(&mut b, c) }
+    push(&mut b, 0)
+    return b.ptr
+}
+
+fn sdl_error() -> Str {
+    let p = #unsafe sdl_get_error()
+    return copy(#str(p, #unsafe c_strlen(p)))
+}
+
+fn u32_at(b: *Array(u8), at: int) -> u32 {
+    return #cast(u32, b[at]) | (#cast(u32, b[at + 1]) << 8) | (#cast(u32, b[at + 2]) << 16) | (#cast(u32, b[at + 3]) << 24)
+}
+fn i32_at(b: *Array(u8), at: int) -> int {
+    return #cast(int, #cast(i32, u32_at(b, at)))
+}
+
+// Opens a window of `scale` times the pixel size w x h, for RGB frames of w x h.
+pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
+    if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
+    let win = #unsafe sdl_create_window(cstr(title), WINDOWPOS_CENTERED, WINDOWPOS_CENTERED,
+        #cast(i32, w * scale), #cast(i32, h * scale), WINDOW_RESIZABLE)
+    if #cast(int, win) == 0 then return err(OpenFailed(reason = sdl_error()))
+    let ren = #unsafe sdl_create_renderer(win, -1, RENDERER_PRESENTVSYNC)
+    if #cast(int, ren) == 0 then return err(OpenFailed(reason = sdl_error()))
+    let tex = #unsafe sdl_create_texture(ren, PIXELFORMAT_RGB24, TEXTUREACCESS_STREAMING, #cast(i32, w), #cast(i32, h))
+    if #cast(int, tex) == 0 then return err(OpenFailed(reason = sdl_error()))
+    let mut n: i32 = 0
+    let keys = #unsafe sdl_get_keyboard_state(&mut n)
+    return ok(Window(win = win, ren = ren, tex = tex, w = w, h = h, keys = #array(keys, #cast(int, n)),
+        pressed = Array(int, cap = 64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
+        focus_lost = false, event = Array(u8, len = 64)))
+}
+
+pub fn close(own w: Window) {
+    #unsafe sdl_destroy_texture(w.tex)
+    #unsafe sdl_destroy_renderer(w.ren)
+    #unsafe sdl_destroy_window(w.win)
+    #unsafe sdl_quit()
+    #unsafe forget(own w)
+}
+
+// Reads the pending events. False when the window was closed.
+pub fn poll(w: *mut Window) -> bool {
+    clear(&mut w.pressed)
+    set w.clicked = 0
+    set w.wheel = 0
+    set w.focus_lost = false
+    let mut open = true
+    while (#unsafe sdl_poll_event(mut w.event.ptr)) != 0 {
+        let kind = u32_at(&w.event, 0)
+        if kind == EV_QUIT then set open = false
+        else if kind == EV_KEYDOWN {
+            // byte 13 is the repeat flag; held keys repeat, presses do not
+            if (w.event[13] == 0) and (w.pressed.len() < w.pressed.cap()) then push(&mut w.pressed, i32_at(&w.event, 16))
+        }
+        else if kind == EV_MOUSEDOWN then set w.clicked = w.clicked | (#cast(u32, 1) << (w.event[16] - 1))
+        else if kind == EV_WHEEL then set w.wheel += i32_at(&w.event, 20)
+        else if kind == EV_WINDOW {
+            if w.event[12] == WINDOWEVENT_FOCUS_LOST then set w.focus_lost = true
+        }
+    }
+    let mut dx: i32 = 0
+    let mut dy: i32 = 0
+    set w.buttons = #unsafe sdl_get_relative_mouse_state(&mut dx, &mut dy)
+    set w.mouse_dx = dx
+    set w.mouse_dy = dy
+    return open
+}
+
+// Is the key held now.
+pub fn down(w: *Window, scancode: int) -> bool { return w.keys[scancode] != 0 }
+
+// Was the key pressed since the last poll.
+pub fn pressed(w: *Window, scancode: int) -> bool {
+    for k in w.pressed { if k == scancode then return true }
+    return false
+}
+
+// Hides the cursor and reports relative motion, for mouse look.
+pub fn capture_mouse(w: *mut Window, on: bool) {
+    #unsafe sdl_set_relative_mouse_mode(if on then 1 else 0)
+}
+
+pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }
+
+// Shows a frame: w x h RGB pixels, rows top to bottom, stretched to the window.
+pub fn present(w: *mut Window, rgb: *Array(u8)) {
+    let null: *u8 = #cast(*u8, 0)
+    #unsafe sdl_update_texture(w.tex, null, rgb.ptr, #cast(i32, w.w * 3))
+    #unsafe sdl_render_clear(w.ren)
+    #unsafe sdl_render_copy(w.ren, w.tex, null, null)
+    #unsafe sdl_render_present(w.ren)
+}

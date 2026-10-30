@@ -855,7 +855,8 @@ static TypeId check_ident(u32 n, TypeId exp) {
 static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
 	int k = types.v[bt].kind;
 	if (k == TY_STR || k == TY_STRING || k == TY_ARRAY) {
-		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, 0); }
+		/* an Array's or String's buffer is writable through a writable header; a Str's is not */
+		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, k != TY_STR); }
 	}
 	return NONE;
 }
