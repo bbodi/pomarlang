@@ -1,0 +1,36 @@
+// Map(K, V) is declared in std/map.pmr, the prelude, with one private field: the constructor, the builtins,
+// loops and copies work as before, also for maps inside structs and generics.
+
+struct Counts { by_word: Map(Str, int), total: int }
+
+fn bump[K](m: *mut Map(K, int), k: K) {
+    let old = get(m, k) orelse 0
+    put(mut m, k, old + 1)
+}
+
+fn main() {
+    let mut m = Map(Str, int, cap = 32)
+    println("{}", put(&mut m, "a", 1) orelse -1)
+    println("{}", put(&mut m, "a", 2) orelse -1)
+    put(&mut m, "b", 5)
+    println("{} {} {}", len(m), m.len(), get(m, "b") orelse 0)
+    println("{} {}", has(m, "a"), has(m, "zz"))
+    if let mut p = get_ptr(&mut m, "a") { set *p += 10 }
+    println("{}", get(m, "a") orelse 0)
+    println("{}", remove(&mut m, "b") orelse -1)
+    println("{}", len(m))
+
+    let mut c = Counts(by_word = Map(Str, int, cap = 8), total = 0)
+    for w in split("x y x z x", c' ') { bump(&mut c.by_word, w); set c.total += 1 }
+    println("{} {} {}", get(c.by_word, "x") orelse 0, len(c.by_word), c.total)
+
+    let mut ids = Map(int, Str, cap = 4)
+    put(&mut ids, 7, "seven")
+    for k, v in ids { println("{} {}", k, v) }
+    arena {
+        let tmp = copy(m)
+        println("{}", get(tmp, "a") orelse 0)
+    }
+    clear(&mut m)
+    println("{}", len(m))
+}
