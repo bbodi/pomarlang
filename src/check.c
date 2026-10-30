@@ -2935,7 +2935,12 @@ static void check_for(u32 n) {
 				iter = args[0];
 				goto plain_iter;
 			}
-			store_args(iter, T_NOTHING_ID);
+			/* not store_args: checking the arguments may have gathered a nested call's into call_args */
+			u32 srec = extra.n, sn = na < 4 ? na : 4;
+			vpush(extra, sn);
+			for (u32 i = 0; i < sn; i++) vpush(extra, args[i]);
+			node_aux[iter] = srec;
+			set_type(iter, T_NOTHING_ID);
 		} else {
 			/* a user inline function */
 			for_block_body = body; for_node_cur = n;
