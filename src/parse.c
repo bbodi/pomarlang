@@ -580,9 +580,26 @@ static u32 parse_decl(void) {
 			const char *d = str_of(TOKSTR(P));
 			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
 			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
-			if (!strcmp(d, "#library")) {
-				u32 t = adv(); expect(T_LPAREN, "("); u32 s = expect(T_STR, "library name"); expect(T_RPAREN, ")");
-				return mk(N_LIBRARY, t, TOKSTR(s), 0);
+			if (!strcmp(d, "#library") || !strcmp(d, "#framework")) {
+				/* #library("SDL2", windows = "SDL2.lib", only = macos): a name, then per-platform overrides */
+				int fw = d[1] == 'f';
+				u32 t = adv(); expect(T_LPAREN, "(");
+				u32 s = expect(T_STR, "library name");
+				u32 kv[32]; u32 nkv = 0;
+				while (accept(T_COMMA)) {
+					u32 key = expect(T_IDENT, "linux, macos, windows or only");
+					expect(T_EQ, "=");
+					u32 val = at(T_STR) || at(T_IDENT) ? adv() : expect(T_STR, "a library name");
+					const char *k = str_of(TOKSTR(key));
+					if (strcmp(k, "linux") && strcmp(k, "macos") && strcmp(k, "windows") && strcmp(k, "only"))
+						error_at(key, "unknown key %s: use linux, macos, windows or only", k);
+					if (!strcmp(k, "only") && K(val) != T_IDENT) error_at(val, "only takes a platform name: only = macos");
+					if (strcmp(k, "only") && K(val) != T_STR) error_at(val, "%s takes a library name in quotes", k);
+					if (nkv < 30) { kv[nkv++] = TOKSTR(key); kv[nkv++] = TOKSTR(val); }
+				}
+				expect(T_RPAREN, ")");
+				u32 rec = extra.n; xput(nkv / 2); for (u32 i = 0; i < nkv; i++) xput(kv[i]);
+				return mkf(N_LIBRARY, t, TOKSTR(s), rec, 0, fw);
 			}
 		}
 		if (accept(T_PUB)) { fl |= F_PUB; continue; }

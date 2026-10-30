@@ -29,8 +29,10 @@ TINYGEN=/path/to/tinygen make
 build/pomar run file.pmr -- args
 build/pomar build file.pmr -o prog
 build/pomar check file.pmr
+build/pomar build file.pmr --release            # optimised, through the C compiler at -O2
+build/pomar build file.pmr --cc=clang           # debug objects from a C compiler instead of tinygen
 build/pomar run file.pmr --target wasm          # runs under node
-build/pomar build file.pmr --time               # phase timings
+build/pomar build file.pmr --quiet              # without the phase timings
 ```
 
 ## Read
@@ -44,7 +46,9 @@ build/pomar build file.pmr --time               # phase timings
 `examples/` holds 21 ports of the [Goose](https://github.com/aardappel/goose)
 samples. Each prints exactly what the Goose version prints, on both targets.
 Among them are a software-rendered block world (`30_mini_minecraft.pmr`) and a
-Doom renderer that plays E1M1 from the Freedoom WAD (`31_mini_doom.pmr`).
+Doom renderer that plays E1M1 from the Freedoom WAD (`31_mini_doom.pmr`). Both
+play in an SDL2 window when run with no arguments; build them with
+`--release` for a smooth frame rate.
 
 ```
 examples/check.sh           # native

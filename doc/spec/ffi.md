@@ -18,7 +18,24 @@ On native an `extern` is a symbol from a linked library. On wasm it is an
 import from the host, module `env`, same name. `#link("name")` on the
 declaration overrides the symbol name.
 
-## 2. Calling
+## 2. Libraries
+
+A module that calls into a C library names it, so every program importing
+the module links it with no build flags:
+
+```
+#library("SDL2")
+#library("SDL2", windows = "SDL2.lib")
+#library("dl", only = linux)
+#framework("Cocoa", only = macos)
+```
+
+The first argument is the name on every platform. `linux`, `macos` and
+`windows` override it on one OS; `only` restricts the directive to one OS.
+Values are names, never linker flags: the compiler turns them into the
+spelling of the linker in use. `#framework` applies on macOS only.
+
+## 3. Calling
 
 Every call to an `extern` is marked:
 

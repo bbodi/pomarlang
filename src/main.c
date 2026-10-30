@@ -91,11 +91,70 @@ static u32 total_lines(void) {
 	return n;
 }
 
+/* The C compiler and linker, and how it spells things. */
+typedef struct { char cc[512]; int msvc; } Toolchain;
+
+static Toolchain toolchain(const char *name) {
+	Toolchain t; memset(&t, 0, sizeof t);
+	snprintf(t.cc, sizeof t.cc, "%s", name && *name ? name : "cc");
+	const char *base = strrchr(t.cc, '/'); base = base ? base + 1 : t.cc;
+	t.msvc = !strcmp(base, "cl") || !strcmp(base, "cl.exe");
+	return t;
+}
+
+#if defined(_WIN32)
+static const char *HOST_OS = "windows";
+#elif defined(__APPLE__)
+static const char *HOST_OS = "macos";
+#else
+static const char *HOST_OS = "linux";
+#endif
+
+static int ends_with(const char *s, const char *suf) { size_t a = strlen(s), b = strlen(suf); return a >= b && !strcmp(s + a - b, suf); }
+
+/* #library and #framework in every module, turned into linker arguments for this platform */
+static int collect_libraries(Toolchain *tc, int wasm, char *libs, size_t cap) {
+	for (u32 mi = 0; mi < mods.n; mi++) {
+		u32 root = mods.v[mi].root;
+		for (u32 i = 0; i < NB(root); i++) {
+			u32 d = extra.v[NA(root) + i];
+			if (NK(d) != N_LIBRARY) continue;
+			const char *name = str_of(NA(d));
+			const char *only = NULL;
+			u32 rec = NB(d), n = extra.v[rec];
+			for (u32 k = 0; k < n; k++) {
+				const char *key = str_of(extra.v[rec + 1 + 2 * k]), *val = str_of(extra.v[rec + 2 + 2 * k]);
+				if (!strcmp(key, "only")) only = val;
+				else if (!strcmp(key, HOST_OS)) name = val;
+			}
+			if (only && strcmp(only, HOST_OS)) continue;
+			if (wasm) continue;  /* the wasm host provides foreign calls */
+			size_t l = strlen(libs);
+			if (NX(d)) {  /* #framework */
+				if (strcmp(HOST_OS, "macos")) continue;
+				snprintf(libs + l, cap - l, " -framework %s", name);
+			} else if (tc->msvc) {
+				snprintf(libs + l, cap - l, " %s%s", name, ends_with(name, ".lib") ? "" : ".lib");
+			} else if (strchr(name, '/') || ends_with(name, ".a") || ends_with(name, ".so") || ends_with(name, ".dylib")) {
+				snprintf(libs + l, cap - l, " %s", name);  /* a path to the library file */
+			} else {
+				char bare[512]; snprintf(bare, sizeof bare, "%s", name);
+				if (ends_with(bare, ".lib")) bare[strlen(bare) - 4] = 0;
+				snprintf(libs + l, cap - l, " -l%s", bare);
+			}
+		}
+	}
+	return 0;
+}
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr [-o out] [--emit-c] [--target wasm] [--quiet]\n"
+		"usage: pomar build file.pmr [-o out] [--release] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
+		"         --release      tinygen's C through the C compiler at -O2\n"
+		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
+		"         --emit-c       also keep the generated C file next to the output\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar check file.pmr\n");
 	exit(2);
@@ -112,13 +171,17 @@ int main(int argc, char **argv) {
 	const char *cmd = argv[1];
 	const char *file = argv[2];
 	const char *out = NULL;
-	int emit_c = 0, timing = 1, run_args = argc, wasm = 0;
+	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0;
+	const char *cc_name = getenv("CC");
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
 		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
 		else if (!strcmp(argv[i], "--time")) timing = 1;
 		else if (!strcmp(argv[i], "--quiet")) timing = 0;
-		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; emit_c = 1; i++; }
+		else if (!strcmp(argv[i], "--release")) release = 1;
+		else if (!strcmp(argv[i], "--cc")) use_cc = 1;
+		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; }
+		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; i++; }
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
@@ -151,25 +214,16 @@ int main(int argc, char **argv) {
 		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");
 		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, wasm ? ".wasm" : "");
 	}
-	snprintf(obj, sizeof obj, "%s.%s", exe, emit_c ? "c" : "o");
-	if (gen_program(obj, emit_c)) return 1;
+	/* the object comes from tinygen directly, or from tinygen's C through a C compiler */
+	int via_c = use_cc || release || emit_c || wasm;
+	snprintf(obj, sizeof obj, "%s.%s", exe, via_c ? "c" : "o");
+	if (gen_program(obj, via_c)) return 1;
 	double t3 = now_ms();
+
+	Toolchain tc = toolchain(cc_name);
+	char libs[4096] = "";
+	if (collect_libraries(&tc, wasm, libs, sizeof libs)) return 1;
 	char cmdline[16384];
-	snprintf(cmdline, sizeof cmdline, "cc %s%s %s %s/rt.o -lm -o %s", emit_c ? "-O1 -w -I" : "", emit_c ? exe_dir : "", obj, exe_dir, exe);
-	/* #library("x") in any module links -lx */
-	char libs[2048] = "";
-	for (u32 mi = 0; mi < mods.n; mi++) {
-		u32 root = mods.v[mi].root;
-		for (u32 i = 0; i < NB(root); i++) {
-			u32 d = extra.v[NA(root) + i];
-			if (NK(d) != N_LIBRARY) continue;
-			if (wasm) { fprintf(stderr, "pomar: #library(\"%s\") cannot link for wasm\n", str_of(NA(d))); return 1; }
-			size_t l = strlen(libs);
-			snprintf(libs + l, sizeof libs - l, " -l%s", str_of(NA(d)));
-		}
-	}
-	snprintf(cmdline, sizeof cmdline, "cc %s %s/rt.o -lm%s -o %s", obj, exe_dir, libs, exe);
-	if (emit_c) snprintf(cmdline, sizeof cmdline, "cc -O1 -w %s %s/rt.o -lm%s -o %s", obj, exe_dir, libs, exe);
 	if (wasm) {
 		/* tinygen writes x86-64 C; the code only assumes 8-byte pointer slots, which wasm32 code reads as uintptr_t */
 		snprintf(cmdline, sizeof cmdline,
@@ -177,12 +231,23 @@ int main(int argc, char **argv) {
 			"clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -Wl,--export=pmr_start -Wl,--max-memory=4294967296 "
 			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o -o %s && rm -f %s.o",
 			exe_dir, obj, obj, obj, exe_dir, exe, obj);
+	} else if (release) {
+		/* optimised: the program and the runtime compiled together */
+		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo /O2 /w %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
+		else snprintf(cmdline, sizeof cmdline, "%s -O2 -w %s %s/../rt/rt.c -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
+	} else if (via_c) {
+		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo /Od /Zi /w %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
+		else snprintf(cmdline, sizeof cmdline, "%s -O0 -g -w %s %s/rt.o -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
+	} else {
+		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, obj, exe_dir, exe, libs);
+		else snprintf(cmdline, sizeof cmdline, "%s %s %s/rt.o -lm%s -o %s", tc.cc, obj, exe_dir, libs, exe);
 	}
 	int rc = system(cmdline);
 	double t4 = now_ms();
-	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms, link %.1f ms, total %.1f ms (%u lines, %u modules)\n",
-		t1 - t0, t2 - t1, t3 - t2, t4 - t3, t4 - t0, total_lines(), mods.n);
-	if (rc != 0) { fprintf(stderr, "pomar: link failed\n"); return 1; }
+	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms, %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
+		t1 - t0, t2 - t1, t3 - t2, via_c ? "c compile and link" : "link", t4 - t3, t4 - t0, total_lines(), mods.n,
+		release ? ", release" : via_c && !wasm ? ", via C" : "");
+	if (rc != 0) { fprintf(stderr, "pomar: %s failed:\n  %s\n", via_c ? "the C compile or link" : "link", cmdline); return 1; }
 	if (!emit_c) remove(obj);
 	if (is_run) {
 		char **av = xcalloc(sizeof(char *) * (size_t)(argc + 2));

@@ -9,7 +9,10 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
                                       # every command prints phase timings on stderr; --quiet hides them
-./build/pomar build file.pmr --emit-c # go through C, for debugging
+./build/pomar build file.pmr --release      # optimised: tinygen's C through the C compiler at -O2
+./build/pomar build file.pmr --cc           # debug, but objects from the C compiler instead of tinygen
+./build/pomar build file.pmr --cc=clang     # pick the C compiler (default: $CC, else cc)
+./build/pomar build file.pmr --emit-c       # also keep the generated C file
 make wasm                             # also builds the wasm32 runtime
 ./build/pomar run file.pmr --target wasm   # wasm32, run under node
 ./build/pomar build file.pmr --target wasm -o prog.wasm
@@ -183,6 +186,15 @@ wasm too, through the host in `rt/wasm/host.mjs`.
 ```
 #link("abs") extern fn c_abs(x: i32) -> i32
 let y = #unsafe c_abs(-3)
+
+#library("SDL2")                         // links SDL2 for every program that imports this module
+#library("SDL2", windows = "SDL2.lib")   // a different name on one OS: linux, macos, windows
+#library("dl", only = linux)             // only on one OS
+#framework("Cocoa", only = macos)        // a macOS framework
 ```
+
+The values are library names, never flags; the compiler spells them for the
+linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
+they are skipped: the host provides the calls.
 
 Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr, s.len()`.
