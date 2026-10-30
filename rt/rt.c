@@ -1,79 +1,164 @@
 /* The runtime linked into every pomarlang program: the memory image and its arenas,
- * maps, printing and formatting, panics, and the few OS calls the std library wraps. */
+ * maps, printing and formatting, panics, and the few OS calls the std library wraps.
+ * It builds for Linux and macOS with libc, and freestanding for wasm32, where a small
+ * host (rt/wasm/host.mjs) provides output, files, time and math. */
 #include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
-#include <math.h>
-#include <sys/mman.h>
-#include <time.h>
-#include <unistd.h>
 
 typedef int64_t i64;
 typedef uint64_t u64;
 typedef uint8_t u8;
 
-/* ---- the image: one reservation, one region per arena depth ---- */
-#define REGION_SHIFT 34              /* 16 GB of address space per depth */
-#define MAX_DEPTH 32
+/* ======================================================================
+ * Platform layer
+ * ====================================================================== */
+#ifdef __wasm__
+#define HOST(name) __attribute__((import_module("env"), import_name(#name)))
+HOST(host_write) void host_write(i64 fd, const u8 *p, i64 n);
+HOST(host_exit) void host_exit(i64 code);
+HOST(host_fmt_f64) i64 host_fmt_f64(double v, i64 prec, u8 *buf);
+HOST(host_parse_f64) i64 host_parse_f64(const u8 *s, i64 n, double *out);
+HOST(host_file_size) i64 host_file_size(const u8 *path, i64 plen);
+HOST(host_file_read) i64 host_file_read(const u8 *path, i64 plen, u8 *dst);
+HOST(host_file_write) i64 host_file_write(const u8 *path, i64 plen, const u8 *data, i64 n);
+HOST(host_stdin_size) i64 host_stdin_size(void);
+HOST(host_stdin_read) void host_stdin_read(u8 *dst);
+HOST(host_argc) i64 host_argc(void);
+HOST(host_arg_len) i64 host_arg_len(i64 i);
+HOST(host_arg_copy) void host_arg_copy(i64 i, u8 *dst);
+HOST(host_now) double host_now(void);
+
+/* freestanding: the C the compiler and clang emit call these */
+void *memcpy(void *d, const void *s, size_t n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
+void *memmove(void *d, const void *s, size_t n) {
+	u8 *a = d; const u8 *b = s;
+	if (a < b) while (n--) *a++ = *b++;
+	else { a += n; b += n; while (n--) *--a = *--b; }
+	return d;
+}
+void *memset(void *d, int c, size_t n) { u8 *a = d; while (n--) *a++ = (u8)c; return d; }
+int memcmp(const void *x, const void *y, size_t n) {
+	const u8 *a = x, *b = y;
+	for (size_t i = 0; i < n; i++) if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+	return 0;
+}
+size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+void abort(void) { host_exit(134); __builtin_unreachable(); }
+
+#define MAX_DEPTH 16
+extern u8 __heap_base;
 static u8 *image;
+static size_t region_size(int d) { return d == 0 ? ((size_t)1 << 30) : ((size_t)192 << 20); }
+static u8 *region_base(int d) { return d == 0 ? image : image + ((size_t)1 << 30) + (size_t)(d - 1) * ((size_t)192 << 20); }
+static void plat_init_image(void) { image = (u8 *)(((uintptr_t)&__heap_base + 4095) & ~(uintptr_t)4095); }
+/* make sure memory exists up to end */
+static void plat_commit(u8 *end) {
+	size_t have = __builtin_wasm_memory_size(0) * 65536;
+	if ((uintptr_t)end <= have) return;
+	size_t need = ((uintptr_t)end - have + 65535) / 65536;
+	if (__builtin_wasm_memory_grow(0, need) == (size_t)-1) { host_write(2, (const u8 *)"out of memory\n", 14); host_exit(1); }
+}
+static void plat_release(u8 *base, size_t used) { memset(base, 0, used); }
+static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64)n); }
+static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
+static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
+i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n, out); }
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAX_DEPTH 32
+#define REGION_SHIFT 34              /* 16 GB of address space per depth */
+static u8 *image;
+static int region_shift = REGION_SHIFT;
+static size_t region_size(int d) { (void)d; return (size_t)1 << region_shift; }
+static u8 *region_base(int d) { return image + ((size_t)d << region_shift); }
+static void plat_init_image(void) {
+	image = mmap(NULL, (size_t)MAX_DEPTH << REGION_SHIFT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	if (image == MAP_FAILED) {
+		region_shift = 30;
+		image = mmap(NULL, (size_t)MAX_DEPTH << 30, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (image == MAP_FAILED) { fprintf(stderr, "cannot reserve memory\n"); exit(1); }
+	}
+}
+static void plat_commit(u8 *end) { (void)end; }
+/* keep the memory zero for the next block, and give big blocks back to the OS */
+static void plat_release(u8 *base, size_t used) {
+	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
+	else memset(base, 0, used);
+}
+static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
+static void plat_exit(int code) { fflush(stdout); exit(code); }
+static int fmt_f64(double v, i64 prec, char *b) {
+	int n;
+	if (prec >= 0) return snprintf(b, 64, "%.*f", (int)prec, v);
+	n = snprintf(b, 64, "%.15g", v);
+	if (strtod(b, NULL) != v) n = snprintf(b, 64, "%.17g", v);
+	int has = 0; for (int i = 0; i < n; i++) if (b[i] == '.' || b[i] == 'e' || b[i] == 'n' || b[i] == 'i') has = 1;
+	if (!has && n < 60) { b[n++] = '.'; b[n++] = '0'; }
+	return n;
+}
+i64 rt_parse_float(const u8 *s, i64 n, double *out) {
+	char b[128];
+	if (n <= 0 || n >= (i64)sizeof b) return 0;
+	memcpy(b, s, (size_t)n); b[n] = 0;
+	char *end; double d = strtod(b, &end);
+	if (end != b + n) return 0;
+	*out = d; return 1;
+}
+#endif
+
+/* ======================================================================
+ * Arenas: one region of the image per depth, a bump pointer in each
+ * ====================================================================== */
 static u8 *bump[MAX_DEPTH];
 static int depth;
 
-static void rt_init_image(void) {
-	size_t size = (size_t)MAX_DEPTH << REGION_SHIFT;
-	image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (image == MAP_FAILED) {
-		/* fall back to a smaller reservation */
-		size = (size_t)MAX_DEPTH << 30;
-		image = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-		if (image == MAP_FAILED) { fprintf(stderr, "cannot reserve memory\n"); exit(1); }
-		for (int i = 0; i < MAX_DEPTH; i++) bump[i] = image + ((size_t)i << 30);
-		return;
-	}
-	for (int i = 0; i < MAX_DEPTH; i++) bump[i] = image + ((size_t)i << REGION_SHIFT);
-}
-
 void rt_panic(const char *msg, i64 len, const char *file, i64 line);
 
+static void *bump_alloc(int d, i64 size, i64 align) {
+	u8 *p = (u8 *)(((uintptr_t)bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
+	if ((size_t)(p + size - region_base(d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
+	bump[d] = p + size;
+	plat_commit(bump[d]);
+	return p;  /* fresh memory is zero; reused arena memory is cleared on reset */
+}
 void *rt_alloc(i64 size, i64 align) {
 	if (size < 0) rt_panic("negative allocation size", 24, "", 0);
-	u8 *p = (u8 *)(((uintptr_t)bump[depth] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
-	bump[depth] = p + size;
-	return p;  /* fresh pages are zero; reused arena memory is cleared on reset */
+	return bump_alloc(depth, size, align);
 }
-void *rt_alloc_outer(i64 size, i64 align) {
-	int d = depth > 0 ? depth - 1 : 0;
-	u8 *p = (u8 *)(((uintptr_t)bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
-	bump[d] = p + size;
-	return p;
-}
+void *rt_alloc_outer(i64 size, i64 align) { return bump_alloc(depth > 0 ? depth - 1 : 0, size, align); }
 void rt_arena_push(void) {
 	if (depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	depth++;
+	bump[depth] = region_base(depth);
 }
 void rt_arena_pop(void) {
-	u8 *base = image + ((size_t)depth << REGION_SHIFT);
-	size_t used = (size_t)(bump[depth] - base);
-	/* keep the memory zero for the next block, and give big blocks back to the OS */
-	if (used > (64u << 20)) madvise(base, used, MADV_DONTNEED);
-	else memset(base, 0, used);
+	u8 *base = region_base(depth);
+	plat_release(base, (size_t)(bump[depth] - base));
 	bump[depth] = base;
 	depth--;
 }
 int rt_arena_depth(void) { return depth; }
 
-/* ---- output ---- */
+/* ======================================================================
+ * Output and formatting
+ * ====================================================================== */
 static char obuf[1 << 16];
 static size_t olen;
-static void oflush(void) { if (olen) { fwrite(obuf, 1, olen, stdout); olen = 0; } fflush(stdout); }
+static void oflush(void) { if (olen) { plat_write(1, obuf, olen); olen = 0; } }
 static void owrite(const void *p, size_t n) {
-	if (n > sizeof obuf / 2) { oflush(); fwrite(p, 1, n, stdout); return; }
+	if (n > sizeof obuf / 2) { oflush(); plat_write(1, p, n); return; }
 	if (olen + n > sizeof obuf) oflush();
 	memcpy(obuf + olen, p, n); olen += n;
 }
 
-/* A sink is either stdout, stderr, or a String being built at the top of the current arena. */
+/* A sink is stdout, stderr, or a String being built at the top of the current arena. */
 typedef struct { u64 ptr; i64 len, cap; } RtString;
 #define SPTR(s) ((u8 *)(uintptr_t)(s)->ptr)
 static int sink_kind;          /* 0 stdout, 1 stderr, 2 string */
@@ -81,9 +166,10 @@ static RtString *sink_str;
 
 static void sink_write(const void *p, size_t n) {
 	if (sink_kind == 0) owrite(p, n);
-	else if (sink_kind == 1) { oflush(); fwrite(p, 1, n, stderr); }
+	else if (sink_kind == 1) { oflush(); plat_write(2, p, n); }
 	else {
 		/* the string sits at the top of the arena and grows in place */
+		plat_commit(SPTR(sink_str) + sink_str->len + n);
 		memcpy(SPTR(sink_str) + sink_str->len, p, n);
 		sink_str->len += (i64)n;
 		bump[depth] = SPTR(sink_str) + sink_str->len;
@@ -94,40 +180,55 @@ void rt_sink_stderr(void) { sink_kind = 1; }
 void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = (u64)(uintptr_t)bump[depth]; s->len = 0; s->cap = 0; }
 void rt_sink_end(void) {
 	if (sink_kind == 2) sink_str->cap = sink_str->len;
-	if (sink_kind == 1) fflush(stderr);
 	sink_kind = 0;
 }
+
+static int fmt_u64(u64 v, char *b) {
+	char t[24]; int n = 0;
+	do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+	for (int i = 0; i < n; i++) b[i] = t[n - 1 - i];
+	return n;
+}
+static int fmt_i64(i64 v, char *b) {
+	if (v < 0) { b[0] = '-'; return 1 + fmt_u64((u64)0 - (u64)v, b + 1); }
+	return fmt_u64((u64)v, b);
+}
 void rt_put_str(const u8 *p, i64 n) { sink_write(p, (size_t)n); }
-void rt_put_i64(i64 v) { char b[32]; int n = snprintf(b, sizeof b, "%lld", (long long)v); sink_write(b, (size_t)n); }
-void rt_put_u64(u64 v) { char b[32]; int n = snprintf(b, sizeof b, "%llu", (unsigned long long)v); sink_write(b, (size_t)n); }
-void rt_put_f64(double v, i64 prec) {
-	char b[64]; int n;
-	if (prec >= 0) n = snprintf(b, sizeof b, "%.*f", (int)prec, v);
-	else {
-		n = snprintf(b, sizeof b, "%.15g", v);
-		if (strtod(b, NULL) != v) n = snprintf(b, sizeof b, "%.17g", v);
-		int has = 0; for (int i = 0; i < n; i++) if (b[i] == '.' || b[i] == 'e' || b[i] == 'n' || b[i] == 'i') has = 1;
-		if (!has && n < 60) { b[n++] = '.'; b[n++] = '0'; }
-	}
+void rt_put_i64(i64 v) { char b[32]; sink_write(b, (size_t)fmt_i64(v, b)); }
+void rt_put_u64(u64 v) { char b[32]; sink_write(b, (size_t)fmt_u64(v, b)); }
+void rt_put_f64(double v, i64 prec) { char b[400]; int n = fmt_f64(v, prec, b); sink_write(b, (size_t)n); }
+void rt_put_bool(i64 v) { if (v) sink_write("true", 4); else sink_write("false", 5); }
+void rt_put_hex(u64 v) {
+	char b[24]; int n = 0; char t[20]; int k = 0;
+	do { t[k++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
+	b[n++] = '0'; b[n++] = 'x';
+	while (k) b[n++] = t[--k];
 	sink_write(b, (size_t)n);
 }
-void rt_put_bool(i64 v) { if (v) sink_write("true", 4); else sink_write("false", 5); }
-void rt_put_hex(u64 v) { char b[32]; int n = snprintf(b, sizeof b, "0x%llx", (unsigned long long)v); sink_write(b, (size_t)n); }
-void rt_put_pad(i64 width, i64 used) { for (i64 i = used; i < width; i++) sink_write(" ", 1); }
 
+static void err_write(const char *s, size_t n) { plat_write(2, s, n); }
+static void err_str(const char *s) { err_write(s, strlen(s)); }
 void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
 	oflush();
-	if (file && *file) fprintf(stderr, "%s:%lld: panic: %.*s\n", file, (long long)line, (int)len, msg);
-	else fprintf(stderr, "panic: %.*s\n", (int)len, msg);
-	exit(101);
+	if (file && *file) {
+		char b[32];
+		err_str(file); err_write(":", 1); err_write(b, (size_t)fmt_i64(line, b)); err_str(": ");
+	}
+	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
+	plat_exit(101);
 }
 void rt_panic_bounds(i64 i, i64 len, const char *file, i64 line) {
-	char b[128]; int n = snprintf(b, sizeof b, "index %lld out of range for length %lld", (long long)i, (long long)len);
+	char b[128]; int n = 0;
+	memcpy(b, "index ", 6); n = 6;
+	n += fmt_i64(i, b + n);
+	memcpy(b + n, " out of range for length ", 25); n += 25;
+	n += fmt_i64(len, b + n);
 	rt_panic(b, n, file, line);
 }
 void rt_panic_full(const char *what, const char *file, i64 line) {
-	char b[256]; int n = snprintf(b, sizeof b, "%s full", what);
-	rt_panic(b, n, file, line);
+	char b[256]; size_t k = strlen(what); if (k > 200) k = 200;
+	memcpy(b, what, k); memcpy(b + k, " full", 5);
+	rt_panic(b, (i64)(k + 5), file, line);
 }
 
 /* ---- maps: open addressing, keys of plain types or Str ---- */
@@ -220,14 +321,6 @@ i64 rt_parse_int(const u8 *s, i64 n, i64 *out) {
 	*out = neg ? -v : v;
 	return 1;
 }
-i64 rt_parse_float(const u8 *s, i64 n, double *out) {
-	char b[128];
-	if (n <= 0 || n >= (i64)sizeof b) return 0;
-	memcpy(b, s, (size_t)n); b[n] = 0;
-	char *end; double d = strtod(b, &end);
-	if (end != b + n) return 0;
-	*out = d; return 1;
-}
 i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 	u8 c = s[i];
 	if (c < 0x80) { *cp = c; return 1; }
@@ -238,7 +331,38 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 	*cp = v; return len;
 }
 
-/* ---- the OS, for std/os ---- */
+/* ======================================================================
+ * The OS, for std/os
+ * ====================================================================== */
+#ifdef __wasm__
+i64 rt_argc(void) { return host_argc(); }
+const u8 *rt_argv(i64 i) {
+	i64 n = host_arg_len(i);
+	u8 *p = rt_alloc(n + 1, 1);
+	host_arg_copy(i, p);
+	return p;
+}
+i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
+i64 rt_read_file(const u8 *path, i64 plen, u8 **out) {
+	i64 n = host_file_size(path, plen);
+	if (n < 0) return -1;
+	u8 *buf = rt_alloc(n, 16);
+	if (host_file_read(path, plen, buf) != n) return -1;
+	*out = buf;
+	return n;
+}
+i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) { return host_file_write(path, plen, data, n); }
+double rt_now(void) { return host_now(); }
+void rt_exit(i64 code) { oflush(); plat_exit((int)code); }
+void rt_sleep(double s) { (void)s; }
+i64 rt_read_stdin(u8 **out) {
+	i64 n = host_stdin_size();
+	u8 *p = rt_alloc(n, 16);
+	host_stdin_read(p);
+	*out = p;
+	return n;
+}
+#else
 static int g_argc; static char **g_argv;
 i64 rt_argc(void) { return g_argc; }
 const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
@@ -266,7 +390,7 @@ i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) {
 	return w == (size_t)n;
 }
 double rt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
-void rt_exit(i64 code) { oflush(); exit((int)code); }
+void rt_exit(i64 code) { oflush(); plat_exit((int)code); }
 void rt_sleep(double s) { struct timespec ts; ts.tv_sec = (time_t)s; ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9); nanosleep(&ts, NULL); }
 i64 rt_read_stdin(u8 **out) {
 	size_t cap = 1 << 16, n = 0;
@@ -276,16 +400,8 @@ i64 rt_read_stdin(u8 **out) {
 	u8 *p = rt_alloc((i64)n, 16); memcpy(p, buf, n); free(buf);
 	*out = p; return (i64)n;
 }
+#endif
 
-/* ---- entry ---- */
-extern void pmr_entry(void);
-int main(int argc, char **argv) {
-	g_argc = argc; g_argv = argv;
-	rt_init_image();
-	pmr_entry();
-	oflush();
-	return 0;
-}
 void rt_str_trim(u8 *s) {
 	const u8 *p = str_ptr8(s); i64 n = str_len8(s);
 	while (n > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == '\n' || p[0] == '\r')) { p++; n--; }
@@ -300,3 +416,28 @@ i64 rt_str_cmp(const u8 *a, const u8 *b) {
 	if (c) return c;
 	return na < nb ? -1 : na > nb ? 1 : 0;
 }
+
+/* ======================================================================
+ * Entry
+ * ====================================================================== */
+extern void pmr_entry(void);
+static void rt_init(void) {
+	plat_init_image();
+	for (int i = 0; i < MAX_DEPTH; i++) bump[i] = region_base(i);
+}
+#ifdef __wasm__
+__attribute__((export_name("pmr_start"))) void pmr_start(void) {
+	rt_init();
+	pmr_entry();
+	oflush();
+}
+#else
+int main(int argc, char **argv) {
+	g_argc = argc; g_argv = argv;
+	rt_init();
+	pmr_entry();
+	oflush();
+	fflush(stdout);
+	return 0;
+}
+#endif

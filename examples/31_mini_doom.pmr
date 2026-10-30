@@ -1,0 +1,81 @@
+// A small Doom-like game, and a tour of loading real binary game assets.
+// The supplied Freedoom WAD supplies the map, palette, textures, flats,
+// sprites and font. This is an independent, deliberately small game; it is
+// not a source port and does not reproduce Doom's simulation exactly.
+//
+//   ./build/pomar run examples/31_mini_doom.pmr -- --frames 30
+//   ./build/pomar run examples/31_mini_doom.pmr -- --wad path/to/freedoom1-e1m1.wad
+//
+// This version has no window and no input handling: it is a software
+// renderer that runs headless. `--frames N` plays N frames of a scripted
+// walk from the player start in E1M1 (forward, running, a left turn, one
+// press of the use key), drawing each one into a 320 x 200 pixel array, and
+// saves the last frame as mini_doom.png in the current directory.
+//
+// Included: solid walls, stairs, falling, lifts, locked/secret doors, sector
+// lighting, animated liquids, damaging floors, pickups, four enemy types
+// with simple pursuit, wall and flat textures with the WAD palette and
+// light levels, sprites, a see-through middle texture pass, a small status
+// bar. Left out: shooting, imp fireballs, barrel explosions, weapon animation,
+// sound, the automap and every kind of input.
+//
+// Read downwards: bytes (lib/doom_wad) -> pictures and map (lib/doom_data)
+// -> movement and rules (lib/doom_game) -> rendering (lib/doom_render).
+import "std/os"
+import "lib/png"
+import "lib/doom_data" as d
+import "lib/doom_game" as game
+import "lib/doom_render" as render
+
+// The walk: what the player does on a given frame.
+fn script_forward(frame: int) -> f64 { return 1.0 }
+fn script_running(frame: int) -> bool { return frame >= 10 }
+fn script_turn(frame: int) -> f64 {
+    // A slow left turn in the middle of the walk, radians per frame.
+    return if (frame >= 12) and (frame < 24) then 0.035 else 0.0
+}
+fn script_use(frame: int) -> bool { return frame == 20 }
+
+fn main() {
+    let mut frames = 30
+    let mut path = "data/freedoom1-e1m1.wad"
+    let argv = os::args()
+    let mut i = 0
+    while i < argv.len() {
+        let option = argv[i]
+        if option.eq("--frames") {
+            set i += 1
+            if i >= argv.len() then panic("mini doom: --frames needs a positive count")
+            set frames = argv[i].parse_int() orelse 0
+            if frames <= 0 then panic("mini doom: --frames needs a positive count")
+        } else if option.eq("--wad") {
+            set i += 1
+            if i >= argv.len() then panic("mini doom: --wad needs one path")
+            set path = argv[i]
+        } else {
+            panic("mini doom: unknown option: {}", option)
+        }
+        set i += 1
+    }
+
+    let t0 = os::now()
+    d::load_all(path)
+    game::reset()
+    render::load_font()
+    let t1 = os::now()
+    eprintln("loaded {} sectors, {} segs, {} textures in {.1} ms", d::sectors.len(), d::segs.len(),
+        d::textures.len(), (t1 - t0) * 1000.0)
+
+    let mut drawn = 0
+    for frame in 0..frames {
+        set d::player.yaw += script_turn(frame)
+        if script_use(frame) then game::use_ahead()
+        game::tick(script_forward(frame), 0.0, script_running(frame))
+        render::render()
+        set drawn += 1
+    }
+    let t2 = os::now()
+    eprintln("{} frames in {.1} ms", drawn, (t2 - t1) * 1000.0)
+    let saved = png::save("mini_doom.png", render::W, render::H, &render::rgb)
+    println("drew {} frames; saved mini_doom.png: {}", drawn, saved)
+}
