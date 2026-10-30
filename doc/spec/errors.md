@@ -77,7 +77,7 @@ if let f = open(path) {
 
 If the error is own, `orelse 0` and `else { }` without a binding are the
 error `e not consumed, bind it`. The error must be logged, returned, or
-`forget`-ed by name.
+ended with `#unsafe forget(own e)`.
 
 ## 5. Matching the error
 
