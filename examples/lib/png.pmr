@@ -1,0 +1,105 @@
+// PNG output: RGB pixels in, a valid PNG file out. The deflate stream uses
+// stored blocks, which keeps the writer short and the output exact.
+import "std/os"
+
+static CRC_TABLE = make_crc_table()
+
+fn make_crc_table() -> Array(u32) {
+    let mut t = Array(u32, len = 256)
+    for n in 0..256 {
+        let mut c: u32 = #cast(u32, n)
+        for k in 0..8 {
+            if (c & 1) == 1 {
+                set c = 0xedb88320 ^ (c >> 1)
+            } else {
+                set c = c >> 1
+            }
+        }
+        set t[n] = c
+    }
+    return t
+}
+
+fn crc(data: *Array(u8), from: int, to: int) -> u32 {
+    let mut c: u32 = 0xffffffff
+    for i in from..to {
+        set c = CRC_TABLE[#cast(int, (c ^ data[i]) & 0xff)] ^ (c >> 8)
+    }
+    return c ^ 0xffffffff
+}
+
+fn put32(out: *mut Array(u8), v: u32) {
+    push(mut out, #cast(u8, (v >> 24) & 0xff))
+    push(mut out, #cast(u8, (v >> 16) & 0xff))
+    push(mut out, #cast(u8, (v >> 8) & 0xff))
+    push(mut out, #cast(u8, v & 0xff))
+}
+
+fn put_str(out: *mut Array(u8), s: Str) {
+    for b in s { push(mut out, b) }
+}
+
+// Appends a chunk: length, type, data, crc over type and data.
+fn chunk(out: *mut Array(u8), kind: Str, data: *Array(u8)) {
+    put32(mut out, #cast(u32, data.len()))
+    let start = out.len()
+    put_str(mut out, kind)
+    for b in data { push(mut out, b) }
+    put32(mut out, crc(out, start, out.len()))
+}
+
+// Encodes w x h RGB pixels (3 bytes each, rows top to bottom) as a PNG.
+pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
+    let row = (w * 3) + 1
+    let raw_len = row * h
+    let blocks = (raw_len + 65534) / 65535
+    let mut out = Array(u8, cap = raw_len + (blocks * 5) + 100)
+    put_str(&mut out, "\x89PNG\r\n\x1a\n")
+
+    let mut ihdr = Array(u8, cap = 13)
+    put32(&mut ihdr, #cast(u32, w))
+    put32(&mut ihdr, #cast(u32, h))
+    push(&mut ihdr, 8)    // bit depth
+    push(&mut ihdr, 2)    // colour type: RGB
+    push(&mut ihdr, 0)
+    push(&mut ihdr, 0)
+    push(&mut ihdr, 0)
+    chunk(&mut out, "IHDR", &ihdr)
+
+    // the zlib stream: header, stored blocks over the filtered rows, adler32
+    let mut z = Array(u8, cap = raw_len + (blocks * 5) + 6)
+    push(&mut z, 0x78)
+    push(&mut z, 0x01)
+    let mut a: u32 = 1
+    let mut b: u32 = 0
+    let mut left = raw_len
+    let mut pos = 0
+    while left > 0 {
+        let n = min(left, 65535)
+        push(&mut z, if left == n then 1 else 0)
+        push(&mut z, #cast(u8, n & 0xff))
+        push(&mut z, #cast(u8, (n >> 8) & 0xff))
+        push(&mut z, #cast(u8, (~n) & 0xff))
+        push(&mut z, #cast(u8, ((~n) >> 8) & 0xff))
+        for k in pos..(pos + n) {
+            let y = k / row
+            let x = k % row
+            let v: u8 = if x == 0 then 0 else rgb[(y * (w * 3)) + (x - 1)]
+            push(&mut z, v)
+            set a = (a + v) % 65521
+            set b = (b + a) % 65521
+        }
+        set pos += n
+        set left -= n
+    }
+    put32(&mut z, (b << 16) | a)
+    chunk(&mut out, "IDAT", &z)
+    let empty = Array(u8, cap = 0)
+    chunk(&mut out, "IEND", &empty)
+    return out
+}
+
+pub fn save(path: Str, w: int, h: int, rgb: *Array(u8)) -> bool {
+    let data = encode(w, h, rgb)
+    if let done = os::write_file(path, as_str(data)) { return true } else e { return false }
+}
