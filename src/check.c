@@ -119,7 +119,7 @@ typedef struct { u32 decl; u32 n; TypeId args[16]; u32 result; u32 tok; } Inst;
 static VEC(Inst) type_insts;
 static VEC(Inst) fn_insts;
 static VecU32 pending_insts;
-static Inst *inst_ctx;   /* the function instance being checked, for error notes */
+static u32 inst_ctx = NONE;   /* index in fn_insts of the instance being checked, for error notes (an index: fn_insts grows meanwhile) */
 
 static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 	VEC(Inst) *v = vv;
@@ -272,7 +272,7 @@ static TypeId resolve_type(u32 n) {
 		TypeId t = type_new(TY_STRUCT, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
 		for (u32 i = 0; i < NB(n); i++) { TField f = {TOKSTR(NT(extra.v[NA(n) + i])), T_BAD_ID, 0, NT(extra.v[NA(n) + i])}; vpush(tfields, f); }
-		for (u32 i = 0; i < NB(n); i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[NA(n) + i]));
+		for (u32 i = 0; i < NB(n); i++) { TypeId fty = resolve_type(NA(extra.v[NA(n) + i])); tfields.v[types.v[t].fields + i].type = fty; }   /* resolve_type may grow tfields */
 		/* identical anonymous structs are one type */
 		for (TypeId o = T_FIXED_COUNT; o < t; o++) {
 			Type *a = &types.v[o], *b = &types.v[t];
@@ -291,8 +291,9 @@ static TypeId resolve_type(u32 n) {
 		TypeId t = type_new(TY_BLOCK, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = np;
 		for (u32 i = 0; i < np; i++) { u32 p = extra.v[ps + i]; TField f = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1u : 0u, NT(p)}; vpush(tfields, f); }
-		for (u32 i = 0; i < np; i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[ps + i]));
-		types.v[t].b = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
+		for (u32 i = 0; i < np; i++) { TypeId pty = resolve_type(NA(extra.v[ps + i])); tfields.v[types.v[t].fields + i].type = pty; }
+		TypeId rty = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
+		types.v[t].b = rty;
 		types.v[t].flags |= TF_DONE;
 		return t;
 	}
@@ -308,7 +309,7 @@ static void fill_fields(TypeId t, u32 start, u32 count) {
 		for (u32 j = 0; j < i; j++) if (tfields.v[types.v[t].fields + j].name == TOKSTR(NT(f))) error_at(NT(f), "field %s declared twice", str_of(TOKSTR(NT(f))));
 		TField tf = {TOKSTR(NT(f)), T_BAD_ID, 0, NT(f)}; vpush(tfields, tf);
 	}
-	for (u32 i = 0; i < count; i++) tfields.v[types.v[t].fields + i].type = resolve_type(NA(extra.v[start + i]));
+	for (u32 i = 0; i < count; i++) { TypeId fty = resolve_type(NA(extra.v[start + i])); tfields.v[types.v[t].fields + i].type = fty; }   /* resolve_type may grow tfields */
 }
 
 /* ---- collection ---- */
@@ -406,7 +407,8 @@ static void fill_type(u32 d, TypeId t) {
 			else if (NA(v) != NONE) {
 				types.v[vt].fields = tfields.n; types.v[vt].count = 1;
 				TField tf = {S_value, T_BAD_ID, 0, NT(v)}; vpush(tfields, tf);
-				tfields.v[types.v[vt].fields].type = resolve_type(NA(v));
+				TypeId pty = resolve_type(NA(v));   /* may grow tfields: store after */
+				tfields.v[types.v[vt].fields].type = pty;
 			}
 			tfields.v[types.v[t].fields + i].type = vt;
 		}
@@ -508,8 +510,9 @@ static const char *inst_name(u32 d, const TypeId *args, u32 n) {
 
 /* after an error inside an instance: which one, and where it was made */
 static void inst_error_note(void) {
-	if (!inst_ctx) return;
-	note_at(inst_ctx->tok, "in %s, instantiated here", inst_name(inst_ctx->decl, inst_ctx->args, inst_ctx->n));
+	if (inst_ctx == NONE) return;
+	Inst *c = &fn_insts.v[inst_ctx];
+	note_at(c->tok, "in %s, instantiated here", inst_name(c->decl, c->args, c->n));
 }
 
 /* ffi: only scalars and pointers to them cross */
@@ -1028,6 +1031,7 @@ static TypeId check_ident(u32 n, TypeId exp) {
 	}
 	case D_STATIC: {
 		TypeId t = static_type((u32)d);
+		dd = &decls.v[d];   /* checking the initializer may have grown decls */
 		if (dd->flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
 		set_type(n, t);
 		narrow_lookup(n);
@@ -1156,6 +1160,15 @@ static void gather_args(u32 n, u32 recv) {
 	u32 na = extra.v[rec];
 	for (u32 i = 0; i < na; i++) vpush(argbuf, extra.v[rec + 1 + i]);
 	call_args = argbuf.v; call_nargs = argbuf.n;
+}
+
+/* after an error: check the remaining arguments for their own errors. Each check may gather the
+   arguments of a nested call into argbuf (and move it), so work from a copy. */
+static void check_args_loose(u32 from, int skip_blocks) {
+	u32 n = call_nargs, *c = xrealloc(NULL, (n + 1) * sizeof *c);
+	memcpy(c, call_args, n * sizeof *c);
+	for (u32 i = from; i < n; i++) if (!skip_blocks || NK(c[i]) != N_BLOCKEXPR) check_expr(c[i], NONE);
+	free(c);
 }
 
 static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
@@ -1478,13 +1491,13 @@ static u32 generic_type_decl(u32 tyname) {
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
 		error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(decls.v[d].name));
-		for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE);
+		check_args_loose(0, 1);
 		in_unsafe = 0;
 		return set_type(n, T_BAD_ID);
 	}
 	if (decls.v[d].flags & DF_GENERIC) {
 		u32 d2 = infer_call(n, d);
-		if (d2 == NONE) { for (u32 i = 0; i < call_nargs; i++) if (NK(call_args[i]) != N_BLOCKEXPR) check_expr(call_args[i], NONE); in_unsafe = 0; return set_type(n, T_BAD_ID); }
+		if (d2 == NONE) { check_args_loose(0, 1); in_unsafe = 0; return set_type(n, T_BAD_ID); }
 		d = d2;
 	}
 	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
@@ -1522,7 +1535,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
-		for (u32 i = 1; i < call_nargs; i++) check_expr(call_args[i], NONE);
+		check_args_loose(1, 0);
 		return set_type(n, T_BAD_ID);
 	}
 	u32 callee = NA(n);
@@ -1555,12 +1568,12 @@ static TypeId check_call(u32 n, TypeId exp) {
 			Decl *dd = &decls.v[d];
 			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; return finish_user_call(n, (u32)d, exp); }
 			error_at(NT(callee), "%s is not a function", str_of(name));
-			for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE);
+			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
-		for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE);
+		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
 	}
 	if (NK(callee) == N_QUAL) {
@@ -1585,7 +1598,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	TypeId t = gd != NONE ? infer_constructor(NA(tyref), gd, call_args, call_nargs, exp) : resolve_type_name(NA(tyref), 1);
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
-	if (ty->kind == TY_BAD) { for (u32 i = 0; i < call_nargs; i++) check_expr(call_args[i], NONE); return set_type(n, T_BAD_ID); }
+	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 	if (ty->kind != TY_STRUCT) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
@@ -2383,7 +2396,8 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 		for (u32 i = 0; i < na; i++) {
 			u32 a = extra.v[NA(n) + i];
 			if (NK(a) != N_NAMED) { error_at(NT(a), "struct literals name every field"); continue; }
-			tfields.v[types.v[t].fields + i].type = check_value(NA(a), NONE, MV_MOVE);
+			TypeId fty = check_value(NA(a), NONE, MV_MOVE);   /* may grow tfields: store after */
+			tfields.v[types.v[t].fields + i].type = fty;
 		}
 		/* intern by shape */
 		for (TypeId o = T_FIXED_COUNT; o < t; o++) {
@@ -3103,9 +3117,9 @@ static void reset_fn_state(void) {
 }
 
 static void check_fn(u32 d) {
-	Decl *dd = &decls.v[d];
-	cur_mod = dd->mod;
-	fsig_id = dd->aux;
+	/* decls grows while locals are declared: never keep a Decl pointer across that */
+	cur_mod = decls.v[d].mod;
+	fsig_id = decls.v[d].aux;
 	fsig = &sigs.v[fsig_id];
 	fret = fsig->ret;
 	reset_fn_state();
@@ -3123,12 +3137,12 @@ static void check_fn(u32 d) {
 		sparams.v[fsig->pstart + i].decl = pd;
 		fsig = &sigs.v[fsig_id];
 	}
-	u32 body = extra.v[NA(dd->node) + 3];
+	u32 body = extra.v[NA(decls.v[d].node) + 3];
 	check_block(body);
 	fsig = &sigs.v[fsig_id];
 	if (reach && fret != T_NOTHING_ID && types.v[fret].kind != TY_BAD) {
-		if (fret == T_NEVER_ID) error_at(NT(body), "%s returns Never but its end is reachable", str_of(dd->name));
-		else error_at(NT(body), "missing return at the end of %s", str_of(dd->name));
+		if (fret == T_NEVER_ID) error_at(NT(body), "%s returns Never but its end is reachable", str_of(decls.v[d].name));
+		else error_at(NT(body), "missing return at the end of %s", str_of(decls.v[d].name));
 	}
 	scope_pop(NT(body));
 	fsig = &sigs.v[fsig_id];
@@ -3221,9 +3235,9 @@ void check_program(void) {
 		for (u32 k = 0; k < fn_insts.n; k++) if (fn_insts.v[k].result == d2) { fi = &fn_insts.v[k]; break; }
 		u32 idx = (u32)(fi - fn_insts.v);
 		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
-		inst_ctx = &fn_insts.v[idx];
+		inst_ctx = idx;
 		check_fn(d2);
-		inst_ctx = NULL;
+		inst_ctx = NONE;
 		tenv.n = 0;
 		if (!(decls.v[d2].flags & DF_INLINE)) vpush(fn_order, d2);
 	}

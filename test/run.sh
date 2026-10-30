@@ -4,7 +4,7 @@
 # If test/ok/<name>.aborts exists, the program must exit nonzero, its stdout must
 # match <name>.out, and every nonblank line of <name>.stderr must be in its stderr.
 cd "$(dirname "$0")/.."
-POMAR="./build/pomar"
+POMAR="${POMAR:-./build/pomar}"
 pass=0; fail=0
 tmp=$(mktemp -d)
 for f in test/ok/*.pmr; do
