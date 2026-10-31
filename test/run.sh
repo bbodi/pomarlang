@@ -76,6 +76,13 @@ wr=$(tail -n 1 "$tmp/wasm.out")
 wp=${wr%% passed*}
 wf=${wr#*, }; wf=${wf%% failed*}
 case "$wp$wf" in *[!0-9]*|"") echo "FAIL test/wasm.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
+# the C ABI matrix: structs by value to C, in every native build mode
+sh test/abi.sh > "$tmp/abi.out" 2>&1
+sed '$d' "$tmp/abi.out" | grep -v '^$'
+ar=$(tail -n 1 "$tmp/abi.out")
+ap=${ar%% passed*}
+af=${ar#*, }; af=${af%% failed*}
+case "$ap$af" in *[!0-9]*|"") echo "FAIL test/abi.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+ap)); fail=$((fail+af)) ;; esac
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]

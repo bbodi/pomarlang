@@ -7,7 +7,7 @@ POMAR="./build/pomar"
 if [ ! -f build/rt_wasm.o ] || ! command -v node >/dev/null 2>&1; then echo "skipped: no wasm runtime or node"; echo "0 passed, 0 failed"; exit 0; fi
 pass=0; fail=0
 tmp=$(mktemp -d)
-for name in pool_api copy_deep_fixed_pool pool pool_own index_overload ffi_structs; do
+for name in pool_api copy_deep_fixed_pool pool pool_own index_overload ffi_structs ffi_abi; do
 	if ! $POMAR build "test/ok/$name.pmr" --target wasm --quiet -o "$tmp/$name.wasm" 2> "$tmp/$name.err"; then
 		echo "FAIL test/ok/$name.pmr: does not compile for wasm"; sed 's/^/    /' "$tmp/$name.err" | head -10; fail=$((fail+1)); continue
 	fi
@@ -24,6 +24,9 @@ for f in test/wasm_err/*.pmr; do
 	done < "$tmp/want.txt"
 	if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
 done
+# the pointer-holding structs of the ABI matrix are refused as a whole under wasm
+if $POMAR build test/ok/ffi_abi_ptr.pmr --target wasm --quiet -o "$tmp/err.wasm" 2> "$tmp/err.txt"; then echo "FAIL test/ok/ffi_abi_ptr.pmr: compiled for wasm"; fail=$((fail+1));
+elif grep -qF "holds a pointer" "$tmp/err.txt"; then pass=$((pass+1)); else echo "FAIL test/ok/ffi_abi_ptr.pmr: wrong wasm error"; fail=$((fail+1)); fi
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
