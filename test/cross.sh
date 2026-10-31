@@ -10,7 +10,7 @@ pass=0; fail=0
 tmp=$(mktemp -d)
 for t in "linux-x64:ELF 64-bit.*x86-64" "linux-arm64:ELF 64-bit.*aarch64" "macos-x64:Mach-O 64-bit x86_64 executable" "macos-arm64:Mach-O 64-bit arm64 executable" "windows-x64:PE32+ executable.*x86-64"; do
 	target=${t%%:*}; want=${t#*:}
-	for f in test/ok/abort_assert.pmr test/ok/c_source.pmr test/ok/ffi_structs.pmr test/project; do
+	for f in test/ok/abort_assert.pmr test/ok/c_source.pmr test/ok/ffi_structs.pmr test/ok/thread_basic.pmr test/project; do
 		[ -e "$f" ] || continue
 		for mode in "" --release; do
 			if ! $POMAR build "$f" --quiet --target $target $mode -o "$tmp/prog" 2> "$tmp/err"; then

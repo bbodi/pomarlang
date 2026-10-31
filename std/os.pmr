@@ -1,16 +1,11 @@
 // The operating system: arguments, files, time, exit.
+//
+// What differs by OS is in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
+// declares the same private functions: arg_count, arg, file_bytes, put_file, delete_file,
+// stdin_bytes and pause. Time and exit stay in the runtime, which needs them itself.
 
-#link("rt_argc") extern fn rt_argc() -> int
-#link("rt_argv") extern fn rt_argv(i: int) -> *u8
-#link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
-#link("rt_file_size") extern fn rt_file_size(path: *u8, plen: int) -> int
-#link("rt_file_read") extern fn rt_file_read(path: *u8, plen: int, buf: *mut u8, n: int) -> int
-#link("rt_write_file") extern fn rt_write_file(path: *u8, plen: int, data: *u8, n: int) -> int
-#link("rt_remove_file") extern fn rt_remove_file(path: *u8, plen: int) -> int
-#link("rt_read_stdin") extern fn rt_read_stdin(out: *mut *u8) -> int
 #link("rt_now") extern fn rt_now() -> f64
 #link("rt_exit") extern fn rt_exit(code: int)
-#link("rt_sleep") extern fn rt_sleep(seconds: f64)
 
 pub error NotFound { path: Str }
 pub error WriteFailed { path: Str }
@@ -18,48 +13,34 @@ pub error IoError = NotFound | WriteFailed
 
 // The program's arguments, without the program name.
 pub fn args() -> Array(Str) {
-    let n = #unsafe rt_argc()
+    let n = arg_count()
     let mut out = Array(Str).with_cap(n)
-    for i in 1..n {
-        let p = #unsafe rt_argv(i)
-        push(&mut out, #unsafe Str.from_ptr(p, #unsafe rt_strlen(p)))
-    }
+    for i in 1..n { push(&mut out, arg(i)) }
     return out
 }
 
 // The whole file, in the current arena.
 pub fn read_file(path: Str) -> Array(u8) or IoError {
-    let n = #unsafe rt_file_size(path.ptr(), path.len())
-    if n < 0 then return err(NotFound(path = path))
-    let mut buf = Array(u8).with_len(n)
-    // an empty file has no first byte to point at, and nothing to read
-    if n > 0 {
-        if (#unsafe rt_file_read(path.ptr(), path.len(), &mut buf[0], n)) < 0 then return err(NotFound(path = path))
-    }
-    return ok(buf)
+    if let b = file_bytes(path) { return ok(b) }
+    return err(NotFound(path = path))
 }
 
 pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
-    let okay = #unsafe rt_write_file(path.ptr(), path.len(), data.ptr(), data.len())
-    if okay == 0 then return err(WriteFailed(path = path))
+    if not put_file(path, data) then return err(WriteFailed(path = path))
     return ok()
 }
 
 // Deletes a file; false when it could not.
-pub fn remove_file(path: Str) -> bool {
-    return (#unsafe rt_remove_file(path.ptr(), path.len())) != 0
-}
+pub fn remove_file(path: Str) -> bool { return delete_file(path) }
 
-pub fn read_stdin() -> Str {
-    let mut p: *u8 = #cast(*u8, 0)
-    let n = #unsafe rt_read_stdin(&mut p)
-    return #unsafe Str.from_ptr(p, n)
-}
+// All of standard input, in the current arena.
+pub fn read_stdin() -> Str { return stdin_bytes() }
 
 // Seconds on a monotonic clock.
 pub fn now() -> f64 { return #unsafe rt_now() }
 
-pub fn sleep(seconds: f64) { #unsafe rt_sleep(seconds) }
+// Waits; returns at once under wasm, which cannot block.
+pub fn sleep(seconds: f64) { pause(seconds) }
 
 pub fn exit(code: int) -> Never {
     #unsafe rt_exit(code)

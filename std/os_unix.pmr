@@ -1,0 +1,99 @@
+// std/os on linux and macos: POSIX calls, straight to libc.
+
+#link("rt_argc") extern fn rt_argc() -> int
+#link("rt_argv") extern fn rt_argv(i: int) -> *u8
+#link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
+#link("open") extern fn c_open(path: *u8, flags: i32) -> i32
+#link("creat") extern fn c_creat(path: *u8, mode: u32) -> i32
+#link("read") extern fn c_read(fd: i32, buf: *mut u8, n: int) -> int
+#link("write") extern fn c_write(fd: i32, buf: *u8, n: int) -> int
+#link("lseek") extern fn c_lseek(fd: i32, offset: int, whence: i32) -> int
+#link("close") extern fn c_close(fd: i32) -> i32
+#link("unlink") extern fn c_unlink(path: *u8) -> i32
+#link("nanosleep") extern fn c_nanosleep(req: *Timespec, rem: *mut Timespec) -> i32
+
+struct Timespec { sec: int, nsec: int }
+
+static O_RDONLY: i32 = 0
+static SEEK_SET: i32 = 0
+static SEEK_END: i32 = 2
+
+fn arg_count() -> int { return #unsafe rt_argc() }
+
+fn arg(i: int) -> Str {
+    let p = #unsafe rt_argv(i)
+    return #unsafe Str.from_ptr(p, #unsafe rt_strlen(p))
+}
+
+// the path with a nul after it, for C
+fn c_path(path: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(path.len() + 1)
+    #unsafe mem::copy(&mut b[0], path.ptr(), path.len())
+    return b
+}
+
+fn file_bytes(path: Str) -> ?Array(u8) {
+    let p = c_path(path)
+    let fd = #unsafe c_open(p.ptr(), O_RDONLY)
+    if fd < 0 then return none
+    let n = #unsafe c_lseek(fd, 0, SEEK_END)
+    if (n < 0) or ((#unsafe c_lseek(fd, 0, SEEK_SET)) < 0) {
+        #unsafe c_close(fd)
+        return none
+    }
+    let mut buf = Array(u8).with_len(n)
+    let mut got = 0
+    while got < n {
+        // read may stop short of n: go on from where it stopped
+        let r = #unsafe c_read(fd, &mut buf[got], n - got)
+        if r <= 0 {
+            #unsafe c_close(fd)
+            return none
+        }
+        set got += r
+    }
+    #unsafe c_close(fd)
+    return some(buf)
+}
+
+fn put_file(path: Str, data: Str) -> bool {
+    let p = c_path(path)
+    let fd = #unsafe c_creat(p.ptr(), 420)   // 0644
+    if fd < 0 then return false
+    let mut done = 0
+    while done < data.len() {
+        let w = #unsafe c_write(fd, #unsafe mem::at(data.ptr(), done), data.len() - done)
+        if w <= 0 then break
+        set done += w
+    }
+    return ((#unsafe c_close(fd)) == 0) and (done == data.len())
+}
+
+fn delete_file(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe c_unlink(p.ptr())) == 0
+}
+
+fn stdin_bytes() -> Str {
+    let mut buf = Array(u8).with_len(65536)
+    let mut n = 0
+    loop {
+        if n == buf.len() {
+            let mut bigger = Array(u8).with_len(2 * n)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], n)
+            set buf = bigger
+        }
+        let r = #unsafe c_read(0, &mut buf[n], buf.len() - n)
+        if r <= 0 then break
+        set n += r
+    }
+    return Str.from_bytes(buf.slice(0, n))
+}
+
+fn pause(seconds: f64) {
+    if seconds <= 0.0 then return
+    let sec = int(floor(seconds))
+    let t = Timespec(sec = sec, nsec = int((seconds - f64(sec)) * 1000000000.0))
+    let mut rest = Timespec(sec = 0, nsec = 0)
+    #unsafe c_nanosleep(t, &mut rest)
+}
