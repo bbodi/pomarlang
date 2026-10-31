@@ -54,7 +54,7 @@ static tyg_scalar sc(TypeId t) {
 	case TY_BOOL: case TY_I8: case TY_U8: return TYG_I8;
 	case TY_I16: case TY_U16: return TYG_I16;
 	case TY_I32: case TY_U32: return TYG_I32;
-	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: case TY_HANDLE: case TY_THREAD: case TY_CHANNEL: return TYG_I64;
+	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: case TY_HANDLE: case TY_THREAD: case TY_CHANNEL: case TY_FNPTR: return TYG_I64;
 	case TY_F32: return TYG_F32;
 	case TY_F64: return TYG_F64;
 	}
@@ -83,7 +83,7 @@ static const tyg_type *tgtype(TypeId t) {
 	case TY_U64: r = tyg_type_int(M, TYG_I64, 0); break;
 	case TY_F32: r = tyg_type_scalar(M, TYG_F32); break;
 	case TY_F64: r = tyg_type_scalar(M, TYG_F64); break;
-	case TY_PTR: case TY_MAP: case TY_THREAD: case TY_CHANNEL: r = tyg_type_ptr(M); break;
+	case TY_PTR: case TY_MAP: case TY_THREAD: case TY_CHANNEL: case TY_FNPTR: r = tyg_type_ptr(M); break;
 	case TY_HANDLE: r = tyg_type_int(M, TYG_I64, 0); break;
 	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
 	default: r = tgrecord(t); break;
@@ -96,7 +96,7 @@ static const tyg_type *tgtype(TypeId t) {
    it, also on wasm32, where a C pointer has 4 */
 static const tyg_type *tgfield(TypeId t) {
 	int k = types.v[t].kind;
-	if (k == TY_PTR || k == TY_MAP || k == TY_THREAD || k == TY_CHANNEL) return tyg_type_scalar(M, TYG_I64);
+	if (k == TY_PTR || k == TY_MAP || k == TY_THREAD || k == TY_CHANNEL || k == TY_FNPTR) return tyg_type_scalar(M, TYG_I64);
 	return tgtype(t);
 }
 
@@ -506,6 +506,18 @@ static GV convert(GV g, TypeId from, TypeId to, u32 tok) {
 		GV inner = convert(g, from, types.v[to].a, tok);
 		store_tag(a, 1);
 		store(addr_off(a, types.v[to].payload_off), inner, types.v[to].a);
+		return gv_mem(a);
+	}
+	if (t->kind == TY_RESULT) {
+		/* an error becomes err, anything else ok (the checker ruled out a T that is an error) */
+		type_layout(to, NONE);
+		int is_err = (f->flags & TF_ERROR) || f->kind == TY_ERRSET;
+		TypeId pt = is_err ? t->b : t->a;
+		GV inner = convert(g, from, pt, tok);
+		tyg_addr a = temp(to);
+		tyg_zero(P, a, tsize(to));
+		store_tag(a, is_err ? 1 : 0);
+		if (tsize(pt)) store(addr_off(a, types.v[to].payload_off), inner, pt);
 		return gv_mem(a);
 	}
 	if ((f->kind == TY_STRING && t->kind == TY_STR) || (f->kind == TY_ARRAY && t->kind == TY_SLICE)) {
@@ -922,6 +934,7 @@ static GV gen_expr(u32 n) {
 	case N_BOOL: return gv_val(tyg_iconst(P, TYG_I8, NX(n)));
 	case N_STR: case N_EMBED: return gen_strlit(NA(n));
 	case N_IDENT: case N_QUAL:
+		if (node_cfl[n] & C_FNADDR) return gv_val(tyg_addr_of(P, tyg_at_sym(dsym[node_ref[n]], 0)));
 		if (node_cfl[n] & C_BUILTIN) { tyg_addr a = temp(node_type[n]); tyg_zero(P, a, tsize(node_type[n])); return gv_mem(a); }
 		if (node_cfl[n] & C_NARROW_PTR) return narrow_value(n, ident_addr(n));
 		return load(gen_place(n), node_type[n]);
@@ -1217,8 +1230,45 @@ static void push_arg(tyg_arg *args, int *na, GV g, TypeId t) {
 	(*na)++;
 }
 
+/* a call through a *fn value: the callee is any expression of that type, the arguments positional */
+static GV gen_fnptr_call(u32 n) {
+	u32 callee = NA(n);
+	TypeId ft = node_type[callee];
+	Type *t = &types.v[ft];
+	tyg_val fp = gen_value(callee).v;
+	u32 rec = node_aux[n], np = t->count > 64 ? 64 : t->count;
+	tyg_arg args[64]; int na = 0; GV vals[64];
+	const tyg_type *ps[64];
+	for (u32 i = 0; i < np; i++) {
+		TypeId pt = tfields.v[t->fields + i].type;
+		u32 a = extra.v[rec + i];
+		if (types.v[pt].kind == TY_PTR) vals[i] = gv_val(gen_ptr_arg(a));
+		else vals[i] = np > 1 ? hold(gen_value(a), pt) : gen_value(a);
+		ps[i] = tgtype(pt);
+	}
+	for (u32 i = 0; i < np; i++) {
+		TypeId pt = tfields.v[t->fields + i].type;
+		if (types.v[pt].kind == TY_PTR) { memset(&args[na], 0, sizeof args[na]); args[na++].val = vals[i].v; }
+		else push_arg(args, &na, vals[i], pt);
+	}
+	if (gen_shadow) trace_line(NT(n));
+	TypeId rt = t->b;
+	tyg_sig *sg = tyg_sig_new(M, tgtype(rt), ps, (int)np, rt == T_NEVER_ID ? TYG_SIG_NORETURN : 0);
+	tyg_callee c = tyg_indirect(fp);
+	if (is_scalar(rt)) return gv_val(tyg_call(P, sg, c, args, na, NULL, NULL));
+	if (rt == T_NOTHING_ID || rt == T_NEVER_ID) {
+		tyg_call(P, sg, c, args, na, NULL, NULL);
+		if (rt == T_NEVER_ID) tyg_unreachable(P);
+		return gv_val(0);
+	}
+	tyg_addr r = temp(rt);
+	tyg_call(P, sg, c, args, na, NULL, &r);
+	return gv_mem(r);
+}
+
 static GV gen_call(u32 n) {
 	if (node_cfl[n] & C_BUILTIN) return gen_builtin(n, (int)node_ref[n]);
+	if (node_cfl[n] & C_FNCALL) return gen_fnptr_call(n);
 	if (node_cfl[n] & C_BLOCKCALL) return gen_block_run(n);
 	if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF) return gen_construct(n);
 	if (node_cfl[n] & C_INLINE) return gen_inline(n, NONE);
@@ -3058,8 +3108,10 @@ static void sym_name(u32 d, char *out, size_t cap) {
 	char mn[256];
 	snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
 	for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
-	if (dd->kind == D_FN && (dd->flags & DF_INSTANCE)) snprintf(out, cap, "p_%s_%s_%u", mn, str_of(dd->name), d);
-	else snprintf(out, cap, "p_%s_%s", mn, str_of(dd->name));
+	/* an instance, or an op_ function (a module has one per type): the decl index keeps the symbol unique */
+	const char *nm = str_of(dd->name);
+	if (dd->kind == D_FN && ((dd->flags & DF_INSTANCE) || (nm[0] == 'o' && nm[1] == 'p' && nm[2] == '_'))) snprintf(out, cap, "p_%s_%s_%u", mn, nm, d);
+	else snprintf(out, cap, "p_%s_%s", mn, nm);
 }
 
 static void *gen_worker(void *arg) {

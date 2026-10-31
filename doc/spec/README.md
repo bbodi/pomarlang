@@ -11,7 +11,7 @@ the call site, no implicit anything.
 | unions.md      | named variants, root type always written, matching, narrowing |
 | memory.md      | one image, arenas, `arena { }`, escape rule, fixed-capacity containers |
 | errors.md      | `error` declarations and sets, widening, `Result(T, E)`, `orelse` |
-| functions.md   | declarations, named args, dot-call sugar, numbers, operators  |
+| functions.md   | declarations, named args, dot-call sugar, operators and `op_` functions, `*fn` pointers, numbers |
 | modules.md     | file = module, `::`, `pub`, dot-call lookup, parallel compile |
 | strings.md     | `Str`, `String`, `c'a'`, no `==` on `Str`                     |
 | structs.md     | every field named, no defaults, no embedding, no tuples, `[N]T` fixed arrays |
@@ -31,9 +31,12 @@ the call site, no implicit anything.
 - Generics with `[T]`, inferred at each use, checked per instance (generics.md).
   `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are builtin. `Pool(T)` is builtin too, declared in `std/pool`, and so are `Thread(R)` and `Channel(T)`, in `std/thread`; every builtin is declared in `std/`.
 - No overloading, except `x[i]` and `for x in v` on a user type, which call the
-  functions `index`, `index_mut`, `each`, `each_mut` (functions.md, 3a). No methods, no closures, no precedence, no implicit
+  functions `index`, `index_mut`, `each`, `each_mut` (functions.md, 3a), and the
+  operators, which call `op_add`, `op_eq`, `op_cmp` and the rest (functions.md, 3c).
+  No methods, no closures, no precedence. No implicit
   conversions except: own-type variant to its union, error to its superset,
-  lossless numeric widening, `T` to `?T`.
+  lossless numeric widening, `T` to `?T`, `T` or `E` to `T or E` (errors.md, 3), and a
+  function's name to its `*fn` type (functions.md, 9).
 
 ## Deferred
 

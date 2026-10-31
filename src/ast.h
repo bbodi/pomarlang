@@ -28,6 +28,7 @@ enum {
 	N_TY_RESULT, /* T or E: a=ok type, b=error type */
 	N_TY_FIXED,  /* [N]T: a=element type, b=count expression (integer literal or ALL_CAPS name) */
 	N_TY_ANY,    /* aux 0 #any, aux 1 `...`: only in #builtin fn declarations in std */
+	N_TY_FN,     /* *fn(params) -> R: a=extra[params_start, params_n, ret]; params are N_PARAM nodes, aux 1 when written without a name */
 	N_LIBRARY,   /* #library, #framework (aux 1) or #c_source (aux 2): a=name StrId, b=extra[n, key, value...] */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */

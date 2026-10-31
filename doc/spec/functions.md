@@ -8,8 +8,9 @@ fn draw(img: *Image, x: int, y: int, alpha: f32 = 1.0, loc: SourceLoc = #here) -
 
 Parameter modes are in the type (mutation chapter): `T` by value, `*T`,
 `*mut T`. An own type by value is consumed by the callee. There is no
-overloading: one name, one function. The built-in containers are the
-exception, and their `where` cases are not visible to user code.
+overloading: one name, one function. The built-in containers are one
+exception, and their `where` cases are not visible to user code; the `op_`
+functions of section 3c are the other.
 
 ## 2. Calls
 
@@ -133,6 +134,41 @@ pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
 - `Array`, `Str`, `String` and `Map` are indexed and iterated by the
   compiler as before. The grammar does not change.
 
+## 3c. Operators call functions
+
+An operator on a struct, union, `Str` or `Handle` calls a function of the
+left operand's type, found as `index` is: in the type's module first, then in
+the current module when the function's first parameter is the type.
+
+| Written           | Means                       |
+|-------------------|-----------------------------|
+| `a + b` `a - b` `a * b` `a / b` `a % b` | `op_add(a, b)` `op_sub` `op_mul` `op_div` `op_rem` |
+| `-a`              | `op_neg(a)`                 |
+| `a == b`, `a != b` | `op_eq(a, b)`, `not op_eq(a, b)` |
+| `a < b` `a <= b` `a > b` `a >= b` | `op_cmp(a, b) < 0` and so on: `op_cmp` returns an `int`, negative, zero or positive |
+
+```
+struct Vec2 { x: f64, y: f64 }
+pub fn op_add(a: Vec2, b: Vec2) -> Vec2 { return Vec2(x = a.x + b.x, y = a.y + b.y) }
+pub fn op_mul(a: Vec2, k: f64) -> Vec2 { return Vec2(x = a.x * k, y = a.y * k) }
+pub fn op_eq(a: Vec2, b: Vec2) -> bool { return (a.x == b.x) and (a.y == b.y) }
+
+let c = (a + b) * 2.0              // op_mul(op_add(a, b), 2.0)
+```
+
+- The left operand decides: `2.0 * v` is `mixed types f64 and Vec2`, write
+  `v * 2.0`. The right operand is whatever the function takes.
+- `op_` names are the one place a module declares a name more than once: one
+  `op_add` per type, told apart by the type of the first parameter, so one
+  file holds `Vec2`, `Vec3` and their operators. `a.op_add(b)` and
+  `op_add(a, b)` find the same function.
+- The prelude gives `Str` its `op_eq`, so `s == "abc"` works (a `String`
+  passes as a `Str`), and `std/pool` gives `Handle` one. Nothing else is
+  defined by itself; a type without the function is the error `Vec2 has no
+  +, write op_add`.
+- `set v += w` stays for numbers: write `set v = v + w`.
+- The bitwise operators, `and`, `or` and `not` are not overloadable.
+
 ## 4. Return
 
 `return v` transfers ownership for an own type. A function whose body ends
@@ -155,11 +191,19 @@ f32 f64`. `usize` exists for FFI only.
   that does not fit the type is a compile error (`600 does not fit u8`),
   never a wrap. With no context a constant is `f64` if it has a float
   literal, else `int`.
-- Lossless widening is implicit: `u8` to `int`, `i32` to `i64`, any
-  integer to `f64` when it fits exactly, `f32` to `f64`.
+- Lossless widening is implicit: `u8` to `int`, `i32` to `i64`, `f32` to `f64`,
+  and any integer to `f64` (an integer of 16 bits or fewer to `f32`). An
+  `int` past 2^53 rounds to the nearest `f64`, ties to even, as the hardware
+  does; `f64(x)` is the same conversion written out and checks nothing.
 - Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
 - A shift takes the type of its left operand; the count may be any
   integer. `1 << d` with `d: u8` is an `int`.
+- A `static` declared without a type from a number literal, or from literals,
+  other such statics and arithmetic on them, is an untyped constant like the
+  literal itself: it takes the type its use asks for and is folded there, so
+  `math::PI` is an `f32` where an `f32` is wanted, and `WIDTH * HEIGHT` is a
+  fixed array's length (structs chapter, 4). Used with no type around it, it
+  has the literal's default type.
 - Everything lossy is written out, in one of two ways:
   - `u8(x)`, a numeric type used like a function, is the checked
     conversion: it panics in a debug build when the value does not fit, and
@@ -219,6 +263,51 @@ is a statement. There is no other expression form of `if`, and no ternary.
 | `Vec2.len is not a constructor of Vec2: it returns f64; call it as v.len()` | 3b |
 | `Str has no function nope in str`       | 3b      |
 | `Map has no constructor functions`          | 3b      |
+| `Vec2 has no +, write op_add`               | 3c      |
+| `Point has no ==, write op_eq`              | 3c      |
+| `Ver has no <, write op_cmp`                | 3c      |
+| `op_add already declared`                   | 3c      |
 | `300 does not fit u8`                       | 5       |
 | `f64 to int loses precision, use #cast`     | 5       |
 | `mixed operators need parentheses`          | 6       |
+| `each_line is an inline function and has no address` | 9 |
+| `gen is generic: write a function that calls one instance` | 9 |
+| `raw is unsafe: a call through a pointer could not carry the mark` | 9 |
+| `c_abs is an extern: a C function has no address here` | 9 |
+| `the function takes 1 argument, not 2`      | 9       |
+| `a call through a pointer takes positional arguments only` | 9 |
+| `expected *fn(Str) -> int, found *fn(int) -> int` | 9 |
+
+## 9. Function pointers
+
+`*fn(params) -> R` is the address of a plain function: one that is not
+inline (no `#block` parameter), not generic, not `extern` and not `#unsafe`.
+A function's name used as a value is its address, bare or qualified, and
+converts to the `*fn` type of its signature. The type is a scalar: it sits
+in locals, fields, arrays, statics and optionals, copies freely, compares
+with `==`, and holds no memory for the arena rules.
+
+```
+fn double(x: int) -> int { return x * 2 }
+fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
+struct Op { name: Str, run: *fn(int) -> int }
+static TABLE: Array(Op) = [Op(name = "double", run = double), Op(name = "square", run = square)]
+
+let f: *fn(int) -> int = double
+apply(square, 7)
+for op in TABLE { println("{} -> {}", op.name, op.run(5)) }
+```
+
+- A parameter is `[own] [name:] type`; the name is documentation, two types
+  with the same parameter types and result are the same type. An `own`
+  parameter is part of the type, and the call writes `own` as for any call.
+- A call through a pointer takes positional arguments only, as many as the
+  type has, each checked as a call of a function with that signature: `&mut`
+  and `mut` marks included.
+- `obj.cb(x)` calls through a field `cb` of a `*fn` type when no function `cb`
+  takes `obj`. An element is called through a binding or parentheses,
+  `(fs[i])(x)`, because `xs[T](x)` is a call with type arguments.
+- A `*fn` does not cross an `extern` boundary (FFI chapter): callbacks stay
+  unsupported. `thread::spawn` and `web::run` still take a name.
+- It is a code address, never a closure: nothing is captured, and `#block`
+  stays the way to pass a piece of code with its surroundings.

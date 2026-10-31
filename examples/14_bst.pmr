@@ -48,7 +48,7 @@ fn insert(pool: *mut Array(Node), key: i32) {
         if key < pool[cur].key {
             let l = pool[cur].left
             if l != 0 {
-                set cur = #cast(int, l)
+                set cur = int(l)
                 continue
             }
             set pool[cur].left = #cast(u32, pool.len())
@@ -57,7 +57,7 @@ fn insert(pool: *mut Array(Node), key: i32) {
         }
         let r = pool[cur].right
         if r != 0 {
-            set cur = #cast(int, r)
+            set cur = int(r)
             continue
         }
         set pool[cur].right = #cast(u32, pool.len())
@@ -74,46 +74,46 @@ fn find(pool: *[Node], key: i32) -> ?int {
         if key == pool[cur].key then return some(cur)
         let next = if key < pool[cur].key then pool[cur].left else pool[cur].right
         if next == 0 then return none
-        set cur = #cast(int, next)
+        set cur = int(next)
     }
 }
 
 fn min_key(pool: *[Node]) -> i32 {
     let mut cur = 0
-    while pool[cur].left != 0 { set cur = #cast(int, pool[cur].left) }
+    while pool[cur].left != 0 { set cur = int(pool[cur].left) }
     return pool[cur].key
 }
 
 fn max_key(pool: *[Node]) -> i32 {
     let mut cur = 0
-    while pool[cur].right != 0 { set cur = #cast(int, pool[cur].right) }
+    while pool[cur].right != 0 { set cur = int(pool[cur].right) }
     return pool[cur].key
 }
 
 fn in_order(pool: *Array(Node), n: int, out: *mut Array(i32)) {
     let l = pool[n].left
-    if l != 0 then in_order(pool, #cast(int, l), mut out)
+    if l != 0 then in_order(pool, int(l), mut out)
     for i in 0..pool[n].count { push(mut out, pool[n].key) }
     let r = pool[n].right
-    if r != 0 then in_order(pool, #cast(int, r), mut out)
+    if r != 0 then in_order(pool, int(r), mut out)
 }
 
 fn height(pool: *[Node], n: int) -> int {
     let mut h = 0
     let l = pool[n].left
-    if l != 0 then set h = height(pool, #cast(int, l))
+    if l != 0 then set h = height(pool, int(l))
     let r = pool[n].right
-    if r != 0 then set h = max(h, height(pool, #cast(int, r)))
+    if r != 0 then set h = max(h, height(pool, int(r)))
     return h + 1
 }
 
 // The keys in [lo, hi], in order, pruning subtrees that cannot contain any.
 fn range(pool: *Array(Node), n: int, lo: i32, hi: i32, out: *mut Array(i32)) {
     let l = pool[n].left
-    if (l != 0) and (pool[n].key > lo) then range(pool, #cast(int, l), lo, hi, mut out)
+    if (l != 0) and (pool[n].key > lo) then range(pool, int(l), lo, hi, mut out)
     if (pool[n].key >= lo) and (pool[n].key <= hi) then push(mut out, pool[n].key)
     let r = pool[n].right
-    if (r != 0) and (pool[n].key < hi) then range(pool, #cast(int, r), lo, hi, mut out)
+    if (r != 0) and (pool[n].key < hi) then range(pool, int(r), lo, hi, mut out)
 }
 
 fn show(xs: *[i32], n: int) {

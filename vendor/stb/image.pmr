@@ -132,8 +132,9 @@ pub fn info(bytes: *[u8]) -> ?struct { w: int, h: int, channels: int } {
     return some(struct(w = #cast(int, x), h = #cast(int, y), channels = #cast(int, c)))
 }
 
-// A view of the pixels, w * h * channels bytes. Valid until the Image is freed.
-pub fn pixels(img: *Image) -> Array(u8) {
+// A view of the pixels, w * h * channels bytes. Unsafe: the view points into stb's memory and is
+// garbage once the Image is freed, which nothing checks. Written #unsafe image::pixels(&img).
+pub #unsafe fn pixels(img: *Image) -> Array(u8) {
     return #unsafe Array(u8).from_ptr(img.px, img.w * img.h * img.channels)
 }
 

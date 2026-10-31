@@ -15,7 +15,7 @@ fn two(a: Str, b: Str) -> String { return fmt("{}{}", a, b) }
 
 fn count(s: Str, sep: u8) -> int {
     let mut n = 0
-    for p in split(s, sep) { set n += 1 }
+    for p in split_byte(s, sep) { set n += 1 }
     return n
 }
 
@@ -25,32 +25,32 @@ fn main() {
     let n = len(b)
 
     // split over #unsafe Str.from_ptr(...) directly, with calls inside its arguments
-    for w in split(#unsafe Str.from_ptr(b.ptr(), len(b)), c',') { println("a [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, n), c',') { println("b [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, n - 2), c',') { println("c [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, min(n, 5)), c',') { println("d [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, max(len(b), 0)), c',') { println("e [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, len(raw("xyz"))), c',') { println("f [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, 0), c',') { println("g [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(b.ptr(), len(b)), c',') { println("a [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, n), c',') { println("b [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, n - 2), c',') { println("c [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, min(n, 5)), c',') { println("d [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, max(len(b), 0)), c',') { println("e [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, len(raw("xyz"))), c',') { println("f [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, 0), c',') { println("g [{}]", w) }
     println("h {}", count(#unsafe Str.from_ptr(p, n), c','))
 
     // split over other expressions
-    for w in split(fmt("{}-{}-{}", 1, 22, 333), c'-') { println("i [{}]", w) }
-    for w in split(two("x,y", ",z"), c',') { println("j [{}]", w) }
-    for w in split(view(&b), c',') { println("k [{}]", w) }
-    for w in split(pick(n > 3, "p,q", "r,s"), c',') { println("l [{}]", w) }
-    for w in split(if n > 100 then "no" else "u;v;w", c';') { println("m [{}]", w) }
-    for w in split(copy(#unsafe Str.from_ptr(p, n)), c'c') { println("n [{}]", w) }
+    for w in split_byte(fmt("{}-{}-{}", 1, 22, 333), c'-') { println("i [{}]", w) }
+    for w in split_byte(two("x,y", ",z"), c',') { println("j [{}]", w) }
+    for w in split_byte(view(&b), c',') { println("k [{}]", w) }
+    for w in split_byte(pick(n > 3, "p,q", "r,s"), c',') { println("l [{}]", w) }
+    for w in split_byte(if n > 100 then "no" else "u;v;w", c';') { println("m [{}]", w) }
+    for w in split_byte(copy(#unsafe Str.from_ptr(p, n)), c'c') { println("n [{}]", w) }
     let d = Doc(text = "f g h", parts = Array(Str).with_cap(1))
-    for w in split(d.text, c' ') { println("o [{}]", w) }
-    for w in split(trim(" pad,ded "), c',') { println("q [{}]", w) }
-    for w in split(fmt("{}", len(two("a", "b"))), c'2') { println("r [{}]", w) }
+    for w in split_byte(d.text, c' ') { println("o [{}]", w) }
+    for w in split_byte(trim(" pad,ded "), c',') { println("q [{}]", w) }
+    for w in split_byte(fmt("{}", len(two("a", "b"))), c'2') { println("r [{}]", w) }
     // the separator is an expression too
-    for w in split("a.b.c", u8(46 + (n - n))) { println("s [{}]", w) }
-    for w in split(#unsafe Str.from_ptr(p, n), #cast(u8, (44 + len(b)) - len(b))) { println("t [{}]", w) }
+    for w in split_byte("a.b.c", u8(46 + (n - n))) { println("s [{}]", w) }
+    for w in split_byte(#unsafe Str.from_ptr(p, n), #cast(u8, (44 + len(b)) - len(b))) { println("t [{}]", w) }
     // nested loops over splits of Str.from_ptr
-    for line in split(#unsafe Str.from_ptr(p, n), c',') {
-        for ch in split(line, c'd') { println("u [{}]", ch) }
+    for line in split_byte(#unsafe Str.from_ptr(p, n), c',') {
+        for ch in split_byte(line, c'd') { println("u [{}]", ch) }
     }
     // inside a function called in a loop
     for i in 0..2 {

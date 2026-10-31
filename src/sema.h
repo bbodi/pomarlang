@@ -18,6 +18,7 @@ enum {
 	TY_THREAD,    /* Thread(R) of std/thread.pmr: a = result; the address of the runtime's record, own */
 	TY_CHANNEL,   /* Channel(T): a = message; the address of the runtime's channel */
 	TY_SLICE,     /* Slice(T) of std/array.pmr: a = element; { ptr, len }, a view of someone else's buffer */
+	TY_FNPTR,     /* *fn(params) -> R: the address of a plain function; fields = params (offset: own), b = result; 8 bytes */
 };
 
 enum {
@@ -175,6 +176,8 @@ enum {
 	C_UNSAFE = 2048,
 	/* 4096 is the checker's "already checked" mark */
 	C_USERIDX = 8192, /* a deref the checker made from x[i] on a user type: *index(x, i) */
+	C_FNADDR = 1 << 21, /* an identifier naming a function, used as a value: its address */
+	C_FNCALL = 1 << 22, /* a call through a *fn value: the callee is NA(n), aux = the argument record */
 	C_FOLD = 1 << 20, /* an untyped constant expression folded to one value: aux = index into nums */
 };
 extern u32 *node_type;    /* type of the expression */

@@ -38,10 +38,10 @@ fn generate(img: *mut Array(u8)) {
     let mut r = Rng(s = 99)
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let dx = #cast(f64, x - (WIDTH / 2))
-            let dy = #cast(f64, y - (HEIGHT / 2))
+            let dx = f64(x - (WIDTH / 2))
+            let dy = f64(y - (HEIGHT / 2))
             let d = sqrt((dx * dx) + (dy * dy))
-            let mut v: f64 = (96.0 + (64.0 * sin(d / 12.0))) + (((#cast(f64, x)) / WIDTH) * 60.0)
+            let mut v: f64 = (96.0 + (64.0 * sin(d / 12.0))) + (((f64(x)) / WIDTH) * 60.0)
             if d < 60.0 then set v = 230.0
             if ((((x / 64) + (y / 64)) % 2) == 0) and (y > ((HEIGHT * 3) / 4)) then set v = 40.0
             set v += rand_int(&mut r, 21) - 10
@@ -126,12 +126,8 @@ fn write_pgm(path: Str, img: *[u8]) {
     let mut out = Array(u8).with_cap(header.len() + img.len())
     for b in header { push(&mut out, b) }
     for b in img { push(&mut out, b) }
-    let mut ok = false
-    if let done = os::write_file(path, as_str(out)) {
-        set ok = true
-    } else e {
-        set ok = false
-    }
+    let mut ok = true
+    os::write_file(path, as_str(out)) orelse e { set ok = false }
     println("{}: {} ({} bytes)", path, ok, out.len())
 }
 

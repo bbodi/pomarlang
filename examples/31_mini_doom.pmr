@@ -33,6 +33,7 @@
 //
 // Read downwards: bytes -> pictures -> map -> movement -> game -> rendering.
 import "std/os"
+import "std/bin"
 import "vendor/sdl"
 import "vendor/gl"
 import "lib/png"
@@ -83,18 +84,10 @@ fn require(cond: bool, message: Str) {
 fn range_ok(data: *[u8], at: int, n: int) -> bool {
     return (at >= 0) and (n >= 0) and ((at + n) <= data.len())
 }
-fn u16le(data: *[u8], at: int) -> int {
-    if not range_ok(data, at, 2) then panic("mini doom: truncated 16-bit WAD field at byte {}", at)
-    return #cast(int, data[at]) | (#cast(int, data[at + 1]) << 8)
-}
-fn i16le(data: *[u8], at: int) -> int {
-    let value = u16le(data, at)
-    return if value >= 32768 then value - 65536 else value
-}
-fn u32le(data: *[u8], at: int) -> int {
-    if not range_ok(data, at, 4) then panic("mini doom: truncated 32-bit WAD field at byte {}", at)
-    return u16le(data, at) | (u16le(data, at + 2) << 16)
-}
+// std/bin reads the numbers (and panics past the end); these only widen them to int
+fn u16le(data: *[u8], at: int) -> int { return int(bin::u16le(data, at)) }
+fn i16le(data: *[u8], at: int) -> int { return int(bin::i16le(data, at)) }
+fn u32le(data: *[u8], at: int) -> int { return int(bin::u32le(data, at)) }
 // An 8-byte name field, cut at the first zero byte. The Str points into the data.
 fn name_at(data: *[u8], at: int) -> Str {
     if not range_ok(data, at, 8) then panic("mini doom: truncated WAD name at byte {}", at)

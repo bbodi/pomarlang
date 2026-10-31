@@ -36,12 +36,12 @@ fn png_roundtrip() {
         return
     }
     println("png: {}x{}, {} channels", img.w, img.h, img.channels)
-    let back = image::pixels(&img)
+    let back = #unsafe image::pixels(&img)
     println("pixels equal: {}, checksum {}", checksum(&back) == checksum(&px), checksum(&back))
     image::free(own img)
     // asking for RGBA converts while decoding
     let own rgba = image::decode(&png, image::RGBA) orelse e { return }
-    println("as rgba: {} bytes", image::pixels(&rgba).len())
+    println("as rgba: {} bytes", (#unsafe image::pixels(&rgba)).len())
     image::free(own rgba)
     let bad = Array(u8).with_len(16)
     let own r = image::decode(&bad, 0) orelse e {
@@ -89,10 +89,10 @@ fn text() {
         back.w,
         back.h,
         back.channels,
-        checksum(&image::pixels(&back)) == checksum(&gray),
+        checksum(&(#unsafe image::pixels(&back))) == checksum(&gray),
     )
     image::free(own back)
-    os::remove_file(path)
+    os::remove_file(path) orelse e { println("cannot remove {}", path) }
 }
 
 fn sound() {

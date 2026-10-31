@@ -45,7 +45,7 @@ own type greppable by the word `own`.
 
 ```
 own struct File { fd: int }
-own struct Pool { conns: Array(Conn), name: String, hits: int }
+own struct Pool { conns: Array(Conn), log: File, hits: int }
 struct Point { x: int, y: int }
 ```
 
@@ -90,7 +90,7 @@ access only:
 ```
 p          Pool
 p.conns    Array(Conn)
-p.name     String
+p.log      File
 ```
 
 `p.hits` is plain, so it is not a path. The set of paths of a function is a
@@ -109,7 +109,7 @@ Each path is in state **live** or **consumed**.
    consumed as well.
 2. **Use after consume** is an error: reading, borrowing, or consuming a path
    that is consumed, or that has any consumed path below it. Sibling paths are
-   unaffected: after `p.conns` is consumed, `p.name` is usable, `p` is not.
+   unaffected: after `p.conns` is consumed, `p.log` is usable, `p` is not.
 3. **Assignment** `set path = value` requires the path to be consumed; the
    value then makes it live. Assigning over a live own path is an error,
    because the old value would be dropped.
@@ -223,21 +223,21 @@ Nesting works with no extra rule: an `Array(Array(File))` is consumed by a
 ```
 fn shutdown(own p: Pool) {
     for c in free(own p.conns) { close(own c) }
-    free(own p.name)
+    close(own p.log)
 }                                   // p consumed: all its own paths are
 ```
 
 ```
 fn bad(own p: Pool, cond: bool) {
-    if cond { free(own p.name) }    // error: p.name consumed here but not in the else branch
+    if cond { close(own p.log) }    // error: p.log consumed here but not in the else branch
     for c in free(own p.conns) { close(own c) }
 }
 ```
 
 ```
-fn rotate(p: *mut Pool, own fresh: String) {
-    let old = replace(&mut p.name, own fresh)   // the only way out through *mut
-    free(own old)
+fn rotate(p: *mut Pool, own fresh: File) {
+    let old = replace(&mut p.log, own fresh)   // the only way out through *mut
+    close(own old)
 }
 ```
 
@@ -249,12 +249,12 @@ fn rotate(p: *mut Pool, own fresh: String) {
 | `File is own, write let own f`                 | 1    |
 | `int is plain: write let n or let mut n`       | 1    |
 | `X is own, write f(own x)`                     | 2    |
-| `use of consumed path p.name`                  | 4.2  |
+| `use of consumed path p.log`                   | 4.2  |
 | `p is partially consumed`                      | 4.2  |
-| `assignment would drop live own value p.name`  | 4.3  |
-| `p.name not consumed at end of scope`          | 4.4  |
-| `p.name consumed in then-branch but not in else` | 4.5 |
-| `loop body consumes outer path p.name`         | 4.6  |
+| `assignment would drop live own value p.log`   | 4.3  |
+| `p.log not consumed at end of scope`           | 4.4  |
+| `p.log consumed in then-branch but not in else` | 4.5 |
+| `loop body consumes outer path p.log`          | 4.6  |
 | `cannot consume through *mut, use replace`     | 4.7  |
 | `no get for Array(File), use at or pop`        | 5    |
 | `break inside a draining loop`                 | 7    |

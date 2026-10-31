@@ -176,7 +176,7 @@ int type_bits(TypeId t) {
 }
 int type_is_scalar(TypeId t) {
 	int k = types.v[t].kind;
-	return k == TY_BOOL || (k >= TY_I8 && k <= TY_F64) || k == TY_PTR || k == TY_MAP || k == TY_HANDLE || k == TY_THREAD || k == TY_CHANNEL;
+	return k == TY_BOOL || (k >= TY_I8 && k <= TY_F64) || k == TY_PTR || k == TY_MAP || k == TY_HANDLE || k == TY_THREAD || k == TY_CHANNEL || k == TY_FNPTR;
 }
 int type_is_own(TypeId t) { type_layout(t, NONE); return (types.v[t].flags & TF_OWN) != 0; }
 TypeId type_strip_mut(TypeId t) { if (types.v[t].kind == TY_PTR && types.v[t].b) return type_ptr(types.v[t].a, 0); return t; }
@@ -234,6 +234,7 @@ void type_layout(TypeId id, u32 tok) {
 		size = align = 8; fl = TF_HOLDS_MEM | (part_flags(t->b) & (TF_OWN | TF_HAS_MUT));
 		break;
 	case TY_HANDLE: size = align = 8; break;   /* index and generation, packed */
+	case TY_FNPTR: size = align = 8; break;    /* a code address: not arena memory, so it holds nothing */
 	/* handles to the runtime's records in an arena: a thread must be joined, and neither outlives its arena */
 	case TY_THREAD: size = align = 8; fl = TF_OWN | TF_HOLDS_MEM; break;
 	case TY_CHANNEL: size = align = 8; fl = TF_HOLDS_MEM; break;
@@ -364,6 +365,16 @@ const char *type_str(TypeId id) {
 	case TY_OPT: snprintf(b, 256, "?%s", type_str(t->a)); return b;  /* Maybe(T) prints as ?T */
 	case TY_RESULT: snprintf(b, 256, "%s or %s", type_str(t->a), type_str(t->b)); return b;  /* the short form of Result(T, E) */
 	case TY_BLOCK: return "#block";
+	case TY_FNPTR: {
+		int l = snprintf(b, 256, "*fn(");
+		for (u32 i = 0; i < t->count && l < 200; i++) {
+			TField f = tfields.v[t->fields + i];
+			l += snprintf(b + l, 256 - (size_t)l, "%s%s%s", i ? ", " : "", f.offset ? "own " : "", type_str(f.type));
+		}
+		if (t->b != T_NOTHING_ID) snprintf(b + l, 256 - (size_t)l, ") -> %s", type_str(t->b));
+		else snprintf(b + l, 256 - (size_t)l, ")");
+		return b;
+	}
 	case TY_TPARAM: snprintf(b, 256, "T%u", t->a); return b;
 	case TY_STRUCT:
 		if (t->flags & TF_VARIANT) { snprintf(b, 256, "%s.%s", type_str(t->a), str_of(t->name)); return b; }

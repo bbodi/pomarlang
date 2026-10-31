@@ -73,8 +73,11 @@ pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
     return ok()
 }
 
-// Deletes a file; false when it could not.
-pub fn remove_file(path: Str) -> bool { return delete_file(path) }
+// Deletes a file. NotFound when there is none, OpFailed when the OS refused.
+pub fn remove_file(path: Str) -> Nothing or FsError {
+    if not delete_file(path) then return fail("remove_file", path)
+    return ok()
+}
 
 // Appends data to the file, which is made when missing.
 pub fn append_file(path: Str, data: Str) -> Nothing or FsError {
@@ -231,8 +234,11 @@ pub fn temp_dir() -> Str { return tmp_dir() }
 // Under a browser there is no environment: it only holds what setenv put there.
 pub fn getenv(name: Str) -> ?Str { return env_get(name) }
 
-// Sets an environment variable for this program and the ones it starts. False when the OS refuses.
-pub fn setenv(name: Str, value: Str) -> bool { return env_set(name, value) }
+// Sets an environment variable for this program and the ones it starts. OpFailed when the OS refuses.
+pub fn setenv(name: Str, value: Str) -> Nothing or FsError {
+    if not env_set(name, value) then return OpFailed(op = "setenv", path = name)
+    return ok()
+}
 
 // ---- streaming files ----
 
@@ -271,14 +277,13 @@ pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
 // The rest of the file from the current position, in the current arena.
 pub fn read_all(f: *mut File) -> Array(u8) or FsError {
     // one byte beyond the bytes left, so the read that finds the end does not need to grow
-    let left = size(f) - tell(f)
+    let left = (size(f) orelse 0) - (tell(f) orelse 0)
     let mut buf = Array(u8).with_len(if left > 0 then left + 1 else 8192)
     let mut n = 0
     loop {
         if n == buf.len() {
-            let mut bigger = Array(u8).with_len(2 * n)
-            #unsafe mem::copy(&mut bigger[0], &buf[0], n)
-            set buf = bigger
+            (&mut buf).grow(2 * n)
+            resize(&mut buf, 2 * n)
         }
         let got = fh_read(f.h, &mut buf[n], buf.len() - n)
         if got < 0 then return err(OpFailed(op = "read_all", path = f.path))
@@ -315,20 +320,26 @@ pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
     return ok(r)
 }
 
-// The position, in bytes from the start; -1 when the file cannot tell.
-pub fn tell(f: *File) -> int { return fh_seek(f.h, 0, 1) }
-
-// The file's size in bytes; -1 when it cannot tell. The position stays.
-pub fn size(f: *File) -> int {
+// The position, in bytes from the start. OpFailed when the file cannot tell (a pipe).
+pub fn tell(f: *File) -> int or FsError {
     let at = fh_seek(f.h, 0, 1)
-    if at < 0 then return -1
+    if at < 0 then return OpFailed(op = "tell", path = f.path)
+    return at
+}
+
+// The file's size in bytes; the position stays. OpFailed when the file cannot tell (a pipe).
+pub fn size(f: *File) -> int or FsError {
+    let at = fh_seek(f.h, 0, 1)
+    if at < 0 then return OpFailed(op = "size", path = f.path)
     let end = fh_seek(f.h, 0, 2)
     fh_seek(f.h, at, 0)
+    if end < 0 then return OpFailed(op = "size", path = f.path)
     return end
 }
 
 // Closes the file and ends it; false when the OS reported a problem (data not written, for a file made
-// with create or open_append). The file is closed either way.
+// with create or open_append). The file is closed either way. A bool rather than a Result on purpose:
+// every reader of a file closes it, and a failure there has nothing to tell them.
 pub fn close(own f: File) -> bool {
     let closed = fh_close(f.h)
     #unsafe forget(own f)
@@ -374,9 +385,8 @@ pub fn lines(f: *mut File, body: #block(line: Str)) {
             set start = 0
         }
         if end == buf.len() {
-            let mut bigger = Array(u8).with_len(2 * end)
-            #unsafe mem::copy(&mut bigger[0], &buf[0], end)
-            set buf = bigger
+            (&mut buf).grow(2 * end)
+            resize(&mut buf, 2 * end)
         }
         let got = fh_read(f.h, &mut buf[end], buf.len() - end)
         if got <= 0 {

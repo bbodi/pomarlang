@@ -78,6 +78,16 @@ pub #builtin fn insert_at[T](a: *mut Array(T), i: int, own x: T)
 // Sets len to n, zero-filling new elements. Panics beyond cap. Plain elements only.
 pub #builtin fn resize[T](a: *mut Array(T), n: int)
 
+// The one way an Array gets more room, written out: a new buffer in the current arena with room for cap
+// elements, the elements copied into it, len unchanged. Nothing happens when cap is not above the
+// capacity. The old buffer belongs to its arena. Plain elements only. O(len).
+pub fn grow[T](a: *mut Array(T), cap: int) {
+    if cap <= a.cap() then return
+    let mut b = Array(T).with_cap(cap)
+    for i in 0..a.len() { (&mut b).push(a[i]) }
+    set *a = b
+}
+
 // Sorts in place: with one argument numbers or Str ascending, with a comparator { a, b => a < b } by it.
 // The comparator is a block, written as the second argument; no single type states that, hence #any.
 // Plain elements only. O(n log n).

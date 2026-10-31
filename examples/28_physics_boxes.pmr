@@ -107,7 +107,7 @@ fn rand_u64(r: *mut Rng) -> u64 {
 }
 
 fn rand_flt(r: *mut Rng) -> f64 {
-    return #cast(f64, rand_u64(mut r) >> 11) * (1.0 / 9007199254740992.0)
+    return f64(rand_u64(mut r) >> 11) * (1.0 / 9007199254740992.0)
 }
 
 // A random number from lo to hi.
@@ -117,10 +117,10 @@ fn flt(r: *mut Rng, lo: f64, hi: f64) -> f64 { return lo + ((hi - lo) * rand_flt
 // stepping by it visits them all before any twice.
 fn raindrop(n: int, r: *mut Rng) -> Vec3 {
     let c = (n * 263) % (CELLS * CELLS)
-    let middle = #cast(f64, CELLS - 1) * 0.5
-    let x = ((#cast(f64, c % CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
+    let middle = f64(CELLS - 1) * 0.5
+    let x = ((f64(c % CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
     let y = flt(mut r, 24.0, 25.0)
-    let z = ((#cast(f64, c / CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
+    let z = ((f64(c / CELLS) - middle) * CELL) + flt(mut r, -0.15, 0.15)
     return vec(x, y, z)
 }
 
@@ -317,8 +317,8 @@ fn triangle(cam: Cam, rgb: *mut [u8], depth: *mut [f64], a: Vec3, b: Vec3, c: Ve
     let cb = #cast(u8, clamp(color.z, 0.0, 1.0) * 255.0)
     for y in y0..(y1 + 1) {
         for x in x0..(x1 + 1) {
-            let px = #cast(f64, x) + 0.5
-            let py = #cast(f64, y) + 0.5
+            let px = f64(x) + 0.5
+            let py = f64(y) + 0.5
             let w0 = edge(pb.x, pb.y, pc.x, pc.y, px, py) / area
             let w1 = edge(pc.x, pc.y, pa.x, pa.y, px, py) / area
             let w2 = edge(pa.x, pa.y, pb.x, pb.y, px, py) / area
@@ -415,11 +415,8 @@ fn main() {
         let rows = 8
         for row in 0..rows {
             for k in 0..(rows - row) {
-                let at = add(
-                    center,
-                    vec((#cast(f64, k) - (#cast(f64, rows - row - 1) * 0.5)) * 1.02, 0.5 + #cast(f64, row), 0.0),
-                )
-                let shade = 180.0 + #cast(f64, row * 9)
+                let at = add(center, vec((f64(k) - (f64(rows - row - 1) * 0.5)) * 1.02, 0.5 + f64(row), 0.0))
+                let shade = 180.0 + f64(row * 9)
                 let color = if p == 0 then vec(shade, shade, 90.0) else vec(90.0, shade, shade)
                 push(
                     &mut bodies,
@@ -448,7 +445,7 @@ fn main() {
             )
             let velocity = vec(flt(&mut r, -0.3, 0.3), flt(&mut r, -5.0, -3.0), flt(&mut r, -0.3, 0.3))
             let spin = vec(flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0))
-            let h = (#cast(f64, dropped) * 0.0007) + flt(&mut r, 0.0, 0.05)
+            let h = (f64(dropped) * 0.0007) + flt(&mut r, 0.0, 0.05)
             let half = vec(flt(&mut r, 0.18, 0.45), flt(&mut r, 0.18, 0.45), flt(&mut r, 0.18, 0.45))
             let color = hue(h - floor(h))
             if (bodies.len() - pyramid_boxes) < max_boxes {
@@ -499,7 +496,7 @@ fn main() {
     let arm_q = quat_axis_angle(vec(0.0, 1.0, 0.0), arm_angle)
 
     // The screenshot: the camera the Goose sample ends on.
-    let yaw = 0.6 + (0.001 * #cast(f64, drawn))
+    let yaw = 0.6 + (0.001 * f64(drawn))
     let pitch = 0.45
     let distance = 48.0
     let eye = vec(distance * cos(pitch) * cos(yaw), distance * sin(pitch), distance * cos(pitch) * sin(yaw))
@@ -512,7 +509,7 @@ fn main() {
         up       = up,
         fwd      = fwd,
         tan_half = tan(0.45),
-        aspect   = #cast(f64, SCREEN_W) / #cast(f64, SCREEN_H),
+        aspect   = f64(SCREEN_W) / f64(SCREEN_H),
     )
     let sun = normalize(vec(0.45, 1.0, 0.3))
     let mut rgb = Array(u8).with_len((SCREEN_W * SCREEN_H) * 3)
@@ -538,11 +535,7 @@ fn main() {
     }
     draw_box(cam, &mut rgb, &mut depth, vec(0.0, 0.6, 0.0), arm_q, arm_half, vec(0.9, 0.35, 0.24), sun)
     for i in 0..bodies.len() {
-        let col = vec(
-            #cast(f64, bodies[i].cr) / 255.0,
-            #cast(f64, bodies[i].cg) / 255.0,
-            #cast(f64, bodies[i].cb) / 255.0,
-        )
+        let col = vec(f64(bodies[i].cr) / 255.0, f64(bodies[i].cg) / 255.0, f64(bodies[i].cb) / 255.0)
         draw_box(cam, &mut rgb, &mut depth, bodies[i].p, bodies[i].q, bodies[i].half, col, sun)
     }
     let saved = png::save("physics_boxes.png", SCREEN_W, SCREEN_H, &rgb)

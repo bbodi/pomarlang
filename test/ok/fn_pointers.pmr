@@ -1,0 +1,38 @@
+// *fn(params) -> R is the address of a plain function: a name used as a value. It is a scalar, so it
+// sits in locals, fields, arrays and statics, and compares with ==. A call through it is positional.
+fn double(x: int) -> int { return x * 2 }
+fn square(x: int) -> int { return x * x }
+fn shout(s: Str) { println("{}!", s) }
+fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
+fn map_each(xs: *[int], f: *fn(x: int) -> int, body: #block(y: int)) { for x in xs { body(f(x)) } }
+struct Op { name: Str, run: *fn(int) -> int }
+static TABLE: Array(Op)   = [Op(name = "double", run = double), Op(name = "square", run = square)]
+static mut hook: *fn(Str) = shout
+fn bump(p: *mut int) { set *p += 1 }
+fn take(own s: String) -> int { return s.len() }
+fn pick(which: int) -> *fn(int) -> int { return if which == 0 then double else square }
+
+fn main() {
+    let f: *fn(int) -> int = double
+    println("{} {}", f(21), apply(square, 7))
+    for y in map_each([1, 2, 3], square) { print("{} ", y) }
+    println("")
+    for op in TABLE { println("{} -> {}", op.name, op.run(5)) }
+    hook("hi")
+    let fs: Array(*fn(int) -> int) = [double, square]
+    println("{}", (fs[1])(9))   // xs[i](...) would be a call with type arguments
+    let b: *fn(*mut int) = bump
+    let mut n = 1
+    b(&mut n)
+    println("{} {} {}", n, f == double, f == square)
+    let t: *fn(own String) -> int = take
+    let s = String.with_cap(4)
+    println("{}", t(own s))
+    let o: ?*fn(int) -> int = none
+    if let h = o {
+        println("some")
+    } else {
+        println("none")
+    }
+    println("{}", pick(1)(6))
+}

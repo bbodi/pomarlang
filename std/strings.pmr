@@ -4,7 +4,8 @@
 //
 // A result that is a part of the input is a slice sharing its bytes: no allocation. A result that is
 // new text (or an Array of slices) is allocated in the current arena. Each doc says which. The prelude
-// already has starts_with, ends_with, find, trim, parse_int, parse_float, eq and slice.
+// already has starts_with, ends_with, find, trim (all ASCII whitespace), parse_int, parse_float, eq,
+// slice and split_byte (a loop over the pieces between one byte).
 
 // The two sides of a separator, both slices of the input.
 pub struct Cut { pub before: Str, pub after: Str }
@@ -135,23 +136,18 @@ pub fn trim_chars(s: Str, cutset: Str) -> Str {
     return trim_right(trim_left(s, cutset), cutset)
 }
 
-// s without leading ASCII whitespace (is_space).
+// s without leading ASCII whitespace (is_space): the left half of the prelude's trim.
 pub fn trim_space_left(s: Str) -> Str {
     let mut i = 0
     while (i < s.len()) and is_space(s[i]) { set i += 1 }
     return s.slice(i, s.len())
 }
 
-// s without trailing ASCII whitespace (is_space).
+// s without trailing ASCII whitespace (is_space): the right half of the prelude's trim.
 pub fn trim_space_right(s: Str) -> Str {
     let mut j = s.len()
     while (j > 0) and is_space(s[j - 1]) { set j -= 1 }
     return s.slice(0, j)
-}
-
-// s without leading and trailing ASCII whitespace. Unlike the prelude's trim it also drops \r, \v and \f.
-pub fn trim_space(s: Str) -> Str {
-    return trim_space_right(trim_space_left(s))
 }
 
 // ---- splitting ----

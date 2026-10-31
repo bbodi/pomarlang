@@ -24,9 +24,9 @@ fn num(s: Str) -> int {
 // "SKU:qty:cents;..." into items.
 fn parse_items(field: Str) -> Array(Item) {
     let mut items = Array(Item).with_cap(8)
-    for it in split(field, c';') {
+    for it in split_byte(field, c';') {
         let mut parts = Array(Str).with_cap(3)
-        for p in split(it, c':') { push(&mut parts, p) }
+        for p in split_byte(it, c':') { push(&mut parts, p) }
         assert(parts.len() == 3)
         push(&mut items, Item(sku = parts[0], qty = num(parts[1]), cents = num(parts[2])))
     }
@@ -71,10 +71,10 @@ fn pad_left(s: Str, w: int) -> String {
 fn main() {
     // Parse: one record per line, each pushed onto the book.
     let mut book = Array(Order).with_cap(32)
-    for line in split(CSV, c'\n') {
+    for line in split_byte(CSV, c'\n') {
         if line.len() == 0 then continue
         let mut f = Array(Str).with_cap(3)
-        for p in split(line, c',') { push(&mut f, p) }
+        for p in split_byte(line, c',') { push(&mut f, p) }
         assert(f.len() == 3)
         push(&mut book, Order(id = num(f[0]), customer = f[1], items = parse_items(f[2])))
     }

@@ -54,8 +54,8 @@ any other `Str`. Editing the file means recompiling the program.
 
 ## 3. Operations
 
-No operator works on `Str` except indexing. Comparison, search, and
-concatenation are functions, so a line that does string work says so.
+No operator works on `Str` except `==`, `!=` and indexing. Ordering, search
+and concatenation are functions, so a line that does string work says so.
 
 ```
 s.len()                       // int, bytes
@@ -69,26 +69,30 @@ s.find(t)                     // ?int
 string::concat(a, b)          // a new String in the current arena
 ```
 
-`s == t` is the error `Str has no ==, use eq`. `==` stays for numbers,
-`bool`, bytes, and pointers.
+`s == t` is `eq`: the prelude declares `op_eq` for `Str` (functions chapter,
+3c), and a `String` passes as a `Str`. `s < t` is `Str has no <, write
+op_cmp`: there is no ordering until a module gives one.
 
 ## 3a. Constructors
 
 The functions in `std/str.pmr`, called as `Str.fn(args)` (functions chapter, 3b):
 
 ```
-#unsafe Str.from_ptr(p, n)    // n bytes at p; nothing copied or checked, p must outlive the Str
-Str.from_bytes(b)             // all of b: an Array(u8), a [N]u8 or a slice of bytes, sharing them; b.slice(i, j) for a part
-Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen bytes; a null p gives ""
+#unsafe Str.from_ptr(p, n)       // n bytes at p; nothing copied or checked, p must outlive the Str
+Str.from_bytes(b)                // all of b: an Array(u8), a [N]u8 or a slice of bytes, sharing them; b.slice(i, j) for a part
+#unsafe Str.from_cstr(p, maxlen) // up to the first nul, reading at most maxlen bytes; a null p gives ""
 ```
 
-`from_cstr` is safe in the sense that it never reads past `maxlen`; it still trusts
-that `maxlen` bytes at `p` are readable.
+`from_cstr` never reads past `maxlen`, but it trusts that `maxlen` bytes at
+`p` can be read, so it carries the mark like `from_ptr`.
 
 ## 4. Iteration
 
 `for b in s` yields `u8`. `for cp in s.chars()` yields code points as
 `u32`, decoding as it goes, and is the only place UTF-8 is interpreted.
+`for part in split_byte(s, c',')` yields the pieces between a separator
+byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
+`Array`) and `split_each` (a `Str` separator).
 
 ## 5. Formatting
 
@@ -102,8 +106,9 @@ function in its module, found with the dot-call rule.
 |----------------------------------------|---------|
 | `write c'a' for a byte or "a" for a Str` | 2     |
 | `not a single byte`                    | 2       |
-| `Str has no ==, use eq`                | 3       |
+| `Str has no <, write op_cmp`           | 3       |
 | `a Str is read-only: write into a copy made with bytes()` | 3 |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
+| `from_cstr is unsafe, write #unsafe from_cstr(...)` | 3a |
 | `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

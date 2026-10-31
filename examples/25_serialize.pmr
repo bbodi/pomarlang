@@ -17,13 +17,15 @@
 // the tree directly in a byte array with the Goose layout: a node is 37
 // bytes (word length, 24 word bytes, i32 count, two u32 self-relative links,
 // 0 meaning none) and the compact form uses LEB128 varints (zigzag for
-// signed). The word index is a hash table that follows the Goose dictionary
-// (same hash, probing and growth) so the words reach the tree in the same
-// order and the tree has the same shape.
+// signed, read here by hand because the file is untrusted and the reader must
+// say where it stopped). The word index is a hash table that follows the
+// Goose dictionary (same hash, probing and growth) so the words reach the
+// tree in the same order and the tree has the same shape.
 //
 // Build and run (from this directory):
 //   ../build/pomar run 25_serialize.pmr
 import "std/os"
+import "std/bin"
 
 static NODE     = 37   // bytes per node
 static WORD_AT  = 1
@@ -35,20 +37,6 @@ static HK: u64  = 11400714819323198485
 static HK2: u64 = 15485907386658061715
 
 // --- bytes -------------------------------------------------------------------
-
-fn get_le(b: *[u8], at: int, n: int) -> u64 {
-    let mut v: u64 = 0
-    for i in 0..n { set v = v | (#cast(u64, b[at + i]) << #cast(u64, i * 8)) }
-    return v
-}
-
-fn put_le(b: *mut [u8], at: int, n: int, v: u64) {
-    for i in 0..n { set b[at + i] = #cast(u8, (v >> #cast(u64, i * 8)) & 0xff) }
-}
-
-fn push_le(b: *mut Array(u8), n: int, v: u64) {
-    for i in 0..n { push(mut b, #cast(u8, (v >> #cast(u64, i * 8)) & 0xff)) }
-}
 
 fn push_uleb(b: *mut Array(u8), v: int) {
     let mut x = v
@@ -69,10 +57,10 @@ fn unzigzag(u: int) -> int {
     return 0 - ((u + 1) / 2)
 }
 
-// Reads a LEB128 value at pos[0] and moves pos on. Returns -1 when the bytes
+// Reads a LEB128 value at *pos and moves pos on. Returns -1 when the bytes
 // run out, are not canonical (a padded value) or are too long.
-fn read_uleb(b: *[u8], pos: *mut [int], end: int) -> int {
-    let mut at = pos[0]
+fn read_uleb(b: *[u8], pos: *mut int, end: int) -> int {
+    let mut at = *pos
     let mut v = 0
     let mut shift = 0
     loop {
@@ -84,7 +72,7 @@ fn read_uleb(b: *[u8], pos: *mut [int], end: int) -> int {
         set shift += 7
         if c < 128 {
             if (c == 0) and (shift > 7) then return -1
-            set pos[0] = at
+            set *pos = at
             return v
         }
     }
@@ -106,13 +94,13 @@ fn compare_at(a: *[u8], ai: int, al: int, b: *[u8], bi: int, bl: int) -> int {
 }
 
 fn node_len(pool: *[u8], n: int) -> int { return #cast(int, pool[n]) }
-fn node_count(pool: *[u8], n: int) -> int { return #cast(int, get_le(pool, n + COUNT_AT, 4)) }
+fn node_count(pool: *[u8], n: int) -> int { return int(bin::u32le(pool, n + COUNT_AT)) }
 
 // The child a link at `field` points to, or -1.
 fn link(pool: *[u8], n: int, field: int) -> int {
-    let off = get_le(pool, n + field, 4)
+    let off = bin::u32le(pool, n + field)
     if off == 0 then return -1
-    return n + field + #cast(int, off)
+    return n + field + int(off)
 }
 
 fn push_node(pool: *mut Array(u8), text: *Array(u8), start: int, wlen: int, count: int) -> int {
@@ -121,9 +109,9 @@ fn push_node(pool: *mut Array(u8), text: *Array(u8), start: int, wlen: int, coun
     for i in 0..MAXWORD {
         push(mut pool, if i < wlen then text[start + i] else 0)
     }
-    push_le(mut pool, 4, #cast(u64, count))
-    push_le(mut pool, 4, 0)
-    push_le(mut pool, 4, 0)
+    bin::append_u32le(mut pool, u32(count))
+    bin::append_u32le(mut pool, 0)
+    bin::append_u32le(mut pool, 0)
     return at
 }
 
@@ -136,7 +124,7 @@ fn insert(pool: *mut Array(u8), text: *Array(u8), start: int, wlen: int, count: 
     loop {
         let c = compare_at(text, start, wlen, pool, cur + WORD_AT, node_len(pool, cur))
         if c == 0 {
-            put_le(mut pool, cur + COUNT_AT, 4, #cast(u64, node_count(pool, cur) + count))
+            bin::put_u32le(mut pool, cur + COUNT_AT, u32(node_count(pool, cur) + count))
             return
         }
         let field = if c < 0 then LEFT_AT else RIGHT_AT
@@ -145,7 +133,7 @@ fn insert(pool: *mut Array(u8), text: *Array(u8), start: int, wlen: int, count: 
             set cur = next
         } else {
             let child = push_node(mut pool, text, start, wlen, count)
-            put_le(mut pool, cur + field, 4, #cast(u64, child - (cur + field)))
+            bin::put_u32le(mut pool, cur + field, u32(child - (cur + field)))
             return
         }
     }
@@ -208,24 +196,23 @@ fn walk_compact(b: *[u8], from: int, end: int) -> int {
     let mut starts = Array(u8).with_len((end - from) + 1)
     let mut links_at = Array(int).with_cap(end - from)
     let mut links_to = Array(int).with_cap(end - from)
-    let mut pos = Array(int).with_len(1)
-    set pos[0] = from
+    let mut pos = from
     let mut sum = 0
-    while pos[0] < end {
-        set starts[pos[0] - from] = 1
-        let tag = b[pos[0]]
+    while pos < end {
+        set starts[pos - from] = 1
+        let tag = b[pos]
         if tag > 1 then return -1
-        set pos[0] += 1
+        set pos += 1
         let wl = read_uleb(b, &mut pos, end)
         if wl < 0 then return -1
-        if (pos[0] + wl) > end then return -1
-        set pos[0] += wl
+        if (pos + wl) > end then return -1
+        set pos += wl
         let c = read_uleb(b, &mut pos, end)
         if c < 0 then return -1
         set sum += unzigzag(c)
         if tag == 1 {
             for k in 0..2 {
-                let field = pos[0]
+                let field = pos
                 let v = read_uleb(b, &mut pos, end)
                 if v < 0 then return -1
                 if v != 0 {
@@ -248,23 +235,22 @@ fn walk_compact(b: *[u8], from: int, end: int) -> int {
 // of 37-byte nodes. Returns the node region, or none. Every link must be
 // zero or land on the first byte of a node.
 fn verify_nodes(b: *[u8], from: int) -> ?Array(u8) {
-    let mut pos = Array(int).with_len(1)
-    set pos[0] = from
+    let mut pos = from
     let n = read_uleb(b, &mut pos, b.len())
     if n < 0 then return none
-    if (b.len() - pos[0]) != n then return none
+    if (b.len() - pos) != n then return none
     if (n % NODE) != 0 then return none
-    let base = pos[0]
+    let base = pos
     let mut region = Array(u8).with_cap(n)
     for i in 0..n { push(&mut region, b[base + i]) }
     for node in 0..(n / NODE) {
         let at = node * NODE
         if region[at] > 24 then return none
         for field in [LEFT_AT, RIGHT_AT] {
-            let off = get_le(&region, at + field, 4)
+            let off = bin::u32le(&region, at + field)
             if off != 0 {
                 // an i32 offset from the field to the target
-                let mut rel = #cast(int, off)
+                let mut rel = int(off)
                 if rel >= 2147483648 then set rel -= 4294967296
                 let target = at + field + rel
                 if (target < 0) or (target >= n) then return none
@@ -294,14 +280,14 @@ fn hash(s: *[u8], at: int, n: int) -> u64 {
     if n > 8 {
         let mut i = 0
         while i < (n - 8) {
-            set h = wrapping_mul(h ^ get_le(s, at + i, 8), HK)
+            set h = wrapping_mul(h ^ bin::u64le(s, at + i), HK)
             set h = (h << 29) | (h >> 35)
             set i += 8
         }
-        set w = get_le(s, (at + n) - 8, 8)
+        set w = bin::u64le(s, (at + n) - 8)
     }
     if (n >= 4) and (n <= 8) {
-        set w = get_le(s, at, 4) | (get_le(s, (at + n) - 4, 4) << 32)
+        set w = u64(bin::u32le(s, at)) | (u64(bin::u32le(s, (at + n) - 4)) << 32)
     }
     if (n > 0) and (n < 4) {
         set w = #cast(u64, s[at]) | (#cast(u64, s[at + (n / 2)]) << 8) | (#cast(u64, s[(at + n) - 1]) << 16)
@@ -436,13 +422,7 @@ fn main() {
     let mut image = Array(u8).with_cap((head.len() + index.len()) + 8)
     for b in head { push(&mut image, b) }
     for b in index { push(&mut image, b) }
-    let mut saved = false
-    if let done = os::write_file("index.gsx", as_str(image)) {
-        set saved = true
-    } else e {
-        set saved = false
-    }
-    if not saved {
+    os::write_file("index.gsx", as_str(image)) orelse e {
         println("cannot write")
         os::exit(1)
     }
@@ -453,9 +433,9 @@ fn main() {
         println("cannot re-read")
         os::exit(1)
     }
-    let mut p = Array(int).with_len(1)
+    let mut p = 0
     let n = read_uleb(&file, &mut p, file.len())
-    let k = p[0]
+    let k = p
     println("prefix says {} bytes after {}, file has {}", n, k, file.len() - k)
     let t0 = os::now()
     let back = verify_nodes(&file, 0)
@@ -489,12 +469,12 @@ fn main() {
     push_uleb(&mut thead, tiny.len())
     for b in thead { push(&mut timage, b) }
     for b in tiny { push(&mut timage, b) }
-    let mut tp = Array(int).with_len(1)
+    let mut tp = 0
     let tn = read_uleb(&timage, &mut tp, timage.len())
     let mut treload = false
     let mut ttotals = false
-    if (timage.len() - tp[0]) == tn {
-        let sum = walk_compact(&timage, tp[0], timage.len())
+    if (timage.len() - tp) == tn {
+        let sum = walk_compact(&timage, tp, timage.len())
         set treload = sum >= 0
         set ttotals = sum == walk_compact(&tiny, 0, tiny.len())
     }
@@ -554,6 +534,6 @@ fn main() {
         nodes_of(wire) == nodes,
     )
 
-    os::remove_file("index.gsx")
+    os::remove_file("index.gsx") orelse e { println("cannot remove index.gsx") }
     eprintln("verify+copy of {} bytes: {.3} ms", image.len(), (t1 - t0) * 1000.0)
 }

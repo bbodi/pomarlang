@@ -1,0 +1,50 @@
+// Operators on a struct, union, Str or Handle call the op_ function of the left operand's type: a + b is
+// op_add(a, b), a == b is op_eq(a, b), a != b is not op_eq(a, b), -a is op_neg(a), and < <= > >= compare
+// op_cmp(a, b) with 0. A module declares one op_ function of a name per type.
+import "std/pool"
+
+struct V { x: f64, y: f64 }
+fn op_add(a: V, b: V) -> V { return V(x = a.x + b.x, y = a.y + b.y) }
+fn op_sub(a: V, b: V) -> V { return V(x = a.x - b.x, y = a.y - b.y) }
+fn op_mul(a: V, k: f64) -> V { return V(x = a.x * k, y = a.y * k) }
+fn op_div(a: V, k: f64) -> V { return V(x = a.x / k, y = a.y / k) }
+fn op_neg(a: V) -> V { return V(x = -a.x, y = -a.y) }
+fn op_eq(a: V, b: V) -> bool { return (a.x == b.x) and (a.y == b.y) }
+
+struct Ver { major: int, minor: int }
+fn op_cmp(a: Ver, b: Ver) -> int {
+    if a.major != b.major then return a.major - b.major
+    return a.minor - b.minor
+}
+fn op_eq(a: Ver, b: Ver) -> bool { return a.op_cmp(b) == 0 }   // the dot form finds the same function
+
+union Money { Cents: int, Free }
+fn cents(m: Money) -> int {
+    if m as Money.Cents { return m.value }
+    return 0
+}
+fn op_add(a: Money, b: Money) -> Money { return Money.Cents(cents(a) + cents(b)) }
+fn op_rem(a: Money, m: int) -> int { return cents(a) % m }
+
+fn main() {
+    let a = V(x = 1.0, y = 2.0)
+    let b = V(x = 3.0, y = 5.0)
+    let c = (a + b) * 2.0
+    println("{} {}", c.x, c.y)
+    let d = -(b - a) / 2.0
+    println("{} {} {} {}", d.x, d.y, a == a, a != b)
+    let v1 = Ver(major = 1, minor = 2)
+    let v2 = Ver(major = 1, minor = 10)
+    println("{} {} {} {} {} {}", v1 < v2, v1 <= v2, v1 > v2, v1 >= v2, v1 == v2, v1 != v2)
+    println("{}", op_eq(v1, v1))   // the plain call form finds it by its first argument
+    let m = Money.Cents(150) + Money.Free + Money.Cents(25)
+    println("{} {}", cents(m), m % 100)
+    let s: Str = "abc"
+    let mut t = String.with_cap(8)
+    push_str(&mut t, "abc")
+    println("{} {} {} {}", s == "abc", s != "abd", "abc" == s, t == s)
+    let mut pool: pool::Pool(int) = pool::make(4)
+    let h1 = pool::insert(&mut pool, 1)
+    let h2 = pool::insert(&mut pool, 2)
+    println("{} {} {}", h1 == h1, h1 == h2, h1 != h2)
+}

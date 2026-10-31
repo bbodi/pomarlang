@@ -208,6 +208,31 @@ __attribute__((noinline)) static u32 parse_slice_ptr(u32 t, int m) {
 	return mkf(N_TY_PTR, t, sl, 0, m, 0);
 }
 
+/* *fn(params) -> R: a pointer to a plain function. A parameter is `[own] [name:] type`; the names are
+   documentation only. */
+static u32 parse_fn_type(u32 t, int m) {
+	if (m) error_at(t, "a function pointer is never mut: write *fn(...)");
+	adv();
+	expect(T_LPAREN, "(");
+	u32 mark = list_begin();
+	while (!at(T_RPAREN) && !at(T_EOF)) {
+		int fl = accept(T_OWN) ? F_OWN : 0;
+		u32 name = NONE;
+		if (at(T_IDENT) && K(P + 1) == T_COLON) { name = adv(); adv(); }
+		u32 first = P;
+		u32 ty = parse_type();
+		vpush(scratch, mkf(N_PARAM, name == NONE ? first : name, ty, NONE, fl, name == NONE ? 1 : 0));
+		over_limit(first, scratch.n - mark, MAX_PARAMS, "parameters");
+		if (!accept(T_COMMA)) break;
+	}
+	expect(T_RPAREN, ")");
+	u32 c; u32 s = list_end(mark, &c);
+	u32 ret = NONE;
+	if (accept(T_ARROW)) ret = parse_type();
+	u32 rec = extra.n; xput(s); xput(c); xput(ret);
+	return mk(N_TY_FN, t, rec, 0);
+}
+
 static u32 parse_type_one(void) {
 	u32 t = P;
 	if (at(T_DOTDOT) && K(P + 1) == T_DOT) {
@@ -223,6 +248,7 @@ static u32 parse_type_one(void) {
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
 	if (accept(T_STAR)) {
 		int m = accept(T_MUT) ? F_MUT : 0;
+		if (at(T_FN)) return parse_fn_type(t, m);
 		if (at(T_LBRACK) && !fixed_count_at(P + 1)) return parse_slice_ptr(t, m);
 		u32 in = parse_type_one();
 		return mkf(N_TY_PTR, t, in, 0, m, 0);

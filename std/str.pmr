@@ -1,8 +1,8 @@
 // Str, the string slice, and every function the compiler runs on it. This module is the prelude: it is in
 // every program with no import, and Str is visible in every module. The compiler takes this declaration as
 // THE Str type (a pointer and a length, both private to the compiler), so literals, printing, indexing and
-// the functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes and
-// from_cstr are ordinary code over them. They are called as s.f(...) or Str.f(...).
+// the functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes,
+// from_cstr and op_eq are ordinary code over them. They are called as s.f(...) or Str.f(...).
 
 import "std/array" as array   // the prelude's Array: this module's own ptr and len would hide a.ptr() and a.len()
 
@@ -22,9 +22,9 @@ pub fn from_bytes(b: *[u8]) -> Str {
     return #unsafe Str.from_ptr(array::ptr(b), array::len(b))
 }
 
-// The bytes at p up to the first nul, looking at no more than maxlen of them.
-// A null p gives "".
-pub fn from_cstr(p: *u8, maxlen: int) -> Str {
+// The bytes at p up to the first nul, looking at no more than maxlen of them. A null p gives "". Unsafe:
+// it trusts that maxlen bytes at p can be read. Called as #unsafe Str.from_cstr(p, maxlen).
+pub #unsafe fn from_cstr(p: *u8, maxlen: int) -> Str {
     if mem::is_null(p) then return ""
     let mut n = 0
     while n < maxlen {
@@ -37,8 +37,11 @@ pub fn from_cstr(p: *u8, maxlen: int) -> Str {
 // The bytes from..to as a Str sharing s's bytes. Panics when the range is out of bounds. O(1).
 pub #builtin fn slice(s: Str, from: int, to: int) -> Str
 
-// Whether a and b hold the same bytes. Str has no ==. O(n).
+// Whether a and b hold the same bytes. O(n).
 pub #builtin fn eq(a: Str, b: Str) -> bool
+
+// a == b and a != b on two Str (or a String, which passes as a Str): the same as eq.
+pub fn op_eq(a: Str, b: Str) -> bool { return a.eq(b) }
 
 // Whether s begins with prefix. O(len of prefix).
 pub #builtin fn starts_with(s: Str, prefix: Str) -> bool
@@ -49,7 +52,7 @@ pub #builtin fn ends_with(s: Str, suffix: Str) -> bool
 // The index of the first occurrence of needle in s, or none. O(n * m).
 pub #builtin fn find(s: Str, needle: Str) -> ?int
 
-// s without leading and trailing spaces, tabs and newlines; shares s's bytes. O(n).
+// s without leading and trailing ASCII whitespace (space, \t \n \v \f \r); shares s's bytes. O(n).
 pub #builtin fn trim(s: Str) -> Str
 
 // The integer s spells (optional minus, digits), or none when it spells anything else. O(n).
@@ -61,7 +64,8 @@ pub #builtin fn parse_float(s: Str) -> ?f64
 // A copy of the bytes of s as an Array(u8), allocated in the current arena. O(n).
 pub #builtin fn bytes(s: Str) -> Array(u8)
 
-// The for-loop sources chars and split: `for c in chars(s) { }` gives each code point as a u32,
-// `for part in split(s, ',') { }` gives the pieces between separator bytes, as Str. Only for loops call them.
+// The for-loop sources chars and split_byte: `for c in chars(s) { }` gives each code point as a u32,
+// `for part in split_byte(s, c',') { }` gives the pieces between separator bytes, as Str, both ends
+// included. Only for loops call them. std/strings has split (an Array) and split_each (a Str separator).
 pub #builtin fn chars(s: Str, body: #block(c: u32))
-pub #builtin fn split(s: Str, sep: u8, body: #block(part: Str))
+pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))
