@@ -61,13 +61,13 @@ fn heap_pop(h: *mut Array(i32), nodes: *Array(Node)) -> i32 {
 fn assign(nodes: *[Node], n: int, bits: u32, len: int, codes: *mut [Code]) {
     let node = nodes[n]
     if node.sym >= 0 {
-        set codes[#cast(int, node.sym)] = Code(bits = bits, len = #cast(u8, len))
+        set codes[int(node.sym)] = Code(bits = bits, len = #cast(u8, len))
         return
     }
     assert(node.left != NONE)
     assert(node.right != NONE)
-    assign(nodes, #cast(int, node.left), bits << 1, len + 1, mut codes)
-    assign(nodes, #cast(int, node.right), (bits << 1) | 1, len + 1, mut codes)
+    assign(nodes, int(node.left), bits << 1, len + 1, mut codes)
+    assign(nodes, int(node.right), (bits << 1) | 1, len + 1, mut codes)
 }
 
 fn same(a: *[u8], b: Str) -> bool {
@@ -81,7 +81,7 @@ fn same(a: *[u8], b: Str) -> bool {
 fn main() {
     // 1. Frequencies.
     let mut freq = Array(int).with_len(256)
-    for c in TEXT { set freq[#cast(int, c)] += 1 }
+    for c in TEXT { set freq[int(c)] += 1 }
 
     // 2. One leaf per used symbol, all in the priority queue.
     let mut nodes = Array(Node).with_cap(512)
@@ -107,7 +107,7 @@ fn main() {
         ))
         heap_push(&mut heap, &nodes, #cast(i32, nodes.len() - 1))
     }
-    let root = #cast(int, pop(&mut heap) orelse 0)
+    let root = int(pop(&mut heap) orelse 0)
     println("{} nodes, {} bytes of tree", nodes.len(), nodes.len() * 10)
 
     // 4. Codes.
@@ -117,9 +117,9 @@ fn main() {
         let mut line = String.with_cap(64)
         push(&mut line, c'\'')
         if c == c' ' then push_str(&mut line, "space") else push(&mut line, c)
-        push_str(&mut line, fmt("' x{}: ", freq[#cast(int, c)]))
-        let code = codes[#cast(int, c)]
-        let mut k = #cast(int, code.len)
+        push_str(&mut line, fmt("' x{}: ", freq[int(c)]))
+        let code = codes[int(c)]
+        let mut k = int(code.len)
         while k > 0 {
             set k -= 1
             if ((code.bits >> #cast(u32, k)) & 1) == 1 then push(&mut line, c'1') else push(&mut line, c'0')
@@ -132,8 +132,8 @@ fn main() {
     let mut packed = Array(u8).with_cap(1024)
     let mut nbits = 0
     for c in TEXT {
-        let code = codes[#cast(int, c)]
-        let mut k = #cast(int, code.len)
+        let code = codes[int(c)]
+        let mut k = int(code.len)
         while k > 0 {
             set k -= 1
             if (nbits % 8) == 0 then push(&mut packed, 0)
@@ -153,7 +153,7 @@ fn main() {
         let bit = (packed[i / 8] >> #cast(u8, 7 - (i % 8))) & 1
         let next = if bit == 0 then nodes[cur].left else nodes[cur].right
         assert(next != NONE)
-        set cur = #cast(int, next)
+        set cur = int(next)
         if nodes[cur].sym >= 0 {
             push(&mut out, #cast(u8, nodes[cur].sym))
             set cur = root

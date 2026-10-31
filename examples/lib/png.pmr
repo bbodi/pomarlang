@@ -1,6 +1,7 @@
 // PNG output: RGB pixels in, a valid PNG file out. The deflate stream uses
 // stored blocks, which keeps the writer short and the output exact.
 import "std/os"
+import "std/bin"
 
 static CRC_TABLE = make_crc_table()
 
@@ -28,24 +29,17 @@ fn crc(data: *[u8], from: int, to: int) -> u32 {
     return c ^ 0xffffffff
 }
 
-fn put32(out: *mut Array(u8), v: u32) {
-    push(mut out, #cast(u8, (v >> 24) & 0xff))
-    push(mut out, #cast(u8, (v >> 16) & 0xff))
-    push(mut out, #cast(u8, (v >> 8) & 0xff))
-    push(mut out, #cast(u8, v & 0xff))
-}
-
 fn put_str(out: *mut Array(u8), s: Str) {
     for b in s { push(mut out, b) }
 }
 
 // Appends a chunk: length, type, data, crc over type and data.
 fn chunk(out: *mut Array(u8), kind: Str, data: *Array(u8)) {
-    put32(mut out, #cast(u32, data.len()))
+    bin::append_u32be(mut out, u32(data.len()))
     let start = out.len()
     put_str(mut out, kind)
     for b in data { push(mut out, b) }
-    put32(mut out, crc(out, start, out.len()))
+    bin::append_u32be(mut out, crc(out, start, out.len()))
 }
 
 // Encodes w x h RGB pixels (3 bytes each, rows top to bottom) as a PNG.
@@ -57,8 +51,8 @@ pub fn encode(w: int, h: int, rgb: *[u8]) -> Array(u8) {
     put_str(&mut out, "\x89PNG\r\n\x1a\n")
 
     let mut ihdr = Array(u8).with_cap(13)
-    put32(&mut ihdr, #cast(u32, w))
-    put32(&mut ihdr, #cast(u32, h))
+    bin::append_u32be(&mut ihdr, u32(w))
+    bin::append_u32be(&mut ihdr, u32(h))
     push(&mut ihdr, 8)   // bit depth
     push(&mut ihdr, 2)   // colour type: RGB
     push(&mut ihdr, 0)
@@ -92,7 +86,7 @@ pub fn encode(w: int, h: int, rgb: *[u8]) -> Array(u8) {
         set pos += n
         set left -= n
     }
-    put32(&mut z, (b << 16) | a)
+    bin::append_u32be(&mut z, (b << 16) | a)
     chunk(&mut out, "IDAT", &z)
     let empty = Array(u8).with_cap(0)
     chunk(&mut out, "IEND", &empty)
@@ -101,9 +95,6 @@ pub fn encode(w: int, h: int, rgb: *[u8]) -> Array(u8) {
 
 pub fn save(path: Str, w: int, h: int, rgb: *[u8]) -> bool {
     let data = encode(w, h, rgb)
-    if let done = os::write_file(path, as_str(data)) {
-        return true
-    } else e {
-        return false
-    }
+    os::write_file(path, as_str(data)) orelse e { return false }
+    return true
 }

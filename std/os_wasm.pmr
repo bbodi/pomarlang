@@ -33,18 +33,18 @@ pub static NAME: Str = "wasm"
 fn arg_count() -> int { return #unsafe host_argc() }
 
 fn arg(i: int) -> Str {
-    let mut b = Array(u8).with_len(#unsafe host_arg_len(i) + 1)
-    #unsafe host_arg_copy(i, &mut b[0])
-    return Str.from_bytes(b.slice(0, b.len() - 1))
+    let mut b = Array(u8).with_len(#unsafe host_arg_len(i))
+    let mut p = (&mut b).as_bytes_mut()
+    #unsafe host_arg_copy(i, mut p)
+    return Str.from_bytes(b)
 }
 
 fn file_bytes(path: Str) -> ?Array(u8) {
     let n = #unsafe host_file_size(path.ptr(), path.len())
     if n < 0 then return none
-    // one byte more, so an empty file has a byte to point at
-    let mut buf = Array(u8).with_len(n + 1)
-    if (#unsafe host_file_read(path.ptr(), path.len(), &mut buf[0])) != n then return none
-    resize(&mut buf, n)
+    let mut buf = Array(u8).with_len(n)
+    let mut p = (&mut buf).as_bytes_mut()
+    if (#unsafe host_file_read(path.ptr(), path.len(), mut p)) != n then return none
     return some(buf)
 }
 
@@ -57,8 +57,9 @@ fn file_time(path: Str) -> ?f64 {
 }
 
 fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
-    let mut buf = Array(u8).with_len(n + 1)
-    let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, n, &mut buf[0])
+    let mut buf = Array(u8).with_len(n)
+    let mut p = (&mut buf).as_bytes_mut()
+    let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, n, mut p)
     if got < 0 then return none
     resize(&mut buf, got)
     return some(buf)
@@ -74,9 +75,10 @@ fn delete_file(path: Str) -> bool { return (#unsafe host_file_remove(path.ptr(),
 
 fn stdin_bytes() -> Str {
     let n = #unsafe host_stdin_size()
-    let mut buf = Array(u8).with_len(n + 1)
-    #unsafe host_stdin_read(&mut buf[0])
-    return Str.from_bytes(buf.slice(0, n))
+    let mut buf = Array(u8).with_len(n)
+    let mut p = (&mut buf).as_bytes_mut()
+    #unsafe host_stdin_read(mut p)
+    return Str.from_bytes(buf)
 }
 
 fn pause(seconds: f64) {}

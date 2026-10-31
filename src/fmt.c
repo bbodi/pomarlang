@@ -429,6 +429,7 @@ static u32 f_type(void) {
 	return endc(m);
 }
 
+static u32 f_fn_params(void);
 static u32 f_type_one(void) {
 	u32 m = beg();
 	if (at(T_DOTDOT) && K(P + 1) == T_DOT) { put(eat()); put(eat()); return endc(m); }
@@ -439,6 +440,13 @@ static u32 f_type_one(void) {
 		if (at(T_MUT)) { put(eat()); put(sp()); }
 		/* *[T] and *mut [T], the slice sugar; *[N]T falls through to the fixed array below */
 		if (at(T_LBRACK) && !fixed_count_at(P + 1)) { put(eat()); put(f_type()); put(eatk(T_RBRACK)); return endc(m); }
+		if (at(T_FN)) {
+			/* *fn([own] [name:] type, ...) [-> type] */
+			put(eat());
+			put(f_fn_params());
+			if (at(T_ARROW)) { put(sp()); put(eat()); put(sp()); put(f_type()); }
+			return endc(m);
+		}
 		put(f_type_one());
 		return endc(m);
 	}
@@ -462,6 +470,22 @@ static u32 f_type_one(void) {
 	if (at(T_TIDENT)) { put(f_type_name(1)); return endc(m); }
 	fail();
 	return NONE;
+}
+
+/* the parameters of a *fn type: ( [own] [name:] type, ... ) */
+static u32 f_fn_params(void) {
+	u32 open = eatk(T_LPAREN);
+	u32 m = beg();
+	while (!at(T_RPAREN)) {
+		u32 k = beg();
+		if (at(T_OWN)) { put(eat()); put(sp()); }
+		if (at(T_IDENT) && K(P + 1) == T_COLON) { put(eat()); put(eat()); put(sp()); }
+		put(f_type());
+		int c = comma_after();
+		put(endc(k));
+		if (!c) break;
+	}
+	return list_doc(open, m, T_RPAREN, 1, 0, 0, 0);
 }
 
 /* ( [own] name: type [= default], ... ) */

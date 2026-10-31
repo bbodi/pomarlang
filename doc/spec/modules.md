@@ -96,9 +96,10 @@ Every use of an imported name is qualified with `::`. Nothing is ever
 pulled into the bare namespace.
 
 ```
-let mut a = array::new(int, cap = 10)
-array::push(&mut a, 1)
-let p = pool::Pool { … }
+let mut v = geom::origin()
+geom::translate(&mut v, 1, 2)
+let p = geom::Point(x = 1, y = 2)
+let s: pool::Pool(Ship) = pool::make(8)
 ```
 
 A bare name always means something in the current module or a builtin, so
@@ -128,7 +129,8 @@ chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.
 `x[i]` and `for … in x` on a user type look up `index`, `index_mut`,
 `each`, `each_mut` the same way, with the type's own module tried first
 (functions chapter, 3a). `std/pool` is the example: `ships[h]` finds
-`pool::index` whatever the current module declares.
+`pool::index` whatever the current module declares. The operators look up
+`op_add`, `op_eq` and the rest the same way (functions chapter, 3c).
 
 ## 4. `pub`
 

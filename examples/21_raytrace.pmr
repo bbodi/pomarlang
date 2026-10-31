@@ -138,12 +138,8 @@ fn main() {
     let mut ppm = Array(u8).with_cap(header.len() + rgb.len())
     for b in header { push(&mut ppm, b) }
     for b in rgb { push(&mut ppm, b) }
-    let mut ok = false
-    if let done = os::write_file("raytrace.ppm", as_str(ppm)) {
-        set ok = true
-    } else e {
-        set ok = false
-    }
+    let mut ok = true
+    os::write_file("raytrace.ppm", as_str(ppm)) orelse e { set ok = false }
     println("wrote raytrace.ppm: {} ({} bytes)", ok, ppm.len())
     let saved = png::save("raytrace.png", WIDTH, HEIGHT, &rgb)
     eprintln("wrote raytrace.png: {}", saved)
@@ -157,7 +153,7 @@ fn main() {
             let x = (cx * WIDTH) / 80
             let y = (cy * HEIGHT) / 25
             let i = ((y * WIDTH) + x) * 3
-            let lum = (((#cast(int, rgb[i]) * 3) + (#cast(int, rgb[i + 1]) * 6)) + #cast(int, rgb[i + 2])) / 10
+            let lum = (((int(rgb[i]) * 3) + (int(rgb[i + 1]) * 6)) + int(rgb[i + 2])) / 10
             push(&mut line, ramp[(lum * ramp.len()) / 256])
         }
         println("{}", line)

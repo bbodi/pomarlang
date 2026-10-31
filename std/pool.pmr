@@ -12,10 +12,10 @@
 // holds the slot and the slot's generation; removing moves the generation on, so an old handle to a
 // reused slot panics instead of reading the next tenant.
 //
-// Pool and Handle are the compiler's builtin types and every function here is its own code: nothing in
-// this file is compiled from source, so a program with a hundred kinds of Pool costs what one does. These
-// declarations are the reference. A Pool(T) is own exactly when T is, and copy(pool) copies the elements
-// with it. Neither type prints, and handles are compared with eq.
+// Pool and Handle are the compiler's builtin types and every #builtin function here is its own code:
+// nothing but op_eq is compiled from source, so a program with a hundred kinds of Pool costs what one
+// does. These declarations are the reference. A Pool(T) is own exactly when T is, and copy(pool) copies
+// the elements with it. Neither type prints; handles compare with == (op_eq) or eq.
 
 // A slot's name: the slot number and the number of times the slot has been reused, packed in one word.
 pub #builtin struct Handle[T]
@@ -30,8 +30,11 @@ pub #builtin fn make[T](cap: int) -> Pool(T)
 // The slot number a handle names, for printing and tests. A stale handle still has its number.
 pub #builtin fn slot[T](h: Handle(T)) -> int
 
-// Whether two handles name the same slot of the same generation. Handles have no ==.
+// Whether two handles name the same slot of the same generation.
 pub #builtin fn eq[T](a: Handle(T), b: Handle(T)) -> bool
+
+// a == b and a != b on handles: the same as eq.
+pub fn op_eq[T](a: Handle(T), b: Handle(T)) -> bool { return a.eq(b) }
 
 // The number of live elements.
 pub #builtin fn len[T](p: *Pool(T)) -> int

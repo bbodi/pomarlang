@@ -37,8 +37,9 @@ own struct File { fd: int }
   "contains `*mut`" property.
 - Layout is declaration order, with natural alignment. `#packed` on the
   declaration removes the padding, for file formats and pointers to C data. The layout of a plain struct is C's, so it crosses the FFI by value (see the FFI chapter); a `#packed` one does not.
-- Equality: `==` is not defined on structs. Write an `eq` function in the
-  struct's module when it is needed; the dot-call rule finds it.
+- Equality: `==` is not defined on a struct until its module declares
+  `op_eq` (functions chapter, 3c); `a == b` then calls it, and the other
+  operators work the same way through `op_add`, `op_cmp` and the rest.
 
 ## 2. Copies
 
@@ -57,9 +58,11 @@ type. They cannot be `own`, and cannot be matched by name in a union.
 `[N]T` is `N` values of `T` stored inline, a plain value like a struct: it is
 copied by assignment, passed and returned by value, and allocates nothing.
 It works as a local, a field, a union payload, a static and a parameter.
-`N` is an integer literal or an ALL_CAPS constant (a `static` that is an
-integer literal, or another such constant), here or in an imported module
-(`[world::CHUNK]u8`), and must be greater than 0.
+`N` is an integer literal or an ALL_CAPS constant: a non-mut `static` whose
+initializer is an integer literal, another such constant, or arithmetic on
+those (`static VOLUME = WIDTH * HEIGHT * DEPTH`), here or in an imported module
+(`[world::CHUNK]u8`), and must be greater than 0. The count is written as one
+name or number; `[WIDTH * 2]u8` is not a type, name the product.
 `[8][8]Cell` is 8 rows of 8 cells; a pointer is `*[32]u8`, taken with `&a`
 and `&mut a` like any value.
 
@@ -81,6 +84,8 @@ check skips it, while a `[N]Str` is checked element by element. There is no
 `==` on arrays; write a function. Big arrays are locals on the machine stack:
 keep them small, or put them in a `static` or a struct in an arena.
 
+`slices::equal(a, b)` compares two of plain elements.
+
 ## 5. Errors
 
 | Message                                   | Section |
@@ -95,4 +100,5 @@ keep them small, or put them in a `static` or a struct in an arena.
 | `[3]int needs exactly 3 elements, got 2`  | 4       |
 | `[2]File can't hold own type File`        | 4       |
 | `index 3 is out of range for [3]int`      | 4       |
-| `Point has no ==, write eq`               | 1       |
+| `Point has no ==, write op_eq`            | 1       |
+| `the length of a fixed array is an integer literal or an ALL_CAPS constant (a static made of those)` | 4 |

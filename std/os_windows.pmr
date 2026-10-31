@@ -79,11 +79,11 @@ fn file_bytes(path: Str) -> ?Array(u8) {
         #unsafe c_fclose(f)
         return none
     }
-    let mut buf = Array(u8).with_len(n + 1)
-    let got = #unsafe c_fread(&mut buf[0], 1, n, f)
+    let mut buf = Array(u8).with_len(n)
+    let mut p = (&mut buf).as_bytes_mut()
+    let got = #unsafe c_fread(mut p, 1, n, f)
     #unsafe c_fclose(f)
     if got != n then return none
-    resize(&mut buf, n)
     return some(buf)
 }
 
@@ -134,8 +134,9 @@ fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
         #unsafe c_fclose(f)
         return none
     }
-    let mut buf = Array(u8).with_len(n + 1)
-    let got = #unsafe c_fread(&mut buf[0], 1, n, f)
+    let mut buf = Array(u8).with_len(n)
+    let mut p = (&mut buf).as_bytes_mut()
+    let got = #unsafe c_fread(mut p, 1, n, f)
     #unsafe c_fclose(f)
     resize(&mut buf, got)
     return some(buf)

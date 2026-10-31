@@ -48,7 +48,7 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
   `Array(T)`, `Slice(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
-  (written `T or E` for short), `Nothing`, `Never`.
+  (written `T or E` for short), `*fn(T) -> R` (the address of a function), `Nothing`, `Never`.
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
 - `//` comments only.
@@ -59,8 +59,18 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
 
 - No precedence: `a + b * c` is an error, write `a + (b * c)`. Chains of one
   operator are fine: `a + b + c`. `x % 2 == 0` needs `(x % 2) == 0`.
-- `and or not` for booleans. `& | ^ << >> ~` for bits. No `==` on `Str` (use
-  `a.eq(b)`) or on structs. Enum-like unions (no payloads) compare with `==`.
+- `and or not` for booleans. `& | ^ << >> ~` for bits. Enum-like unions (no payloads), `Str`
+  and pool handles compare with `==`. On a struct or union an operator calls the type's function:
+  `a + b` is `op_add(a, b)`, `-a` is `op_neg(a)`, `a == b` is `op_eq(a, b)`, `a < b` compares
+  `op_cmp(a, b)` with 0 (also `op_sub op_mul op_div op_rem`). The left operand's type decides, and
+  a module may declare one `op_add` per type:
+
+  ```
+  struct V2 { x: f64, y: f64 }
+  fn op_add(a: V2, b: V2) -> V2 { return V2(x = a.x + b.x, y = a.y + b.y) }
+  fn op_mul(a: V2, k: f64) -> V2 { return V2(x = a.x * k, y = a.y * k) }
+  let c = (a + b) * 2.0
+  ```
 - Number literals take the type the context asks for: `let x: u8 = 200`.
   `u8 + 100` stays `u8`. Literals joined by operators (`2 * 3`, `10.0 * 0.69`)
   fold into one constant that takes the type of what it meets, and must fit. Lossless widening is implicit (`u8` to
@@ -81,7 +91,8 @@ let x = 1                 // read-only, deeply: nothing reachable through x can 
 let mut y = 2             // writable
 set y = y + 1             // every write is a set
 set y += 1                // += -= *= /=
-static LIMIT = 10         // module constant
+static LIMIT = 10         // module constant; made of literals it is untyped, like them: an f32 where one is wanted
+static AREA = LIMIT * 4   // also a constant: it sizes a fixed array, [AREA]u8
 static mut counter = 0    // module variable
 ```
 
@@ -140,10 +151,10 @@ if s as Shape.Rect { ... } else { ... }
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
-fn open(p: Str) -> File or IoError { ... return err(Permission) ... return ok(f) }
-fn check(x: int) -> Nothing or IoError { ... return ok() }
+fn open(p: Str) -> File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
+fn check(x: int) -> Nothing or IoError { ... return ok() }                   // ok() and err(e) spell it out
 
-let own f = open(p) orelse e { return err(e) } // value, or leave
+let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
 let n = parse_int(s) orelse 0                // or a fallback value
 if let f = open(p) { ... } else e { ... }    // both arms continue
 let maybe: ?int = none
@@ -162,7 +173,8 @@ for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
 fn g(p: *[u8]) -> int { return len(p) }          // no number: a slice, which a [N]u8 passes to too (see Slices)
 static SIZE = 16              // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
-struct Board { cells: [SIZE]int }
+static CELLS = SIZE * SIZE    // a constant made of constants is one too
+struct Board { cells: [CELLS]int }
 ```
 
 No allocation, no `==`, no own elements. Element indexes past `N` panic in a
@@ -210,6 +222,7 @@ Everything allocates from the current arena; nothing is freed one by one.
 
 ```
 let a = Array(int).with_cap(100)    // fixed capacity, push past it panics
+(&mut a).grow(200)                  // the one way to more room: a new buffer, the elements copied over
 let g = Array(u8).with_len(1000)    // len = n: n zeroed elements
 let m = Map(Str, int).with_cap(64)
 let s = String.with_cap(256)
@@ -240,7 +253,7 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
@@ -249,7 +262,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
-| Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
+| Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `#unsafe Str.from_cstr(p, maxlen)` (below) |
 
 ## Threads and channels
 
@@ -295,7 +308,7 @@ let hp = ships[h].hp                                  // index
 let s = pool::remove(&mut ships, h)                   // the value comes back, the slot is reused
 ships.has(h)                                          // false once removed; ships[h] now panics: stale handle
 ships.len(); ships.cap(); pool::clear(&mut ships)     // clear is for plain elements
-a.eq(b)                                               // handles have no ==
+a == b                                                // or a.eq(b)
 for h, s in ships { }                                 // live slots in order, s is a *Ship
 for h, mut s in &mut ships { set s.hp += 1 }          // s is a *mut Ship
 ships[h]  pool::index(&ships, h)                      // the same thing; p[h] is the builtin index
@@ -323,7 +336,7 @@ what may be written, as everywhere.
 `Str` is a plain struct declared in `std/str.pmr`, which every program loads
 with no import: `pub #builtin struct Str`, a declaration with no fields, because the compiler supplies the layout (a
 pointer and a length). Literals, `{}`,
-`for b in s`, `s[i]`, `len(s)`, `split`, `chars` and the builtins above work on
+`for b in s`, `s[i]`, `len(s)`, `split_byte`, `chars` and the builtins above work on
 it. No program can forge a `Str` from fields: read the
 pointer with `s.ptr()` and the length with `s.len()` or `len(s)`, and build one
 from bytes you already have with the constructors in that file:
@@ -332,7 +345,7 @@ from bytes you already have with the constructors in that file:
 let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must stay valid
 let b = Str.from_bytes(buf)           // all of buf (an Array(u8), a [N]u8 or a slice), sharing its bytes
 let c = Str.from_bytes(buf.slice(2, 6))   // a part of it
-let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
+let d = #unsafe Str.from_cstr(p, 256) // up to the first nul, looking at 256 bytes at most; a null p is ""
                                       // Str(ptr = p, len = n) is an error: the fields are private
 ```
 
@@ -420,7 +433,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
+for b in s { }               // bytes; for c in chars(s) gives code points; for w in split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
@@ -434,6 +447,28 @@ find_first(&xs, { x => x > 8 })                // or to your own #block function
 ```
 
 `return` inside a block returns from the function the block is written in.
+
+## Function pointers
+
+`*fn(params) -> R` is the address of a plain function (not inline, generic, extern or `#unsafe`). A
+function's name is the value; the parameter names in the type are optional. It is a scalar: keep it
+in a local, a field, an array or a static, compare it with `==`, call it with positional arguments.
+
+```
+fn double(x: int) -> int { return x * 2 }
+fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
+struct Op { name: Str, run: *fn(x: int) -> int }
+static OPS: Array(Op) = [Op(name = "double", run = double)]
+
+let f: *fn(int) -> int = double
+println("{} {}", f(21), apply(double, 4))
+for op in OPS { println("{} {}", op.name, op.run(5)) }   // a field of *fn type is called like a function
+let fs: Array(*fn(int) -> int) = [double]
+(fs[0])(1)                                               // fs[0](1) would be a call with type arguments
+```
+
+No closures: nothing is captured, so `#block` stays the way to hand code its surroundings. A `*fn`
+does not cross to C. `thread::spawn` and `web::run` still take a name.
 
 ## Modules
 
@@ -510,7 +545,7 @@ slice sharing its bytes (no allocation); new text allocates in the current arena
 ```
 strings::contains(s, sub)  contains_byte(s, b)  find_byte(s, b)  find_last(s, sub)  count(s, sub)
 if let c = strings::cut(s, "=") { c.before; c.after }                 // ?Cut, both slices of s
-trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset) trim_space   // slices
+trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset) trim_space_left trim_space_right   // slices; the prelude's trim takes both ends
 fields(s)  split(s, sep)  lines(s)  -> Array(Str) of slices (an empty sep panics)
 for part in strings::split_each(s, ",") { }                           // no Array
 join(parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
@@ -532,7 +567,7 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 ```
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
-`write_file(path, data: Str)`, `remove_file(path) -> bool`, `file_size(path) -> int`, `file_mtime(path) -> f64`
+`write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
@@ -567,12 +602,12 @@ os::read_dir(p) -> Array(DirEntry) or FsError   // DirEntry { name, is_dir }, so
 os::exists(p)  os::is_dir(p)  os::is_file(p)    // links followed
 os::rename(a, b)  os::remove_dir(p) (empty)  os::remove_all(p) (a tree, nothing there is fine, links not followed)
 os::make_dir_all(p) -> Nothing or DirFailed     os::append_file(p, s)  os::copy_file(src, dst)
-os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> bool
+os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> Nothing or FsError
 let own f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
 os::create(p)  os::open_append(p)                    // write (truncate), write at the end
 os::read(&mut f, &mut buf) -> int or FsError   // buf: *mut [u8], an Array, a [N]u8 or a slice; up to len(buf) bytes, nothing grows; 0 is the end
 os::read_all(&mut f)   os::write(&mut f, data)       // data: *[u8], a Str, a String, an Array(u8), a [N]u8 or a slice
-os::seek(&mut f, off, os::Whence.Start | Current | End) -> int   os::tell(&f)  os::size(&f)   // -1 when it cannot tell
+os::seek(&mut f, off, os::Whence.Start | Current | End) -> int   os::tell(&f)  os::size(&f)   // int or FsError: a pipe cannot tell
 os::close(own f) -> bool                             // false when closing failed (a write that did not land)
 for line in os::lines(&mut f) { }                    // no \n or \r\n; valid inside the block only; a read error ends it
 ```
@@ -664,7 +699,7 @@ struct Vec2 { x: f32, y: f32 }
 Own structs, `#packed` ones and anything holding a `Str`, `Array` or union are rejected, and
 the error names the field. Under `--target wasm` a struct by value needs `#c_source` C in the same
 module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills), or as `a.as_bytes(), a.size()` to a C `void *`. C memory comes back as
-`#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
+`#unsafe Str.from_ptr(p, n)`, `#unsafe Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Panics and the call chain
 

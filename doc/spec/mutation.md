@@ -26,15 +26,15 @@ set total += 1          // sugar for the line above
 set p.x = 5             // p is let mut
 set arr[i] = 5          // arr is let mut
 
-let r = push(&mut nodes, n)   // r: Ref(mut nodes), but r is read-only
-set r.value = 5               // error: r is not let mut
+let r = at_mut(&mut nodes, 0)   // r: *mut Node, but a plain let: read-only
+set r.value = 5                 // error: r is not let mut
 ```
 
 `set` is the only assignment form. `=` outside `let`, `set`, named arguments,
 and struct literals is a syntax error.
 
 Every writable root has `mut` or `own` written at it: `let mut x`, `let own
-x` (section 1 of the ownership chapter), a parameter of type `*mut T` or `Ref(mut …)` (the caller wrote `&mut` or
+x` (section 1 of the ownership chapter), a parameter of type `*mut T` (the caller wrote `&mut` or
 `mut`), or an own by-value parameter (the caller wrote `own`).
 
 ## 2. Parameters
@@ -119,13 +119,12 @@ writable when its type holds a `*mut`, exactly like `mut p` (section 4): a
 plain `let` or a read-only parameter cannot be handed on with `own`, or the
 callee would write through a pointer its caller only lent read-only.
 
-A parameter of type `*mut T` or `Ref(mut …)` is a writable root too: the
+A parameter of type `*mut T` is a writable root too: the
 caller wrote `&mut` or `mut`. Every other parameter is read-only.
 
 ```
 fn close_all(own arr: Array(File)) {
-    while let f = pop(&mut arr) { close(own f) }
-    free(own arr)
+    for f in free(own arr) { close(own f) }
 }
 ```
 
@@ -255,7 +254,7 @@ bit, computed when the type is built, exactly like own-ness.
 
 The checker carries one `readonly` bit on each value it types. The bit
 starts set for a `let` binding and a read-only parameter, clear for `let
-mut`, a `*mut` or `Ref(mut …)` parameter, and an own parameter. It is set
+mut`, a `*mut` parameter, and an own parameter. It is set
 when a `*T` is dereferenced. It is
 copied through field access, indexing, and `let`. With the bit set,
 pointer-typed results lose `mut`. `set` and `&mut` check the bit. Storing,

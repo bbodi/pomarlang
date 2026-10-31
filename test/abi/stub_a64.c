@@ -12,6 +12,8 @@ void *memcpy(void *d, const void *s, unsigned long n) { u8 *p = d; const u8 *q =
 void *memmove(void *d, const void *s, unsigned long n) __attribute__((optnone));
 void *memmove(void *d, const void *s, unsigned long n) { u8 *p = d; const u8 *q = s; if (p < q) while (n--) *p++ = *q++; else { p += n; q += n; while (n--) *--p = *--q; } return d; }
 static void out(const char *p, i64 n) { sys3(64, 1, (i64)p, n); }
+/* the prelude's op_eq for Str compiles into every program, so its runtime call must link */
+i64 rt_str_eq(const u8 *a, i64 an, const u8 *b, i64 bn) { if (an != bn) return 0; while (an--) if (*a++ != *b++) return 0; return 1; }
 void rt_put_str(const u8 *p, i64 n) { out((const char *)p, n); }
 static void put_u(u64 v, int neg) { char b[24]; int i = 24; do { b[--i] = '0' + v % 10; v /= 10; } while (v); if (neg) b[--i] = '-'; out(b + i, 24 - i); }
 void rt_put_i64(i64 v) { if (v < 0) put_u(0 - (u64)v, 1); else put_u((u64)v, 0); }

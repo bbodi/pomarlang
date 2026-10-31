@@ -10,14 +10,15 @@ fn cstr(s: Str) -> *u8 {
     return b.ptr()
 }
 
-// A C string from SDL as a Str copy; SDL's own string stays untouched.
-pub fn from_cstr(p: *u8) -> Str {
+// A C string from SDL as a Str copy; SDL's own string stays untouched. Unsafe: p must point at a
+// nul-terminated string.
+pub #unsafe fn from_cstr(p: *u8) -> Str {
     if mem::is_null(p) then return ""
-    return copy(Str.from_cstr(p, 65536))
+    return copy(#unsafe Str.from_cstr(p, 65536))
 }
 
 // SDL's last error message.
-pub fn error_str() -> Str { return from_cstr(#unsafe get_error()) }
+pub fn error_str() -> Str { return #unsafe from_cstr(#unsafe get_error()) }
 
 // A zeroed event to poll into.
 pub fn new_event() -> Event { return Event(raw = [16]u64(fill = 0)) }
@@ -91,7 +92,7 @@ pub fn scancode_down(scancode: i32) -> bool {
 }
 
 // The text of a TextInput event.
-pub fn text_str(e: *Event) -> Str { return from_cstr(text_text(e)) }
+pub fn text_str(e: *Event) -> Str { return #unsafe from_cstr(text_text(e)) }
 
 // ---- Audio: a mono f32 playback stream. Samples are pushed with audio_put; no callback needed.
 

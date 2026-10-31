@@ -1566,8 +1566,9 @@ i64 rt_temp_dir(u8 *buf, i64 cap) {
 
 void rt_str_trim(u8 *s) {
 	const u8 *p = str_ptr8(s); i64 n = str_len8(s);
-	while (n > 0 && (p[0] == ' ' || p[0] == '\t' || p[0] == '\n' || p[0] == '\r')) { p++; n--; }
-	while (n > 0 && (p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '\n' || p[n - 1] == '\r')) n--;
+	/* ASCII whitespace: space, \t \n \v \f \r */
+	while (n > 0 && (p[0] == ' ' || (p[0] >= 9 && p[0] <= 13))) { p++; n--; }
+	while (n > 0 && (p[n - 1] == ' ' || (p[n - 1] >= 9 && p[n - 1] <= 13))) n--;
 	u64 pv = (u64)(uintptr_t)p;
 	memcpy(s, &pv, 8); memcpy(s + 8, &n, 8);
 }

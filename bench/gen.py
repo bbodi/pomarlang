@@ -71,7 +71,7 @@ def unit(m, k):
              f"pub fn {f}_b(s: Str, count: int) -> String {{",
              "    let mut out = String.with_cap(256)",
              "    let mut seen = Map(Str, int).with_cap(32)",
-             "    for w in split(s, c' ') {",
+             "    for w in split_byte(s, c' ') {",
              "        let old = get(seen, w) orelse 0",
              "        put(&mut seen, w, old + 1)",
              "    }",

@@ -48,19 +48,29 @@ set should be named: `error E = B | C`.
 fn open(path: Str) -> File or IoError
 fn check(x: int) -> Nothing or Denied
 ```
- It is built with `ok(v)` and
-`err(e)`, bare, like `some` and `none`. `err(e)` widens `e` to `E` if it
-needs to.
+
+A value converts to the Result by itself. Errors are their own kind of type,
+so there is nothing to confuse: an error, or a set, that widens to `E`
+becomes the `err` case, and a value of `T` becomes `ok`.
 
 ```
-fn open(path: Str) -> Result(File, IoError) {
+fn open(path: Str) -> File or IoError {
     let fd = sys_open(path)
-    if fd < 0 then return err(NotFound(path = path))
-    return ok(File(fd = fd))
+    if fd < 0 then return NotFound(path = path)   // err, widened to IoError
+    return File(fd = fd)                           // ok
 }
 ```
 
-`Result(Nothing, E)` is a result with no success payload; `ok()` builds it.
+`ok(v)` and `err(e)` write the same thing out, bare, like `some` and `none`,
+and are required in two places: `Result(Nothing, E)` has no value to write,
+so `ok()` builds its success; and when `T` is itself an error type (`fn f()
+-> Denied or NotFound`) both sides must be spelled, `T or E has an error on
+both sides, write ok(...) or err(...)`. `?T or E` takes a `T`, a `none` or
+an error as it takes them one at a time: `return x`, `return none`,
+`return Denied`.
+
+An error that is not in `E` is `Denied is not in IoError`, and a value of
+another type is the usual `expected File or IoError, found Str`.
 
 ## 4. Taking a result apart
 
@@ -70,7 +80,7 @@ produce a `T` or end in `return`, `break`, `continue`, or `panic`.
 ```
 let n = parse(s) orelse 0                          // error dropped, on purpose, visible
 let n = parse(s) orelse e { log(e.line); return }
-let own f = open(path) orelse e { return err(e) }      // propagate, widening if needed
+let own f = open(path) orelse e { return e }       // propagate: the error converts, widening if needed
 ```
 
 `orelse` also works on `?T`, without a binding: `let x = maybe orelse return`.
@@ -108,11 +118,11 @@ value at the `return` is the usual error, and the fix is written out:
 
 ```
 fn load(path: Str) -> Result(Config, AppError) {
-    let own f = open(path) orelse e { return err(e) }
-    let cfg = parse(f) orelse e { return err(e) }               // error: f not consumed
-    let cfg = parse(f) orelse e { close(own f); return err(e) }
+    let own f = open(path) orelse e { return e }
+    let cfg = parse(f) orelse e { return e }               // error: f not consumed
+    let cfg = parse(f) orelse e { close(own f); return e }
     close(own f)
-    return ok(cfg)
+    return cfg
 }
 ```
 
@@ -128,6 +138,7 @@ failures the caller could handle. Bounds checks, full containers, and
 |------------------------------------------------|---------|
 | `NotFound already declared`                    | 1       |
 | `BadLine is not in IoError`                    | 2       |
+| `Denied or NotFound has an error on both sides, write ok(...) or err(...)` | 3 |
 | `result not consumed`                          | 3       |
 | `e not consumed, bind it`                      | 4       |
 | `Permission not handled`                       | 5       |

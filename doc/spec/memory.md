@@ -93,13 +93,16 @@ let mut names = Array(Str).with_cap(100)
 push(&mut names, "a")                   // panics with "Array(Str) full" at 101
 ```
 
-Capacity is set at creation and never changes. There is no growth and no
+Capacity is set at creation and never changes by itself. There is no
 relocation: a pointer into an array stays valid as long as the array's arena
 does. `len` and `cap` are both available; `clear` keeps the capacity.
 
 The same holds for `Map` and `String`. When the capacity is not known, the
 idiom is to count first, or to pick a bound and let the panic say when it
-was wrong.
+was wrong. An `Array` that must get bigger says so where it happens:
+`(&mut a).grow(2 * a.cap())` makes a new buffer in the current arena and
+copies the elements over; the old buffer stays where it was, like any arena
+memory, and pointers into it keep pointing at the old elements.
 
 `Array(T)`, `Map(K, V)`, and `String` are plain types: copying the header
 copies a view of the same buffer, like a Go slice. They are own only when
@@ -189,8 +192,8 @@ for c in pool::free(own conns) { close(own c) }      // a pool of own values is 
 A `Handle(T)` is a slot index and the slot's generation. Removing an
 element moves the generation on, so an old handle to a reused slot panics
 with `stale handle: its element was removed` instead of reading the slot's
-next tenant. A handle indexes pools of its element type only, and has no
-`==`: `a.eq(b)`. Slots never move, so a pointer to an element stays valid
+next tenant. A handle indexes pools of its element type only, and compares
+with `==` (`std/pool` declares `op_eq`) or `eq`. Slots never move, so a pointer to an element stays valid
 until the element is removed. `Pool(T)` is own when `T` is (ownership
 chapter: an instance of a generic struct takes its own-ness from its
 fields), so a pool of own values must be drained with `free`; `clear` is an

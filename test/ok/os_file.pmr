@@ -15,10 +15,10 @@ fn main() {
     os::write(&mut w, ", ") orelse e { panic("write failed") }
     os::write(&mut w, "world\n".bytes()) orelse e { panic("write failed") }
     os::write(&mut w, "") orelse e { panic("write failed") }
-    println("tell {}, size {}", os::tell(&w), os::size(&w))
+    println("tell {}, size {}", (os::tell(&w) orelse -1), (os::size(&w) orelse -1))
     println("closed {}", os::close(own w))
     let own again = os::create(path) orelse e { panic("create failed") }
-    println("truncated: size {}", os::size(&again))
+    println("truncated: size {}", (os::size(&again) orelse -1))
     os::write(&mut again, "0123456789") orelse e { panic("write failed") }
     os::close(own again)
 
@@ -33,7 +33,7 @@ fn main() {
     println("read {}: {}", n3, s(buf.slice(0, n3)))
     let n4 = os::read(&mut f, &mut buf) orelse e { panic("read failed") }
     let n5 = os::read(&mut f, &mut buf) orelse e { panic("read failed") }
-    println("at end: {} {}, tell {}", n4, n5, os::tell(&f))
+    println("at end: {} {}, tell {}", n4, n5, (os::tell(&f) orelse -1))
     let mut none_buf = Array(u8).with_len(0)
     println("empty buf reads {}", os::read(&mut f, &mut none_buf) orelse -1)
 
@@ -43,7 +43,12 @@ fn main() {
     println("rest: {}", s(r1))
     println("seek end -3 -> {}", os::seek(&mut f, -3, os::Whence.End) orelse -1)
     println("seek current -1 -> {}", os::seek(&mut f, -1, os::Whence.Current) orelse -1)
-    println("tell {}, size {}, tell after size {}", os::tell(&f), os::size(&f), os::tell(&f))
+    println(
+        "tell {}, size {}, tell after size {}",
+        (os::tell(&f) orelse -1),
+        (os::size(&f) orelse -1),
+        (os::tell(&f) orelse -1),
+    )
     let r2 = os::read_all(&mut f) orelse e { panic("read_all failed") }
     println("tail: {}", s(r2))
     println("seek before the start: {}", os::seek(&mut f, -1, os::Whence.Start) orelse -1)
@@ -68,7 +73,7 @@ fn main() {
     os::write(&mut ow, "XY") orelse e { panic("failed") }
     os::seek(&mut ow, 8, os::Whence.Start) orelse e { panic("failed") }
     os::write(&mut ow, "!") orelse e { panic("failed") }
-    println("size {}", os::size(&ow))
+    println("size {}", (os::size(&ow) orelse -1))
     os::close(own ow)
     let got = os::read_file(path) orelse e { panic("failed") }
     let mut zeros = 0

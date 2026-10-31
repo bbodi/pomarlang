@@ -34,8 +34,9 @@ builtin functions, not keywords.
 
 **Comments.** `//` to end of line. No block comments.
 
-**Directives.** `#` followed by a name is one token: `#cast #bitcast
-#here #block #unsafe #packed #link`.
+**Directives.** `#` followed by a name is one token: `#cast #bitcast #sizeof
+#here #block #unsafe #packed #link #embed #library #framework #c_source`, and in
+`std/` only `#builtin` and `#any`.
 
 **Newlines.** A newline ends a statement unless the previous token is one
 of: a binary operator, `,`, `(`, `[`, `{`, `=>`, `=`, `.`, `::`, or the
@@ -76,10 +77,12 @@ A `#packed` directive may precede `struct`.
 ```
 type        = type_one [ "or" type_one ]          // T or E is Result(T, E)
 type_one    = ptr_type | fixed_type | named_type | numeric | "struct" "{" NL { field NL } "}"
-ptr_type    = "*" [ "mut" ] ( slice_type | type_one ) | "?" type_one
+ptr_type    = "*" [ "mut" ] ( slice_type | type_one ) | "?" type_one | fn_type
+fn_type     = "*" "fn" "(" [ fn_param { "," fn_param } ] ")" [ "->" type ]   // the address of a plain function
+fn_param    = [ "own" ] [ snake ":" ] type          // the name is documentation
 slice_type  = "[" type "]"                          // *[int] is *Slice(int), *mut [u8] is *mut Slice(u8)
 fixed_type  = "[" count "]" type_one                // [64]int, [8][8]Cell, *[32]u8
-count       = integer | ALL_CAPS | snake "::" ALL_CAPS
+count       = integer | ALL_CAPS | snake "::" ALL_CAPS   // the constant may be a static made of literals and arithmetic
 named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
             | "#block" "(" [ params ] ")" [ "->" type ]
 type_args   = type { "," type }
@@ -130,7 +133,7 @@ parentheses.
 
 ```
 expr        = unary { binop unary }            // all binops in a chain must be the same
-unary       = [ "-" | "not" | "*" | "&" [ "mut" ] | "mut" | "own" ] postfix
+unary       = [ "-" | "not" | "~" | "*" | "&" [ "mut" ] | "mut" | "own" ] postfix
 postfix     = primary { "." snake [ call_args ] | "." Camel | "[" expr "]" | call_args }
 call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
 arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
@@ -157,8 +160,10 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
   `#unsafe Array(u8).from_ptr(p, n)`, `Array(int).with_cap(8)`, `String.with_cap(64)`. `Name(`
   followed by a name and `=` is a struct literal; `Array(T, cap = n)`, the old constructor,
   starts with a type and is an error that names the function to write.
-- `snake "::" snake` is a module-qualified function or static.
-  `snake "::" Camel` is a module-qualified type and lives in `type`.
+- `snake "::" snake` is a module-qualified function or static. A function's
+  name, bare or qualified, used where a value goes is its address, of type
+  `*fn(...)` (functions.md, 9). `snake "::" Camel` is a module-qualified type
+  and lives in `type`.
 - A `block_expr` is only valid as an argument to a `#block` parameter;
   the checker enforces that, the parser only parses it.
 - `&` at operand start is address-of; after an operand it is bitwise and.

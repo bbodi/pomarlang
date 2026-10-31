@@ -1,6 +1,7 @@
 // A window that shows an RGB pixel array, with keyboard, mouse and quit, over SDL2.
 // The window is own: open it, then close it on every path.
 #library("SDL2")
+import "std/bin"
 
 #link("SDL_Init") extern fn sdl_init(flags: u32) -> i32
 #link("SDL_Quit") extern fn sdl_quit()
@@ -141,16 +142,6 @@ fn sdl_error() -> Str {
     return copy(#unsafe Str.from_ptr(p, #unsafe c_strlen(p)))
 }
 
-fn u32_at(b: *[u8], at: int) -> u32 {
-    return #cast(u32, b[at]) |
-        (#cast(u32, b[at + 1]) << 8) |
-        (#cast(u32, b[at + 2]) << 16) |
-        (#cast(u32, b[at + 3]) << 24)
-}
-fn i32_at(b: *[u8], at: int) -> int {
-    return #cast(int, #cast(i32, u32_at(b, at)))
-}
-
 // Opens a window of `scale` times the pixel size w x h, for RGB frames of w x h.
 pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
     if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
@@ -236,7 +227,7 @@ pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
     #unsafe sdl_gl_get_drawable_size(w.win, &mut x, &mut y)
-    return struct(w = #cast(int, x), h = #cast(int, y))
+    return struct(w = int(x), h = int(y))
 }
 
 pub fn close(own w: Window) {
@@ -256,16 +247,16 @@ pub fn poll(w: *mut Window) -> bool {
     set w.focus_lost = false
     let mut open = true
     while (#unsafe sdl_poll_event(&mut w.event[0])) != 0 {
-        let kind = u32_at(&w.event, 0)
+        let kind = bin::u32le(&w.event, 0)
         if kind == EV_QUIT then set open = false
             else if kind == EV_KEYDOWN {
                 // byte 13 is the repeat flag; held keys repeat, presses do not
                 if (w.event[13] == 0) and (w.pressed.len() < w.pressed.cap()) then push(
                     &mut w.pressed,
-                    i32_at(&w.event, 16),
+                    int(bin::i32le(&w.event, 16)),
                 )
             } else if kind == EV_MOUSEDOWN then set w.clicked = w.clicked | (#cast(u32, 1) << (w.event[16] - 1))
-                else if kind == EV_WHEEL then set w.wheel += i32_at(&w.event, 20)
+                else if kind == EV_WHEEL then set w.wheel += int(bin::i32le(&w.event, 20))
                 else if kind == EV_WINDOW {
                     if w.event[12] == WINDOWEVENT_FOCUS_LOST then set w.focus_lost = true
                 }
@@ -278,7 +269,7 @@ pub fn poll(w: *mut Window) -> bool {
     // SDL's state array is live and owned by SDL; keep our own copy
     let mut n: i32 = 0
     let state = #unsafe sdl_get_keyboard_state(&mut n)
-    #unsafe mem::copy(&mut w.keys[0], state, min(#cast(int, n), NUM_SCANCODES))
+    #unsafe mem::copy(&mut w.keys[0], state, min(int(n), NUM_SCANCODES))
     return open
 }
 
@@ -301,7 +292,7 @@ pub fn mouse_position(w: *Window) -> struct { x: int, y: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
     #unsafe sdl_get_mouse_state(&mut x, &mut y)
-    return struct(x = #cast(int, x), y = #cast(int, y))
+    return struct(x = int(x), y = int(y))
 }
 
 // Does the window have keyboard focus now.

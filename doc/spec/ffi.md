@@ -12,8 +12,9 @@ extern fn host_log(msg: *u8, n: usize)
 
 These types cross: numeric types, `bool`, pointers (to numbers, `bool`, pointers, and
 plain structs, `#packed` ones included), and a `struct` by value, see 1a. `Str`, `Array`, `Map`,
-`String`, `Pool`, unions, optionals, results and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
-comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
+`String`, `Pool`, unions, optionals, results, own types and `*fn` pointers do not (so there are no
+callbacks). Pass a `Str` as `s.ptr()` and `s.len()`. C memory
+comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `#unsafe Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
 pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
 `Array(u8).with_len(n)` and letting C fill it.
@@ -150,6 +151,7 @@ strings chapter.
 | `#unsafe forget(own x)` | marks an own value consumed and does nothing |
 | `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
 | `#unsafe Array(T).from_ptr(p, n)` | an `Array(T)` over C memory         |
+| `#unsafe Str.from_cstr(p, maxlen)` | a `Str` up to the nul in C memory   |
 | `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
 | `#unsafe mem::at(p, i)` | the address of element `i` from `p`, in elements |
 | `#unsafe mem::alloc[T](n)`, `mem::alloc_zeroed[T](n)` | room for `n` values of `T` in the current arena, a `*mut T` |
