@@ -21,7 +21,7 @@ build/pomar_asan: $(SRC) src/*.h build/tinygen.o
 
 build/rt.o: rt/rt.c
 	@mkdir -p build
-	$(CC) -std=c99 -O2 -g -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
+	$(CC) -std=c99 -O2 -g -fno-omit-frame-pointer -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
 
 # the wasm32 runtime, for --target wasm (needs clang with the wasm32 target)
 build/rt_wasm.o: rt/rt.c rt/wasm/include/*.h

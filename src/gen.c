@@ -210,14 +210,18 @@ static tyg_val rtcall(const char *name, char ret, const char *kinds, ...) {
 	return tyg_call(P, s, tyg_direct(rt_sym(name)), args, n, NULL, NULL);
 }
 
-/* ---- the shadow call stack (see rt/rt.c) ----
- * Every function pushes {id, line} at entry and pops at each return; before a call the
- * caller stores its line into its own frame slot. The slot's address (me) is computed once at
- * entry, so a call costs one store, an entry a load, an add, a compare, two stores, a return one
- * store. Inline functions run in the caller's frame; one from another module stores its call
- * line too, so a panic in its body can name the frame it runs in. */
+/* ---- the call chain a panic prints (see rt/rt.c) ----
+ * Native: no code at all. The runtime walks the frame pointers at panic time and reads the
+ * object's symbols and line table; gen only hands it a table from symbol to source file and
+ * name (gen_trace). wasm has no stack to walk, so there (gen_shadow) every function pushes
+ * {id, line} at entry and pops at each return; before a call the caller stores its line into
+ * its own frame slot. The slot's address (me) is computed once at entry, so a call costs one
+ * store, an entry a load, an add, a compare, two stores, a return one store. Inline functions
+ * run in the caller's frame; one from another module stores its call line too, so a panic in
+ * its body can name the frame it runs in. */
 int gen_trace;                       /* build with stack traces */
-int gen_trace_slots = 262144;        /* rt.c's SS_MAX: 65536 on wasm */
+int gen_shadow;                      /* ... and keep them in a shadow stack: wasm only */
+int gen_trace_slots = 65536;         /* rt.c's SS_MAX on wasm */
 static u32 *fn_tid;                  /* per decl: function id + 1, 0 for none */
 static u32 trace_nfn;
 static u8 *trace_blob; static u32 trace_blob_len;
@@ -282,7 +286,7 @@ static void bounds(tyg_val i, tyg_val len, u32 tok) {
 }
 
 static void trace_enter(u32 d) {
-	if (!gen_trace || !fn_tid[d]) return;
+	if (!gen_shadow || !fn_tid[d]) return;
 	tyg_val top = tyg_load(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), 0);
 	tyg_val me = tyg_bin(P, TYG_ADD, top, ic(8));
 	/* rt.c's array is gen_trace_slots * 8 bytes, aligned to its size: stepping past its end clears the low bits */
@@ -302,10 +306,23 @@ static void trace_pop(void) {
 	if (!trace_in_fn) return;
 	tyg_store(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), tyg_bin(P, TYG_SUB, trace_me, ic(8)), 0);
 }
+/* A function inlined from another module runs under that module's lines. Natively the line table
+   must still say where the call sits, so a row of the call's own line goes first, and a store
+   through a local's address (tinygen has no no-op, and drops a plain dead store) gives it an address. On wasm the caller's frame slot gets the line. */
+static void anchor_call(u32 tok);
 /* before a call: this frame's current line */
 static void trace_line(u32 tok) {
 	if (!trace_in_fn) return;
 	tyg_store(P, TYG_I32, tyg_at_val(trace_me, 4), tyg_iconst(P, TYG_I32, line_of(tok)), 0);
+}
+static void anchor_call(u32 tok) {
+	if (gen_shadow) { trace_line(tok); return; }
+	if (!gen_trace) return;
+	u32 line, col; tok_pos(tok, &line, &col);
+	tyg_loc(P, mod_file[toks.v[tok].mod], (int)line, (int)col);
+	/* through the local's address, or tinygen drops the store with the register-promoted local */
+	tyg_val pa = tyg_addr_of(P, tyg_at_local(tyg_local_new(P, 1, 1), 0));
+	tyg_store(P, TYG_I8, tyg_at_val(pa, 0), tyg_iconst(P, TYG_I8, 0), 0);
 }
 
 /* ---- debug builds: the arena depth check ----
@@ -1151,7 +1168,7 @@ static GV gen_call(u32 n) {
 		if (types.v[pt].kind == TY_PTR) { memset(&args[na], 0, sizeof args[na]); args[na++].val = vals[i].v; }
 		else push_arg(args, &na, vals[i], pt);
 	}
-	if (fn_tid[d]) trace_line(NT(n));
+	if (gen_shadow) trace_line(NT(n));
 	TypeId rt = s->ret;
 	tyg_sig *sg = sig_of(decls.v[d].aux);
 	if (is_scalar(rt)) return gv_val(tyg_call(P, sg, tyg_direct(dsym[d]), args, na, NULL, NULL));
@@ -1220,7 +1237,7 @@ static GV gen_inline(u32 call, u32 for_node) {
 		vpush(binds, b);
 		dbind[pd] = binds.n - 1;
 	}
-	if (inline_depth == 0 && decls.v[d].mod != trace_mod) trace_line(NT(call));
+	if (inline_depth == 0 && decls.v[d].mod != trace_mod) anchor_call(NT(call));
 	TypeId rt = s->ret;
 	Frame f; memset(&f, 0, sizeof f);
 	f.is_inline = 1; f.exit = tyg_block_new(P); f.ret = rt; f.arena = cur_arena;
@@ -2613,6 +2630,7 @@ static void gen_fn(u32 d) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	P = tyg_proc_begin(M, dsym[d], sig_of(decls.v[d].aux));
 	frames.n = 0; gloops.n = 0; cur_arena = 0; trace_in_fn = 0;
+	trace_mod = decls.v[d].mod; inline_depth = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = s->ret;
 	vpush(frames, f); cur_frame = 0;
 	u32 tok = decls.v[d].tok;
@@ -2654,7 +2672,7 @@ static void gen_entry(void) {
 	vpush(frames, f); cur_frame = 0;
 	if (!gen_release) rtcall("rt_debug_on", 'v', "");   /* poison freed arenas */
 	trace_in_fn = 0; ss_syms[0] = TYG_NO_SYM;
-	if (gen_trace) {
+	if (gen_trace) {   /* once per run: the table for the panic path, and (native) the stack limit and overflow handler */
 		tyg_sym ts = tyg_symbol(M, ".Lfntable", 0);
 		tyg_data(M, ts, TYG_SECTION_RODATA, trace_blob, trace_blob_len, 4);
 		rtcall("rt_trace_init", 'v', "pl", tyg_addr_of(P, tyg_at_sym(ts, 0)), ic(trace_nfn));
@@ -2687,6 +2705,16 @@ static void gen_entry(void) {
 typedef struct { int index, count, emit_c; char path[4096]; u32 *fns; u32 nfns; int failed; } Worker;
 static u8 *fn_worker;   /* per decl: which worker defines the function */
 
+/* the object symbol of a function or static: p_<module>_<name>, plus the decl for a generic's instance */
+static void sym_name(u32 d, char *out, size_t cap) {
+	Decl *dd = &decls.v[d];
+	char mn[256];
+	snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
+	for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
+	if (dd->kind == D_FN && (dd->flags & DF_INSTANCE)) snprintf(out, cap, "p_%s_%s_%u", mn, str_of(dd->name), d);
+	else snprintf(out, cap, "p_%s_%s", mn, str_of(dd->name));
+}
+
 static void *gen_worker(void *arg) {
 	Worker *w = arg;
 	tyg_target tg = tyg_host_target();
@@ -2706,20 +2734,16 @@ static void *gen_worker(void *arg) {
 	char name[512];
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
-		char mn[256];
-		snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
-		for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
 		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) continue;   /* only its instances exist */
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
-			if (dd->flags & DF_INSTANCE) snprintf(name, sizeof name, "p_%s_%s_%u", mn, str_of(dd->name), d);
-			else snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
+			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
 		} else if (dd->kind == D_EXTERN) {
 			Sig *s = &sigs.v[dd->aux];
 			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
 		} else if (dd->kind == D_STATIC) {
-			snprintf(name, sizeof name, "p_%s_%s", mn, str_of(dd->name));
+			sym_name(d, name, sizeof name);
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 			TypeId t = dd->type;
 			if (w->index == 0) tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
@@ -2732,25 +2756,35 @@ static void *gen_worker(void *arg) {
 	return NULL;
 }
 
-/* The function table the runtime prints frames from: u32 {file, name} offsets per function,
-   then the strings. A function's id is its place in fn_order. */
-static void build_fn_table(void) {
+/* The table the runtime prints frames from.
+   Native: one record per function, "symbol\0file\0name\0": the runtime finds a frame's symbol
+   in the object's symbol table, and this turns it into the module's file and the source name.
+   wasm: u32 {file, name} offsets per function, then the strings; a function's id is its place
+   in fn_order. */
+static void build_fn_table(int shadow) {
 	u32 n = fn_order.n;
-	size_t cap = 8 * (size_t)n + 16;
+	size_t cap = 16;
 	for (u32 i = 0; i < n; i++) {
 		Decl *dd = &decls.v[fn_order.v[i]];
-		cap += strlen(mods.v[dd->mod].path) + str_len(dd->name) + 2;
+		cap += strlen(mods.v[dd->mod].path) + str_len(dd->name) + 2 + (shadow ? 8 : 512);
 	}
 	trace_blob = xcalloc(cap);
+	size_t at = shadow ? 8 * (size_t)n : 0;
 	u32 *offs = (u32 *)trace_blob;
-	size_t at = 8 * (size_t)n;
 	for (u32 i = 0; i < n; i++) {
 		u32 d = fn_order.v[i];
 		Decl *dd = &decls.v[d];
 		const char *path = mods.v[dd->mod].path;
-		offs[2 * i] = (u32)at; memcpy(trace_blob + at, path, strlen(path)); at += strlen(path) + 1;
-		offs[2 * i + 1] = (u32)at; memcpy(trace_blob + at, str_of(dd->name), str_len(dd->name)); at += str_len(dd->name) + 1;
-		fn_tid[d] = i + 1;
+		if (shadow) {
+			offs[2 * i] = (u32)at;
+		} else {
+			char sym[512]; sym_name(d, sym, sizeof sym);
+			memcpy(trace_blob + at, sym, strlen(sym)); at += strlen(sym) + 1;
+		}
+		memcpy(trace_blob + at, path, strlen(path)); at += strlen(path) + 1;
+		if (shadow) offs[2 * i + 1] = (u32)at;
+		memcpy(trace_blob + at, str_of(dd->name), str_len(dd->name)); at += str_len(dd->name) + 1;
+		if (shadow) fn_tid[d] = i + 1;
 	}
 	trace_nfn = n; trace_blob_len = (u32)at;
 }
@@ -2772,7 +2806,7 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	fn_worker = xcalloc(decls.n + 1);
 	fn_tid = xcalloc((decls.n + 1) * sizeof *fn_tid);
 	trace_nfn = 0;
-	if (gen_trace) build_fn_table();
+	if (gen_trace) build_fn_table(gen_shadow);
 	Worker *ws = xcalloc(sizeof(Worker) * (size_t)count);
 	for (int k = 0; k < count; k++) {
 		ws[k].index = k; ws[k].count = count; ws[k].emit_c = emit_c;

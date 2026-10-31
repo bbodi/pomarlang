@@ -201,20 +201,54 @@ the arena stack, `rt_alloc`, `rt_arena_mark`, `rt_arena_reset`, `rt_panic`
 with file and line, and `memcpy`/`memset` wrappers. Under a hundred lines.
 On wasm the same file compiles with the image being the linear memory.
 
-### Shadow call stack
+### The call chain of a panic
 
-With stack traces on (debug by default, `--stack-trace`; see the guide) gen wraps every
-function that has a body, and the runtime keeps the chain for panics.
+With stack traces on (debug by default, `--stack-trace`; see the guide) a panic prints the
+chain of calls. Native builds record nothing at run time; wasm keeps a shadow stack.
 
-- **Runtime.** `rt.c` has a fixed array of `{u32 fn, u32 line}` slots (262144 natively, 65536 on
-  wasm) aligned to its own size, and one global, `rt_ss_top`, the address of the innermost
-  slot. Slot 0 is a sentinel. `rt_panic` walks from `rt_ss_top` down and prints a line per frame
-  after the panic's own first line; the innermost frame uses the panic's file and line, since
-  its own line is not recorded. A long chain is elided in the middle.
-- **Table.** gen writes one read-only blob in worker 0: a `u32 {file, name}` offset pair per function
-  (the function's id is its place in `fn_order`), then the NUL-terminated strings. `pmr_entry`
-  hands it to `rt_trace_init` before anything else runs. Without the call the runtime prints no
-  chain.
+**Native.** gen emits no code for it. Every tinygen function starts `push rbp; mov rbp, rsp`
+(arm64: an x29/x30 frame record), so `[fp]` is the caller's frame and `[fp+8]` a return address.
+
+- **Table.** gen writes one read-only blob in worker 0, a record `symbol\0file\0name\0` per
+  function with a body, and `pmr_entry` hands it to `rt_trace_init` before anything else runs.
+  The call also raises the soft stack limit to 256 MB and installs the overflow handler. Without
+  the call (`--no-stack-trace`) the runtime prints no chain.
+- **Walk.** `rt_panic` starts at its own frame and follows the chain up to `main`'s frame,
+  keeping the first 20 and the last 10 return addresses and counting the rest. Runtime frames
+  come first and are skipped: only functions in the table are shown. The frame below `main` is
+  `pmr_entry`, the last one found, and is dropped. `rt.c` is built with `-fno-omit-frame-pointer`
+  so its own frames chain too.
+- **Names and lines.** The runtime maps `/proc/self/exe` read-only (no arena memory), finds
+  `.symtab` and `.debug_line`, and computes the load bias of a PIE from `main`'s address. A return
+  address minus one lands inside the call instruction; its function symbol is looked up in the
+  table, its row in the DWARF 2-4 line program (tinygen writes DWARF 4; the C paths ask the C
+  compiler for `-gdwarf-4`). The innermost frame uses the panic's own file and line. A row in a
+  different file than the function's own is code inlined from another module: it prints as
+  `(inlined)`, then the function with the nearest earlier line of its own file. A cross-module
+  inline expansion therefore starts with a row at the call's line and a store to a local's
+  address, so tinygen emits an instruction under it.
+- **Through C.** `--cc` and release builds go through the C compiler: `-g -gdwarf-4
+  -fno-omit-frame-pointer -fno-optimize-sibling-calls`. tinygen's C carries one `#line` per
+  statement and the lines after it would count up, so the driver repeats the directive on every C
+  line first. `-O2` inlines small functions, and their frames are gone.
+- **Overflow.** A SIGSEGV handler on a static alternate stack reads the registers from the
+  context. A fault within 64 KB below the stack pointer is the stack running out: it builds the
+  chain from the interrupted frame (a fault on the first instruction of a function uses the
+  return address on top of the stack) and prints `stack overflow in f`; any other fault gets the
+  default action.
+- **macOS.** Names from `dladdr` and the same table, no lines, no overflow handler. Windows has
+  no `rt.c` port.
+
+**wasm.** There is no stack to walk, so gen (`gen_shadow`) wraps every function in a shadow
+stack and the runtime keeps the chain.
+
+- **Runtime.** `rt.c` has a fixed array of `{u32 fn, u32 line}` slots (65536) aligned to its own
+  size, and one global, `rt_ss_top`, the address of the innermost slot. Slot 0 is a sentinel.
+  `rt_panic` walks from `rt_ss_top` down and prints a line per frame after the panic's own first
+  line; the innermost frame uses the panic's file and line, since its own line is not recorded. A
+  long chain is elided in the middle.
+- **Table.** One blob in worker 0: a `u32 {file, name}` offset pair per function (the function's id
+  is its place in `fn_order`), then the NUL-terminated strings.
 - **Entry.** Each function loads `rt_ss_top`, adds 8 to get its slot `me`, steps out to
   `rt_ss_overflow` if `me` has wrapped past the array (the low bits of the address are
   zero: no second load, no compare with a limit), stores `me` back and its id into the slot.
@@ -228,7 +262,7 @@ function that has a body, and the runtime keeps the chain for panics.
   module also stores its call line first, so the chain can say where the foreign location sits.
 
 Release builds without the switch emit none of this, and `rt.c` is compiled with
-`PMR_RELEASE` and without `PMR_TRACE`, which leaves out the array and the printing too.
+`PMR_RELEASE` and without `PMR_TRACE`, which leaves out the unwinder too.
 
 ## 11. Driver
 

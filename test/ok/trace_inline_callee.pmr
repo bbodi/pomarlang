@@ -1,0 +1,24 @@
+// A panic in a function called from inside a #block body: the body's own frame is the function
+// around the loop, and the callee sits above it.
+fn repeat(n: int, body: #block(i: int)) {
+    for i in 0..n { body(i) }
+}
+
+fn deep(i: int) -> int {
+    if i == 2 { panic("from the callee") }
+    return i
+}
+
+fn mid(i: int) -> int {
+    return deep(i) + 1
+}
+
+fn run() {
+    for i in repeat(5) {
+        println("{}", mid(i))
+    }
+}
+
+fn main() {
+    run()
+}
