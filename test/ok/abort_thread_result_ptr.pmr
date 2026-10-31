@@ -1,0 +1,12 @@
+// A thread's result may not point into the thread's arena: join frees it.
+import "std/thread"
+struct Holder { p: *int }
+fn work(n: int) -> Holder {
+    let mut a = Array(int).with_len(n)
+    return Holder(p = &a[0])
+}
+fn main() {
+    let t = thread::spawn(work, 4)
+    let h = thread::join(own t)
+    println("{}", *h.p)
+}

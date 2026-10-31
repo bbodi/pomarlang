@@ -1,0 +1,34 @@
+// A Thread must be joined, and cannot outlive the memory its argument may point into.
+import "std/thread"
+
+struct Acc { total: *mut int }
+fn add(a: *mut Acc) { set *a.total += 1 }
+fn work(x: int) -> int { return x }
+
+fn forgotten() {
+    let t = thread::spawn(work, 1) // error: t not consumed
+}
+
+fn escapes() -> thread::Thread(Nothing) {
+    let mut n = 0
+    let mut acc = Acc(total = &mut n)
+    let t = thread::spawn(add, &mut acc)
+    return t // error: this points into a local variable
+}
+
+fn stored(ts: *mut Array(thread::Thread(Nothing))) {
+    let mut n = 0
+    let mut acc = Acc(total = &mut n)
+    push(mut ts, own thread::spawn(add, &mut acc)) // error: this points into a local variable
+}
+
+fn main() {
+    let mut outer = Array(thread::Thread(int)).with_cap(2)
+    arena {
+        let mut inner = Array(thread::Thread(int)).with_cap(2)
+        push(&mut inner, own thread::spawn(work, 2))
+        set outer = inner // error: cannot leave it
+    }
+    for t in free(own outer) { thread::join(own t) }
+    forgotten()
+}

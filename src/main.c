@@ -669,8 +669,8 @@ int main(int argc, char **argv) {
 	} else {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
-		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
-		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
+		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm -lpthread%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
+		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm -lpthread%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
 		rc = system(cmdline);
 	}
 	double t4 = now_ms();

@@ -1,0 +1,50 @@
+// Channels: plain messages, messages holding memory through a small byte ring, close, try_recv, len, for.
+import "std/thread"
+
+struct Line { n: int, text: Str, words: Array(Str), note: String }
+struct Pipe { input: thread::Channel(int), output: thread::Channel(Line) }
+
+fn produce(p: Pipe) -> int {
+    let mut sent = 0
+    for n in p.input {
+        arena {
+            let mut words = Array(Str).with_cap(n % 4)
+            for i in 0..(n % 4) { push(&mut words, fmt("w{}", i).as_str()) }
+            let text = fmt("line {}", n)
+            p.output.send(Line(n = n, text = text.as_str(), words = words, note = fmt("{} words", words.len())))
+        }
+        set sent += 1
+    }
+    p.output.close()
+    return sent
+}
+
+fn main() {
+    let ch = thread::Channel(int).make(4)
+    println("empty: {} {}", ch.len(), ch.try_recv() orelse -1)
+    ch.send(1)
+    ch.send(2)
+    println("len {}", ch.len())
+    println("try {}", ch.try_recv() orelse -1)
+    ch.close()
+    for x in ch { println("left {}", x) }
+    println("after close: {}", ch.recv() orelse -1)
+
+    // 300 lines through a ring of 256 bytes: it wraps, and the producer waits for room
+    let input = thread::Channel(int).make(300)
+    let output = thread::Channel(Line).make(3, bytes = 256)
+    for n in 0..300 { input.send(n) }
+    input.close()
+    let t = thread::spawn(produce, Pipe(input = input, output = output))
+    let mut count = 0
+    let mut words = 0
+    let mut ok = true
+    for l in output {
+        if l.n != count then set ok = false
+        if not l.text.eq(fmt("line {}", l.n).as_str()) then set ok = false
+        if not l.note.as_str().eq(fmt("{} words", l.words.len()).as_str()) then set ok = false
+        for w in l.words { set words += w.len() }
+        set count += 1
+    }
+    println("received {} in order: {}, {} word bytes, producer sent {}", count, ok, words, thread::join(own t))
+}

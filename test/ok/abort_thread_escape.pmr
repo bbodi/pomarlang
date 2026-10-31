@@ -1,0 +1,14 @@
+// Debug builds: a thread storing its own arena's memory into the caller's panics, the arena ends with the thread.
+import "std/thread"
+struct Out { names: *mut Array(String) }
+fn work(o: *mut Out) {
+    let s = fmt("from the thread")
+    push(mut o.names, s)
+}
+fn main() {
+    let mut names = Array(String).with_cap(4)
+    let mut o = Out(names = &mut names)
+    let t = thread::spawn(work, &mut o)
+    thread::join(own t)
+    println("{}", names.len())
+}

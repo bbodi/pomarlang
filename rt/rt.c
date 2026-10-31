@@ -79,12 +79,16 @@ static void plat_commit(u8 *end) {
 }
 static void plat_release(u8 *base, size_t used) { memset(base, 0, used); }
 /* the depth of an image address (-1: outside the image). Region 0 is 1 GB, the rest 192 MB each. */
-static int addr_depth(uintptr_t a) {
+static int addr_region(uintptr_t a) {
 	uintptr_t off = a - (uintptr_t)image;
 	if (off < ((uintptr_t)1 << 30)) return 0;
 	uintptr_t d = (off - ((uintptr_t)1 << 30)) / ((uintptr_t)192 << 20);
 	return d < MAX_DEPTH - 1 ? (int)d + 1 : -1;
 }
+/* threads run where they are spawned, so there is one slot of regions */
+#define MAX_SLOTS 1
+static u8 *slot_region(int s, int d) { (void)s; return region_base(d); }
+#define SLOTS_USABLE 1
 static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64)n); }
 static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
 static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
@@ -108,18 +112,21 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #endif
 
 #define MAX_DEPTH 32
-#define REGION_SHIFT 34              /* 16 GB of address space per depth */
+#define MAX_SLOTS 64                 /* main and up to 63 running threads, MAX_DEPTH regions each */
 static u8 *image;
-static int region_shift = REGION_SHIFT;
+static int region_shift = 34;        /* 16 GB of address space per region */
+static int nslots = MAX_SLOTS;
+#define SLOTS_USABLE nslots
 static size_t region_size(int d) { (void)d; return (size_t)1 << region_shift; }
-static u8 *region_base(int d) { return image + ((size_t)d << region_shift); }
+static u8 *slot_region(int s, int d) { return image + (((size_t)s * MAX_DEPTH + (size_t)d) << region_shift); }
+/* one reservation for every thread's regions, smaller where the system refuses the big one */
 static void plat_init_image(void) {
-	image = mmap(NULL, (size_t)MAX_DEPTH << REGION_SHIFT, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-	if (image == MAP_FAILED) {
-		region_shift = 30;
-		image = mmap(NULL, (size_t)MAX_DEPTH << 30, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-		if (image == MAP_FAILED) { fprintf(stderr, "cannot reserve memory\n"); exit(1); }
+	static const struct { int slots, shift; } try[] = { {64, 34}, {64, 32}, {64, 30}, {8, 30}, {1, 30} };
+	for (size_t i = 0; i < sizeof try / sizeof *try; i++) {
+		image = mmap(NULL, ((size_t)try[i].slots * MAX_DEPTH) << try[i].shift, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+		if (image != MAP_FAILED) { nslots = try[i].slots; region_shift = try[i].shift; return; }
 	}
+	fprintf(stderr, "cannot reserve memory\n"); exit(1);
 }
 static void plat_commit(u8 *end) { (void)end; }
 /* keep the memory zero for the next block, and give big blocks back to the OS */
@@ -127,10 +134,10 @@ static void plat_release(u8 *base, size_t used) {
 	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
 	else memset(base, 0, used);
 }
-/* the depth of an image address (-1: outside the image): one subtraction and a shift */
-static int addr_depth(uintptr_t a) {
+/* the region of an image address, slot * MAX_DEPTH + depth (-1: outside the image): one subtraction and a shift */
+static int addr_region(uintptr_t a) {
 	uintptr_t off = a - (uintptr_t)image;
-	if (off >= (uintptr_t)MAX_DEPTH << region_shift) return -1;
+	if (off >= ((uintptr_t)nslots * MAX_DEPTH) << region_shift) return -1;
 	return (int)(off >> region_shift);
 }
 static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
@@ -155,60 +162,70 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 #endif
 
 /* ======================================================================
- * Arenas: one region of the image per depth, a bump pointer in each
+ * Arenas: one region of the image per depth, a bump pointer in each. Every thread
+ * has a slot of MAX_DEPTH regions (main's is slot 0); A is the calling thread's.
  * ====================================================================== */
-static u8 *bump[MAX_DEPTH];
-static int depth;
+#ifdef __wasm__
+#define TLS
+#else
+#define TLS __thread
+#endif
+typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; int depth, slot; } Arenas;
+static Arenas arenas[MAX_SLOTS];
+static TLS Arenas *A = &arenas[0];
+static u8 *region_of(Arenas *a, int d) { return slot_region(a->slot, d); }
 
 /* Debug builds poison freed arena memory with 0xDD. Allocation promises zeroed memory
  * (Array(T, len = n), Map, Pool), so poisoned memory is zeroed again when it is handed out:
  * dirty[d] is the top of what resets of depth d have poisoned. Release builds zero on reset. */
 #ifdef PMR_RELEASE
-static void arena_free(int d, u8 *base, size_t used) { (void)d; plat_release(base, used); }
-static void zero_dirty(int d, u8 *p, i64 size) { (void)d; (void)p; (void)size; }
+static void arena_free(Arenas *a, int d, u8 *base, size_t used) { (void)a; (void)d; plat_release(base, used); }
+static void zero_dirty(Arenas *a, int d, u8 *p, i64 size) { (void)a; (void)d; (void)p; (void)size; }
 #else
 static int poison;
-static u8 *dirty[MAX_DEPTH];
 void rt_debug_on(void) { poison = 1; }
-static void arena_free(int d, u8 *base, size_t used) {
+static void arena_free(Arenas *a, int d, u8 *base, size_t used) {
 	if (!poison) { plat_release(base, used); return; }
 	memset(base, 0xDD, used);
-	if (base + used > dirty[d]) dirty[d] = base + used;
+	if (base + used > a->dirty[d]) a->dirty[d] = base + used;
 }
-static void zero_dirty(int d, u8 *p, i64 size) {
-	if (!poison || p >= dirty[d]) return;
-	size_t n = (size_t)(dirty[d] - p);
+static void zero_dirty(Arenas *a, int d, u8 *p, i64 size) {
+	if (!poison || p >= a->dirty[d]) return;
+	size_t n = (size_t)(a->dirty[d] - p);
 	memset(p, 0, n < (size_t)size ? n : (size_t)size);
 }
 #endif
 
 void rt_panic(const char *msg, i64 len, const char *file, i64 line);
 
-static void *bump_alloc(int d, i64 size, i64 align) {
-	u8 *p = (u8 *)(((uintptr_t)bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
-	if ((size_t)(p + size - region_base(d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
-	bump[d] = p + size;
-	plat_commit(bump[d]);
-	zero_dirty(d, p, size);
+static void *bump_alloc(Arenas *a, int d, i64 size, i64 align) {
+	u8 *p = (u8 *)(((uintptr_t)a->bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
+	if ((size_t)(p + size - region_of(a, d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
+	a->bump[d] = p + size;
+	plat_commit(a->bump[d]);
+	zero_dirty(a, d, p, size);
 	return p;  /* fresh memory is zero; reused memory is cleared on reset, or here when poisoned */
 }
 void *rt_alloc(i64 size, i64 align) {
 	if (size < 0) rt_panic("negative allocation size", 24, "", 0);
-	return bump_alloc(depth, size, align);
+	Arenas *a = A;
+	return bump_alloc(a, a->depth, size, align);
 }
-void *rt_alloc_outer(i64 size, i64 align) { return bump_alloc(depth > 0 ? depth - 1 : 0, size, align); }
+void *rt_alloc_outer(i64 size, i64 align) { Arenas *a = A; return bump_alloc(a, a->depth > 0 ? a->depth - 1 : 0, size, align); }
 void rt_arena_push(void) {
-	if (depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
-	depth++;
-	bump[depth] = region_base(depth);
+	Arenas *a = A;
+	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
+	a->depth++;
+	a->bump[a->depth] = region_of(a, a->depth);
 }
 void rt_arena_pop(void) {
-	u8 *base = region_base(depth);
-	arena_free(depth, base, (size_t)(bump[depth] - base));
-	bump[depth] = base;
-	depth--;
+	Arenas *a = A;
+	u8 *base = region_of(a, a->depth);
+	arena_free(a, a->depth, base, (size_t)(a->bump[a->depth] - base));
+	a->bump[a->depth] = base;
+	a->depth--;
 }
-int rt_arena_depth(void) { return depth; }
+int rt_arena_depth(void) { return A->depth; }
 
 /* ======================================================================
  * Output and formatting
@@ -225,26 +242,70 @@ static void owrite(const void *p, size_t n) {
 /* A sink is stdout, stderr, or a String being built at the top of the current arena. */
 typedef struct { u64 ptr; i64 len, cap; } RtString;
 #define SPTR(s) ((u8 *)(uintptr_t)(s)->ptr)
-static int sink_kind;          /* 0 stdout, 1 stderr, 2 string */
-static RtString *sink_str;
+static TLS int sink_kind;          /* 0 stdout, 1 stderr, 2 string */
+static TLS RtString *sink_str;
+
+/* While threads run, each print call collects its text here and hands it over whole under
+ * out_lock, so lines from different threads interleave but never mix. */
+static int threads_live;          /* threads spawned and not joined yet */
+#ifdef __wasm__
+static int multi(void) { return 0; }
+static void tput(const void *p, size_t n) { (void)p; (void)n; }
+static void tflush(void) {}
+#else
+#include <pthread.h>
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+static TLS char tbuf[4096];
+static TLS size_t tlen;
+static int multi(void) { return __atomic_load_n(&threads_live, __ATOMIC_ACQUIRE) > 0; }
+static void temit(const void *p, size_t n) {
+	if (sink_kind == 0) owrite(p, n);
+	else { oflush(); plat_write(2, p, n); }
+}
+static void tflush(void) {
+	if (!tlen) return;
+	pthread_mutex_lock(&out_lock);
+	temit(tbuf, tlen);
+	pthread_mutex_unlock(&out_lock);
+	tlen = 0;
+}
+static void tput(const void *p, size_t n) {
+	if (tlen + n > sizeof tbuf) tflush();
+	if (n > sizeof tbuf) { pthread_mutex_lock(&out_lock); temit(p, n); pthread_mutex_unlock(&out_lock); return; }
+	memcpy(tbuf + tlen, p, n); tlen += n;
+}
+#endif
 
 static void sink_write(const void *p, size_t n) {
-	if (sink_kind == 0) owrite(p, n);
-	else if (sink_kind == 1) { oflush(); plat_write(2, p, n); }
-	else {
+	if (sink_kind == 2) {
 		/* the string sits at the top of the arena and grows in place */
 		plat_commit(SPTR(sink_str) + sink_str->len + n);
 		memcpy(SPTR(sink_str) + sink_str->len, p, n);
 		sink_str->len += (i64)n;
-		bump[depth] = SPTR(sink_str) + sink_str->len;
-	}
+		A->bump[A->depth] = SPTR(sink_str) + sink_str->len;
+	} else if (multi()) tput(p, n);
+	else if (sink_kind == 0) owrite(p, n);
+	else { oflush(); plat_write(2, p, n); }
 }
 void rt_sink_stdout(void) { sink_kind = 0; }
 void rt_sink_stderr(void) { sink_kind = 1; }
-void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = (u64)(uintptr_t)bump[depth]; s->len = 0; s->cap = 0; }
+void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = (u64)(uintptr_t)A->bump[A->depth]; s->len = 0; s->cap = 0; }
 void rt_sink_end(void) {
 	if (sink_kind == 2) sink_str->cap = sink_str->len;
+	else tflush();
 	sink_kind = 0;
+}
+/* the first thread to panic or exit owns the output from then on; the others stop where they are */
+static void out_final(void) {
+#ifndef __wasm__
+	static int ending;
+	if (__atomic_exchange_n(&ending, 1, __ATOMIC_SEQ_CST)) for (;;) pause();
+	if (multi()) {
+		pthread_mutex_lock(&out_lock);
+		if (tlen) { temit(tbuf, tlen); tlen = 0; }
+	}
+#endif
+	oflush();
 }
 
 static int fmt_u64(u64 v, char *b) {
@@ -354,7 +415,7 @@ extern int main(int argc, char **argv);
 /* the table gen writes: nfn records "symbol\0file\0name\0", one per function with a body */
 static const char *ss_tab;
 static i64 ss_nfn;
-static uintptr_t uw_main_fp;          /* main's frame: the walk stops below it, at pmr_entry */
+static __thread uintptr_t uw_main_fp; /* main's frame (a thread's entry): the walk stops below it, at pmr_entry (the thunk) */
 
 typedef struct {
 #ifdef __linux__
@@ -656,7 +717,7 @@ static void uw_segv(int sig, siginfo_t *si, void *ucv) {
 	uintptr_t a = (uintptr_t)si->si_addr;
 	/* a fault just below the stack pointer is the stack running out; anything else is a real crash */
 	if (a + 65536 < sp || a >= uw_main_fp) { signal(sig, SIG_DFL); return; }
-	oflush();
+	out_final();
 	char msg[260]; size_t ml = 14; memcpy(msg, "stack overflow", ml);
 	const char *hfile = "", *callee = 0; i64 hline = 0;
 	UwImg im;
@@ -729,7 +790,7 @@ static void ss_header(const char *msg, i64 len, const char *file, i64 line) {
 	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
 }
 void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
-	oflush();
+	out_final();
 	ss_header(msg, len, file, line);
 	ss_print(file, line);
 	plat_exit(101);
@@ -746,17 +807,27 @@ static void depth_panic(int dv, int dd, int is_static, const char *file, i64 lin
 	memcpy(b + n, ", use copy", 10); n += 10;
 	rt_panic(b, n, file, line);
 }
-/* v: the memory a value points at; dest: an address inside the place it is stored into */
-void rt_depth_check(const void *v, const void *dest, const char *file, i64 line) {
-	int dv = addr_depth((uintptr_t)v);
-	if (dv <= 0) return;
-	int dd = addr_depth((uintptr_t)dest);
-	if (dd >= 0 && dv > dd) depth_panic(dv, dd, 0, file, line);
+static void thread_escape_panic(const char *file, i64 line) {
+	static const char m[] = "value from a thread's arena stored outside it: the arena ends with the thread";
+	rt_panic(m, (i64)sizeof m - 1, file, line);
 }
-/* statics count as depth 0 */
+/* v: the memory a value points at; dest: an address inside the place it is stored into. Depths
+ * compare within one thread's slot; a thread's own memory stored into another thread's memory
+ * outlives the thread. Memory of another thread stored into the caller's is older: it passes. */
+void rt_depth_check(const void *v, const void *dest, const char *file, i64 line) {
+	int rv = addr_region((uintptr_t)v);
+	if (rv <= 0) return;
+	int rd = addr_region((uintptr_t)dest);
+	if (rd < 0) return;
+	if (rv / MAX_DEPTH != rd / MAX_DEPTH) { if (rv / MAX_DEPTH == A->slot) thread_escape_panic(file, line); return; }
+	if (rv % MAX_DEPTH > rd % MAX_DEPTH) depth_panic(rv % MAX_DEPTH, rd % MAX_DEPTH, 0, file, line);
+}
+/* statics count as depth 0 of main's slot */
 void rt_depth_check_static(const void *v, const char *file, i64 line) {
-	int dv = addr_depth((uintptr_t)v);
-	if (dv > 0) depth_panic(dv, 0, 1, file, line);
+	int rv = addr_region((uintptr_t)v);
+	if (rv <= 0) return;
+	if (rv / MAX_DEPTH != 0) thread_escape_panic(file, line);
+	depth_panic(rv, 0, 1, file, line);
 }
 void rt_panic_bounds(i64 i, i64 len, const char *file, i64 line) {
 	char b[128]; int n = 0;
@@ -893,50 +964,88 @@ void rt_pool_clear(RtPool *p) {
    nodes refer to each other by word index (so recursive types are fine):
      1 Str   2 String   3 Array es elem align   4 Map kstr vsize val
      5 struct n (offset node)*n   6 union poff n (tag node)*n   7 Maybe poff node
-     8 [N]T n es elem   9 Pool es elem align
+     8 [N]T n es elem   9 Pool es elem align   10 a pointer, kept (relocation tables only)
    elem/val/node are DC_NONE when that part holds no memory. rt_deep_copy fixes up the
-   bitwise copy at p in place, allocating in the enclosing arena. */
+   bitwise copy at p in place, allocating in the enclosing arena.
+   The same walk moves a value between threads (relocation, with dcx set): only buffers inside
+   [lo, hi), the memory that is going away, are copied, into the current arena or a channel's
+   byte ring; the rest is kept. A sizing pass first counts what the copy will take and writes
+   nothing. A raw pointer into [lo, hi) cannot be kept: what it points to ends. */
 #define DC_NONE 0xFFFFFFFFu
+typedef struct {
+	uintptr_t lo, hi;      /* the memory that is moved out of */
+	int sizing;            /* only count: used is the bytes the copy will take */
+	i64 used;              /* the count, or the next offset in ring */
+	u8 *ring;              /* copy into ring + used instead of the current arena */
+	uintptr_t place;       /* where the value goes: a kept pointer must not outlive it */
+	const char *what;      /* the panic when it would */
+	const char *file; i64 line;
+} DcCtx;
+static TLS DcCtx *dcx;
 static u32 dc_rd(const u8 *tab, u32 w) { u32 v; memcpy(&v, tab + (size_t)w * 4, 4); return v; }
 static u8 *dc_dup(u64 src, i64 keep, i64 size, i64 align) {
+	DcCtx *c = dcx;
+	if (c) {
+		if (src < c->lo || src >= c->hi) return (u8 *)(uintptr_t)src;
+		c->used = (c->used + align - 1) & ~(align - 1);
+		if (c->sizing) { c->used += size; return (u8 *)(uintptr_t)src; }
+		u8 *d = c->ring ? c->ring + c->used : bump_alloc(A, A->depth, size, align);
+		c->used += size;
+		if (keep > 0) memcpy(d, (const u8 *)(uintptr_t)src, (size_t)keep);
+		return d;
+	}
 	u8 *d = rt_alloc_outer(size, align);
 	if (keep > 0) memcpy(d, (const u8 *)(uintptr_t)src, (size_t)keep);
 	return d;
 }
+/* a sizing pass leaves the value alone: dc_dup handed back the same addresses */
+static void dc_put8(u8 *p, u64 v) { if (!dcx || !dcx->sizing) memcpy(p, &v, 8); }
+static int addr_region(uintptr_t a);
+/* a pointer kept by a relocation: inside the memory moved out of, it must point no deeper than the place */
+static void dc_keep(u64 v) {
+	DcCtx *c = dcx;
+	if (!c || v < c->lo || v >= c->hi) return;
+	int rv = addr_region((uintptr_t)v), rp = addr_region(c->place);
+	if (rv >= 0 && rp >= 0 && rv / MAX_DEPTH == rp / MAX_DEPTH && rv % MAX_DEPTH <= rp % MAX_DEPTH) return;
+	rt_panic(c->what, (i64)strlen(c->what), c->file, c->line);
+}
+/* does a relocation move what src points to? (copy moves everything) A kept buffer is not walked into. */
+static int dc_moves(u64 src) { return !dcx || (src >= dcx->lo && src < dcx->hi); }
 static void dc_fix(u8 *p, const u8 *tab, u32 nd);
 static void dc_str(u8 *p) {   /* a Str or the Str key of a map */
 	u64 ptr; i64 len; memcpy(&ptr, p, 8); memcpy(&len, p + 8, 8);
 	u64 d = (u64)(uintptr_t)dc_dup(ptr, len, len, 1);
-	memcpy(p, &d, 8);
+	dc_put8(p, d);
 }
 static void dc_fix(u8 *p, const u8 *tab, u32 nd) {
 	switch (dc_rd(tab, nd)) {
 	case 1: dc_str(p); break;
 	case 2: case 3: {
 		u64 ptr; i64 len, cap; memcpy(&ptr, p, 8); memcpy(&len, p + 8, 8); memcpy(&cap, p + 16, 8);
+		if (!dc_moves(ptr)) break;
 		int arr = dc_rd(tab, nd) == 3;
 		i64 es = arr ? (i64)dc_rd(tab, nd + 1) : 1, al = arr ? (i64)dc_rd(tab, nd + 3) : 1;
 		u8 *d = dc_dup(ptr, len * es, cap * es, al);
-		u64 dp = (u64)(uintptr_t)d; memcpy(p, &dp, 8);
+		dc_put8(p, (u64)(uintptr_t)d);
 		if (arr && dc_rd(tab, nd + 2) != DC_NONE) for (i64 i = 0; i < len; i++) dc_fix(d + i * es, tab, dc_rd(tab, nd + 2));
 		break;
 	}
 	case 4: {
 		u64 mp; memcpy(&mp, p, 8);
-		if (!mp) break;
+		if (!mp || !dc_moves(mp)) break;
 		RtMap *o = (RtMap *)(uintptr_t)mp;
 		RtMap *m = (RtMap *)dc_dup(mp, (i64)sizeof(RtMap), (i64)sizeof(RtMap), 8);
 		i64 vs = o->vsize ? o->vsize : 1;
-		m->keys = (u64)(uintptr_t)dc_dup(o->keys, o->slots * o->ksize, o->slots * o->ksize, 8);
-		m->vals = (u64)(uintptr_t)dc_dup(o->vals, o->slots * vs, o->slots * vs, 8);
-		m->used = (u64)(uintptr_t)dc_dup(o->used, o->slots, o->slots, 1);
+		dc_put8((u8 *)&m->keys, (u64)(uintptr_t)dc_dup(o->keys, o->slots * o->ksize, o->slots * o->ksize, 8));
+		dc_put8((u8 *)&m->vals, (u64)(uintptr_t)dc_dup(o->vals, o->slots * vs, o->slots * vs, 8));
+		dc_put8((u8 *)&m->used, (u64)(uintptr_t)dc_dup(o->used, o->slots, o->slots, 1));
 		u32 vn = dc_rd(tab, nd + 3);
 		for (i64 i = 0; i < m->slots; i++) {
 			if (MUSED(m)[i] != 1) continue;
 			if (m->kstr) dc_str(MKEYS(m) + i * m->ksize);
 			if (vn != DC_NONE) dc_fix(MVALS(m) + i * vs, tab, vn);
 		}
-		u64 np = (u64)(uintptr_t)m; memcpy(p, &np, 8);
+		dc_put8(p, (u64)(uintptr_t)m);
 		break;
 	}
 	case 5: {
@@ -963,15 +1072,17 @@ static void dc_fix(u8 *p, const u8 *tab, u32 nd) {
 	case 9: {
 		/* a Pool: its three tables are copied, and the live slots' elements fixed up in the copy */
 		RtPool q; memcpy(&q, p, sizeof q);
+		if (!dc_moves(q.elems)) break;
 		i64 es = (i64)dc_rd(tab, nd + 1), al = (i64)dc_rd(tab, nd + 3), cs = es ? es : 1;
 		u32 en = dc_rd(tab, nd + 2);
 		q.elems = (u64)(uintptr_t)dc_dup(q.elems, q.top * es, q.cap * cs, al);
 		q.gens = (u64)(uintptr_t)dc_dup(q.gens, q.top * 4, q.cap * 4, 4);
 		q.free = (u64)(uintptr_t)dc_dup(q.free, q.nfree * 4, q.cap * 4, 4);
 		if (en != DC_NONE) for (i64 i = 0; i < q.top; i++) if (PGENS(&q)[i] & 1) dc_fix((u8 *)(uintptr_t)q.elems + i * es, tab, en);
-		memcpy(p, &q, sizeof q);
+		if (!dcx || !dcx->sizing) memcpy(p, &q, sizeof q);
 		break;
 	}
+	case 10: { u64 v; memcpy(&v, p, 8); dc_keep(v); break; }
 	}
 }
 void rt_deep_copy(u8 *p, const u8 *tab, i64 root) { dc_fix(p, tab, (u32)root); }
@@ -1021,7 +1132,7 @@ i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) { return host_file_re
 i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) { return host_file_write(path, plen, data, n); }
 i64 rt_remove_file(const u8 *path, i64 plen) { return host_file_remove(path, plen); }
 double rt_now(void) { return host_now(); }
-void rt_exit(i64 code) { oflush(); plat_exit((int)code); }
+void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
 void rt_sleep(double s) { (void)s; }
 i64 rt_read_stdin(u8 **out) {
 	i64 n = host_stdin_size();
@@ -1069,7 +1180,7 @@ i64 rt_remove_file(const u8 *path, i64 plen) {
 	return remove(p) == 0;
 }
 double rt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
-void rt_exit(i64 code) { oflush(); plat_exit((int)code); }
+void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
 void rt_sleep(double s) { struct timespec ts; ts.tv_sec = (time_t)s; ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9); nanosleep(&ts, NULL); }
 i64 rt_read_stdin(u8 **out) {
 	size_t cap = 1 << 16, n = 0;
@@ -1147,12 +1258,269 @@ void rt_web_run(void *f) { web_loop((WebFrame)f); }
 #endif
 
 /* ======================================================================
+ * Threads and channels, for std/thread
+ * ====================================================================== */
+/* A Thread(R) is the address of this record, in the spawner's arena. The argument follows at
+ * byte 64 and the result at roff: the generated thunk reads the one and writes the other. A thread
+ * allocates in a slot of its own, which lives until join moves the result out of it. Under wasm a
+ * thread runs to its end inside spawn, in an arena block, and join only hands over the result. */
+typedef struct RtThread {
+	void (*thunk)(struct RtThread *);
+	const u8 *tab;      /* the result's relocation table, or 0 when it holds no memory */
+	i64 roff;
+	i64 slot;
+#ifndef __wasm__
+	pthread_t th;
+#endif
+} RtThread;
+typedef char rt_thread_fits[sizeof(RtThread) <= 64 ? 1 : -1];
+
+/* the result moves out of the thread's memory [lo, hi) into the caller's current arena */
+static void thr_relocate(RtThread *t, uintptr_t lo, uintptr_t hi, const char *file, i64 line) {
+	if (!t->tab) return;
+	DcCtx c; memset(&c, 0, sizeof c);
+	c.lo = lo; c.hi = hi; c.place = (uintptr_t)t;
+	c.what = "the thread's result points into the thread's own arena, which ends at join";
+	c.file = file; c.line = line;
+	dcx = &c;
+	dc_fix((u8 *)t + t->roff, t->tab, 0);
+	dcx = 0;
+}
+static void msg_panic(const char *a, i64 x, const char *b, i64 y, const char *c, const char *file, i64 line) {
+	char m[256]; int n = 0;
+	size_t k = strlen(a); memcpy(m, a, k); n += (int)k;
+	n += fmt_i64(x, m + n);
+	k = strlen(b); memcpy(m + n, b, k); n += (int)k;
+	if (c) { n += fmt_i64(y, m + n); k = strlen(c); memcpy(m + n, c, k); n += (int)k; }
+	rt_panic(m, n, file, line);
+}
+
+#ifdef __wasm__
+void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i64 line) {
+	RtThread *t = (RtThread *)rec;
+	t->thunk = (void (*)(RtThread *))thunk; t->tab = tab; t->roff = roff;
+	Arenas *a = A;
+	int base = a->depth;
+	rt_arena_push();
+	t->thunk(t);
+	a->depth = base;   /* the result goes to the spawner's arena, then the thread's goes */
+	thr_relocate(t, (uintptr_t)region_of(a, base + 1), UINTPTR_MAX, file, line);
+	a->depth = base + 1;
+	rt_arena_pop();
+}
+u8 *rt_join(u8 *rec, const char *file, i64 line) { (void)file; (void)line; return rec + ((RtThread *)rec)->roff; }
+i64 rt_cpu_count(void) { return 1; }
+i64 rt_atomic_add(i64 *p, i64 n) { i64 o = *p; *p = o + n; return o; }
+i64 rt_atomic_load(const i64 *p) { return *p; }
+void rt_atomic_store(i64 *p, i64 v) { *p = v; }
+#else
+static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
+static u8 slot_busy[MAX_SLOTS];
+static void *thr_main(void *p) {
+	RtThread *t = p;
+	A = &arenas[t->slot];
+#ifdef PMR_HAS_TRACE
+	uw_main_fp = (uintptr_t)__builtin_frame_address(0);   /* a panic's chain ends at the thunk */
+#endif
+#ifdef UW_HAVE_SEGV
+	/* the overflow handler runs on a stack of its own, one per thread */
+	stack_t st; memset(&st, 0, sizeof st);
+	void *alt = ss_tab ? mmap(NULL, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
+	if (alt != MAP_FAILED) { st.ss_sp = alt; st.ss_size = 65536; sigaltstack(&st, NULL); }
+#endif
+	t->thunk(t);
+	tflush();
+#ifdef UW_HAVE_SEGV
+	if (alt != MAP_FAILED) { st.ss_flags = SS_DISABLE; sigaltstack(&st, NULL); munmap(alt, 65536); }
+#endif
+	return NULL;
+}
+void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i64 line) {
+	RtThread *t = (RtThread *)rec;
+	t->thunk = (void (*)(RtThread *))thunk; t->tab = tab; t->roff = roff;
+	int s = -1;
+	pthread_mutex_lock(&slot_lock);
+	for (int i = 1; i < nslots; i++) if (!slot_busy[i]) { slot_busy[i] = 1; s = i; break; }
+	pthread_mutex_unlock(&slot_lock);
+	if (s < 0) msg_panic("too many threads: ", nslots - 1, " are running, join one first", 0, 0, file, line);
+	t->slot = s;
+	__atomic_add_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
+	pthread_attr_t at;
+	pthread_attr_init(&at);
+	pthread_attr_setstacksize(&at, (size_t)64 << 20);
+	int err = pthread_create(&t->th, &at, thr_main, t);
+	pthread_attr_destroy(&at);
+	if (err) rt_panic("cannot start a thread", 21, file, line);
+}
+/* waits for the thread, moves its result into the caller's arena, and frees its slot */
+u8 *rt_join(u8 *rec, const char *file, i64 line) {
+	RtThread *t = (RtThread *)rec;
+	pthread_join(t->th, NULL);
+	int s = (int)t->slot;
+	Arenas *w = &arenas[s];
+	thr_relocate(t, (uintptr_t)slot_region(s, 0), (uintptr_t)slot_region(s + 1, 0), file, line);
+	for (int d = 0; d < MAX_DEPTH; d++) {
+		u8 *base = slot_region(s, d);
+		if (w->bump[d] > base) arena_free(w, d, base, (size_t)(w->bump[d] - base));
+		w->bump[d] = base;
+	}
+	w->depth = 0;
+	pthread_mutex_lock(&slot_lock); slot_busy[s] = 0; pthread_mutex_unlock(&slot_lock);
+	__atomic_sub_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
+	return rec + t->roff;
+}
+i64 rt_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (i64)n : 1; }
+i64 rt_atomic_add(i64 *p, i64 n) { return __atomic_fetch_add(p, n, __ATOMIC_SEQ_CST); }
+i64 rt_atomic_load(const i64 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+void rt_atomic_store(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+#endif
+
+/* A Channel(T) is the address of this record, in the arena it was made in. Messages are copied
+ * into slots; what they hold memory for is relocated into the byte ring, one span per message in
+ * send order, and out of it into the receiver's arena. */
+typedef struct {
+#ifndef __wasm__
+	pthread_mutex_t mu;
+	pthread_cond_t can_recv, can_send;
+#endif
+	u8 *slots;          /* cap messages of esize bytes, the oldest at head */
+	i64 cap, esize, head, count;
+	u8 *ring;           /* bytes long; the live spans run from btail to bhead */
+	i64 bytes, bhead, btail, bused;
+	i64 *span;          /* per slot: the bytes its message took, a skipped end of the ring included */
+	i64 *bend;          /* per slot: where the tail moves when it is received */
+	const u8 *tab;      /* the message type's relocation table, or 0 */
+	i64 closed;
+} RtChan;
+#ifdef __wasm__
+#define ch_lock(c) ((void)0)
+#define ch_unlock(c) ((void)0)
+#define ch_wake(c, cv) ((void)0)
+#else
+#define ch_lock(c) pthread_mutex_lock(&(c)->mu)
+#define ch_unlock(c) pthread_mutex_unlock(&(c)->mu)
+#define ch_wake(c, cv) pthread_cond_broadcast(&(c)->cv)
+#endif
+
+void *rt_chan_make(i64 cap, i64 esize, i64 bytes, const u8 *tab, const char *file, i64 line) {
+	if (cap < 1) rt_panic("a channel needs room for at least one message", 45, file, line);
+	if (bytes < 0) rt_panic("negative channel size", 21, file, line);
+	RtChan *c = rt_alloc((i64)sizeof(RtChan), 16);
+	c->slots = rt_alloc(cap * (esize ? esize : 1), 16);
+	c->span = rt_alloc(cap * 8, 8);
+	c->bend = rt_alloc(cap * 8, 8);
+	c->ring = bytes ? rt_alloc(bytes, 16) : 0;
+	c->cap = cap; c->esize = esize; c->bytes = bytes; c->tab = tab;
+#ifndef __wasm__
+	pthread_mutex_init(&c->mu, NULL);
+	pthread_cond_init(&c->can_recv, NULL);
+	pthread_cond_init(&c->can_send, NULL);
+#endif
+	return c;
+}
+/* n bytes of the ring as one 16-aligned span; its offset, or -1 when there is no room now */
+static i64 ring_take(RtChan *c, i64 n, i64 *taken) {
+	n = (n + 15) & ~(i64)15;
+	if (c->bused == 0) c->bhead = c->btail = 0;
+	if (n > c->bytes - c->bused) return -1;
+	i64 at;
+	if (n == 0) { *taken = 0; return c->bhead; }
+	if (c->bhead >= c->btail && c->bhead + n <= c->bytes) { at = c->bhead; *taken = n; }
+	else if (c->bhead >= c->btail && n <= c->btail) { at = 0; *taken = c->bytes - c->bhead + n; }   /* skip the end */
+	else if (c->bhead < c->btail && c->bhead + n <= c->btail) { at = c->bhead; *taken = n; }
+	else return -1;
+	c->bhead = at + n;
+	c->bused += *taken;
+	return at;
+}
+void rt_chan_send(RtChan *c, const u8 *v, const char *file, i64 line) {
+	DcCtx dc; memset(&dc, 0, sizeof dc);
+	i64 need = 0;
+	if (c->tab) {
+		/* the sender's memory may end before the message is received: it is copied */
+#ifdef __wasm__
+		dc.lo = (uintptr_t)image; dc.hi = UINTPTR_MAX;
+#else
+		dc.lo = (uintptr_t)slot_region(A->slot, 0); dc.hi = (uintptr_t)slot_region(A->slot + 1, 0);
+#endif
+		dc.place = (uintptr_t)c; dc.file = file; dc.line = line;
+		dc.what = "the message points into the sender's arena, which can end before it is received";
+		dc.sizing = 1;
+		dcx = &dc; dc_fix((u8 *)v, c->tab, 0); dcx = 0;
+		need = dc.used;
+		if (need > c->bytes) msg_panic("the message needs ", need, " bytes, the channel has room for ", c->bytes, ": make it with more bytes", file, line);
+	}
+	ch_lock(c);
+	i64 at = 0, taken = 0;
+	for (;;) {
+		if (c->closed) { ch_unlock(c); rt_panic("send on a closed channel", 24, file, line); }
+		if (c->count < c->cap && (at = ring_take(c, need, &taken)) >= 0) break;
+#ifdef __wasm__
+		rt_panic("deadlock: the channel is full and no other thread can run", 57, file, line);
+#else
+		pthread_cond_wait(&c->can_send, &c->mu);
+#endif
+	}
+	i64 i = (c->head + c->count) % c->cap;
+	u8 *dst = c->slots + i * c->esize;
+	if (c->esize) memcpy(dst, v, (size_t)c->esize);
+	if (c->tab) {
+		dc.sizing = 0; dc.used = 0; dc.ring = c->ring + at;
+		dcx = &dc; dc_fix(dst, c->tab, 0); dcx = 0;
+	}
+	c->span[i] = taken; c->bend[i] = c->bhead;
+	c->count++;
+	ch_wake(c, can_recv);
+	ch_unlock(c);
+}
+/* the oldest message into dst, in the caller's arena: 1, or 0 when the channel is closed and
+   empty (or just empty, when wait is 0) */
+i64 rt_chan_recv(RtChan *c, u8 *dst, i64 wait, const char *file, i64 line) {
+	(void)file; (void)line;
+	ch_lock(c);
+	while (c->count == 0) {
+		if (c->closed || !wait) { ch_unlock(c); return 0; }
+#ifdef __wasm__
+		rt_panic("deadlock: the channel is empty and no other thread can run", 58, file, line);
+#else
+		pthread_cond_wait(&c->can_recv, &c->mu);
+#endif
+	}
+	i64 i = c->head;
+	if (c->esize) memcpy(dst, c->slots + i * c->esize, (size_t)c->esize);
+	if (c->tab) {
+		DcCtx dc; memset(&dc, 0, sizeof dc);
+		dc.lo = (uintptr_t)c->ring; dc.hi = (uintptr_t)c->ring + (uintptr_t)c->bytes;
+		dcx = &dc; dc_fix(dst, c->tab, 0); dcx = 0;
+	}
+	c->bused -= c->span[i];
+	c->btail = c->bend[i];
+	c->head = (c->head + 1) % c->cap;
+	c->count--;
+	ch_wake(c, can_send);
+	ch_unlock(c);
+	return 1;
+}
+void rt_chan_close(RtChan *c, const char *file, i64 line) {
+	ch_lock(c);
+	if (c->closed) { ch_unlock(c); rt_panic("close of a closed channel", 25, file, line); }
+	c->closed = 1;
+	ch_wake(c, can_recv);
+	ch_wake(c, can_send);
+	ch_unlock(c);
+}
+i64 rt_chan_len(RtChan *c) { ch_lock(c); i64 n = c->count; ch_unlock(c); return n; }
+
+/* ======================================================================
  * Entry
  * ====================================================================== */
 extern void pmr_entry(void);
 static void rt_init(void) {
 	plat_init_image();
-	for (int i = 0; i < MAX_DEPTH; i++) bump[i] = region_base(i);
+	for (int s = 0; s < MAX_SLOTS; s++) {
+		arenas[s].slot = s;
+		for (int i = 0; i < MAX_DEPTH; i++) arenas[s].bump[i] = s < SLOTS_USABLE ? slot_region(s, i) : 0;
+	}
 }
 #ifdef __wasm__
 __attribute__((export_name("pmr_start"))) void pmr_start(void) {

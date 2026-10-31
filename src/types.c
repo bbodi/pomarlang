@@ -47,7 +47,7 @@ TypeId type_new(int kind, StrId name) {
 }
 
 TypeId type_ptr(TypeId to, int mut) { return intern_type(TY_PTR, to, mut ? 1 : 0); }
-u32 array_decl = NONE, map_decl = NONE, string_decl = NONE, pool_decl = NONE, handle_decl = NONE;
+u32 array_decl = NONE, map_decl = NONE, string_decl = NONE, pool_decl = NONE, handle_decl = NONE, thread_decl = NONE, channel_decl = NONE;
 /* every Array(T) and Map(K, V) is the type the prelude's generic struct declares: dot-calls and field
    visibility find the prelude module through decl */
 TypeId type_array(TypeId elem) {
@@ -63,6 +63,16 @@ TypeId type_pool(TypeId elem) {
 TypeId type_handle(TypeId elem) {
 	TypeId t = intern_type(TY_HANDLE, elem, 0);
 	if (types.v[t].decl == NONE) types.v[t].decl = handle_decl;
+	return t;
+}
+TypeId type_thread(TypeId result) {
+	TypeId t = intern_type(TY_THREAD, result, 0);
+	if (types.v[t].decl == NONE) types.v[t].decl = thread_decl;
+	return t;
+}
+TypeId type_channel(TypeId msg) {
+	TypeId t = intern_type(TY_CHANNEL, msg, 0);
+	if (types.v[t].decl == NONE) types.v[t].decl = channel_decl;
 	return t;
 }
 TypeId type_fixed(TypeId elem, u32 n, u32 tok) {
@@ -150,7 +160,7 @@ int type_bits(TypeId t) {
 }
 int type_is_scalar(TypeId t) {
 	int k = types.v[t].kind;
-	return k == TY_BOOL || (k >= TY_I8 && k <= TY_F64) || k == TY_PTR || k == TY_MAP || k == TY_HANDLE;
+	return k == TY_BOOL || (k >= TY_I8 && k <= TY_F64) || k == TY_PTR || k == TY_MAP || k == TY_HANDLE || k == TY_THREAD || k == TY_CHANNEL;
 }
 int type_is_own(TypeId t) { type_layout(t, NONE); return (types.v[t].flags & TF_OWN) != 0; }
 TypeId type_strip_mut(TypeId t) { if (types.v[t].kind == TY_PTR && types.v[t].b) return type_ptr(types.v[t].a, 0); return t; }
@@ -208,6 +218,9 @@ void type_layout(TypeId id, u32 tok) {
 		size = align = 8; fl = TF_HOLDS_MEM | (part_flags(t->b) & (TF_OWN | TF_HAS_MUT));
 		break;
 	case TY_HANDLE: size = align = 8; break;   /* index and generation, packed */
+	/* handles to the runtime's records in an arena: a thread must be joined, and neither outlives its arena */
+	case TY_THREAD: size = align = 8; fl = TF_OWN | TF_HOLDS_MEM; break;
+	case TY_CHANNEL: size = align = 8; fl = TF_HOLDS_MEM; break;
 	case TY_POOL: {
 		/* elems, gens, free list, len, cap, top, nfree: rt/rt.c's RtPool. Own exactly when the element is. */
 		size = 56; align = 8;
@@ -322,6 +335,8 @@ const char *type_str(TypeId id) {
 	case TY_FIXED: snprintf(b, 256, "[%u]%s", t->b, type_str(t->a)); return b;
 	case TY_POOL: snprintf(b, 256, "Pool(%s)", type_str(t->a)); return b;
 	case TY_HANDLE: snprintf(b, 256, "Handle(%s)", type_str(t->a)); return b;
+	case TY_THREAD: snprintf(b, 256, "Thread(%s)", type_str(t->a)); return b;
+	case TY_CHANNEL: snprintf(b, 256, "Channel(%s)", type_str(t->a)); return b;
 	case TY_MAP: snprintf(b, 256, "Map(%s, %s)", type_str(t->a), type_str(t->b)); return b;
 	case TY_OPT: snprintf(b, 256, "?%s", type_str(t->a)); return b;  /* Maybe(T) prints as ?T */
 	case TY_RESULT: snprintf(b, 256, "%s or %s", type_str(t->a), type_str(t->b)); return b;  /* the short form of Result(T, E) */

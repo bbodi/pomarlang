@@ -15,6 +15,8 @@ enum {
 	TY_FIXED,     /* [N]T, a plain value stored inline: a = element, b = N, fields = first token */
 	TY_POOL,      /* Pool(T) of std/pool.pmr: a = element; 56 bytes the runtime fills */
 	TY_HANDLE,    /* Handle(T): a = element; one 64-bit word, slot index low, generation high */
+	TY_THREAD,    /* Thread(R) of std/thread.pmr: a = result; the address of the runtime's record, own */
+	TY_CHANNEL,   /* Channel(T): a = message; the address of the runtime's channel */
 };
 
 enum {
@@ -59,8 +61,10 @@ TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
 TypeId type_pool(TypeId elem);
 TypeId type_handle(TypeId elem);
+TypeId type_thread(TypeId result);
+TypeId type_channel(TypeId msg);
 void type_seed_fields(TypeId t);   /* the private fields of an Array or Map type, from the prelude declaration */
-extern u32 array_decl, map_decl, string_decl, pool_decl, handle_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
+extern u32 array_decl, map_decl, string_decl, pool_decl, handle_decl, thread_decl, channel_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
@@ -88,6 +92,7 @@ enum {
 	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
 	DF_STACKVIEW = 4096,  /* local: may hold a view of stack bytes (a slice of a local fixed array), in any type */
 	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
+	DF_SPAWNED = 8192,    /* fn: named by thread::spawn, so gen writes its thread entry (the thunk) too */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;
@@ -142,6 +147,8 @@ enum {
 	BI_MEM_AT, BI_MEM_ALLOC, BI_MEM_ALLOC_ZEROED, BI_MEM_WRITE, BI_MEM_COPY, BI_MEM_IS_NULL,
 	/* std/web.pmr */
 	BI_WEB_RUN,
+	/* std/thread.pmr */
+	BI_THREAD_SPAWN, BI_THREAD_JOIN, BI_CHAN_MAKE, BI_CHAN_SEND, BI_CHAN_RECV, BI_CHAN_TRY_RECV, BI_CHAN_CLOSE, BI_CHAN_LEN, BI_CHAN_EACH,
 	BI_COUNT
 };
 extern const char *bi_names[];

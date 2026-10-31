@@ -1,0 +1,81 @@
+// thread::spawn and join: arguments by value, by pointer and by own; results plain, holding memory, own, Nothing.
+import "std/thread"
+
+struct Job { id: int, n: int }
+own struct Ticket { id: int }
+struct Report { name: String, squares: Array(int), tag: Str }
+struct Slot { out: *mut Array(int), counter: *mut int }
+
+fn sum_to(j: Job) -> int {
+    let mut s = 0
+    for i in 0..j.n { set s += i * j.id }
+    return s
+}
+
+// allocates in the thread's arena; join moves it into the caller's
+fn report(n: int) -> Report {
+    let mut sq = Array(int).with_cap(n)
+    for i in 0..n { push(&mut sq, i * i) }
+    return Report(name = fmt("report of {}", n), squares = sq, tag = "static text")
+}
+
+// writes through the pointers it was given
+fn fill(s: *mut Slot) {
+    for i in 0..s.out.cap() { push(mut s.out, i + 100) }
+    thread::atomic_add(mut s.counter, s.out.len())
+}
+
+fn stamp(own t: Ticket) -> Ticket {
+    let id = t.id
+    #unsafe forget(own t)
+    return Ticket(id = id + 1000)
+}
+fn close(own t: Ticket) -> int {
+    let id = t.id
+    #unsafe forget(own t)
+    return id
+}
+
+fn nothing(x: int) {}
+
+fn main() {
+    let t = thread::spawn(sum_to, Job(id = 3, n = 5))
+    println("sum_to: {}", thread::join(own t))
+
+    let r = thread::join(own thread::spawn(report, 6))
+    println("{}: {} squares, last {}, {}", r.name, r.squares.len(), r.squares[5], r.tag)
+
+    let mut threads = Array(thread::Thread(Report)).with_cap(4)
+    for i in 1..5 { push(&mut threads, own thread::spawn(report, i)) }
+    for th in free(own threads) {
+        let rep = thread::join(own th)
+        println("{} ends with {}", rep.name, rep.squares[rep.squares.len() - 1])
+    }
+
+    // pointers into arena memory are fine to hand out: the threads end before it does
+    let mut outs = Array(Array(int)).with_cap(3)
+    for i in 0..3 { push(&mut outs, Array(int).with_cap(i + 2)) }
+    let mut counter = Array(int).with_len(1)
+    let mut slots = Array(Slot).with_cap(3)
+    for i in 0..3 { push(&mut slots, Slot(out = &mut outs[i], counter = &mut counter[0])) }
+    let mut fills = Array(thread::Thread(Nothing)).with_cap(3)
+    for i in 0..3 { push(&mut fills, own thread::spawn(fill, &mut slots[i])) }
+    for f in free(own fills) { thread::join(own f) }
+    for o in outs { println("filled {}: {}", o.len(), o[o.len() - 1]) }
+    println("counter {}", thread::atomic_load(&counter[0]))
+
+    // a pointer to a local works too, when the thread is joined in the same function
+    let mut local = Array(int).with_cap(2)
+    let mut one = 0
+    let mut s = Slot(out = &mut local, counter = &mut one)
+    let lt = thread::spawn(fill, &mut s)
+    thread::join(own lt)
+    println("local {} {}", local.len(), one)
+
+    // own values move into the thread and back out
+    let back = thread::join(own thread::spawn(stamp, own Ticket(id = 7)))
+    println("ticket {}", close(own back))
+
+    thread::join(own thread::spawn(nothing, 1))
+    println("cpus at least one: {}", thread::cpu_count() >= 1)
+}

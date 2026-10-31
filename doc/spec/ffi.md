@@ -202,6 +202,10 @@ An export in the other direction: a function with that marking is
 callable from the host, by name, with the same type restrictions on its
 signature. On wasm it is an export; on native an exported symbol.
 
+The thread entry gen writes for a function `thread::spawn` names (threads chapter, section 8) is
+the mechanism an export would reuse: a C-callable procedure that calls a pomarlang function with
+its normal calling convention.
+
 The one function the host calls today is the frame of `web::run(frame)` (`std/web`): the
 argument is the name of a `fn(dt: f64) -> bool`, which the compiler hands to the runtime as an
 address. It is not a value: nothing else can take a function's address, store it or call it.

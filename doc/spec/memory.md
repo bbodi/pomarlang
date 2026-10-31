@@ -222,6 +222,11 @@ arena { remember() }
 // panic: value from arena depth 1 stored into depth 0 (a static), use copy
 ```
 
+Each thread has arenas of its own (threads chapter). A thread's own memory stored into memory of
+another thread, or into a static, panics: `value from a thread's arena stored outside it: the
+arena ends with the thread`. Memory of another thread stored into the thread's own is older, and
+passes. Within one thread's memory the depths compare as above.
+
 The check looks at the pointers a value holds, not at what they point to:
 elements were checked when they were stored. Release builds (`--release`) have
 no check and no cost.
@@ -249,6 +254,7 @@ allocations go to the global arena.
 | `cannot copy Array(File): elements are own`      | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
 | `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a static)` after the depth for a static) | 6 |
+| `value from a thread's arena stored outside it: the arena ends with the thread` (debug panic) | 6 |
 
 ## 9. Implementation
 
