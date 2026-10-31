@@ -1,0 +1,429 @@
+// strings: text functions on Str, after Go's strings package. `import "std/strings"`, then
+// `strings::cut(s, "=")`. Everything is ASCII and byte based: UTF-8 bytes pass through unchanged,
+// and nothing here decodes code points (use chars(s) for those).
+//
+// A result that is a part of the input is a slice sharing its bytes: no allocation. A result that is
+// new text (or an Array of slices) is allocated in the current arena. Each doc says which. The prelude
+// already has starts_with, ends_with, find, trim, parse_int, parse_float, eq and slice.
+
+// The two sides of a separator, both slices of the input.
+pub struct Cut { pub before: Str, pub after: Str }
+
+// ---- bytes ----
+
+// Whether c is an ASCII space, tab, newline, carriage return, vertical tab or form feed.
+pub fn is_space(c: u8) -> bool {
+    return (c == 32) or ((c >= 9) and (c <= 13))
+}
+
+// Whether c is 0..9.
+pub fn is_digit(c: u8) -> bool { return (c >= 48) and (c <= 57) }
+
+// Whether c is A..Z.
+pub fn is_upper(c: u8) -> bool { return (c >= 65) and (c <= 90) }
+
+// Whether c is a..z.
+pub fn is_lower(c: u8) -> bool { return (c >= 97) and (c <= 122) }
+
+// Whether c is an ASCII letter.
+pub fn is_alpha(c: u8) -> bool { return is_upper(c) or is_lower(c) }
+
+// Whether c is an ASCII letter or digit.
+pub fn is_alnum(c: u8) -> bool { return is_alpha(c) or is_digit(c) }
+
+fn lower_byte(c: u8) -> u8 {
+    if is_upper(c) then return c + 32
+    return c
+}
+
+fn upper_byte(c: u8) -> u8 {
+    if is_lower(c) then return c - 32
+    return c
+}
+
+// ---- searching ----
+
+// Whether sub is in s. The empty sub is in every s. O(n * m), no allocation.
+pub fn contains(s: Str, sub: Str) -> bool {
+    return (s.find(sub) orelse -1) >= 0
+}
+
+// Whether the byte b is in s. O(n).
+pub fn contains_byte(s: Str, b: u8) -> bool {
+    for c in s { if c == b then return true }
+    return false
+}
+
+// The index of the first byte b in s, or none. O(n).
+pub fn find_byte(s: Str, b: u8) -> ?int {
+    for i in 0..s.len() { if s[i] == b then return some(i) }
+    return none
+}
+
+// The index of the last occurrence of sub in s, or none. The empty sub is found at len(s). O(n * m).
+pub fn find_last(s: Str, sub: Str) -> ?int {
+    let n = s.len()
+    let m = sub.len()
+    if m > n then return none
+    let mut i = n - m
+    loop {
+        if s.slice(i, i + m).eq(sub) then return some(i)
+        if i == 0 then break
+        set i -= 1
+    }
+    return none
+}
+
+// The index of the first occurrence of sub in s at or after from; none when there is none.
+fn find_from(s: Str, sub: Str, from: int) -> ?int {
+    let at = s.slice(from, s.len()).find(sub) orelse { return none }
+    return some(from + at)
+}
+
+// How many times sub occurs in s without overlapping. The empty sub counts len(s) + 1 (the gaps
+// between bytes and both ends). O(n * m), no allocation.
+pub fn count(s: Str, sub: Str) -> int {
+    let m = sub.len()
+    if m == 0 then return s.len() + 1
+    let mut n = 0
+    let mut from = 0
+    loop {
+        let at = find_from(s, sub, from) orelse break
+        set n += 1
+        set from = at + m
+    }
+    return n
+}
+
+// s cut around the first sep: the part before and the part after, both slices of s (no allocation).
+// none when sep is not in s. The empty sep cuts at the start: before is "" and after is s.
+pub fn cut(s: Str, sep: Str) -> ?Cut {
+    let at = s.find(sep) orelse { return none }
+    return some(Cut(before = s.slice(0, at), after = s.slice(at + sep.len(), s.len())))
+}
+
+// ---- trimming (all slices of s, no allocation) ----
+
+// s without the leading prefix; s itself when it does not start with it.
+pub fn trim_prefix(s: Str, prefix: Str) -> Str {
+    if s.starts_with(prefix) then return s.slice(prefix.len(), s.len())
+    return s
+}
+
+// s without the trailing suffix; s itself when it does not end with it.
+pub fn trim_suffix(s: Str, suffix: Str) -> Str {
+    if s.ends_with(suffix) then return s.slice(0, s.len() - suffix.len())
+    return s
+}
+
+// s without leading bytes that are in cutset (a set of bytes, not a prefix).
+pub fn trim_left(s: Str, cutset: Str) -> Str {
+    let mut i = 0
+    while (i < s.len()) and contains_byte(cutset, s[i]) { set i += 1 }
+    return s.slice(i, s.len())
+}
+
+// s without trailing bytes that are in cutset.
+pub fn trim_right(s: Str, cutset: Str) -> Str {
+    let mut j = s.len()
+    while (j > 0) and contains_byte(cutset, s[j - 1]) { set j -= 1 }
+    return s.slice(0, j)
+}
+
+// s without leading and trailing bytes that are in cutset.
+pub fn trim_chars(s: Str, cutset: Str) -> Str {
+    return trim_right(trim_left(s, cutset), cutset)
+}
+
+// s without leading ASCII whitespace (is_space).
+pub fn trim_space_left(s: Str) -> Str {
+    let mut i = 0
+    while (i < s.len()) and is_space(s[i]) { set i += 1 }
+    return s.slice(i, s.len())
+}
+
+// s without trailing ASCII whitespace (is_space).
+pub fn trim_space_right(s: Str) -> Str {
+    let mut j = s.len()
+    while (j > 0) and is_space(s[j - 1]) { set j -= 1 }
+    return s.slice(0, j)
+}
+
+// s without leading and trailing ASCII whitespace. Unlike the prelude's trim it also drops \r, \v and \f.
+pub fn trim_space(s: Str) -> Str {
+    return trim_space_right(trim_space_left(s))
+}
+
+// ---- splitting ----
+
+// The runs of non-whitespace in s, as slices of s, in an Array allocated in the current arena
+// (the pieces are not copied). Empty for an empty or all-space s.
+pub fn fields(s: Str) -> Array(Str) {
+    let n = s.len()
+    let mut k = 0
+    let mut inside = false
+    for c in s {
+        if is_space(c) {
+            set inside = false
+        } else if not inside {
+            set inside = true
+            set k += 1
+        }
+    }
+    let mut out = Array(Str).with_cap(k)
+    let mut start = 0
+    set inside = false
+    for i in 0..n {
+        if is_space(s[i]) {
+            if inside then push(&mut out, s.slice(start, i))
+            set inside = false
+        } else if not inside {
+            set inside = true
+            set start = i
+        }
+    }
+    if inside then push(&mut out, s.slice(start, n))
+    return out
+}
+
+// Calls body with each piece of s between the non-overlapping occurrences of sep, in order, as slices
+// of s (no allocation). Both ends count: split_each("a,", ",") gives "a" and "". Panics when sep is empty.
+// Used as `for part in split_each(s, ",") { }`.
+pub fn split_each(s: Str, sep: Str, body: #block(part: Str)) {
+    let m = sep.len()
+    if m == 0 then panic("strings::split_each: empty separator")
+    let mut from = 0
+    loop {
+        let at = find_from(s, sep, from) orelse break
+        body(s.slice(from, at))
+        set from = at + m
+    }
+    body(s.slice(from, s.len()))
+}
+
+// The pieces of s between the non-overlapping occurrences of sep, as slices of s in an Array allocated
+// in the current arena. A sep that is not in s gives one piece, s; the empty s gives one empty piece.
+// Panics when sep is empty.
+pub fn split(s: Str, sep: Str) -> Array(Str) {
+    if sep.len() == 0 then panic("strings::split: empty separator")
+    let mut out = Array(Str).with_cap(count(s, sep) + 1)
+    for part in split_each(s, sep) { push(&mut out, part) }
+    return out
+}
+
+// The lines of s, as slices of s in an Array allocated in the current arena. Lines end at \n; a \r
+// before it is dropped. A final line with no \n still counts, but a trailing \n adds no empty line,
+// so "" has no lines and "a\n" has one.
+pub fn lines(s: Str) -> Array(Str) {
+    let n = s.len()
+    let mut k = count(s, "\n")
+    if (n > 0) and (s[n - 1] != 10) then set k += 1
+    let mut out = Array(Str).with_cap(k)
+    let mut from = 0
+    while from < n {
+        let mut j = n
+        let mut next = n
+        if let at = find_from(s, "\n", from) {
+            set j = at
+            set next = at + 1
+        }
+        if (j > from) and (s[j - 1] == 13) then set j -= 1
+        push(&mut out, s.slice(from, j))
+        set from = next
+    }
+    return out
+}
+
+// ---- building (new text, allocated in the current arena) ----
+
+// The parts glued with sep between them, as a new Str. "" for no parts.
+pub fn join(parts: *Array(Str), sep: Str) -> Str {
+    let k = parts.len()
+    if k == 0 then return ""
+    let mut total = sep.len() * (k - 1)
+    for p in parts { set total += p.len() }
+    let mut out = String.with_cap(total)
+    for i in 0..k {
+        if i > 0 then push_str(&mut out, sep)
+        push_str(&mut out, parts[i])
+    }
+    return out.as_str()
+}
+
+// s written n times, as a new Str. Panics when n is negative. "" when n is 0 or s is empty.
+pub fn repeat(s: Str, n: int) -> Str {
+    if n < 0 then panic("strings::repeat: negative count {}", n)
+    if (n == 0) or (s.len() == 0) then return ""
+    let mut out = String.with_cap(s.len() * n)
+    for _ in 0..n { push_str(&mut out, s) }
+    return out.as_str()
+}
+
+// s with the first n occurrences of old replaced by new (all of them when n is negative), as a new
+// Str; s itself, with no allocation, when nothing is replaced. Panics when old is empty.
+pub fn replace_n(s: Str, old: Str, new: Str, n: int) -> Str {
+    let m = old.len()
+    if m == 0 then panic("strings::replace: empty old")
+    let mut hits = count(s, old)
+    if (n >= 0) and (n < hits) then set hits = n
+    if hits == 0 then return s
+    let mut out = String.with_cap((s.len() - (hits * m)) + (hits * new.len()))
+    let mut from = 0
+    for _ in 0..hits {
+        let at = find_from(s, old, from) orelse break
+        push_str(&mut out, s.slice(from, at))
+        push_str(&mut out, new)
+        set from = at + m
+    }
+    push_str(&mut out, s.slice(from, s.len()))
+    return out.as_str()
+}
+
+// s with every occurrence of old replaced by new, as a new Str; s itself when there is none.
+// Panics when old is empty.
+pub fn replace(s: Str, old: Str, new: Str) -> Str {
+    return replace_n(s, old, new, -1)
+}
+
+// s with ASCII letters made upper case, as a new Str; s itself when it has no lower case letter.
+// Other bytes (UTF-8 included) are kept.
+pub fn to_upper(s: Str) -> Str {
+    let mut any = false
+    for c in s { if is_lower(c) then set any = true }
+    if not any then return s
+    let mut out = String.with_cap(s.len())
+    for c in s { push(&mut out, upper_byte(c)) }
+    return out.as_str()
+}
+
+// s with ASCII letters made lower case, as a new Str; s itself when it has no upper case letter.
+pub fn to_lower(s: Str) -> Str {
+    let mut any = false
+    for c in s { if is_upper(c) then set any = true }
+    if not any then return s
+    let mut out = String.with_cap(s.len())
+    for c in s { push(&mut out, lower_byte(c)) }
+    return out.as_str()
+}
+
+// Whether a and b are equal when ASCII case is ignored. O(n), no allocation.
+pub fn equal_fold(a: Str, b: Str) -> bool {
+    if a.len() != b.len() then return false
+    for i in 0..a.len() {
+        if lower_byte(a[i]) != lower_byte(b[i]) then return false
+    }
+    return true
+}
+
+// ---- numbers ----
+
+static ZERO: u64 = 0
+
+// The value of the digit c in bases up to 36 (0-9, a-z, A-Z), or 99 when c is no digit.
+fn digit_value(c: u8) -> u64 {
+    if is_digit(c) then return #cast(u64, c - 48)
+    if is_lower(c) then return #cast(u64, (c - 97) + 10)
+    if is_upper(c) then return #cast(u64, (c - 65) + 10)
+    return 99
+}
+
+// The digits of s in base, no sign, no prefix. none for no digits, a bad digit or a value past max.
+fn parse_digits(s: Str, base: u64, max: u64) -> ?u64 {
+    if s.len() == 0 then return none
+    let mut acc: u64 = 0
+    for c in s {
+        let d = digit_value(c)
+        if d >= base then return none
+        // acc * base + d <= max, without overflowing
+        if acc > ((max - d) / base) then return none
+        set acc = (acc * base) + d
+    }
+    return some(acc)
+}
+
+// With base 0, as Go: 0x, 0b, 0o or a bare leading 0 (octal) pick the base and are cut off, else 10.
+// Otherwise s and base unchanged.
+fn base_prefix(s: Str, base: int) -> Cut2 {
+    if base != 0 then return Cut2(rest = s, base = base)
+    if (s.len() > 2) and (s[0] == 48) {
+        let p = lower_byte(s[1])
+        if p == 120 then return Cut2(rest = s.slice(2, s.len()), base = 16)
+        if p == 98 then return Cut2(rest = s.slice(2, s.len()), base = 2)
+        if p == 111 then return Cut2(rest = s.slice(2, s.len()), base = 8)
+    }
+    if (s.len() > 1) and (s[0] == 48) then return Cut2(rest = s.slice(1, s.len()), base = 8)
+    return Cut2(rest = s, base = 10)
+}
+
+struct Cut2 { rest: Str, base: int }
+
+// The unsigned integer s spells in base 2..36 (digits 0-9, a-z, A-Z), or none for an empty s, a bad
+// digit, a sign or a value past u64. Base 0 reads a 0x, 0b, 0o or leading-0 (octal) prefix and otherwise means 10; with
+// any other base a prefix is a bad digit. Panics when base is not 0 or 2..36.
+pub fn parse_uint_base(s: Str, base: int) -> ?u64 {
+    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_uint_base: bad base {}", base)
+    let p = base_prefix(s, base)
+    return parse_digits(p.rest, #cast(u64, p.base), 18446744073709551615)
+}
+
+// The integer s spells in base 2..36, with an optional leading - or +, or none for no digits, a bad
+// digit or a value outside int. Base 0 reads a 0x, 0b, 0o or leading-0 (octal) prefix after the sign and
+// otherwise means 10. Panics when base is not 0 or 2..36.
+pub fn parse_int_base(s: Str, base: int) -> ?int {
+    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_int_base: bad base {}", base)
+    let mut neg = false
+    let mut body = s
+    if (s.len() > 0) and ((s[0] == 45) or (s[0] == 43)) {
+        set neg = s[0] == 45
+        set body = s.slice(1, s.len())
+    }
+    let p = base_prefix(body, base)
+    // the magnitude of the smallest int is one more than the largest int
+    let limit: u64 = if neg then 9223372036854775808 else 9223372036854775807
+    let mag = parse_digits(p.rest, #cast(u64, p.base), limit) orelse { return none }
+    if neg then return some(#cast(int, wrapping_sub(ZERO, mag)))
+    return some(#cast(int, mag))
+}
+
+// The text of n in base 2..36 (lower case letters), with a leading - when negative, as a new Str.
+// Panics when base is not 2..36.
+pub fn format_int(n: int, base: int) -> Str {
+    if n < 0 {
+        return format_digits(wrapping_sub(ZERO, #cast(u64, n)), base, true)
+    }
+    return format_digits(#cast(u64, n), base, false)
+}
+
+// The text of n in base 2..36 (lower case letters), as a new Str. Panics when base is not 2..36.
+pub fn format_uint(n: u64, base: int) -> Str {
+    return format_digits(n, base, false)
+}
+
+fn format_digits(n: u64, base: int, neg: bool) -> Str {
+    if (base < 2) or (base > 36) then panic("strings::format: bad base {}", base)
+    let b = #cast(u64, base)
+    let mut buf = [64]u8(fill = 0)
+    let mut i = 64
+    let mut rest = n
+    loop {
+        set i -= 1
+        let d = #cast(u8, rest % b)
+        set buf[i] = if d < 10 then d + 48 else (d - 10) + 97
+        set rest = rest / b
+        if rest == 0 then break
+    }
+    let mut out = String.with_cap((64 - i) + 1)
+    if neg then push(&mut out, 45)
+    while i < 64 {
+        push(&mut out, buf[i])
+        set i += 1
+    }
+    return out.as_str()
+}
+
+// true for 1 t T true TRUE True, false for 0 f F false FALSE False, none for anything else.
+pub fn parse_bool(s: Str) -> ?bool {
+    if s.eq("1") or s.eq("t") or s.eq("T") or s.eq("true") or s.eq("TRUE") or s.eq("True") then return some(true)
+    if s.eq("0") or s.eq("f") or s.eq("F") or s.eq("false") or s.eq("FALSE") or s.eq("False") then return some(false)
+    return none
+}
