@@ -79,6 +79,9 @@ typedef struct {
 	int checked_sigs;
 	int is_std;       /* std_dir/NAME.pmr: may declare #builtin; std_name is NAME, kept when a prelude module is renamed */
 	StrId std_name;
+	u32 unit;         /* the module this file belongs to: the index of its first file. name_linux.pmr and the
+	                     like are files of module name, loaded right after it; declarations carry the unit */
+	char *key;        /* on a unit's first file: the path without .pmr or OS suffix, to find the module again */
 } Module;
 typedef VEC(Module) VecModule;
 extern VecModule mods;

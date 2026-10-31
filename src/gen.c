@@ -230,7 +230,7 @@ static u8 *trace_blob; static u32 trace_blob_len;
 static __thread tyg_sym ss_syms[1] = {TYG_NO_SYM};
 static __thread tyg_val trace_me;    /* the current function's frame slot; 0 outside a function */
 static __thread int trace_in_fn;
-static __thread u32 trace_mod;       /* the module of the function being generated */
+static __thread u32 trace_mod;       /* the file of the function being generated */
 static __thread int inline_depth;
 static tyg_sym ss_sym(int i) {
 	if (ss_syms[i] == TYG_NO_SYM) ss_syms[i] = tyg_symbol(M, "rt_ss_top", TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
@@ -301,7 +301,7 @@ static void trace_enter(u32 d) {
 	tyg_block_set(P, good);
 	tyg_store(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), me, 0);
 	tyg_store(P, TYG_I32, tyg_at_val(me, 0), tyg_iconst(P, TYG_I32, fn_tid[d] - 1), 0);
-	trace_me = me; trace_in_fn = 1; trace_mod = decls.v[d].mod; inline_depth = 0;
+	trace_me = me; trace_in_fn = 1; trace_mod = toks.v[decls.v[d].tok].mod; inline_depth = 0;
 }
 /* before every return: the caller's frame is the top again */
 static void trace_pop(void) {
@@ -1246,7 +1246,7 @@ static GV gen_inline(u32 call, u32 for_node) {
 		vpush(binds, b);
 		dbind[pd] = binds.n - 1;
 	}
-	if (inline_depth == 0 && decls.v[d].mod != trace_mod) anchor_call(NT(call));
+	if (inline_depth == 0 && toks.v[decls.v[d].tok].mod != trace_mod) anchor_call(NT(call));
 	TypeId rt = s->ret;
 	Frame f; memset(&f, 0, sizeof f);
 	f.is_inline = 1; f.exit = tyg_block_new(P); f.ret = rt; f.arena = cur_arena;
@@ -2767,12 +2767,12 @@ static void gen_fn(u32 d) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	P = tyg_proc_begin(M, dsym[d], sig_of(decls.v[d].aux));
 	frames.n = 0; gloops.n = 0; cur_arena = 0; trace_in_fn = 0;
-	trace_mod = decls.v[d].mod; inline_depth = 0;
+	trace_mod = toks.v[decls.v[d].tok].mod; inline_depth = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = s->ret;
 	vpush(frames, f); cur_frame = 0;
 	u32 tok = decls.v[d].tok;
 	u32 line, col; tok_pos(tok, &line, &col);
-	tyg_loc(P, mod_file[decls.v[d].mod], (int)line, (int)col);
+	tyg_loc(P, mod_file[toks.v[tok].mod], (int)line, (int)col);
 	trace_enter(d);
 	int pi = 0;
 	for (u32 i = 0; i < s->np; i++) {
@@ -2903,7 +2903,7 @@ static void build_fn_table(int shadow) {
 	size_t cap = 16;
 	for (u32 i = 0; i < n; i++) {
 		Decl *dd = &decls.v[fn_order.v[i]];
-		cap += strlen(mods.v[dd->mod].path) + str_len(dd->name) + 2 + (shadow ? 8 : 512);
+		cap += strlen(mods.v[toks.v[dd->tok].mod].path) + str_len(dd->name) + 2 + (shadow ? 8 : 512);
 	}
 	trace_blob = xcalloc(cap);
 	size_t at = shadow ? 8 * (size_t)n : 0;
@@ -2911,7 +2911,7 @@ static void build_fn_table(int shadow) {
 	for (u32 i = 0; i < n; i++) {
 		u32 d = fn_order.v[i];
 		Decl *dd = &decls.v[d];
-		const char *path = mods.v[dd->mod].path;
+		const char *path = mods.v[toks.v[dd->tok].mod].path;
 		if (shadow) {
 			offs[2 * i] = (u32)at;
 		} else {

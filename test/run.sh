@@ -57,6 +57,12 @@ for dir in test/project test/project_*; do
 		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))
 	fi
 done
+# OS files: pomar check --os reads another OS's files; a file for another OS is not built by name
+for os in linux macos windows wasm; do
+	if $POMAR check test/project_os --os $os --quiet 2> "$tmp/os.err"; then pass=$((pass+1)); else echo "FAIL test/project_os --os $os"; cat "$tmp/os.err"; fail=$((fail+1)); fi
+done
+if $POMAR build test/project_os/tool_windows.pmr --quiet -o "$tmp/tool" 2> "$tmp/os.err"; then echo "FAIL tool_windows.pmr built on this OS"; fail=$((fail+1))
+elif grep -qF "is a file for windows" "$tmp/os.err"; then pass=$((pass+1)); else echo "FAIL tool_windows.pmr: wrong error"; cat "$tmp/os.err"; fail=$((fail+1)); fi
 # the declarations of the builtins in std all resolve
 if POMAR_RESOLVE_DECLS=1 $POMAR check test/lint/decls.pmr --quiet 2> "$tmp/lint.err"; then pass=$((pass+1)); else echo "FAIL std builtin declarations"; cat "$tmp/lint.err"; fail=$((fail+1)); fi
 # a call of a builtin maps to its std declaration
