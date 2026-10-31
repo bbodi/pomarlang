@@ -2526,6 +2526,23 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
 		return gv_mem(a);
 	}
+	case BI_PTR: {
+		/* the first word of the header: the buffer's address */
+		tyg_val h = container_ptr(A[0]);
+		return gv_val(hdr_field(h, 0));
+	}
+	case BI_FROM_PTR: {
+		/* Str { p, n } or Array { p, n, n } over memory that is not copied */
+		tyg_val p = gen_ptr_arg(A[0]);
+		tyg_local pl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
+		tyg_val nv = gen_value(A[1]).v;
+		tyg_addr a = temp(rt);
+		tyg_store(P, TYG_I64, a, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), nv, 0);
+		if (types.v[rt].kind == TY_ARRAY) tyg_store(P, TYG_I64, addr_off(a, 16), nv, 0);
+		return gv_mem(a);
+	}
 	case BI_MEM_AT: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
@@ -2734,7 +2751,7 @@ static void *gen_worker(void *arg) {
 	char name[512];
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
-		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) continue;   /* only its instances exist */
+		if (dd->kind == D_FN && (dd->flags & (DF_GENERIC | DF_BUILTIN))) continue;   /* only its instances exist; a builtin is the compiler's own code */
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
 			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */

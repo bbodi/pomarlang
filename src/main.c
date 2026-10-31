@@ -50,6 +50,10 @@ static u32 load_module(const char *path, StrId import_path, u32 tok) {
 	const char *dot = strrchr(base, '.');
 	m.name = intern(base, dot ? (u32)(dot - base) : (u32)strlen(base));
 	m.import_path = import_path;
+	{	/* a file straight in the std folder is std: only it may declare #builtin */
+		size_t sl = strlen(std_dir);
+		if (!strncmp(path, std_dir, sl) && path[sl] == '/' && !strchr(path + sl + 1, '/')) { m.is_std = 1; m.std_name = m.name; }
+	}
 	vpush(mods, m);
 	u32 mi = mods.n - 1;
 	if (mods.n > 65000) fatal("too many modules");
@@ -386,12 +390,12 @@ int main(int argc, char **argv) {
 	types_init();
 	char *root_dir = dir_of(file);
 	load_module(file, NONE, NONE);
-	{	/* the prelude: std/str.pmr, std/array.pmr, std/map.pmr and std/string.pmr declare Str, Array, Map and String and are in every program */
+	{	/* the prelude: std/str.pmr, array.pmr, map.pmr and string.pmr declare Str, Array, Map and String and their functions, std/core.pmr the free ones; all are in every program */
 		static const struct { const char *file, *name; u32 *mod; } prelude[] = {
 			{"str", "std_str", &prelude_mod}, {"array", "std_array", &prelude_array_mod}, {"map", "std_map", &prelude_map_mod},
-			{"string", "std_string", &prelude_string_mod},
+			{"string", "std_string", &prelude_string_mod}, {"core", "std_core", &prelude_core_mod},
 		};
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < 5; i++) {
 			char path[8192]; snprintf(path, sizeof path, "%s/%s.pmr", std_dir, prelude[i].file);
 			*prelude[i].mod = load_module(path, NONE, NONE);
 			/* not named str, array, map: the symbols of a user's own module of that name must not collide */

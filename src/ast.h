@@ -9,7 +9,7 @@ enum {
 	/* declarations */
 	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body]; aux 1: #builtin, body is NONE */
 	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN */
-	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED */
+	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED; aux 1: #builtin, no fields */
 	N_FIELD,     /* tok=name; a=type */
 	N_UNION,     /* tok=name; a,b = variants list; flags F_OWN */
 	N_VARIANT,   /* tok=name; a=payload type (NONE), b=fields list start (extra) with aux=count, flags F_HASFIELDS */
@@ -27,6 +27,7 @@ enum {
 	N_TY_BLOCK,  /* a=extra[params_start, params_n, ret] */
 	N_TY_RESULT, /* T or E: a=ok type, b=error type */
 	N_TY_FIXED,  /* [N]T: a=element type, b=count expression (integer literal or ALL_CAPS name) */
+	N_TY_ANY,    /* aux 0 #any, aux 1 `...`: only in #builtin fn declarations in std */
 	N_LIBRARY,   /* #library, #framework (aux 1) or #c_source (aux 2): a=name StrId, b=extra[n, key, value...] */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */

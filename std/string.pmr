@@ -1,18 +1,38 @@
-// String, the growable text buffer. This module is part of the prelude, like std/str.pmr: it is in every
-// program with no import. Every String is the compiler's builtin string type, whose layout this struct
-// states; push, push_str, len, cap, fmt and the like are builtins. The fields are private, so only this
-// module can open a String.
+// String, the growable text buffer, and every function the compiler runs on it. This module is part of
+// the prelude, like std/str.pmr: it is in every program with no import. Every String is the compiler's
+// builtin string type (a pointer, a length and a capacity, private to the compiler). Nothing here is
+// compiled from source; the #builtin fns are the reference. A String passes as a Str where one is wanted
+// (as_str says so explicitly).
 
-pub struct String { ptr: *mut u8, len: int, cap: int }
+pub #builtin struct String
 
 // An empty String with room for cap bytes, allocated in the current arena. It never grows: pushing
-// past cap panics.
+// past cap panics. Called as String.with_cap(n).
 pub #builtin fn with_cap(cap: int) -> String
+
+// The address of the first byte, read-only; it works on an empty String too.
+pub #builtin fn ptr(s: *String) -> *u8
+
+// The number of bytes.
+pub #builtin fn len(s: *String) -> int
+
+// The number of bytes the buffer holds before push panics.
+pub #builtin fn cap(s: *String) -> int
+
+// Adds one byte. Panics when the String is full. O(1).
+pub #builtin fn push(s: *mut String, b: u8)
+
+// Adds the bytes of text. Panics when they do not fit. O(len of text).
+pub #builtin fn push_str(s: *mut String, text: Str)
+
+// The bytes as a Str sharing the String's buffer. O(1).
+pub #builtin fn as_str(s: *String) -> Str
+
+// Sets len to 0. O(1).
+pub #builtin fn clear(s: *mut String)
+
+// Sets len to n, zero-filling new bytes. Panics beyond cap.
+pub #builtin fn resize(s: *mut String, n: int)
 
 // The bytes from..to as a Str sharing the String's buffer. Panics when the range is out of bounds.
 pub #builtin fn slice(s: *String, from: int, to: int) -> Str
-
-// The address of the first byte, read-only; it works on an empty String too.
-pub fn ptr(s: *String) -> *u8 {
-    return s.ptr
-}
