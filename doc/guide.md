@@ -421,6 +421,26 @@ against a fake context under node.
 wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it, and `make_dir` always succeeds). `std/web`: the frame loop and
 input events, see The browser.
 
+`std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
+
+```
+let mut r = rand::make(42)          // seeded xoshiro256**, no global state; same seed, same numbers everywhere
+rand::intn(&mut r, 10)  rand::range(&mut r, lo, hi)   // 0..n and lo..hi, no modulo bias; n <= 0 panics
+rand::float(&mut r)  rand::float_range(&mut r, a, b)  rand::chance(&mut r, 0.25)  rand::normal(&mut r)
+rand::shuffle(&mut r, &mut xs)  rand::pick(&mut r, &xs)  rand::next_u64(&mut r)
+math::PI TAU EULER SQRT2 LN2 LN10 INF NEG_INF NAN MAX_INT MIN_INT MAX_I32 MIN_I32 MAX_U32 MAX_U64 MAX_F64 EPSILON_F64 ...
+math::is_nan is_inf is_finite trunc sign lerp inv_lerp remap log10 cbrt deg_to_rad rad_to_deg approx_eq(a, b, eps)
+math::wrap wrap_angle smoothstep gcd lcm ipow(overflow panics) is_pow2 next_pow2 div_floor mod_floor div_euclid mod_euclid
+slices::index contains reverse equal fill extend(dst, src) compact min_of max_of binary_search is_sorted sum   // use == and <
+slices::index_where(&a, { x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
+slices::search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
+slices::stable_sort(&mut a, { x, y => x.k < y.k })   // merge sort; the prelude's sort is not stable
+maps::keys(&m)  maps::values(&m)    // new Arrays, in the map's (unsorted) order
+```
+
+Generic functions are checked per element type: the `==` and `<` ones work for numbers, not for `Str` or
+structs; use the `_where`/`_by` forms there. `E` is a type name, so Euler's number is `math::EULER`.
+
 ## The browser
 
 `--target web` compiles as `--target wasm` and writes a folder: `name.wasm`, `pomar.js` (the
