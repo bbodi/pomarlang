@@ -320,6 +320,30 @@ static int type_args_then_call_at(u32 lp) {
 	return q > lp + 1 && K(q) == T_RPAREN && K(q + 1) == T_DOT && K(q + 2) == T_IDENT && K(q + 3) == T_LPAREN;
 }
 
+/* #embed("path"): the file's bytes, read now and interned like a string literal. The path is
+   relative to the folder of the file that holds the directive. */
+static u32 parse_embed(u32 t) {
+	expect(T_LPAREN, "(");
+	if (!at(T_STR)) { error_at(P, "#embed takes a string literal path"); while (!at(T_RPAREN) && !at(T_NL) && !at(T_EOF)) adv(); if (at(T_RPAREN)) adv(); return mk(N_BOOL, t, 0, 0); }
+	const char *rel = str_of(TOKSTR(P));
+	adv();
+	expect(T_RPAREN, ")");
+	char path[8192];
+	const char *mp = mods.v[mod_id].path, *sl = strrchr(mp, '/');
+	if (rel[0] == '/' || !sl) snprintf(path, sizeof path, "%s", rel);
+	else snprintf(path, sizeof path, "%.*s/%s", (int)(sl - mp), mp, rel);
+	FILE *f = fopen(path, "rb");
+	long n = -1;
+	if (f && fseek(f, 0, SEEK_END) == 0) { n = ftell(f); fseek(f, 0, SEEK_SET); }
+	char *b = n >= 0 && n < (long)UINT32_MAX ? xrealloc(NULL, (size_t)n + 1) : NULL;
+	if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
+	if (f) fclose(f);
+	if (!b) { error_at(t, "#embed cannot read %s", path); return mk(N_BOOL, t, 0, 0); }
+	StrId id = intern(b, (u32)n);
+	free(b);
+	return mk(N_EMBED, t, id, 0);
+}
+
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -418,6 +442,7 @@ static u32 parse_primary(void) {
 			return mkf(N_CAST, t, ty, e, 0, d[1] == 'b');
 		}
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
+		if (!strcmp(d, "#embed")) return parse_embed(t);
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
 		if (!strcmp(d, "#unsafe")) { u32 e = parse_unary(); return mk(N_UNSAFE, t, e, 0); }
 		error_at(t, "unknown directive %s", d);

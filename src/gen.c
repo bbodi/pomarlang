@@ -890,7 +890,7 @@ static GV gen_expr(u32 n) {
 	case N_FLOAT: { double d; memcpy(&d, &nums.v[NA(n)], 8); return gv_val(tyg_fconst(P, sc(node_type[n]), d)); }
 	case N_CHAR: return gv_val(tyg_iconst(P, TYG_I8, (i64)nums.v[NA(n)]));
 	case N_BOOL: return gv_val(tyg_iconst(P, TYG_I8, NX(n)));
-	case N_STR: return gen_strlit(NA(n));
+	case N_STR: case N_EMBED: return gen_strlit(NA(n));
 	case N_IDENT: case N_QUAL:
 		if (node_cfl[n] & C_BUILTIN) { tyg_addr a = temp(node_type[n]); tyg_zero(P, a, tsize(node_type[n])); return gv_mem(a); }
 		if (node_cfl[n] & C_NARROW_PTR) return narrow_value(n, ident_addr(n));

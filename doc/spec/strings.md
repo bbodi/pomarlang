@@ -32,6 +32,24 @@ point literal is a later addition, and so is a code point type.
 
 Escapes in both: `\n \t \\ \" \' \xNN`.
 
+### Embedded files
+
+```
+static FONT = #embed("data/font.ttf")   // Str, the file's bytes
+let t = #embed("note.txt")              // allowed wherever a literal is, except as a format
+```
+
+`#embed("path")` is a `Str` holding the bytes of a file, read at compile time and
+stored in the program's read-only data like a literal. The argument must be a
+string literal (`#embed takes a string literal path` otherwise). A relative path
+starts at the folder of the `.pmr` file that holds the directive, `./` and `../`
+included; an absolute path is used as is. A file that cannot be read is the error
+`#embed cannot read <resolved path>` at the directive. Any byte is allowed, nul
+and above 127 too. The bytes are never a format string, so `{}` in a file is
+data, and `println(#embed(..))` is the same error as any non-literal format. The
+`Str` is static and copies nothing; `.bytes()` of it copies into the arena like
+any other `Str`. Editing the file means recompiling the program.
+
 ## 3. Operations
 
 No operator works on `Str` except indexing. Comparison, search, and
