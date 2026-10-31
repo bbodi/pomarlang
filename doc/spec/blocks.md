@@ -14,7 +14,7 @@ fn each_line(f: *File, body: #block(line: Str)) {
     }
 }
 
-fn sort(xs: *mut Array(T), less: #block(a: T, b: T) -> bool)
+fn sort(xs: *mut [T], less: #block(a: T, b: T) -> bool)
 fn free(own arr: Array(T), body: #block(own x: T))    where own T
 fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T
 ```

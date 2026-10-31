@@ -76,17 +76,19 @@ A `#packed` directive may precede `struct`.
 ```
 type        = type_one [ "or" type_one ]          // T or E is Result(T, E)
 type_one    = ptr_type | fixed_type | named_type | numeric | "struct" "{" NL { field NL } "}"
-ptr_type    = "*" [ "mut" ] type_one | "?" type_one
+ptr_type    = "*" [ "mut" ] ( slice_type | type_one ) | "?" type_one
+slice_type  = "[" type "]"                          // *[int] is *Slice(int), *mut [u8] is *mut Slice(u8)
 fixed_type  = "[" count "]" type_one                // [64]int, [8][8]Cell, *[32]u8
-count       = integer | ALL_CAPS
+count       = integer | ALL_CAPS | snake "::" ALL_CAPS
 named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
             | "#block" "(" [ params ] ")" [ "->" type ]
 type_args   = type { "," type }
 numeric     = "int" | "uint" | … | "f64"
 ```
 
-In type position `[` followed by a count and `]` starts a fixed array (`[` cannot
-start any other type). `?T` binds tighter than `*`: `*?T` is a pointer to an optional. Module
+In type position `[` followed by a count and `]` starts a fixed array. After `*` or `*mut`, a `[` that is
+not a count starts the sugar for a slice: `*[T]` is `*Slice(T)`. The brackets decide: a number, an ALL_CAPS
+constant or `mod::CONST` inside means `*[N]T`, a pointer to a fixed array; a type inside means a slice. `?T` binds tighter than `*`: `*?T` is a pointer to an optional. Module
 qualification on a type is `snake "::" named_type`.
 
 ## 5. Statements

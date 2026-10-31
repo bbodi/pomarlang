@@ -45,12 +45,12 @@ A by-value parameter of a plain type is read-only unless it is declared `own`. `
 it may change, through any depth.
 
 ```
-struct Slice { ptr: *mut u8, len: int }
+struct Span { ptr: *mut u8, len: int }
 
-fn fill(s: Slice, v: u8) {
+fn fill(s: Span, v: u8) {
     set s.ptr[0] = v     // error: read-only, s is a by-value parameter
 }
-fn fill(s: *mut Slice, v: u8) {
+fn fill(s: *mut Span, v: u8) {
     set s.ptr[0] = v     // ok, called as fill(&mut buf, v)
 }
 ```
@@ -206,7 +206,9 @@ fn bump(p: *mut Pool) {
 ```
 
 Indexing follows the same rule: `arr[i]` through `*Array(T)` is read-only,
-through `*mut Array(T)` writable.
+through `*mut Array(T)` writable. The builtin `Slice(T)` is the model case: its `ptr` is declared `*mut T`,
+so through `*[T]` (that is `*Slice(T)`) or a `let` binding `s.ptr` reads as a `*T` and no element can be set,
+through `*mut [T]` or a `let mut` binding `s.ptr` is a `*mut T` (memory chapter, section 4a).
 
 A read-only value can be read, copied into a `let` (the copy stays
 read-only), and passed by value to another function (where it is read-only
@@ -239,7 +241,7 @@ Globals are left as is for now.
 | `f takes b by own, write f(own b)`             | 2       |
 | `read-only value cannot be passed by own`      | 2       |
 | `r is not let mut`                             | 1       |
-| `read-only value cannot be stored as Slice`    | 5       |
+| `read-only value cannot be stored as Span`     | 5       |
 | `cannot take &mut of a read-only place`        | 5       |
 | `g takes *mut Buf, write g(&mut buf)`          | 4       |
 | `x is not a pointer, write &mut x`             | 4       |

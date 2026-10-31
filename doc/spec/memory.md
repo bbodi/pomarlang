@@ -105,6 +105,53 @@ was wrong.
 copies a view of the same buffer, like a Go slice. They are own only when
 their element type is own, which the ownership chapter covers.
 
+## 4a. Slices
+
+`Slice(T)` is a view of n elements somebody else owns: a header `{ ptr, len }`, 16 bytes, with no capacity.
+It is declared with the other prelude builtins (`pub #builtin struct Slice[T]` in `std/array.pmr`), and it
+holds memory like an `Array` does, so the arena rules of sections 3 and 6 apply to it.
+
+```
+let mut a = [1, 2, 3, 4, 5]
+let s = a.slice(1, 3)                // Slice(int): [2, 3], the buffer is a's
+let mut w = (&mut a).slice(1, 3)     // a writable view
+set w[0] = 7                         // a is [1, 7, 3, 4, 5]
+fn sum(xs: *[int]) -> int            // *[int] is *Slice(int): reads an Array, a [N]int or a slice
+fn fill(xs: *mut [int], v: int)      // *mut [int]: writes elements, cannot change the length
+```
+
+**Fields.** `ptr` and `len` are public fields of the type and read and write like a struct's. `ptr` is
+declared `*mut T`, so the deep read-only rule (mutation chapter, section 5) does the rest: through a `let`
+binding or a `*[T]`, `s.ptr` reads as a `*T` and no element can be set; through `let mut` or `*mut [T]` it is a
+`*mut T`. Nothing about `ptr` or `len` is `#unsafe`: writing `len` can break the bounds checks of that header, and of
+nothing else. `s[i]` is checked against `s.len`, whatever the buffer holds. A `Slice` cannot be built from its fields.
+
+**Mutability** is the language's own, there is no second slice type. `*[T]` is a read-only view and
+`*mut [T]` lets elements and the header's fields be written, with the marks a `*mut Array(T)` takes (`&mut a`,
+`mut p`). `a.slice(i, j)` gives a read-only view, `(&mut a).slice(i, j)` and `(mut p).slice(i, j)` a writable one,
+so a view of read-only data never comes back writable: `let mut w = a.slice(1, 3)` with the mark missing, and
+returning or storing such a view, is the error `read-only value cannot be stored as Slice(int): it holds a *mut`.
+
+**Conversions.** At a parameter `*[T]` or `*mut [T]` (and, by value, where a `Slice(T)` is expected and the
+source is an `Array(T)`) these convert:
+
+| Argument                          | to `*[T]`        | to `*mut [T]`                         |
+|-----------------------------------|------------------|---------------------------------------|
+| `Array(T)`, `[N]T`, a slice       | yes              | from a writable source: `&mut a`, `mut p` |
+| `Str` (`T` is `u8`)               | yes              | never: a literal lives in read-only memory |
+| `String` (`T` is `u8`)            | yes              | from a writable String                |
+
+The callee gets a header of its own: writing its `len` or `ptr` never changes the source's header, only element
+writes reach the shared buffer. (A read-only `*[T]` cannot write either, so the compiler passes the source's header
+itself, whose first two words are a slice.) A `[N]T` has no header, so it always gets one, `{ address, N }`.
+A slice of own elements does not exist: `no slice of own elements`.
+
+**Operations.** `len` (function and field), `s[i]`, `for x in s`, `for i, x in s`, `for p in &s`,
+`for mut p in &mut s` (writable source only), `at`, `at_mut`, `get`, `last`, `ptr`, `size`, `as_bytes`,
+`as_str` for `Slice(u8)`, `sort` and `slice` work as they do on an `Array`. `copy(s)` is a new `Array(T)` of its
+own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
+`Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` has no `{}` format.
+
 ## 5. Long-lived state
 
 State created once and mutated in place lives in the global arena with no
@@ -173,12 +220,12 @@ The one way to get such a result that does is a view of a fixed array, below.
 
 ### Views of local arrays
 
-`x.slice(i, j)` of a fixed array `[N]T` (or of a pointer to one) is an `Array(T)` whose buffer is the array
-itself, bounds-checked against `N`. When the array lives in the frame (a local, a parameter or a pattern
+`x.slice(i, j)` of a fixed array `[N]T` (or of a pointer to one) is a `Slice(T)` whose buffer is the array
+itself, bounds-checked against `N`. So is a `[N]T` passed where `*[T]` is wanted, when the call returns memory. When the array lives in the frame (a local, a parameter or a pattern
 binding, a field or element of one, a temporary, or behind a pointer the check knows points into the frame),
 the view must not outlive the function. This is a second taint, next to the pointer one, and it follows the
 view in any type that holds memory, because a `Str` made from it with `Str.from_bytes`, or a struct holding
-it, points into the frame as much as the `Array` does:
+it, points into the frame as much as the `Slice` does:
 
 - the source is `x.slice(i, j)` of a stack `[N]T`, and `&x` or `&x[i]` of a stack fixed array;
 - a local that was `let` or `set` from a view carries it on, so do fields of a local struct;
@@ -188,7 +235,9 @@ it, points into the frame as much as the `Array` does:
   `this is a view of a local array, which ends with the function`.
 
 A pointer to a local `Array` or `Str` header is not a view: `name_of(&names, 3)` returns a `Str` into the
-header's arena buffer, and stays allowed. A fixed array behind a pointer parameter, a static array and the
+header's arena buffer, and stays allowed, and so is the `Slice` of a local `Array`, whose buffer is in the arena
+too. A slice is a pointer for the depth check as well: storing one cut from an inner arena's array into a static
+panics like an `Array` does. A fixed array behind a pointer parameter, a static array and the
 elements of an `Array(T)` are not in the frame, so `Str.from_bytes(e.text.slice(0, e.n))` with `e: *Event` is
 fine. The check is lexical and per function: a callee that stores a view it was handed is not seen.
 
@@ -253,6 +302,10 @@ allocations go to the global arena.
 | `cannot copy Viewer: it holds a *mut`            | 3       |
 | `cannot copy Array(File): elements are own`      | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
+| `read-only value cannot be stored as Slice(int): it holds a *mut` | 4a |
+| `no slice of own elements`                       | 4a      |
+| `upload takes *mut [u8], a Str is read-only`     | 4a      |
+| `this is a view of a local array, which ends with the function` | 6 |
 | `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a static)` after the depth for a static) | 6 |
 | `value from a thread's arena stored outside it: the arena ends with the thread` (debug panic) | 6 |
 

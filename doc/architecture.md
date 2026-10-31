@@ -189,7 +189,7 @@ other IR.
 Value layout: a struct is a `tyg_type_record` with natural offsets; a
 union is a record with a tag at 0 and the payload at the aligned offset,
 built with overlapping fields; `?T` and `Result(T, E)` are unions;
-`Str` is `{ptr, len}`; `Array(T)` is `{ptr, len, cap}`.
+`Str` is `{ptr, len}`; `Slice(T)` is `{ptr, len}` too; `Array(T)` is `{ptr, len, cap}`.
 
 Debug info: `tyg_loc` on every statement, `tyg_debug_var` for every local,
 `tyg_dt_*` for every type, built once per type next to `Type`.
@@ -396,8 +396,9 @@ The first implementation follows this plan with these differences:
   so compile time does not grow with the number of uses or of element types.
 - `pub #builtin struct Name[T, ...]` (parser: an `N_STRUCT` with aux 1, no fields) is a type the compiler
   provides. Collect accepts it in `std/` only, for the names `Str`, `String` (the fixed type ids `T_STR_ID` and
-  `T_STRING_ID`, kind `TY_STR` and `TY_STRING`), `Array`, `Map`, `Pool` and `Handle` (generic: `array_decl`,
-  `map_decl`, `pool_decl`, `handle_decl`). `instantiate_type` of a generic one returns the builtin `type_array(T)`,
+  `T_STRING_ID`, kind `TY_STR` and `TY_STRING`), `Array`, `Slice`, `Map`, `Pool` and `Handle` (generic: `array_decl`,
+  `slice_decl`, `map_decl`, `pool_decl`, `handle_decl`; `Slice` is declared in `std/array.pmr`). `instantiate_type` of a
+  generic one returns the builtin `type_array(T)`, `type_slice(T)`,
   `type_map(K, V)`, `type_pool(T)` or `type_handle(T)` and no instance is made; `type_array`, `type_map`, `type_pool`
   and `type_handle` set the type's `decl` to the declaration, which is how dot-calls find the module. The layout
   (`type_layout`, `tgrecord`, `rt/rt.c`) is the compiler's. `Str`, `Array`, `Map` and `String` also get their private
@@ -429,6 +430,17 @@ The first implementation follows this plan with these differences:
   picks, among the declarations of the call's builtin id, the one whose first parameter is the type of the first
   argument, worked out on demand (`POMAR_DECL_MAP=1 pomar check f.pmr` prints every such pair). `POMAR_RESOLVE_DECLS=1`
   resolves every declared signature, so a typo in std shows (test/lint).
+- `Slice(T)` (`TY_SLICE`, 16 bytes, flags `HOLDS_MEM | HAS_MUT`) is the view `{ptr, len}`. Its two fields are seeded public
+  (`type_seed_fields`: `ptr: *mut T`, `len: int`), so `check_field` and `check_set` treat them like a struct's, and the
+  `HAS_MUT` bit (its `ptr`) is what makes `check_launder` refuse a read-only source going into a `let mut`.
+  `*[T]` is parsed as `*Slice(T)` (`parse_type_one`: a `[` after `*` that does not hold a count). Gen indexes, loops and
+  measures it through the same header code as an Array, which reads `ptr` at 0 and `len` at 8. `a.slice(i, j)` is typed
+  `Slice(T)` and marked `C_RO` unless its source is `&mut a` or `mut p`; `ro_view` makes `check_launder` see that mark on a
+  call. At a call, `check_ptr_arg` converts an Array, `[N]T`, String or Str argument to `*Slice(T)` (`slice_conv` sets
+  `node_conv` to the parameter's type, `unify` binds `T` through `slice_elem_of`), and `gen_ptr_arg` builds the header
+  (`gen_slice_arg`): the source's own header for a read-only `*Slice`, a fresh `{ptr, len}` temporary for `*mut Slice`
+  and for a `[N]T`. `slice_of_stack` carries the stack-view taint through such an argument. `copy` of a Slice is an
+  `Array` (len = cap = len). A by-value `Array(T)` to `Slice(T)` is an ordinary `convertible` rule (the first two words).
 - `Pool` is the builtin of `std/pool.pmr`: `p[h]` is the user-type index rewrite (`*index(p, h)`) whose `index` is
   a builtin returning the slot's address after the generation check; `for h, s in p` and `pool::free(own p)` are
   loop kinds of their own (`FK_POOL`, `FK_POOL_PTR`, `FK_POOL_FREE`), which visit the live slots in slot order.
