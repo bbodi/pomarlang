@@ -322,12 +322,14 @@ static int type_args_then_call_at(u32 lp) {
 
 /* #embed("path"): the file's bytes, read now and interned like a string literal. The path is
    relative to the folder of the file that holds the directive. */
+int parse_no_embed;   /* pomar fmt: the files are not read */
 static u32 parse_embed(u32 t) {
 	expect(T_LPAREN, "(");
 	if (!at(T_STR)) { error_at(P, "#embed takes a string literal path"); while (!at(T_RPAREN) && !at(T_NL) && !at(T_EOF)) adv(); if (at(T_RPAREN)) adv(); return mk(N_BOOL, t, 0, 0); }
 	const char *rel = str_of(TOKSTR(P));
 	adv();
 	expect(T_RPAREN, ")");
+	if (parse_no_embed) return mk(N_EMBED, t, TOKSTR(t), 0);
 	char path[8192];
 	const char *mp = mods.v[mod_id].path, *sl = strrchr(mp, '/');
 	if (rel[0] == '/' || !sl) snprintf(path, sizeof path, "%s", rel);

@@ -345,11 +345,13 @@ src/
   types.c       type table, flags, size and align, interning
   check.c       the single checking walk, ownership, arena depth
   gen.c         tinygen emission
+  fmt.c         pomar fmt: a second descent over the tokens into a pretty-printer document
   diag.c        error list, line lookup, printing
   rt/rt.c       runtime linked into programs
 test/
   ok/           programs that compile and run, with expected stdout
   err/          programs with the expected error lines
+  fmt/          pomar fmt inputs (.input) and their formatted .pmr
   run.sh
 third_party/tinygen/   as a git submodule
 ```

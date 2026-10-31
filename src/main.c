@@ -14,6 +14,7 @@
 VecModule mods;
 VecU32 module_init_order;
 
+int fmt_main(int argc, char **argv);
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
 extern int gen_trace, gen_shadow, gen_trace_slots;
@@ -749,7 +750,8 @@ static void usage(void) {
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [build flags]   run the test_ fns of the _test files\n"
-		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n");
+		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n"
+		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n");
 	exit(2);
 }
 
@@ -763,6 +765,7 @@ int main(int argc, char **argv) {
 	if (env_vendor) snprintf(vendor_dir, sizeof vendor_dir, "%s", env_vendor);
 	else snprintf(vendor_dir, sizeof vendor_dir, "%s/../vendor", exe_dir);
 
+	if (argc >= 2 && !strcmp(argv[1], "fmt")) return fmt_main(argc - 2, argv + 2);
 	if (argc < 3) usage();
 	const char *cmd = argv[1];
 	const char *file = argv[2];

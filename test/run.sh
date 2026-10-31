@@ -116,6 +116,18 @@ if POMAR_RESOLVE_DECLS=1 $POMAR check test/lint/decls.pmr --quiet 2> "$tmp/lint.
 # a call of a builtin maps to its std declaration
 POMAR_DECL_MAP=1 $POMAR check test/lint/decl_map.pmr --quiet 2>&1 | grep '^test/lint' | sed 's|[^ :]*/||g; s|\.pmr:[0-9]*$|.pmr|' > "$tmp/map.got"
 if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); else echo "FAIL builtin call to declaration map"; diff test/lint/decl_map.expected "$tmp/map.got" | head; fail=$((fail+1)); fi
+# pomar fmt: test/fmt/x.input formats to x.pmr, and every .pmr here formats (the result is checked
+# against the input's tokens and comments) to a fixed point
+for f in test/fmt/*.input; do
+	if $POMAR fmt --stdin < "$f" 2> "$tmp/fmt.err" | cmp -s - "${f%.input}.pmr"; then pass=$((pass+1))
+	else echo "FAIL pomar fmt $f"; cat "$tmp/fmt.err"; $POMAR fmt --stdin < "$f" 2>/dev/null | diff "${f%.input}.pmr" - | head -20; fail=$((fail+1)); fi
+done
+bad=0
+for f in $(find std examples vendor test/ok test/fmt -name '*.pmr' | sort); do
+	if ! $POMAR fmt --stdin < "$f" > "$tmp/fmt1.pmr" 2> "$tmp/fmt.err"; then echo "FAIL pomar fmt $f"; cat "$tmp/fmt.err"; bad=1
+	elif ! $POMAR fmt --stdin < "$tmp/fmt1.pmr" | cmp -s - "$tmp/fmt1.pmr"; then echo "FAIL pomar fmt $f: a second run changes it"; bad=1; fi
+done
+if [ $bad = 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
 # release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
 sh test/release.sh > "$tmp/release.out" 2>&1
 sed '$d' "$tmp/release.out"

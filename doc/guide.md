@@ -27,6 +27,7 @@ make wasm                             # also builds the wasm32 runtime
 ./build/pomar run file.pmr --target web    # builds file-web/ and says how to serve it
 ./build/pomar build file.pmr --target macos-arm64   # another machine: zig cc compiles the runtime and links
 ./build/pomar run file.pmr --target linux-arm64     # runs under qemu-aarch64 (windows-x64 under wine)
+./build/pomar fmt .                   # format in place, see Formatting
 ```
 
 `--target` takes linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 too.
@@ -666,6 +667,29 @@ table in the object files), and a stack overflow is a plain segfault. On Windows
 thread's stack is 256 MB from the link instead, and the overflow is caught in the stack's
 reserve; wine 10 cannot deliver that, so there it ends with exit code 1 and no chain. A
 stripped executable or one without `/proc` prints no chain.
+
+## Formatting
+
+`pomar fmt` has one style and no options, like `gofmt`. `pomar fmt dir|file.pmr ...` rewrites the files in place
+(the default is `.`, folders starting with `.` are skipped) and prints the ones it changed; `--check` only prints
+them and exits 1 when there are any; `--stdin` formats standard input to standard output. A file that does not
+parse is left alone. Before a file is written the result is parsed again and must hold the same tokens and
+comments, so a formatting bug can only refuse a file, never change a program.
+
+- 4 spaces, no tabs, no trailing spaces, one newline at the end. At most one blank line in a row, none after `{` or before `}`.
+- One space around binary operators, `=`, `->`, `=>`, after `,` and `:`, inside `{ }`. None inside `( )` and `[ ]`,
+  around `.`, `::` and `..`, or after a unary operator: `*mut T`, `&mut x`, `?int`, `-x`, `0..n`. `not x`.
+- Lines are 120 columns. A list (arguments, parameters, fields, array elements) goes on one line when it fits,
+  else one item a line with a comma after every item. A chain of one operator breaks after the operator.
+  A last argument that is a struct literal, array or block hugs the call: `push(&mut xs, Ship(` and its fields below.
+- A struct, union or error written with its fields on lines of their own keeps them there.
+- A block holding one statement, written on one line, stays on one line when it fits; any other block is a
+  statement a line, and `;` go. In an `if` with an `else` every block is expanded, and `else` follows the `}`.
+- Arrays written as rows keep their rows, and columns of numbers line up to the right.
+- Lined up: trailing comments in a run of lines at one indentation (3 spaces after the longest code), the types of
+  fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive statics, and
+  the `then` of match arms.
+- `//` is followed by a space.
 
 ## Limits
 
