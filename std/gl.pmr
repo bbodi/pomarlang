@@ -155,8 +155,8 @@ fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
     if status == 0 {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
-        #unsafe get_shader_info_log(s, 4096, &mut len, mut (&mut log).ptr_mut())
-        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", #unsafe Str.from_ptr(log.ptr(), #cast(int, len)))))
+        #unsafe get_shader_info_log(s, 4096, &mut len, &mut log[0])
+        return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", Str.from_bytes(slice(log, 0, #cast(int, len))))))
     }
     return ok(s)
 }
@@ -176,8 +176,8 @@ pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
     if status == 0 {
         let mut log = Array(u8, len = 4096)
         let mut len: i32 = 0
-        #unsafe get_program_info_log(p, 4096, &mut len, mut (&mut log).ptr_mut())
-        return err(ShaderFailed(log = fmt("link: {}", #unsafe Str.from_ptr(log.ptr(), #cast(int, len)))))
+        #unsafe get_program_info_log(p, 4096, &mut len, &mut log[0])
+        return err(ShaderFailed(log = fmt("link: {}", Str.from_bytes(slice(log, 0, #cast(int, len))))))
     }
     return ok(p)
 }
@@ -236,7 +236,7 @@ pub fn read_rgb(w: int, h: int) -> Array(u8) {
     let mut raw = Array(u8, len = w * h * 3)
     #unsafe pixel_store(PACK_ALIGNMENT, 1)
     #unsafe finish()
-    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, mut (&mut raw).ptr_mut())
+    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, &mut raw[0])
     // GL rows run bottom to top
     let mut out = Array(u8, len = w * h * 3)
     let row = w * 3

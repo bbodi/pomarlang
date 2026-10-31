@@ -277,9 +277,8 @@ len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int
 Read the buffer with the accessors in `std/array.pmr`:
 
 ```
-let p = a.ptr()              // *T: any Array, no mark
-let q = (&mut a).ptr_mut()   // *mut T: the Array is let mut, or a *mut Array: (mut a).ptr_mut()
-f(mut (&mut a).ptr_mut())    // an extern's *mut parameter takes it with mut, as any *mut value
+let p = a.ptr()              // *T, read-only: any Array, also an empty one
+f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not empty
 len(a)  a.len()  cap(a)      // as before; a.ptr, a.len, a.cap are private
 let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = cap = 3, nothing copied
 ```
@@ -356,7 +355,7 @@ The values are library names, never flags; the compiler spells them for the
 linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.
 
-Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`(&mut a).ptr_mut()` for a buffer C fills). C memory comes back as
+Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills). C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Limits

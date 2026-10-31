@@ -95,8 +95,8 @@ so those cannot be `#unsafe fn`.
 literal of `Array`: `p` is a `*T`, `n` an `int`, and the result is an `Array(T)` with `len = cap = n` over
 the memory at `p`. Nothing is copied or checked, so `p` must stay valid and hold `n` elements, and the
 mark is required (`from_ptr is unsafe, write #unsafe from_ptr(...)`). The other way, a buffer for C to
-fill: `a.ptr()` is the `*T` and `(&mut a).ptr_mut()` the `*mut T` (an extern takes the latter as
-`mut (&mut a).ptr_mut()`); the fields of `Array` are private. The `Str` equivalents are in the
+fill: `a.ptr()` is the read-only `*T`, and it works on an empty Array too; `&mut a[0]` is the `*mut T`
+C writes through, bounds-checked, so the Array must not be empty. The fields of `Array` are private. The `Str` equivalents are in the
 strings chapter. `#str` and `#array` are gone; using them is an error that names the replacement.
 
 ## 3. The other unchecked operations

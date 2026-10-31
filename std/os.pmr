@@ -32,7 +32,10 @@ pub fn read_file(path: Str) -> Array(u8) or IoError {
     let n = #unsafe rt_file_size(path.ptr(), path.len())
     if n < 0 then return err(NotFound(path = path))
     let mut buf = Array(u8, len = n)
-    if (#unsafe rt_file_read(path.ptr(), path.len(), mut (&mut buf).ptr_mut(), n)) < 0 then return err(NotFound(path = path))
+    // an empty file has no first byte to point at, and nothing to read
+    if n > 0 {
+        if (#unsafe rt_file_read(path.ptr(), path.len(), &mut buf[0], n)) < 0 then return err(NotFound(path = path))
+    }
     return ok(buf)
 }
 
