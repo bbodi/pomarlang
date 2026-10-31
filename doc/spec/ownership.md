@@ -65,7 +65,9 @@ declared `own`, whatever the argument: a binding, a field, a temporary. A
 parameter of an own type must be declared `own`; a plain one may be, and is
 then writable in the callee (mutation chapter, section 2). A missing marker is
 an error that names the fix: `File is own, write own f`, or `close takes f by
-own, write close(own ...)` for a temporary. Builtins such as `push` take their
+own, write close(own ...)` for a temporary. A temporary given to the first
+parameter `own x: T` of a function returning `T` needs no mark: it comes back
+as the result (mutation chapter, section 2). Builtins such as `push` take their
 element `own x: T` and need the marker only when `T` is own.
 
 Returned values of an own type belong to the caller. There is no `own` in
