@@ -59,6 +59,9 @@ for dir in test/project test/project_*; do
 done
 # the declarations of the builtins in std all resolve
 if POMAR_RESOLVE_DECLS=1 $POMAR check test/lint/decls.pmr --quiet 2> "$tmp/lint.err"; then pass=$((pass+1)); else echo "FAIL std builtin declarations"; cat "$tmp/lint.err"; fail=$((fail+1)); fi
+# a call of a builtin maps to its std declaration
+POMAR_DECL_MAP=1 $POMAR check test/lint/decl_map.pmr --quiet 2>&1 | grep '^test/lint' | sed 's|[^ :]*/||g; s|\.pmr:[0-9]*$|.pmr|' > "$tmp/map.got"
+if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); else echo "FAIL builtin call to declaration map"; diff test/lint/decl_map.expected "$tmp/map.got" | head; fail=$((fail+1)); fi
 # release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
 sh test/release.sh > "$tmp/release.out" 2>&1
 sed '$d' "$tmp/release.out"

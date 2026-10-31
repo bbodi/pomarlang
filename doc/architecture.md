@@ -307,8 +307,8 @@ third_party/tinygen/   as a git submodule
 
 - No CFG, no SSA, no optimisation passes. tinygen does its local ones.
 - No AST copies for inline functions, no separate "expanded" tree.
-- No generic instantiation machinery. The intrinsics are code in
-  `check.c` and `gen.c`.
+- No generic instantiation machinery for the builtins: they are code in
+  `check.c` and `gen.c`, declared in std for documentation only.
 - No incremental checking inside a module. The unit is the module.
 
 ## 15. Status of the implementation
@@ -340,31 +340,54 @@ The first implementation follows this plan with these differences:
   inline expansion, code generation, is the ordinary call path; gen has no
   case for either. The synthetic calls carry `C_USERIDX`, which selects the
   lookup that tries the type's own module first.
-- `Pool(T)` is `std/pool.pmr`, not a compiler type.
-- `Str` is declared in `std/str.pmr`, the prelude (with `std/array.pmr` and `std/map.pmr`, below), which the driver loads after the main
-  module in every build (three more tiny modules to parse). Collect binds that struct decl to
-  the fixed type id `T_STR_ID` (kind `TY_STR`, so the builtins and codegen are untouched);
-  `types_init` seeds its two fields, and `fill_type` only checks the declaration against them.
-  Struct literals, `s.len` and `Str.fn(...)` treat `TY_STR` like a struct. The module is named
-  `std_str` internally so symbols of a user's own `str` module do not collide.
-- `Array` and `Map` are declared the same way in `std/array.pmr` (`struct Array[T] { ptr: *mut T,
-  len: int, cap: int }`) and `std/map.pmr` (`struct Map[K, V] { handle: *mut u8 }`, the map value
-  being one pointer to the runtime table). Both are generic, so collect only records `array_decl`
-  and `map_decl` after checking the shape; `instantiate_type` of either returns the builtin
-  `type_array(T)` or `type_map(K, V)`, so inside the prelude `Array(T)` is the builtin type and
-  `Array(ptr = p, len = n, cap = n)` is a struct literal of it. `type_array` and `type_map` set the type's
-  `decl` to the prelude struct, which is how dot-calls and field visibility find the module, and
-  `type_seed_fields` gives the type its fields on first need. `Array(T).from_ptr` is an ordinary
-  `#unsafe fn` in `std/array.pmr`; `check_type_call` sends `Array.f(...)` and `Map.f(...)` there
-  like `Str.f(...)`. `#str` and `#array` no longer exist.
-- `String` is `std/string.pmr`, bound to `T_STRING_ID` like Str (`types_init` seeds its three private
-  fields, `fill_type` checks the declaration).
-- `#builtin fn name(...) -> R` (parser: an `N_FN` with aux 1 and body `NONE`) is a declaration whose
-  code is the compiler's. Collect accepts it in the four prelude modules only, for the names in
-  `bind_builtin_fn`, and marks the decl `DF_BUILTIN` with the builtin id in `aux2`. A call reaches
-  `check_builtin` with that id and gen runs the same code as for any builtin (`BI_WITH_CAP`,
-  `BI_WITH_LEN` for the constructors: the type as written before the dot is the result). Such a decl
-  has no body, so it is never checked or generated, and a call by plain name is an error.
+- Every builtin type and function has a declaration in `std/`, so it can carry documentation and a "jump to
+  definition" works, but **nothing builtin is ever instantiated from source**: the compiler supplies the code,
+  so compile time does not grow with the number of uses or of element types.
+- `pub #builtin struct Name[T, ...]` (parser: an `N_STRUCT` with aux 1, no fields) is a type the compiler
+  provides. Collect accepts it in `std/` only, for the names `Str`, `String` (the fixed type ids `T_STR_ID` and
+  `T_STRING_ID`, kind `TY_STR` and `TY_STRING`), `Array`, `Map`, `Pool` and `Handle` (generic: `array_decl`,
+  `map_decl`, `pool_decl`, `handle_decl`). `instantiate_type` of a generic one returns the builtin `type_array(T)`,
+  `type_map(K, V)`, `type_pool(T)` or `type_handle(T)` and no instance is made; `type_array`, `type_map`, `type_pool`
+  and `type_handle` set the type's `decl` to the declaration, which is how dot-calls find the module. The layout
+  (`type_layout`, `tgrecord`, `rt/rt.c`) is the compiler's. `Str`, `Array`, `Map` and `String` also get their private
+  fields (`type_seed_fields`, `types_init`), so `a.len` from a user module says "len is private to module array".
+  A `Pool(T)` is 56 bytes (`RtPool`: elements, generations, free list, len, cap, top, nfree) and a `Handle(T)` one
+  64-bit word, the generation over the slot index.
+- `#builtin fn name(...) -> R` (parser: an `N_FN` with aux 1 and body `NONE`) is a declaration whose code is the
+  compiler's. Collect accepts it in any `std/*.pmr` and binds it to a builtin id from its name (`builtin_for`: the
+  names of `bi_names`, the hidden ones `with_cap`, `with_len`, `ptr`, `from_ptr`, and the pool's by module), marks it
+  `DF_BUILTIN` with the id in `aux2`, and never gives it a `Sig`, a body, a symbol or instances. `std/core.pmr` (the
+  free functions, in the prelude), `std/array.pmr`, `std/map.pmr`, `std/str.pmr`, `std/string.pmr` (the prelude),
+  `std/pool.pmr` and `std/mem.pmr` declare them. A call reaches the builtin one of two ways, and both end in
+  `check_builtin`'s id and gen's `gen_builtin`:
+  - a call by plain name (`len(a)`, `push(&mut a, x)`) or a dot-call on a type no std module declares goes to the
+    builtin by name, as it always did; a dot-call on an `Array`, `Map`, `Str`, `String`, `Pool` or `Handle` finds the
+    declaration in the type's module (`lookup_fn_for_dot`) and uses its id, so `len` on a Map is std/map.pmr's.
+    The builtin's own checker (`check_builtin`) checks the arguments, with its own messages.
+  - the builtins whose declaration carries a real signature (`bi_has_sig`: `ptr`, `from_ptr`, every Pool function)
+    are checked against it by `finish_builtin_sig_call`: the type parameters are bound from the written type
+    arguments, a constructor's type, the arguments and the expected type (`infer_bound`, the first half of what
+    infers an instance), the parameters are resolved under them into a Sig that lives for this call only
+    (nothing is instantiated), and `check_args` checks the arguments with the modes, marks and messages of any
+    call. The call then goes to gen with its arguments in parameter order.
+  - a #builtin fn is also callable through its module (`pool::insert(...)`, `array::len(a)`), except the constructors
+    and `slice`, which are called on a type or a value. `each`, `each_mut` and `free` exist only as a for loop's source.
+- `...` and `#any` are types (`N_TY_ANY`) that only a `#builtin fn` declaration may use (the parser refuses them
+  elsewhere): `values: ...` is any number of printable values, `#any` a parameter the builtin checks itself.
+- A call of a builtin maps to its declaration for documentation and jump to definition: `builtin_decl_of_call`
+  picks, among the declarations of the call's builtin id, the one whose first parameter is the type of the first
+  argument, worked out on demand (`POMAR_DECL_MAP=1 pomar check f.pmr` prints every such pair). `POMAR_RESOLVE_DECLS=1`
+  resolves every declared signature, so a typo in std shows (test/lint).
+- `Pool` is the builtin of `std/pool.pmr`: `p[h]` is the user-type index rewrite (`*index(p, h)`) whose `index` is
+  a builtin returning the slot's address after the generation check; `for h, s in p` and `pool::free(own p)` are
+  loop kinds of their own (`FK_POOL`, `FK_POOL_PTR`, `FK_POOL_FREE`), which visit the live slots in slot order.
+  `copy` of a pool is a deep copy (`DC_POOL`, `rt_deep_copy`): the three tables are copied, then the live
+  elements. Inserting checks the arena depth in debug builds like `push` does.
+- `Str` is declared in `std/str.pmr`, the prelude (with `std/array.pmr`, `std/map.pmr`, `std/string.pmr` and `std/core.pmr`), which the driver loads
+  after the main module in every build (five small modules to parse, about 0.1 ms). Collect binds that struct decl to
+  the fixed type id `T_STR_ID`; struct literals of a builtin type are errors outside the compiler, since the fields are
+  private. The module is named `std_str` internally so symbols of a user's own `str` module do not collide.
+  `from_bytes` and `from_cstr` are ordinary code over `Str.from_ptr`.
 - Struct fields are private unless declared `pub`: `TField.priv`, set by `fill_fields` for the fields
   of a `struct` declaration only (variants, errors and anonymous structs are public). `check_field`
   and `check_constructor` compare the declaring module of the type (`types[t].decl`, which for a

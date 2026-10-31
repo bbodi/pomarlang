@@ -4278,6 +4278,57 @@ static int scan_block_calls(u32 n, StrId name, int depth) {
 	return 0;
 }
 
+/* does the first parameter of builtin declaration d name the nominal type of t (Array, Map, Str, String, Pool, Handle)? */
+static int first_param_is(u32 d, TypeId t) {
+	u32 rec = NA(decls.v[d].node);
+	if (extra.v[rec + 1] == 0) return 0;
+	u32 pn = NA(extra.v[extra.v[rec]]);
+	while (NK(pn) == N_TY_PTR) pn = NA(pn);
+	if (NK(pn) != N_TY_NAME) return 0;
+	const char *want = str_of(extra.v[NB(pn) + 1]);
+	switch (types.v[t].kind) {
+	case TY_ARRAY: return !strcmp(want, "Array");
+	case TY_MAP: return !strcmp(want, "Map");
+	case TY_STR: return !strcmp(want, "Str");
+	case TY_STRING: return !strcmp(want, "String");
+	case TY_POOL: return !strcmp(want, "Pool");
+	case TY_HANDLE: return !strcmp(want, "Handle");
+	}
+	return 0;
+}
+
+/* The std declaration a call of a builtin stands for: among the #builtin fns of its builtin id, the one whose
+   first parameter is the type of the call's first argument (len on a Map is std/map.pmr's, on a String
+   std/string.pmr's), else the first one declared. Kept for documentation and jump to definition, so it is
+   worked out on demand rather than stored per call. */
+u32 builtin_decl_of_call(u32 call) {
+	if (!(node_cfl[call] & C_BUILTIN) || (NK(call) != N_CALL && NK(call) != N_DOTCALL)) return NONE;
+	u32 bi = node_ref[call], rec = node_aux[call];
+	TypeId t0 = NONE;
+	if (rec != NONE && extra.v[rec] > 0) {
+		t0 = node_type[extra.v[rec + 1]];
+		if (t0 != NONE && types.v[t0].kind == TY_PTR) t0 = types.v[t0].a;
+	}
+	u32 best = NONE;
+	for (u32 d = 0; d < decls.n; d++) {
+		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_BUILTIN) || decls.v[d].aux2 != bi) continue;
+		if (t0 != NONE && first_param_is(d, t0)) return d;
+		if (best == NONE) best = d;
+	}
+	return best;
+}
+
+/* POMAR_DECL_MAP=1: lists every call of a builtin with the std declaration it stands for */
+static void print_decl_map(void) {
+	for (u32 n = 0; n < nodes.n; n++) {
+		u32 d = builtin_decl_of_call(n);
+		if (d == NONE) continue;
+		u32 l1, c1, l2, c2;
+		tok_pos(NT(n), &l1, &c1); tok_pos(decls.v[d].tok, &l2, &c2);
+		fprintf(stderr, "%s:%u:%u: %s -> %s:%u\n", mods.v[toks.v[NT(n)].mod].path, l1, c1, str_of(decls.v[d].name), mods.v[decls.v[d].mod].path, l2);
+	}
+}
+
 /* POMAR_RESOLVE_DECLS=1: resolves every #builtin fn signature, so a typo in a std declaration shows up as an error.
    Generic declarations are never instantiated, so nothing else would read them. */
 static void lint_builtin_decls(void) {
@@ -4362,6 +4413,7 @@ void check_program(void) {
 		if (cyc) error_at(at_tok, "inline function %s calls itself", str_of(decls.v[d].name));
 		free(seen); free(stack.v);
 	}
+	if (getenv("POMAR_DECL_MAP")) print_decl_map();
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];
