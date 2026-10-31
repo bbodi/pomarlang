@@ -130,6 +130,8 @@ enum {
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
 	/* constructors, reached only through a #builtin fn of the prelude: never a name in source */
 	BI_WITH_CAP, BI_WITH_LEN,
+	/* the mem:: namespace (move_out is above): names are "mem::at" and so on, never identifiers */
+	BI_MEM_AT, BI_MEM_ALLOC, BI_MEM_ALLOC_ZEROED, BI_MEM_WRITE, BI_MEM_COPY, BI_MEM_IS_NULL,
 	BI_COUNT
 };
 extern const char *bi_names[];

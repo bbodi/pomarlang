@@ -29,7 +29,6 @@
 #link("SDL_GL_SetSwapInterval") extern fn sdl_gl_set_swap_interval(n: i32) -> i32
 #link("SDL_GL_GetDrawableSize") extern fn sdl_gl_get_drawable_size(w: *u8, x: *mut i32, y: *mut i32)
 #link("rt_strlen") extern fn c_strlen(p: *u8) -> int
-#link("rt_memcpy") extern fn c_memcpy(dst: *mut u8, src: *u8, n: int)
 
 static NUM_SCANCODES = 512   // SDL_NUM_SCANCODES
 static INIT_VIDEO: u32 = 0x20
@@ -154,11 +153,11 @@ pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
     if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
     let win = #unsafe sdl_create_window(cstr(title), WINDOWPOS_CENTERED, WINDOWPOS_CENTERED,
         #cast(i32, w * scale), #cast(i32, h * scale), WINDOW_RESIZABLE)
-    if #cast(int, win) == 0 then return err(OpenFailed(reason = sdl_error()))
+    if mem::is_null(win) then return err(OpenFailed(reason = sdl_error()))
     let ren = #unsafe sdl_create_renderer(win, -1, RENDERER_PRESENTVSYNC)
-    if #cast(int, ren) == 0 then return err(OpenFailed(reason = sdl_error()))
+    if mem::is_null(ren) then return err(OpenFailed(reason = sdl_error()))
     let tex = #unsafe sdl_create_texture(ren, PIXELFORMAT_RGB24, TEXTUREACCESS_STREAMING, #cast(i32, w), #cast(i32, h))
-    if #cast(int, tex) == 0 then return err(OpenFailed(reason = sdl_error()))
+    if mem::is_null(tex) then return err(OpenFailed(reason = sdl_error()))
     return ok(Window(win = win, ren = ren, tex = tex, ctx = #cast(*u8, 0), w = w, h = h, keys = [NUM_SCANCODES]u8(fill = 0),
         pressed = Array(int).with_cap(64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
         focus_lost = false, event = Array(u8).with_len(64)))
@@ -175,9 +174,9 @@ pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> Window 
     #unsafe sdl_gl_set_attribute(GL_DEPTH_SIZE, 24)
     let flags = WINDOW_OPENGL | (if hidden then WINDOW_HIDDEN else WINDOW_RESIZABLE)
     let win = #unsafe sdl_create_window(cstr(title), WINDOWPOS_CENTERED, WINDOWPOS_CENTERED, #cast(i32, w), #cast(i32, h), flags)
-    if #cast(int, win) == 0 then return err(OpenFailed(reason = sdl_error()))
+    if mem::is_null(win) then return err(OpenFailed(reason = sdl_error()))
     let ctx = #unsafe sdl_gl_create_context(win)
-    if #cast(int, ctx) == 0 then return err(OpenFailed(reason = sdl_error()))
+    if mem::is_null(ctx) then return err(OpenFailed(reason = sdl_error()))
     #unsafe sdl_gl_set_swap_interval(if vsync then 1 else 0)
     let null: *u8 = #cast(*u8, 0)
     return ok(Window(win = win, ren = null, tex = null, ctx = ctx, w = w, h = h, keys = [NUM_SCANCODES]u8(fill = 0),
@@ -197,9 +196,9 @@ pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
 }
 
 pub fn close(own w: Window) {
-    if #cast(int, w.ctx) != 0 then #unsafe sdl_gl_delete_context(w.ctx)
-    if #cast(int, w.tex) != 0 then #unsafe sdl_destroy_texture(w.tex)
-    if #cast(int, w.ren) != 0 then #unsafe sdl_destroy_renderer(w.ren)
+    if not mem::is_null(w.ctx) then #unsafe sdl_gl_delete_context(w.ctx)
+    if not mem::is_null(w.tex) then #unsafe sdl_destroy_texture(w.tex)
+    if not mem::is_null(w.ren) then #unsafe sdl_destroy_renderer(w.ren)
     #unsafe sdl_destroy_window(w.win)
     #unsafe sdl_quit()
     #unsafe forget(own w)
@@ -233,7 +232,7 @@ pub fn poll(w: *mut Window) -> bool {
     // SDL's state array is live and owned by SDL; keep our own copy
     let mut n: i32 = 0
     let state = #unsafe sdl_get_keyboard_state(&mut n)
-    #unsafe c_memcpy(&mut w.keys[0], state, min(#cast(int, n), NUM_SCANCODES))
+    #unsafe mem::copy(&mut w.keys[0], state, min(#cast(int, n), NUM_SCANCODES))
     return open
 }
 

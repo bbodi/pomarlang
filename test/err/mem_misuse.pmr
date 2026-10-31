@@ -1,0 +1,19 @@
+// mem::at, alloc, alloc_zeroed, write and copy need the mark and the right pointer types; is_null takes none.
+own struct Conn { id: int }
+
+fn at_no_mark(p: *int) -> *int { return mem::at(p, 1) } // error: mem::at is unsafe, write #unsafe mem::at(...)
+fn at_int(p: int) -> int { return #unsafe mem::at(p, 1) } // error: mem::at takes a pointer, not int
+fn at_count(p: *int) -> *int { return #unsafe mem::at(p) } // error: mem::at takes 2 arguments
+fn alloc_no_type() -> *mut int { return #unsafe mem::alloc(4) } // error: mem::alloc needs the type it makes room for: mem::alloc[T](n)
+fn alloc_no_mark() -> *mut int { return mem::alloc[int](4) } // error: mem::alloc is unsafe, write #unsafe mem::alloc(...)
+fn alloc_size() -> *mut int { return #unsafe mem::alloc[int]("x") } // error: expected int
+fn zeroed_no_mark() -> *mut u8 { return mem::alloc_zeroed[u8](4) } // error: mem::alloc_zeroed is unsafe
+fn write_read_only(p: *int) { #unsafe mem::write(p, 1) } // error: mem::write takes a *mut T, not *int
+fn write_type(p: *mut int) { #unsafe mem::write(p, "x") } // error: expected int
+fn write_own(p: *mut Conn, c: Conn) { #unsafe mem::write(p, c) } // error: own
+fn copy_read_only(d: *int, s: *int) { #unsafe mem::copy(d, s, 1) } // error: mem::copy writes to a *mut T, not *int
+fn copy_types(d: *mut int, s: *u8) { #unsafe mem::copy(d, s, 1) } // error: both sides must point to the same type
+fn copy_own(d: *mut Conn, s: *Conn) { #unsafe mem::copy(d, s, 1) } // error: mem::copy of own Conn would duplicate them
+fn null_marked(p: *int) -> bool { return #unsafe mem::is_null(p) } // error: #unsafe marks a call
+fn null_int(p: int) -> bool { return mem::is_null(p) } // error: mem::is_null takes a pointer, not int
+fn main() {}

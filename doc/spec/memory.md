@@ -139,7 +139,7 @@ chapter: an instance of a generic struct takes its own-ness from its
 fields), so a pool of own values must be drained with `free`; `clear` is an
 error for them.
 The elements live in raw storage inside the pool, so `Pool(T)` needs
-nothing from the compiler but `#sizeof` and `#cast`.
+nothing from the compiler but `#sizeof`, `#cast` for constness and the `mem::` primitives (ffi chapter, 3c).
 
 ## 6. Pointers
 

@@ -211,7 +211,7 @@ a compile error.
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
-| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe Array(T).from_ptr(p, n)` |
+| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
 
 ## Pools and index overloading

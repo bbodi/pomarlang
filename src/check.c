@@ -32,9 +32,22 @@ const char *bi_names[] = {
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
 	"#with_cap", "#with_len",   /* not identifiers: only a #builtin fn reaches them */
+	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
 };
 static StrId bi_ids[BI_COUNT];
-static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
+static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
+
+/* the builtin a mem:: name stands for, or 0 */
+static int mem_builtin(StrId name) {
+	const char *s = str_of(name);
+	if (!strcmp(s, "move_out")) return BI_MOVE_OUT;
+	for (int b = BI_MEM_AT; b < BI_COUNT; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
+	return 0;
+}
+/* the builtins whose call carries #unsafe */
+static int bi_is_marked(int b) {
+	return b == BI_FORGET || b == BI_MOVE_OUT || b == BI_MEM_AT || b == BI_MEM_ALLOC || b == BI_MEM_ALLOC_ZEROED || b == BI_MEM_WRITE || b == BI_MEM_COPY;
+}
 
 /* ---- module scope: (module, name) -> decl ---- */
 static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
@@ -1052,6 +1065,7 @@ static int value_depth(u32 n) {
 			/* copy allocates in the enclosing arena; some/ok/err only wrap their argument */
 			if (b == BI_COPY) return arena_depth ? (int)arena_depth - 1 : 0;
 			if ((b == BI_SOME || b == BI_OK || b == BI_ERR) && rec != NONE && extra.v[rec] == 1) return value_depth(extra.v[rec + 1]);
+			if (b == BI_MEM_AT && rec != NONE) return value_depth(extra.v[rec + 1]);   /* points where p points */
 		}
 		break;
 	}
@@ -2205,13 +2219,14 @@ static TypeId check_call(u32 n, TypeId exp) {
 	}
 	if (NK(callee) == N_QUAL && NA(callee) == bi_mem_ns && module_lookup(cur_mod, NA(callee)) < 0) {
 		/* the builtin namespace mem::, no import needed; an imported module named mem wins */
-		if (NB(callee) != bi_ids[BI_MOVE_OUT]) {
+		int mb = mem_builtin(NB(callee));
+		if (!mb) {
 			error_at(NT(callee), "mem has no function %s", str_of(NB(callee)));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_MOVE_OUT; in_unsafe = mark;
-		return check_builtin(n, BI_MOVE_OUT, exp);
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)mb; in_unsafe = mark;
+		return check_builtin(n, mb, exp);
 	}
 	if (NK(callee) == N_QUAL) {
 		u32 m = lookup_import(cur_mod, NA(callee), NT(callee));
@@ -2398,7 +2413,7 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
-	if (NF(n) & F_TARGS) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
+	if ((NF(n) & F_TARGS) && bi != BI_MEM_ALLOC && bi != BI_MEM_ALLOC_ZEROED) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
 	const char *nm = bi_names[bi];
 	int unsafe_here = in_unsafe;
 	in_unsafe = 0;
@@ -2638,6 +2653,63 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (bi == BI_WITH_LEN && types.v[cw].kind == TY_ARRAY && type_is_own(types.v[cw].a)) error_at(NT(n), "with_len fills with zero values; own elements must be pushed");
 		check_value(A[0], T_INT_ID, MV_BORROW);
 		r = cw; break;
+	}
+	case BI_MEM_AT: case BI_MEM_ALLOC: case BI_MEM_ALLOC_ZEROED: case BI_MEM_WRITE: case BI_MEM_COPY: {
+		if (!unsafe_here) { error_at(NT(n), "%s is unsafe, write #unsafe %s(...)", nm, nm); }
+		if (bi == BI_MEM_AT) {
+			/* the address of element i from p, in elements: *T gives *T, *mut T gives *mut T */
+			if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+			TypeId pt = check_value(A[0], NONE, MV_BORROW);
+			check_value(A[1], T_INT_ID, MV_BORROW);
+			if (types.v[pt].kind == TY_PTR) { type_layout(types.v[pt].a, NT(n)); r = pt; }
+			else { if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::at takes a pointer, not %s", type_str(pt)); r = T_BAD_ID; }
+		} else if (bi == BI_MEM_ALLOC || bi == BI_MEM_ALLOC_ZEROED) {
+			/* room for n values of T in the current arena: mem::alloc[T](n) */
+			u32 rec = NB(n), na = extra.v[rec];
+			if (!(NF(n) & F_TARGS) || extra.v[rec + 1 + na] != 1) {
+				error_at(NT(n), "%s needs the type it makes room for: %s[T](n)", nm, nm);
+				for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+				r = T_BAD_ID; break;
+			}
+			TypeId et = resolve_type(extra.v[rec + 2 + na]);
+			if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+			check_value(A[0], T_INT_ID, MV_BORROW);
+			if (types.v[et].kind == TY_BAD) { r = T_BAD_ID; break; }
+			type_layout(et, NT(n));
+			r = type_ptr(et, 1);
+		} else if (bi == BI_MEM_WRITE) {
+			/* x moves into the memory at p; what was there is neither read nor ended */
+			if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+			TypeId pt = check_value(A[0], NONE, MV_BORROW);
+			if (types.v[pt].kind != TY_PTR || !types.v[pt].b) {
+				if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::write takes a *mut T, not %s", type_str(pt));
+				check_expr(A[1], NONE);
+				break;
+			}
+			TypeId et = types.v[pt].a;
+			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
+			check_launder(A[1], vt, NT(A[1]));
+			check_escape(A[1], vt, 0, NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
+		} else {
+			/* n elements from src to dst, overlapping or not */
+			if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+			TypeId dt = check_value(A[0], NONE, MV_BORROW), st = check_value(A[1], NONE, MV_BORROW);
+			check_value(A[2], T_INT_ID, MV_BORROW);
+			if (types.v[dt].kind != TY_PTR || !types.v[dt].b) { if (types.v[dt].kind != TY_BAD) error_at(NT(A[0]), "mem::copy writes to a *mut T, not %s", type_str(dt)); break; }
+			if (types.v[st].kind != TY_PTR) { if (types.v[st].kind != TY_BAD) error_at(NT(A[1]), "mem::copy reads from a *T, not %s", type_str(st)); break; }
+			if (types.v[dt].a != types.v[st].a) { error_at(NT(n), "mem::copy between %s and %s: both sides must point to the same type", type_str(dt), type_str(st)); break; }
+			if (type_is_own(types.v[dt].a)) error_at(NT(n), "mem::copy of own %s would duplicate them, move each with mem::move_out and mem::write", type_str(types.v[dt].a));
+			type_layout(types.v[dt].a, NT(n));
+		}
+		break;
+	}
+	case BI_MEM_IS_NULL: {
+		/* p is the null pointer: no mark, nothing is read */
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind != TY_PTR && types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::is_null takes a pointer, not %s", type_str(pt));
+		r = T_BOOL_ID;
+		break;
 	}
 	case BI_MOVE_OUT: {
 		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
@@ -3360,9 +3432,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
+		int is_forget = (node_cfl[in] & C_BUILTIN) && bi_is_marked((int)node_ref[in]);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
-		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
+		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or an unsafe mem:: function");
 		t = set_type(n, t);
 		break;
 	}
