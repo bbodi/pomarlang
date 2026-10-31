@@ -1,5 +1,6 @@
 /* The driver: load the modules a program imports, check them, generate code, link. */
 #include "sema.h"
+#include "tinygen.h"
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -15,6 +16,7 @@ VecU32 module_init_order;
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
 extern int gen_trace, gen_shadow, gen_trace_slots;
+extern int gen_arch, gen_os, gen_dwarf;
 
 static char exe_dir[4096];
 static char std_dir[4096];
@@ -166,6 +168,18 @@ static const char *HOST_OS = "macos";
 #else
 static const char *HOST_OS = "linux";
 #endif
+/* the OS the program is built for: picks #library names and only = platforms */
+static const char *target_os;
+
+/* --target: what tinygen writes objects for. Not the host, so zig cc compiles the C and links. */
+typedef struct { const char *name, *os, *zig; tyg_arch arch; tyg_os tos; } Target;
+static const Target targets[] = {
+	{"linux-x64",   "linux",   "x86_64-linux-gnu",   TYG_ARCH_X64,   TYG_OS_LINUX},
+	{"linux-arm64", "linux",   "aarch64-linux-gnu",  TYG_ARCH_ARM64, TYG_OS_LINUX},
+	{"macos-x64",   "macos",   "x86_64-macos",       TYG_ARCH_X64,   TYG_OS_DARWIN},
+	{"macos-arm64", "macos",   "aarch64-macos",      TYG_ARCH_ARM64, TYG_OS_DARWIN},
+	{"windows-x64", "windows", "x86_64-windows-gnu", TYG_ARCH_X64,   TYG_OS_WINDOWS},
+};
 
 static int ends_with(const char *s, const char *suf) { size_t a = strlen(s), b = strlen(suf); return a >= b && !strcmp(s + a - b, suf); }
 
@@ -182,14 +196,14 @@ static int collect_libraries(Toolchain *tc, int wasm, char *libs, size_t cap) {
 			for (u32 k = 0; k < n; k++) {
 				const char *key = str_of(extra.v[rec + 1 + 2 * k]), *val = str_of(extra.v[rec + 2 + 2 * k]);
 				if (!strcmp(key, "only")) only = val;
-				else if (!strcmp(key, HOST_OS)) name = val;
+				else if (!strcmp(key, target_os)) name = val;
 			}
-			if (only && strcmp(only, HOST_OS)) continue;
+			if (only && strcmp(only, target_os)) continue;
 			if (NX(d) == 2) continue;  /* #c_source: compiled by build_c_sources */
 			if (wasm) continue;  /* the wasm host provides foreign calls */
 			size_t l = strlen(libs);
 			if (NX(d)) {  /* #framework */
-				if (strcmp(HOST_OS, "macos")) continue;
+				if (strcmp(target_os, "macos")) continue;
 				snprintf(libs + l, cap - l, " -framework %s", name);
 			} else if (tc->msvc) {
 				snprintf(libs + l, cap - l, " %s%s", name, ends_with(name, ".lib") ? "" : ".lib");
@@ -257,7 +271,7 @@ static int module_has_c_source(u32 mi) {
 		const char *only = NULL;
 		u32 rec = NB(d), n = extra.v[rec];
 		for (u32 k = 0; k < n; k++) if (!strcmp(str_of(extra.v[rec + 1 + 2 * k]), "only")) only = str_of(extra.v[rec + 2 + 2 * k]);
-		if (!only || !strcmp(only, HOST_OS)) return 1;
+		if (!only || !strcmp(only, target_os)) return 1;
 	}
 	return 0;
 }
@@ -287,15 +301,38 @@ static u64 fnv64(const void *p, size_t n, u64 h) {
 	return h;
 }
 
+/* ~/.cache/pomar/c, where compiled C objects are kept */
+static void c_cache_dir(char *cache, size_t cap) {
+	const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+	if (xdg && *xdg) snprintf(cache, cap, "%s/pomar", xdg);
+	else snprintf(cache, cap, "%s/.cache/pomar", home ? home : "/tmp");
+	mkdir(cache, 0755);
+	strncat(cache, "/c", cap - strlen(cache) - 1);
+	mkdir(cache, 0755);
+}
+
+/* --target: the runtime for that platform, compiled once and cached. The host's is build/rt.o. */
+static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
+	char src[PATH_MAX]; snprintf(src, sizeof src, "%s/../rt/rt.c", exe_dir);
+	u32 len; char *text = read_file(src, &len);
+	if (!text) { fprintf(stderr, "pomar: cannot read %s\n", src); return 1; }
+	const char *flags = " -std=c99 -O2 -g -fno-omit-frame-pointer -D_GNU_SOURCE";  /* the Makefile's, for build/rt.o */
+	u64 h = fnv64(text, len, 1469598103934665603ull);
+	h = fnv64(tc->cc, strlen(tc->cc), h); h = fnv64(flags, strlen(flags), h);
+	free(text);
+	char cache[PATH_MAX]; c_cache_dir(cache, sizeof cache);
+	snprintf(obj, cap, "%s/rt-%016llx.o", cache, (unsigned long long)h);
+	struct stat sb;
+	if (stat(obj, &sb) == 0) return 0;
+	char cmd[16384];
+	snprintf(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.tmp' && mv '%s.tmp' '%s'", tc->cc, flags, src, obj, obj, obj);
+	if (system(cmd) != 0) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
+	return 0;
+}
+
 /* compile every #c_source in parallel; appends the objects to objs */
 static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, size_t cap) {
-	char cache[PATH_MAX];
-	const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-	if (xdg && *xdg) snprintf(cache, sizeof cache, "%s/pomar", xdg);
-	else snprintf(cache, sizeof cache, "%s/.cache/pomar", home ? home : "/tmp");
-	mkdir(cache, 0755);
-	strncat(cache, "/c", sizeof cache - strlen(cache) - 1);
-	mkdir(cache, 0755);
+	char cache[PATH_MAX]; c_cache_dir(cache, sizeof cache);
 	char *cmds[256]; int ncmd = 0;
 	for (u32 mi = 0; mi < mods.n; mi++) {
 		u32 root = mods.v[mi].root;
@@ -313,7 +350,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				else if (!strcmp(key, "include")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /I%s/%s" : " -I%s/%s", mdir, val);
 				else if (!strcmp(key, "define")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /D%s" : " -D%s", val);
 			}
-			if (only && strcmp(only, HOST_OS)) continue;
+			if (only && strcmp(only, target_os)) continue;
 			char pattern[PATH_MAX];
 			snprintf(pattern, sizeof pattern, "%s/%s", mdir, str_of(NA(d)));
 			glob_t g;
@@ -492,13 +529,15 @@ static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return 
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target wasm|web] [--preload path] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
 		"         --stack-trace  panics print the call chain (the default in debug builds; free until a panic on native, a few instructions per call on wasm)\n"
 		"         --no-stack-trace  no call chain (the default with --release)\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
 		"         -j n           code generator threads (default: by program size)\n"
+		"         --target name  wasm (clang, runs under node), web, or linux-x64, linux-arm64, macos-x64, macos-arm64,\n"
+		"                        windows-x64: built and linked by zig cc when it is not this machine\n"
 		"         --target web   -o names a folder: name.wasm, pomar.js, index.html (default name-web)\n"
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"       pomar run file.pmr [-- args...]\n"
@@ -533,6 +572,8 @@ int main(int argc, char **argv) {
 	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, web = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
 	char **preloads = xcalloc(sizeof(char *) * (size_t)argc); int npre = 0;
 	const char *cc_name = getenv("CC");
+	const Target *tgt = NULL;
+	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
 		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
@@ -543,9 +584,21 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--no-stack-trace")) trace = 0;
 		else if (!strcmp(argv[i], "-j") && i + 1 < argc) jobs = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--cc")) use_cc = 1;
-		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; }
-		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; i++; }
-		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "web")) { wasm = web = 1; i++; }
+		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; cc_given = 1; }
+		else if (!strcmp(argv[i], "--target") && i + 1 < argc) {
+			const char *t = argv[++i];
+			size_t k = 0, nt = sizeof targets / sizeof targets[0];
+			if (!strcmp(t, "wasm")) { wasm = 1; continue; }
+			if (!strcmp(t, "web")) { wasm = web = 1; continue; }
+			while (k < nt && strcmp(targets[k].name, t)) k++;
+			if (k == nt) {
+				fprintf(stderr, "pomar: unknown target %s; the targets are wasm, web", t);
+				for (k = 0; k < nt; k++) fprintf(stderr, ", %s", targets[k].name);
+				fprintf(stderr, "\n");
+				return 2;
+			}
+			tgt = &targets[k];
+		}
 		else if (!strcmp(argv[i], "--preload") && i + 1 < argc) preloads[npre++] = argv[++i];
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
@@ -553,6 +606,20 @@ int main(int argc, char **argv) {
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check");
 	if (!is_run && !is_check && strcmp(cmd, "build")) usage();
 	if (npre && !web) { fprintf(stderr, "pomar: --preload is for --target web\n"); return 2; }
+	/* a --target that is this machine builds like no --target at all */
+	target_os = HOST_OS;
+	const Target *cross = NULL;
+	if (tgt && !wasm) {
+		tyg_target host = tyg_host_target();
+		target_os = tgt->os;
+		if (tgt->arch != host.arch || tgt->tos != host.os) cross = tgt;
+	}
+	if (cross) {
+		if (cross->tos == TYG_OS_WINDOWS) { fprintf(stderr, "pomar: --target %s: the runtime (rt/rt.c) has no Windows port yet\n", cross->name); return 1; }
+		gen_arch = cross->arch; gen_os = cross->tos;
+		gen_dwarf = cross->tos == TYG_OS_WINDOWS;  /* zig links with MinGW's lld, which reads DWARF, not CodeView */
+		if (is_run && cross->tos == TYG_OS_DARWIN) { fprintf(stderr, "pomar: a %s program can't run on this machine; pomar build it and copy it to a Mac\n", cross->name); return 1; }
+	}
 
 	double t0 = now_ms();
 	types_init();
@@ -586,15 +653,16 @@ int main(int argc, char **argv) {
 	}
 
 	char exe[4096], obj[4096];
+	const char *ext = wasm ? ".wasm" : !strcmp(target_os, "windows") ? ".exe" : "";
 	if (out) snprintf(exe, sizeof exe, "%s", out);
 	else if (project_name[0]) {
-		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%s%s", (int)getpid(), project_name, wasm ? ".wasm" : "");
-		else snprintf(exe, sizeof exe, "%s%s", project_name, wasm ? ".wasm" : "");
+		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%s%s", (int)getpid(), project_name, ext);
+		else snprintf(exe, sizeof exe, "%s%s", project_name, ext);
 	} else {
 		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
 		const char *dot = strrchr(base, '.');
-		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");
-		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, wasm ? ".wasm" : "");
+		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, ext);
+		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, ext);
 	}
 	/* --target web: exe is outdir/name.wasm, the page goes beside it */
 	char webdir[4096] = "", webname[512] = "";
@@ -621,7 +689,11 @@ int main(int argc, char **argv) {
 	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;
 	double t3 = now_ms();
 
-	Toolchain tc = toolchain(cc_name);
+	Toolchain tc;
+	if (cross && !cc_given) {  /* zig links with its own lld; its -O0 turns on UBSan, which cc does not */
+		memset(&tc, 0, sizeof tc);
+		snprintf(tc.cc, sizeof tc.cc, "zig cc -target %s -fno-sanitize=undefined", cross->zig);
+	} else tc = toolchain(cc_name);
 	/* the panic-time walk needs frame pointers, no tail calls, and a DWARF 4 line table (the C
 	   compiler's, from tinygen's #line); inlining by -O2 still merges frames */
 	const char *tflags = gen_trace && !wasm && !tc.msvc ? " -g -gdwarf-4 -fno-omit-frame-pointer -fno-optimize-sibling-calls" : "";
@@ -630,6 +702,8 @@ int main(int argc, char **argv) {
 	char cobjs[8192] = "";
 	double tc0 = now_ms();
 	if (build_c_sources(&tc, wasm, release, cobjs, sizeof cobjs)) return 1;
+	char rt_obj[PATH_MAX]; snprintf(rt_obj, sizeof rt_obj, "%s/rt.o", exe_dir);
+	if (cross && !release && cross_runtime(&tc, rt_obj, sizeof rt_obj)) return 1;
 	double tc1 = now_ms();
 	/* the module's C objects link before the libraries they may need */
 	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); snprintf(libs, sizeof libs, "%s", both); }
@@ -670,7 +744,7 @@ int main(int argc, char **argv) {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
 		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
-		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
+		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s -lm%s -o %s", tc.cc, tc.ld, objs, rt_obj, libs, exe);
 		rc = system(cmdline);
 	}
 	double t4 = now_ms();
@@ -703,6 +777,13 @@ int main(int argc, char **argv) {
 			int j = 0; nav[j++] = "node"; nav[j++] = "--stack-size=7800"; nav[j++] = host;
 			for (int i = 0; av[i]; i++) nav[j++] = av[i];
 			execvp("node", nav); perror("exec node"); _exit(127);
+		}
+		if (pid == 0 && cross) {  /* another machine's program: wine, or qemu for the other Linux arch */
+			const char *runner = cross->tos == TYG_OS_WINDOWS ? "wine" : cross->arch == TYG_ARCH_ARM64 ? "qemu-aarch64" : "qemu-x86_64";
+			char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 3));
+			int j = 0; nav[j++] = (char *)runner;
+			for (int i = 0; av[i]; i++) nav[j++] = av[i];
+			execvp(runner, nav); fprintf(stderr, "pomar: running a %s program needs %s: ", cross->name, runner); perror(""); _exit(127);
 		}
 		if (pid == 0) { execv(exe, av); perror("exec"); _exit(127); }
 		int status = 0;
