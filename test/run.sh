@@ -58,6 +58,10 @@ for dir in test/project test/project_*; do
 		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))
 	fi
 done
+# std/os reads all of a big stdin, past its first buffer, and sees the arguments
+if $POMAR build test/stdin/big.pmr --quiet -o "$tmp/stdin" 2> "$tmp/stdin.err" &&
+	awk 'BEGIN { for (i = 0; i < 200000; i++) printf "%c", 65 + (i % 26) }' | "$tmp/stdin" x y | grep -qx "200000 bytes, sum 15499928, args 2"; then pass=$((pass+1))
+else echo "FAIL test/stdin/big.pmr"; cat "$tmp/stdin.err"; fail=$((fail+1)); fi
 # OS files: pomar check --os reads another OS's files; a file for another OS is not built by name
 for os in linux macos windows wasm; do
 	if $POMAR check test/project_os --os $os --quiet 2> "$tmp/os.err"; then pass=$((pass+1)); else echo "FAIL test/project_os --os $os"; cat "$tmp/os.err"; fail=$((fail+1)); fi

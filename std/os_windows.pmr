@@ -1,4 +1,93 @@
-// std/os on windows: the parts of the os module only this OS gets.
+// std/os on windows: the C library's stdio and kernel32. Checked with pomar check --os windows;
+// it runs once the runtime has a Windows port.
+
+#link("rt_argc") extern fn rt_argc() -> int
+#link("rt_argv") extern fn rt_argv(i: int) -> *u8
+#link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
+#link("fopen") extern fn c_fopen(path: *u8, mode: *u8) -> *u8
+#link("fread") extern fn c_fread(buf: *mut u8, size: int, n: int, f: *u8) -> int
+#link("fwrite") extern fn c_fwrite(buf: *u8, size: int, n: int, f: *u8) -> int
+#link("fseek") extern fn c_fseek(f: *u8, offset: i32, whence: i32) -> i32
+#link("_ftelli64") extern fn c_ftell(f: *u8) -> int
+#link("fclose") extern fn c_fclose(f: *u8) -> i32
+#link("remove") extern fn c_remove(path: *u8) -> i32
+#link("_setmode") extern fn c_setmode(fd: i32, mode: i32) -> i32
+#link("_fileno") extern fn c_fileno(f: *u8) -> i32
+#link("__acrt_iob_func") extern fn c_stdio(i: u32) -> *u8
+#link("Sleep") extern fn win_sleep(ms: u32)
 
 // The OS the program was built for: linux, macos, windows or wasm.
 pub static NAME: Str = "windows"
+
+static SEEK_SET: i32 = 0
+static SEEK_END: i32 = 2
+static O_BINARY: i32 = 32768
+
+fn arg_count() -> int { return #unsafe rt_argc() }
+
+fn arg(i: int) -> Str {
+    let p = #unsafe rt_argv(i)
+    return #unsafe Str.from_ptr(p, #unsafe rt_strlen(p))
+}
+
+// a string with a nul after it, for C
+fn c_str(s: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(s.len() + 1)
+    #unsafe mem::copy(&mut b[0], s.ptr(), s.len())
+    return b
+}
+
+fn file_bytes(path: Str) -> ?Array(u8) {
+    let p = c_str(path)
+    let mode = c_str("rb")
+    let f = #unsafe c_fopen(p.ptr(), mode.ptr())
+    if mem::is_null(f) then return none
+    #unsafe c_fseek(f, 0, SEEK_END)
+    let n = #unsafe c_ftell(f)
+    #unsafe c_fseek(f, 0, SEEK_SET)
+    if n < 0 {
+        #unsafe c_fclose(f)
+        return none
+    }
+    let mut buf = Array(u8).with_len(n + 1)
+    let got = #unsafe c_fread(&mut buf[0], 1, n, f)
+    #unsafe c_fclose(f)
+    if got != n then return none
+    return some(buf.slice(0, n))
+}
+
+fn put_file(path: Str, data: Str) -> bool {
+    let p = c_str(path)
+    let mode = c_str("wb")
+    let f = #unsafe c_fopen(p.ptr(), mode.ptr())
+    if mem::is_null(f) then return false
+    let w = #unsafe c_fwrite(data.ptr(), 1, data.len(), f)
+    return ((#unsafe c_fclose(f)) == 0) and (w == data.len())
+}
+
+fn delete_file(path: Str) -> bool {
+    let p = c_str(path)
+    return (#unsafe c_remove(p.ptr())) == 0
+}
+
+fn stdin_bytes() -> Str {
+    let stdin = #unsafe c_stdio(0)
+    #unsafe c_setmode(#unsafe c_fileno(stdin), O_BINARY)
+    let mut buf = Array(u8).with_len(65536)
+    let mut n = 0
+    loop {
+        if n == buf.len() {
+            let mut bigger = Array(u8).with_len(2 * n)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], n)
+            set buf = bigger
+        }
+        let r = #unsafe c_fread(&mut buf[n], 1, buf.len() - n, stdin)
+        if r <= 0 then break
+        set n += r
+    }
+    return Str.from_bytes(buf.slice(0, n))
+}
+
+fn pause(seconds: f64) {
+    if seconds > 0.0 then #unsafe win_sleep(u32(seconds * 1000.0))
+}

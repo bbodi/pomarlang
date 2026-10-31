@@ -22,7 +22,6 @@
 // Thread, Channel and every function marked #builtin here are the compiler's own code: these
 // declarations are the reference.
 
-#link("rt_cpu_count") extern fn rt_cpu_count() -> int
 #link("rt_atomic_add") extern fn rt_atomic_add(p: *mut int, n: int) -> int
 #link("rt_atomic_load") extern fn rt_atomic_load(p: *int) -> int
 #link("rt_atomic_store") extern fn rt_atomic_store(p: *mut int, v: int)
@@ -68,7 +67,7 @@ pub #builtin fn len[T](ch: Channel(T)) -> int
 pub #builtin fn each[T](ch: Channel(T), body: #block(x: T))
 
 // The number of processors that can run threads (1 under wasm).
-pub fn cpu_count() -> int { return #unsafe rt_cpu_count() }
+pub fn cpu_count() -> int { return cpus() }   // cpus: in thread_unix.pmr, thread_windows.pmr, thread_wasm.pmr
 
 // Adds n to the int at p as one step no other thread can split, and gives the value before.
 pub fn atomic_add(p: *mut int, n: int) -> int { return #unsafe rt_atomic_add(mut p, n) }

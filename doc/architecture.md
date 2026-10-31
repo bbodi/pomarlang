@@ -198,8 +198,17 @@ Debug info: `tyg_loc` on every statement, `tyg_debug_var` for every local,
 
 A small C file linked into every program, `rt.c`: the image reservation,
 the arena stack, `rt_alloc`, `rt_arena_mark`, `rt_arena_reset`, `rt_panic`
-with file and line, and `memcpy`/`memset` wrappers. Under a hundred lines.
+with file and line, printing, the unwinder, threads, and `memcpy`/`memset` wrappers.
 On wasm the same file compiles with the image being the linear memory.
+
+What std needs from the OS and the runtime does not is pomarlang, in OS files
+(modules chapter, 1b): `std/os_unix.pmr` calls libc's `open`, `read`, `creat`,
+`unlink` and `nanosleep`, `std/os_wasm.pmr` calls the host, and
+`std/thread_unix.pmr` asks `sysconf` for the processor count, with the
+constant from `thread_linux.pmr` or `thread_macos.pmr`. The runtime keeps the
+clock, exit and the native arguments, which it uses itself or which only its
+`main` sees. What is left under `#ifdef` in `rt.c` is what generated code
+calls: memory, output, the unwinder, threads and channels.
 
 ### Threads
 
