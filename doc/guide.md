@@ -352,6 +352,15 @@ Raw calls keep the C name without its prefix, in snake_case (`glDrawArrays` is
 `gl::draw_arrays`); each module adds a few safe helpers on top. One example per
 library is in `examples/vendor/`.
 
+Under `--target wasm`, `vendor/gl` draws with WebGL2 on the page's canvas: the calls WebGL2 has
+(GLES 3.0, listed in `vendor/gl/loader.c`) are imports served by `rt/wasm/webgl.mjs`, so GL code runs
+unchanged while it stays inside them. Names are small integers as in GL, `#version 330 core` shaders
+are rewritten to `#version 300 es` with `highp` precision, `program`, `target` and `read_rgb` work, and
+`version_at_least` sees 3.0. Every other call (compute, direct state access, `polygon_mode`, buffer
+mapping, `debug_output`) stops the program with `not available in WebGL2: glDispatchCompute`. GLSL that
+ES rejects, such as an implicit int to float, comes back as `ShaderFailed`. `test/webgl.sh` checks it
+against a fake context under node.
+
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,

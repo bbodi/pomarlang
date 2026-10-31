@@ -1,4 +1,5 @@
 // JS libraries for the wasm host: each is (h) => ({ ...env imports }), merged into env.
 // h = { memory, u8, dv, str, canvas }; see doc/spec/ffi.md. pomar build --target web copies this
 // file and every module it imports next to pomar.js.
-export default [];
+import webgl from './webgl.mjs';
+export default [webgl];
