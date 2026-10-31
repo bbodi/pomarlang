@@ -1019,6 +1019,15 @@ static u32 f_loopish(void) {
 	return endc(m);
 }
 
+/* `use a, b`: use is a plain name, so only `use` followed by a name starts one */
+static int at_use(void) { return at(T_IDENT) && K(P + 1) == T_IDENT && !strcmp(dname(), "use"); }
+static u32 f_use(void) {
+	u32 m = beg();
+	put(eat()); put(sp()); put(eatk(T_IDENT));
+	while (at(T_COMMA)) { put(eat()); put(sp()); put(eatk(T_IDENT)); }
+	return endc(m);
+}
+
 static u32 f_stmt(void) {
 	u32 m = beg();
 	switch (K(P)) {
@@ -1049,6 +1058,7 @@ static u32 f_stmt(void) {
 		return endc(m);
 	case T_LBRACE: return f_block();
 	case T_IDENT:
+		if (at_use()) return f_use();
 		if (K(P + 1) == T_COLON && (K(P + 2) == T_LOOP || K(P + 2) == T_WHILE || K(P + 2) == T_FOR)) {
 			put(eat()); put(eat()); put(sp()); put(f_loopish());
 			return endc(m);
@@ -1156,6 +1166,9 @@ static u32 f_decl(void) {
 		put(f_params());
 		if (at(T_ARROW)) { put(sp()); put(eat()); put(sp()); put(f_type()); }
 		return endc(m);
+	case T_IDENT:
+		if (at_use()) return f_use();
+		break;
 	case T_IMPORT:
 		put(eat()); put(sp()); put(eatk(T_STR));
 		if (at(T_AS)) { put(sp()); put(eat()); put(sp()); put(eatk(T_IDENT)); }

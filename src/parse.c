@@ -72,6 +72,7 @@ static u32 parse_type(void);
 static u32 parse_expr(void);
 static u32 parse_block(void);
 static u32 parse_stmt(void);
+static int redo_as_use(void);
 static u32 parse_unary(void);
 
 static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
@@ -333,7 +334,7 @@ static u32 parse_block_expr(void) {
 	skip_nl();
 	while (!at(T_RBRACE) && !at(T_EOF)) {
 		vpush(scratch, parse_stmt());
-		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI)) { error_at(P, "expected newline after statement, found %s", tok_name(cur())); adv(); }
+		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI) && !redo_as_use()) { error_at(P, "expected newline after statement, found %s", tok_name(cur())); adv(); }
 		skip_nl();
 	}
 	expect(T_RBRACE, "}");
@@ -627,7 +628,7 @@ static u32 parse_block(void) {
 	skip_nl();
 	while (!at(T_RBRACE) && !at(T_EOF)) {
 		vpush(scratch, parse_stmt());
-		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI)) {
+		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI) && !redo_as_use()) {
 			error_at(P, "expected newline after statement, found %s", tok_name(cur()));
 			while (!at(T_NL) && !at(T_RBRACE) && !at(T_EOF)) adv();
 		}
@@ -636,6 +637,23 @@ static u32 parse_block(void) {
 	expect(T_RBRACE, "}");
 	u32 c; u32 s = list_end(mark, &c);
 	return mk(N_BLOCK, t, s, c);
+}
+
+/* `use` is not a keyword, so a variable may still be named use: it is `use` followed by a name at the
+   start of a statement or declaration, which no other statement is */
+static StrId s_use = NONE;
+static int is_use_tok(u32 t) {
+	if (s_use == NONE) s_use = intern_c("use");
+	return K(t) == T_IDENT && TOKSTR(t) == s_use;
+}
+static int at_use(void) { return K(P + 1) == T_IDENT && is_use_tok(P); }
+int parsed_use;
+__attribute__((cold, noinline)) static u32 parse_use(void) {
+	u32 t = adv();
+	parsed_use = 1;
+	u32 start = extra.n, n = 0;
+	do { xput(expect(T_IDENT, "module name")); n++; } while (accept(T_COMMA));
+	return mk(N_USE, t, start, n);
 }
 
 static u32 parse_then_body(void) {
@@ -740,6 +758,20 @@ static u32 parse_loopish(StrId label) {
 	}
 	error_at(P, "expected loop, while or for after a label");
 	return mk(N_BLOCK, t, 0, 0);
+}
+
+/* A block statement `use a` first parses as the expression `use`, then trips over `a`: only there, off
+   the path of every other statement, is it taken apart again. Returns 1 when it was a use. */
+__attribute__((cold, noinline)) static int redo_as_use(void) {
+	u32 last = scratch.v[scratch.n - 1];
+	if (!at(T_IDENT) || !is_use_tok(P - 1)) return 0;
+	if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && NT(last) == P - 1) {
+		P = NT(last);
+		scratch.v[scratch.n - 1] = parse_use();
+		return 1;
+	}
+	error_at(P - 1, "use goes in a block, it lasts to the end of the block");
+	return 0;
 }
 
 static u32 parse_stmt(void) {
@@ -954,6 +986,10 @@ static u32 parse_decl(void) {
 	}
 	}
 	(void)t;
+	if (at(T_IDENT) && at_use()) {
+		if (fl & F_PUB) error_at(t, "use is never pub: it brings names into this module, it does not export them");
+		return parse_use();
+	}
 	error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	while (!at(T_NL) && !at(T_EOF)) adv();
 	return NONE;

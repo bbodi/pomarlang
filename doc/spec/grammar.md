@@ -25,7 +25,8 @@ true false
 int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
 ```
 `none`, `some`, `ok`, `err`, `copy`, `forget`, `panic`, `fmt` are
-builtin functions, not keywords.
+builtin functions, not keywords. `use` is not a keyword either: it starts a
+`use` only when a module name follows it.
 
 **Literals.** Integer `123`, `0xff`, `0b1010`, with `_` separators. Float
 `1.0`, `1e9`, always with a digit on both sides of the dot. String
@@ -48,8 +49,9 @@ blocks.
 ## 2. Module
 
 ```
-module      = { NL } { import NL } { decl NL }
+module      = { NL } { import NL } { ( decl | use ) NL }
 import      = "import" string [ "as" snake ]
+use         = "use" snake { "," snake }
 decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
             | static_decl | extern_decl )
 ```
@@ -100,7 +102,7 @@ qualification on a type is `snake "::" named_type`.
 block       = "{" NL { stmt NL } "}"
 stmt        = let_stmt | set_stmt | if_stmt | loop_stmt | while_stmt
             | for_stmt | arena_stmt | "break" [ snake ] | "continue" [ snake ]
-            | "return" [ expr ] | label stmt | expr
+            | "return" [ expr ] | label stmt | use | expr
 let_stmt    = "let" [ "mut" ] snake [ ":" type ] "=" expr
             | "let" [ "mut" ] snake "=" "own" expr
 set_stmt    = "set" place ( "=" | "+=" | "-=" | "*=" | "/=" ) [ "own" ] expr

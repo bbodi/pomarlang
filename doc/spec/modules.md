@@ -92,8 +92,8 @@ Any file name ending in one of the suffixes is a file for that OS:
 
 ## 2. Qualified names
 
-Every use of an imported name is qualified with `::`. Nothing is ever
-pulled into the bare namespace.
+An imported name is qualified with `::`, unless a `use` (2a) brings its
+module's names in bare.
 
 ```
 let mut v = geom::origin()
@@ -102,8 +102,54 @@ let p = geom::Point(x = 1, y = 2)
 let s: pool::Pool(Ship) = pool::make(8)
 ```
 
-A bare name always means something in the current module or a builtin, so
-reading a line never needs the import list.
+Without a `use`, a bare name always means something in the current module or a
+builtin, so reading a line never needs the import list. With one, it needs only
+the `use` lines in scope, at the top of the file or of the block.
+
+## 2a. `use`
+
+```
+import "std/math"
+import "lib/geom"
+
+use math                                   // the whole module
+
+fn ease(a: f64, b: f64, t: f64) -> f64 {
+    return lerp(a, b, smoothstep(0.0, 1.0, t))
+}
+
+fn spin(p: geom::Point, turns: f64) -> geom::Point {
+    use geom                               // to the end of this block
+    let a = wrap_angle(turns * TAU)
+    return Point(x = p.x * cos(a), y = p.y * sin(a))
+}
+```
+
+`use a, b` names modules this module imports, by their import name: the last
+path segment or the `as` name. The path stays in the import list, so it is
+written in one place.
+
+- **Scope.** At the top level a `use` covers the whole module, every file of it
+  (1b), as imports do. In a block it covers the rest of that block.
+- **What comes in.** The module's `pub` functions, types and statics. Not its
+  private names, and not its own imports: uses are not transitive either.
+- **Never `pub`.** A module that imports this one gets nothing from its uses
+  (`use is never pub`).
+- **Lookup order.** A bare name is a local, then the module's own declaration,
+  then a builtin, then a name from the modules used here. A `use` never changes
+  what a name already meant. A used module's function named like a builtin
+  stays qualified: with `use geom`, `len(v)` is the builtin, `geom::len(v)` is
+  geom's.
+- **No silent pick.** A name both declared in this module and in a used module is
+  an error at the `use`. A name in two used modules is an error where it is
+  written bare; `geom::add` still works there, so overlapping modules can both
+  be used.
+- **Only bare names.** Dot-calls (3), operators and indexing look up the way
+  they always do.
+
+`use` is not a keyword: a variable may be called `use`. It starts a `use` only
+at the start of a declaration or statement, followed by a module name. After
+`then` it is an error: there is no block for it to last to the end of.
 
 ## 3. Dot-call lookup
 
@@ -171,3 +217,8 @@ may call functions. There is no other init hook.
 | `no rename for *mut Pool in this module or net/pool` | 3 |
 | `pub fn parse uses private type Lexer`     | 4       |
 | `name is private to module ships`          | 4       |
+| `nowhere is not an imported module`        | 2a      |
+| `scale is declared in this module and in twin: rename this one, or write twin::scale without the use` | 2a |
+| `add is in both geom and twin, which are used here: write geom::add or twin::add` | 2a |
+| `use is never pub: it brings names into this module, it does not export them` | 2a |
+| `use goes in a block, it lasts to the end of the block` | 2a |

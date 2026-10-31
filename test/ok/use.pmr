@@ -1,0 +1,54 @@
+// use: the pub names of an imported module, bare, for the module or for the rest of a block.
+import "std/math"
+import "std/pool"
+import "lib/use_lib"
+
+use math
+
+fn rotate_x(x: f64, y: f64, a: f64) -> f64 {
+    return (x * cos(a)) - (y * sin(a))
+}
+
+// a name the uses don't have still means this module's own
+fn half(x: f64) -> f64 { return x / 2.0 }
+fn quarter(x: f64) -> f64 { return half(half(x)) }
+
+fn block_scoped() -> int {
+    use use_lib
+    let c = Cell(v = double(SIZE))
+    let b = Box(item = c.v)
+    let s = Shape.Square(first(b))
+    let mut sum = 0
+    for i in each_up(SIZE) { set sum += i }
+    set hits += 1
+    let arr = [SIZE]int(fill = 1)
+    return area(s) + sum + arr.len()
+}
+
+fn inner_block() -> int {
+    let mut r = 0
+    if true {
+        use use_lib, pool
+        let mut p: Pool(int) = make(4)
+        let h = insert(&mut p, 5)
+        set r = double(p[h])
+        for x in free(own p) { set r += x }
+        for e in evens(3) { set r += e }
+    }
+    // use_lib's names are gone again here
+    return use_lib::double(r)
+}
+
+fn main() {
+    println("{}", rotate_x(1.0, 0.0, 0.0))
+    println("{}", is_pow2(64))
+    println("{}", trunc(2.7))
+    println("{}", ipow(2, 10))
+    println("{}", quarter(2.5))
+    println("{}", PI > 3.0)
+    println("{}", block_scoped())
+    println("{}", inner_block())
+    println("{}", use_lib::hits)
+    use use_lib
+    println("{} {}", abs(-3), use_lib::abs(-3))
+}

@@ -138,6 +138,18 @@ static int is_builtin_type_name(StrId s) {
 	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Slice || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
 }
 
+/* use: the pub names of an imported module, visible bare. A top-level use belongs to its module (all its
+   files), a use in a block to the rest of that block. Lookups try the uses only where they would otherwise fail, and only when
+   some file has a use (parsed_use). */
+typedef struct { u32 owner, target, tok; } ModUse;
+static VEC(ModUse) mod_uses;
+static u8 *mod_has_use;       /* per module: it has a top-level use */
+static u32 block_uses;        /* use statements met in the function being checked */
+static u32 use_floor;         /* block uses below this locals index belong to the function an instantiation interrupted */
+#define COLD __attribute__((cold, noinline))
+static COLD int use_lookup(u32 mod, StrId name, u32 tok);
+
+
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
 	int d = module_lookup(mod, name);
 	if (d < 0 || decls.v[d].kind != D_IMPORT) { error_at(tok, "%s is not an imported module", str_of(name)); return NONE; }
@@ -241,6 +253,27 @@ static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
 }
 
 /* Camel path, maybe qualified: a type, or a variant of a union. */
+static TypeId resolve_type_name(u32 n, int allow_variant);
+/* a type name module mod lacks: a use's, else an error. A use's makes the node qualified, as if written so */
+static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
+	StrId first = extra.v[NB(n) + 1];
+	u32 tok = NT(n);
+	int d;
+	if (NA(n) == NONE && parsed_use && (d = use_lookup(cur_mod, first, tok)) >= 0 && decls.v[d].kind == D_TYPE) {
+		nodes.v[n].a = intern_c(mod_shown(decls.v[d].mod));
+		return resolve_type_name(n, allow_variant);
+	}
+	/* a bare variant name: point at its union */
+	for (u32 d2 = 0; d2 < decls.n; d2++) {
+		if (decls.v[d2].kind != D_TYPE || decls.v[d2].mod != mod || types.v[decls.v[d2].type].kind != TY_UNION) continue;
+		if (tfield_type(decls.v[d2].type, first, NULL, NULL) != NONE) {
+			error_at(tok, "%s is not a type, write %s.%s", str_of(first), str_of(decls.v[d2].name), str_of(first));
+			return T_BAD_ID;
+		}
+	}
+	error_at(tok, "unknown type %s", str_of(first));
+	return T_BAD_ID;
+}
 static TypeId resolve_type_name(u32 n, int allow_variant) {
 	u32 rec = NB(n);
 	u32 nn = extra.v[rec];
@@ -314,18 +347,7 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 			t = type_result(resolve_type(args[0]), e);
 		}
 		if ((first == S_Str || first == S_String || first == S_Nothing || first == S_Never) && na) error_at(tok, "%s takes no type arguments", str_of(first));
-	} else {
-		/* a bare variant name: point at its union */
-		for (u32 d2 = 0; d2 < decls.n; d2++) {
-			if (decls.v[d2].kind != D_TYPE || decls.v[d2].mod != mod || types.v[decls.v[d2].type].kind != TY_UNION) continue;
-			if (tfield_type(decls.v[d2].type, first, NULL, NULL) != NONE) {
-				error_at(tok, "%s is not a type, write %s.%s", str_of(first), str_of(decls.v[d2].name), str_of(first));
-				return T_BAD_ID;
-			}
-		}
-		error_at(tok, "unknown type %s", str_of(first));
-		return T_BAD_ID;
-	}
+	} else return type_name_missing(n, allow_variant, mod);
 	for (u32 i = 1; i < nn; i++) {
 		StrId vn = extra.v[rec + 1 + i];
 		Type *ty = &types.v[t];
@@ -356,6 +378,7 @@ static int const_int(u32 m, u32 n, int depth, i64 *out, u32 *bad) {
 		if (NK(n) == N_QUAL && (dm = lookup_import(m, NA(n), NT(n))) == NONE) return 0;
 		StrId name = NK(n) == N_QUAL ? NB(n) : NA(n);
 		int d = module_lookup(dm, name);
+		if (d < 0 && parsed_use) d = NK(n) == N_IDENT ? use_lookup(m, name, NONE) : -1;
 		if (d < 0 || decls.v[d].kind != D_STATIC || (NF(decls.v[d].node) & F_MUT)) return 0;
 		if (depth == 0) visible((u32)d, NT(n));
 		return const_int(decls.v[d].mod, NA(decls.v[d].node), depth + 1, out, bad);
@@ -592,6 +615,8 @@ static const char *other_file(int d, u32 tok) {
 	return buf;
 }
 
+static VecU32 pending_uses;   /* top-level use nodes, declared once every file's imports are in */
+
 /* fi is one file; its declarations go to its module, mods.v[fi].unit, with the module's other files */
 static void collect_module(u32 fi) {
 	u32 mi = mods.v[fi].unit;
@@ -607,6 +632,7 @@ static void collect_module(u32 fi) {
 		case N_STRUCT: case N_UNION: case N_ERROR: case N_ERRSET: kind = D_TYPE; break;
 		case N_STATIC: kind = D_STATIC; break;
 		case N_IMPORT: kind = D_IMPORT; break;
+		case N_USE: vpush(pending_uses, n); continue;
 		}
 		if (kind < 0) continue;
 		if (kind == D_IMPORT) {
@@ -1086,6 +1112,83 @@ static u32 declare_local(int kind, StrId name, TypeId type, u32 tok, int flags) 
 static int lookup_local(StrId name) {
 	for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name == name) return (int)locals.v[i].decl;
 	return -1;
+}
+
+/* A use in a block is a locals entry with this name, which no identifier has, and the D_IMPORT decl it
+   names: it ends with its scope, and the own-value checks skip it. */
+#define USE_NAME NONE
+
+static void use_try(u32 target, StrId name, u32 tok, int *found) {
+	int d = module_lookup(target, name);
+	if (d < 0 || !(decls.v[d].flags & DF_PUB)) return;
+	int k = decls.v[d].kind;
+	if (k != D_FN && k != D_EXTERN && k != D_TYPE && k != D_STATIC) return;
+	if (*found >= 0 && *found != d) {
+		if (tok != NONE) {
+			const char *a = mod_shown(decls.v[*found].mod), *b = mod_shown(target);
+			error_at(tok, "%s is in both %s and %s, which are used here: write %s::%s or %s::%s", str_of(name), a, b, a, str_of(name), b, str_of(name));
+		}
+		return;
+	}
+	*found = d;
+}
+
+/* the decl a bare name finds through the uses module mod has in scope, or -1 */
+static COLD int use_lookup(u32 mod, StrId name, u32 tok) {
+	int found = -1;
+	if (!block_uses && !mod_has_use[mod]) return -1;
+	if (block_uses) for (u32 i = locals.n; i-- > use_floor;) {
+		if (locals.v[i].name != USE_NAME) continue;
+		Decl *u = &decls.v[locals.v[i].decl];
+		if (u->mod == mod) use_try(u->aux, name, tok, &found);
+	}
+	if (mod_has_use[mod]) for (u32 i = 0; i < mod_uses.n; i++) if (mod_uses.v[i].owner == mod) use_try(mod_uses.v[i].target, name, tok, &found);
+	return found;
+}
+
+/* A name both in the module and in a module it uses is an error at the use, never a silent pick: so a
+   lookup tries the uses only after the module's own names missed. mod_pub lists each module's pub
+   names, built at the first use. */
+static VecU32 *mod_pub;
+static COLD void use_clashes(u32 owner, u32 target, u32 tok) {
+	if (!mod_pub) {
+		mod_pub = xcalloc(sizeof(VecU32) * (mods.n + 1));
+		for (u32 d = 0; d < decls.n; d++) {
+			int k = decls.v[d].kind;
+			if ((k == D_FN || k == D_EXTERN || k == D_TYPE || k == D_STATIC) && (decls.v[d].flags & DF_PUB) && !(decls.v[d].flags & DF_INSTANCE) && decls.v[d].mod < mods.n)
+				vpush(mod_pub[decls.v[d].mod], d);
+		}
+	}
+	for (u32 i = 0; i < mod_pub[target].n; i++) {
+		u32 d = mod_pub[target].v[i];
+		StrId name = decls.v[d].name;
+		if (is_op_name(name)) continue;
+		int c = module_lookup(owner, name);
+		if (c < 0 || decls.v[c].kind == D_IMPORT) continue;
+		error_at(tok, "%s is declared in this module and in %s: rename this one, or write %s::%s without the use", str_of(name),
+			mod_shown(target), mod_shown(target), str_of(name));
+	}
+}
+
+/* use a, b: in a block, for the rest of the block; top level, for the whole module */
+static COLD void declare_use(u32 n, u32 owner, int top) {
+	for (u32 i = 0; i < NB(n); i++) {
+		u32 tok = extra.v[NA(n) + i];
+		u32 m = lookup_import(owner, TOKSTR(tok), tok);
+		if (m == NONE) continue;
+		use_clashes(owner, m, tok);
+		if (top) {
+			ModUse mu = {owner, m, tok};
+			vpush(mod_uses, mu);
+			mod_has_use[owner] = 1;
+		} else {
+			u32 d = new_decl(D_IMPORT, owner, TOKSTR(tok), NONE, tok);
+			decls.v[d].aux = m;
+			Local l = {USE_NAME, d};
+			vpush(locals, l);
+			block_uses++;
+		}
+	}
 }
 
 /* loops */
@@ -1782,20 +1885,29 @@ static TypeId static_use(u32 n, u32 d, TypeId exp) {
 	return node_type[n];
 }
 
+/* a bare name neither a local nor the module's: none, a use's, or an error. Out of check_ident's way */
+static COLD TypeId ident_missing(u32 n, TypeId exp) {
+	StrId name = NA(n);
+	if (name == S_none) {
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_NONE_V;
+		if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
+		return set_type(n, T_NONELIT_ID);
+	}
+	for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
+	int d = parsed_use ? use_lookup(cur_mod, name, NT(n)) : -1;
+	if (d < 0) { error_at(NT(n), "unknown name %s", str_of(name)); return set_type(n, T_BAD_ID); }
+	node_ref[n] = (u32)d;
+	if (decls.v[d].kind == D_STATIC) return static_use(n, (u32)d, exp);
+	if (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) return fn_value(n, (u32)d);
+	error_at(NT(n), "%s is a type", str_of(name));
+	return set_type(n, T_BAD_ID);
+}
+
 static TypeId check_ident(u32 n, TypeId exp) {
 	StrId name = NA(n);
 	int d = lookup_local(name);
 	if (d < 0) d = module_lookup(cur_mod, name);
-	if (d < 0) {
-		if (name == S_none) {
-			node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_NONE_V;
-			if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
-			return set_type(n, T_NONELIT_ID);
-		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
-		error_at(NT(n), "unknown name %s", str_of(name));
-		return set_type(n, T_BAD_ID);
-	}
+	if (d < 0) return ident_missing(n, exp);
 	node_ref[n] = (u32)d;
 	Decl *dd = &decls.v[d];
 	switch (dd->kind) {
@@ -2453,6 +2565,15 @@ static TypeId infer_constructor(u32 tyname, u32 d, u32 *cargs, u32 nargs, TypeId
 }
 
 /* the declaration a type name's first segment names, if it is generic */
+/* a bare generic type name a use brings in: the node becomes qualified, as if written so */
+static COLD u32 generic_type_used(u32 tyname) {
+	if (NA(tyname) != NONE) return NONE;
+	int d = use_lookup(cur_mod, extra.v[NB(tyname) + 1], NONE);
+	if (d < 0 || decls.v[d].kind != D_TYPE || !(decls.v[d].flags & DF_GENERIC)) return NONE;
+	nodes.v[tyname].a = intern_c(mod_shown(decls.v[d].mod));
+	return (u32)d;
+}
+
 static u32 generic_type_decl(u32 tyname) {
 	u32 rec = NB(tyname);
 	if (extra.v[rec + 1 + extra.v[rec]] != 0) return NONE;   /* has type arguments */
@@ -2460,7 +2581,7 @@ static u32 generic_type_decl(u32 tyname) {
 	if (NA(tyname) != NONE) { int m = module_lookup(cur_mod, NA(tyname)); if (m < 0 || decls.v[m].kind != D_IMPORT) return NONE; mod = decls.v[m].aux; }
 	int d = module_lookup(mod, extra.v[rec + 1]);
 	if (d >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_GENERIC)) return (u32)d;
-	return NONE;
+	return d < 0 && parsed_use ? generic_type_used(tyname) : NONE;
 }
 
 static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
@@ -2812,6 +2933,23 @@ static int fnptr_decl(int d) {
 	return 0;
 }
 
+/* a bare call of what a use brings in: as if written qualified */
+static COLD TypeId call_used(u32 n, u32 callee, u32 d, TypeId exp, int mark) {
+	if (decls.v[d].kind == D_STATIC && fnptr_decl((int)d)) return check_fnptr_call(n, callee, exp);
+	if (decls.v[d].kind != D_FN && decls.v[d].kind != D_EXTERN) {
+		error_at(NT(callee), "%s is not a function", str_of(decls.v[d].name));
+		check_args_loose(0, 0);
+		return set_type(n, T_BAD_ID);
+	}
+	node_ref[callee] = d;
+	if (decls.v[d].flags & DF_BUILTIN) {
+		if (!builtin_by_module_ok(d)) { builtin_fn_misuse(n, d); return set_type(n, T_BAD_ID); }
+		return call_builtin_decl(n, d, exp, mark, 0);
+	}
+	in_unsafe = mark;
+	return finish_user_call(n, d, exp);
+}
+
 static TypeId check_call(u32 n, TypeId exp) {
 	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
 	in_unsafe = 0;
@@ -2884,6 +3022,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
@@ -4480,6 +4619,7 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 		*name = nm;
 		if (lookup_local(nm) >= 0) return 0;
 		int md = module_lookup(cur_mod, nm);
+		if (md < 0 && parsed_use) md = use_lookup(cur_mod, nm, NONE);
 		if (md < 0) return 1; /* a builtin name, checked later */
 		d = (u32)md;
 	} else if (NK(call) == N_CALL && NK(NA(call)) == N_QUAL) {
@@ -4560,7 +4700,11 @@ static void check_for(u32 n) {
 		int user = 0;
 		/* the declaration the callee names, when it is a #builtin fn of std */
 		u32 bdecl = NONE;
+		/* a bare name a use brings in: the declaration of the used module */
+		int used = -1;
+		if (builtin_name && parsed_use && !is_dot && NK(NA(iter)) == N_IDENT && lookup_local(bname) < 0 && module_lookup(cur_mod, bname) < 0) used = use_lookup(cur_mod, bname, NONE);
 		if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && (decls.v[fd].flags & DF_BUILTIN)) bdecl = fd; }
+		else if (used >= 0) { if (decls.v[used].kind == D_FN && (decls.v[used].flags & DF_BUILTIN)) bdecl = (u32)used; }
 		else if (NK(NA(iter)) == N_QUAL) {
 			int m = module_lookup(cur_mod, NA(NA(iter)));
 			if (m >= 0 && decls.v[m].kind == D_IMPORT) { int fd = module_lookup(decls.v[m].aux, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
@@ -4569,7 +4713,7 @@ static void check_for(u32 n) {
 		else if (!builtin_name) user = 1;
 		else if (bdecl != NONE) user = 0;
 		else if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && !(decls.v[fd].flags & DF_BUILTIN)) user = 1; }
-		else if (NK(NA(iter)) != N_IDENT || module_lookup(cur_mod, bname) >= 0) user = 1;
+		else if (NK(NA(iter)) != N_IDENT || module_lookup(cur_mod, bname) >= 0 || used >= 0) user = 1;
 		if (!user) {
 			gather_args(iter, is_dot ? NA(iter) : NONE);
 			u32 args[4]; u32 na = call_nargs; for (u32 i = 0; i < na && i < 4; i++) args[i] = call_args[i];
@@ -4753,6 +4897,7 @@ static void check_for(u32 n) {
 static void check_stmt(u32 n) {
 	sema_tables_grow();
 	switch (NK(n)) {
+	case N_USE: declare_use(n, cur_mod, 0); break;
 	case N_LET: check_let(n); break;
 	case N_SET: check_set(n); break;
 	case N_IF: check_if(n, NONE, 0); node_cfl[n] |= 4096; break;
@@ -4863,7 +5008,8 @@ static TypeId static_type(u32 d) {
 	if (dd->flags & DF_BUSY) { error_at(dd->tok, "static %s depends on itself", str_of(dd->name)); return T_BAD_ID; }
 	decls.v[d].flags |= DF_BUSY;
 	u32 save_mod = cur_mod; int save_reach = reach; Sig *save_sig = fsig; TypeId save_ret = fret;
-	u32 save_locals = locals.n;
+	u32 save_locals = locals.n, save_floor = use_floor;
+	use_floor = locals.n;   /* the interrupted function's block uses don't reach the initializer */
 	cur_mod = dd->mod; reach = 1; fsig = NULL; fret = T_NOTHING_ID;
 	u32 n = dd->node;
 	TypeId dt = NB(n) != NONE ? resolve_type(NB(n)) : NONE;
@@ -4872,7 +5018,7 @@ static TypeId static_type(u32 d) {
 	if (dt == NONE) { dt = decay(t); if (dt != t) coerce(NA(n), t, dt, dd->tok); }
 	if (type_is_own(dt)) error_at(dd->tok, "a static cannot be own: nothing could consume it");
 	if (types.v[dt].kind == TY_NONE_LIT) { error_at(dd->tok, "cannot infer the type of none"); dt = T_BAD_ID; }
-	cur_mod = save_mod; reach = save_reach; fsig = save_sig; fret = save_ret; locals.n = save_locals;
+	cur_mod = save_mod; reach = save_reach; fsig = save_sig; fret = save_ret; locals.n = save_locals; use_floor = save_floor;
 	decls.v[d].type = dt;
 	decls.v[d].flags = (u16)((decls.v[d].flags & ~DF_BUSY) | DF_CHECKED);
 	vpush(static_order, d);
@@ -4996,7 +5142,9 @@ void check_program(void) {
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
 	bi_mem_ns = intern_c("mem");
+	mod_has_use = xcalloc(mods.n + 1);
 	for (u32 m = 0; m < mods.n; m++) collect_module(m);
+	for (u32 i = 0; i < pending_uses.n; i++) { u32 n = pending_uses.v[i]; cur_mod = mods.v[toks.v[NT(n)].mod].unit; declare_use(n, cur_mod, 1); }
 	u32 nd = decls.n;
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);

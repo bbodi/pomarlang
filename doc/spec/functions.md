@@ -30,6 +30,32 @@ Call-site marks are mandatory and are the mutation chapter's table:
 `#here` evaluates to the call site's `SourceLoc` when used as a default,
 which is the whole mechanism for logging and asserts.
 
+### 2b. Which function a bare call names
+
+`f(x)` looks for `f` in this order, and the first one found is the call:
+
+1. a local: a `#block` parameter, or a local holding a `*fn`;
+2. a function or `*fn` static of the current module;
+3. a builtin (`print`, `min`, `push`, ...);
+4. a `pub` function or `*fn` static of a module brought in by `use` (modules chapter, 2a).
+
+```
+import "std/math"
+use math
+
+fn half(x: f64) -> f64 { return x / 2.0 }
+
+fn main() {
+    let a = half(3.0)          // this module's
+    let b = min(a, 1.0)        // the builtin
+    let c = lerp(a, b, 0.5)    // math::lerp, through the use
+}
+```
+
+A bare value name (`f` without a call, `TAU`) follows the same order. The
+qualified form `math::lerp` always works and always means the module's.
+`x.f(y)` is not a bare call: it looks up `f` as section 3 says, uses or not.
+
 ## 3. Dot-call is sugar
 
 `x.f(y)` is `f(x, y)`, for any function `f` whose first parameter accepts

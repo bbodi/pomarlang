@@ -77,6 +77,7 @@ enum {
 	N_LIST,      /* a,b = items (module top level) */
 	N_SIZEOF,    /* a=type */
 	N_FIXEDLIT,  /* [N]T(fill = x) or [N]T[a, b, c]: a=N_TY_FIXED node, b=extra[kind 0 fill/1 list, n, items...] */
+	N_USE,       /* use a, b: tok=use; a=extra start of the module name tokens, b=count. A declaration or a statement */
 	N_COUNT
 };
 
@@ -93,6 +94,7 @@ extern VecNode nodes;
 extern VecU32 extra;
 
 u32 parse_module(u32 mod);
+extern int parsed_use;   /* some file has a use: without one, the checker never looks at uses */
 /* generic declarations: their type parameters, and where their tokens start, so an
    instantiation can parse them again into fresh nodes */
 int generic_params(u32 decl_node, u32 *rec, u32 *first_tok);
