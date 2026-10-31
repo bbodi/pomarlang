@@ -1,0 +1,162 @@
+// Modern OpenGL beyond 3.3: a compute shader paints a plasma into a texture every frame (4.3),
+// and one instanced draw call puts 300 discs of it on screen. Buffers, vertex array and texture
+// are made with direct state access (4.5), so nothing is bound just to be set up.
+//
+//   ./build/pomar run examples/vendor/gl.pmr
+//   ./build/pomar run examples/vendor/gl.pmr -- --frames 120
+//
+// Escape or closing the window quits. Needs a GL 4.5 context; sdl::open_gl asks for core and
+// Mesa and NVIDIA hand out the newest. macOS stops at 4.1, so there it only says so.
+import "std/os"
+import "vendor/sdl"
+import "vendor/gl"
+
+static SIZE = 256        // the plasma texture is SIZE x SIZE
+static COUNT = 300       // discs
+
+static PLASMA = """
+#version 430 core
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(rgba8, binding = 0) writeonly uniform image2D img;
+uniform float t;
+void main() {
+    vec2 p = vec2(gl_GlobalInvocationID.xy) / 256.0;
+    float v = sin(p.x * 12.0 + t) + sin(p.y * 10.0 - t * 1.3)
+            + sin((p.x + p.y) * 8.0 + t * 0.7) + sin(length(p - 0.5) * 20.0 - t * 2.0);
+    vec3 c = 0.5 + 0.5 * cos(6.2831 * (v * 0.25 + vec3(0.0, 0.33, 0.67)));
+    imageStore(img, ivec2(gl_GlobalInvocationID.xy), vec4(c, 1.0));
+}
+"""
+
+// a_corner is one corner of the unit quad; a_disc is (ring angle, ring radius, size, texture phase).
+static VERTEX = """
+#version 430 core
+layout(location = 0) in vec2 a_corner;
+layout(location = 1) in vec4 a_disc;
+uniform float t;
+uniform float aspect;
+out vec2 v_local;
+out vec2 v_uv;
+void main() {
+    float angle = a_disc.x + t * (0.15 + 0.4 / (1.0 + a_disc.y * 3.0));
+    vec2 centre = vec2(cos(angle), sin(angle)) * a_disc.y;
+    vec2 p = centre + a_corner * a_disc.z;
+    gl_Position = vec4(p.x / aspect, p.y, 0.0, 1.0);
+    v_local = a_corner;
+    v_uv = a_corner * 0.5 + 0.5 + vec2(a_disc.w, a_disc.w * 0.7);
+}
+"""
+
+static FRAGMENT = """
+#version 430 core
+in vec2 v_local;
+in vec2 v_uv;
+uniform sampler2D tex;
+out vec4 result;
+void main() {
+    float d = length(v_local);
+    if (d > 1.0) discard;
+    float rim = smoothstep(1.0, 0.8, d);
+    result = vec4(texture(tex, v_uv).rgb * (0.55 + 0.45 * rim), 1.0);
+}
+"""
+
+fn main() {
+    let args = os::args()
+    let mut frames = -1
+    if (args.len() > 1) and args[0].eq("--frames") {
+        set frames = parse_int(args[1]) orelse { panic("--frames wants a number") }
+    }
+
+    let mut win = sdl::open_gl("Pomar: OpenGL 4.5 compute and instancing", 800, 600, false, true) orelse e {
+        panic("cannot open a window: {}", e.reason)
+    }
+    if not gl::version_at_least(4, 5) {
+        eprintln("this demo needs OpenGL 4.5, the context is {}", gl::string(gl::VERSION))
+        sdl::close(own win)
+        return
+    }
+    eprintln("{} on {}", gl::string(gl::VERSION), gl::string(gl::RENDERER))
+
+    let plasma = gl::compute_program(PLASMA) orelse e { panic("{}", e.log) }
+    let draw_program = gl::program(VERTEX, FRAGMENT) orelse e { panic("{}", e.log) }
+
+    // the texture the compute shader writes and the fragment shader samples
+    let mut tex: u32 = 0
+    #unsafe gl::create_textures(gl::TEXTURE_2D, 1, &mut tex)
+    #unsafe gl::texture_storage_2d(tex, 1, #cast(u32, gl::RGBA8), #cast(i32, SIZE), #cast(i32, SIZE))
+    #unsafe gl::texture_parameteri(tex, gl::TEXTURE_MIN_FILTER, gl::LINEAR)
+    #unsafe gl::texture_parameteri(tex, gl::TEXTURE_MAG_FILTER, gl::LINEAR)
+    #unsafe gl::texture_parameteri(tex, gl::TEXTURE_WRAP_S, #cast(i32, gl::MIRRORED_REPEAT))
+    #unsafe gl::texture_parameteri(tex, gl::TEXTURE_WRAP_T, #cast(i32, gl::MIRRORED_REPEAT))
+
+    let corners: Array(f32) = [-1.0, -1.0, 1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+    let mut discs = Array(f32).with_cap(COUNT * 4)
+    for i in 0..COUNT {
+        let f = #cast(f32, i) / #cast(f32, COUNT)
+        push(&mut discs, f * 37.7)                 // angle: a spiral, 6 turns
+        push(&mut discs, 0.12 + (f * 0.8))         // radius
+        push(&mut discs, 0.05 + (f * 0.07))        // size
+        push(&mut discs, f * 5.0)                  // which part of the plasma it shows
+    }
+
+    let mut buffers = [2]u32(fill = 0)
+    #unsafe gl::create_buffers(2, &mut buffers[0])
+    #unsafe gl::named_buffer_storage(buffers[0], 32, #cast(*u8, corners.ptr()), 0)
+    #unsafe gl::named_buffer_storage(buffers[1], #cast(i64, COUNT * 16), #cast(*u8, discs.ptr()), 0)
+
+    let mut vao: u32 = 0
+    #unsafe gl::create_vertex_arrays(1, &mut vao)
+    #unsafe gl::vertex_array_vertex_buffer(vao, 0, buffers[0], 0, 8)
+    #unsafe gl::vertex_array_vertex_buffer(vao, 1, buffers[1], 0, 16)
+    #unsafe gl::vertex_array_binding_divisor(vao, 1, 1)     // binding 1 advances per instance
+    #unsafe gl::vertex_array_attrib_format(vao, 0, 2, gl::FLOAT, 0, 0)
+    #unsafe gl::vertex_array_attrib_format(vao, 1, 4, gl::FLOAT, 0, 0)
+    #unsafe gl::vertex_array_attrib_binding(vao, 0, 0)
+    #unsafe gl::vertex_array_attrib_binding(vao, 1, 1)
+    #unsafe gl::enable_vertex_array_attrib(vao, 0)
+    #unsafe gl::enable_vertex_array_attrib(vao, 1)
+
+    let plasma_t = gl::uniform(plasma, "t")
+    let draw_t = gl::uniform(draw_program, "t")
+    let draw_aspect = gl::uniform(draw_program, "aspect")
+    let groups = #cast(u32, SIZE / 16)
+
+    let start = os::now()
+    let mut drawn = 0
+    while sdl::poll(&mut win) {
+        if sdl::pressed(&win, sdl::KEY_ESCAPE) { break }
+        // fixed time in --frames runs so two runs draw the same pictures
+        let t = if frames > 0 then #cast(f32, drawn) / 60.0 else #cast(f32, os::now() - start)
+
+        #unsafe gl::use_program(plasma)
+        #unsafe gl::uniform1f(plasma_t, t)
+        #unsafe gl::bind_image_texture(0, tex, 0, 0, 0, gl::WRITE_ONLY, #cast(u32, gl::RGBA8))
+        #unsafe gl::dispatch_compute(groups, groups, 1)
+        #unsafe gl::memory_barrier(gl::TEXTURE_FETCH_BARRIER_BIT)
+
+        let size = sdl::drawable_size(&win)
+        #unsafe gl::viewport(0, 0, #cast(i32, size.w), #cast(i32, size.h))
+        #unsafe gl::clear_color(0.04, 0.04, 0.08, 1.0)
+        #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
+        #unsafe gl::use_program(draw_program)
+        #unsafe gl::uniform1f(draw_t, t)
+        #unsafe gl::uniform1f(draw_aspect, #cast(f32, size.w) / #cast(f32, size.h))
+        #unsafe gl::bind_texture_unit(0, tex)
+        #unsafe gl::bind_vertex_array(vao)
+        #unsafe gl::draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, #cast(i32, COUNT))
+        let code = gl::error_code()
+        if code != 0 { panic("GL error {}", code) }
+        sdl::swap(&win)
+
+        set drawn += 1
+        if (frames > 0) and (drawn >= frames) { break }
+    }
+
+    #unsafe gl::delete_vertex_arrays(1, &vao)
+    #unsafe gl::delete_buffers(2, &buffers[0])
+    #unsafe gl::delete_textures(1, &tex)
+    #unsafe gl::delete_program(plasma)
+    #unsafe gl::delete_program(draw_program)
+    sdl::close(own win)
+}
