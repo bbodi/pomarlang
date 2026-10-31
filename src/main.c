@@ -18,6 +18,7 @@ extern int gen_trace, gen_shadow, gen_trace_slots;
 
 static char exe_dir[4096];
 static char std_dir[4096];
+static char vendor_dir[4096];
 
 static char *read_file(const char *path, u32 *len) {
 	FILE *f = fopen(path, "rb");
@@ -69,6 +70,7 @@ static void load_imports(const char *root_dir) {
 			const char *ip = str_of(NA(n));
 			char path[8192];
 			if (!strncmp(ip, "std/", 4)) snprintf(path, sizeof path, "%s/%s.pmr", std_dir, ip + 4);
+			else if (!strncmp(ip, "vendor/", 7)) snprintf(path, sizeof path, "%s/%s.pmr", vendor_dir, ip + 7);
 			else snprintf(path, sizeof path, "%s/%s.pmr", root_dir, ip);
 			u32 target = load_module(path, NA(n), NT(n));
 			sema_tables_grow();
@@ -347,6 +349,9 @@ int main(int argc, char **argv) {
 	const char *env_std = getenv("POMAR_STD");
 	if (env_std) snprintf(std_dir, sizeof std_dir, "%s", env_std);
 	else snprintf(std_dir, sizeof std_dir, "%s/../std", exe_dir);
+	const char *env_vendor = getenv("POMAR_VENDOR");
+	if (env_vendor) snprintf(vendor_dir, sizeof vendor_dir, "%s", env_vendor);
+	else snprintf(vendor_dir, sizeof vendor_dir, "%s/../vendor", exe_dir);
 
 	if (argc < 3) usage();
 	const char *cmd = argv[1];

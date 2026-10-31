@@ -321,8 +321,8 @@ needs are declared in it with `#library`. Use names as `geom::length(v)`; declar
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 
-`std/sdl`: a window showing RGB frames (`open`, `present`) or an OpenGL 3.3
-context (`open_gl`, `swap`), with keyboard, mouse and quit. `std/gl`: the
+Bindings to C libraries live beside std, in `vendor/`. `vendor/sdl`: a window showing RGB frames (`open`, `present`) or an OpenGL 3.3
+context (`open_gl`, `swap`), with keyboard, mouse and quit. `vendor/gl`: the
 OpenGL calls a renderer needs, plus `program(vs, fs)`, buffers, textures, an
 offscreen `target` and `read_rgb` for headless frames.
 

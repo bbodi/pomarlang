@@ -150,7 +150,7 @@ read of the old value, so an own `x` needs `own`, and a `*T` that points into th
 somewhere that outlives the function. `mem::at` of a pointer to a local is a pointer to a local, as for any call.
 
 The language has no `null` literal: `is_null(p)` is how a pointer is compared with 0, and a null pointer is made
-with `#cast(*T, 0)` (std/sdl keeps the C API's own).
+with `#cast(*T, 0)` (vendor/sdl keeps the C API's own).
 
 ## 4. Exports
 
