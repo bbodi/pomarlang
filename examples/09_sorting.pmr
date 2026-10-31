@@ -31,7 +31,7 @@ fn rand_int(r: *mut Rng, n: int) -> int {
 }
 
 // Sorts xs[lo..hi] in place.
-fn insertion_sort(xs: *mut Array(i32), lo: int, hi: int) {
+fn insertion_sort(xs: *mut [i32], lo: int, hi: int) {
     for i in (lo + 1)..hi {
         let v = xs[i]
         let mut j = i
@@ -44,7 +44,7 @@ fn insertion_sort(xs: *mut Array(i32), lo: int, hi: int) {
 }
 
 // Quicksort on xs[lo..=hi], Hoare partition around the middle element.
-fn quick_sort(xs: *mut Array(i32), lo: int, hi: int) {
+fn quick_sort(xs: *mut [i32], lo: int, hi: int) {
     let mut l = lo
     let mut h = hi
     while l < h {
@@ -74,7 +74,7 @@ fn quick_sort(xs: *mut Array(i32), lo: int, hi: int) {
 }
 
 // Sorts xs[lo..hi] using tmp (at least as long as xs) as scratch.
-fn merge_sort(xs: *mut Array(i32), tmp: *mut Array(i32), lo: int, hi: int) {
+fn merge_sort(xs: *mut [i32], tmp: *mut [i32], lo: int, hi: int) {
     if (hi - lo) <= 16 {
         insertion_sort(mut xs, lo, hi)
         return
@@ -109,7 +109,7 @@ fn merge_sort(xs: *mut Array(i32), tmp: *mut Array(i32), lo: int, hi: int) {
 }
 
 // The index of v in a sorted array, or -1.
-fn bsearch(xs: *Array(i32), v: i32) -> int {
+fn bsearch(xs: *[i32], v: i32) -> int {
     let mut lo = 0
     let mut hi = xs.len()
     while lo < hi {
@@ -121,7 +121,7 @@ fn bsearch(xs: *Array(i32), v: i32) -> int {
 }
 
 // Membership by halving the range, written differently from bsearch.
-fn contains(xs: *Array(i32), v: i32) -> bool {
+fn contains(xs: *[i32], v: i32) -> bool {
     let mut lo = 0
     let mut n = xs.len()
     while n > 0 {
@@ -136,7 +136,7 @@ fn contains(xs: *Array(i32), v: i32) -> bool {
     return (lo < xs.len()) and (xs[lo] == v)
 }
 
-fn is_sorted(xs: *Array(i32)) -> bool {
+fn is_sorted(xs: *[i32]) -> bool {
     for i in 1..xs.len() {
         if xs[i - 1] > xs[i] then return false
     }
@@ -150,7 +150,7 @@ fn random_ints(n: int, seed: u64) -> Array(i32) {
     return xs
 }
 
-fn same(a: *Array(i32), b: *Array(i32)) -> bool {
+fn same(a: *[i32], b: *[i32]) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() {
         if a[i] != b[i] then return false
@@ -165,7 +165,7 @@ fn timed(label: Str, t0: f64) {
 struct City { name: Str, pop: i32 }
 
 // A stable insertion sort with the comparison as a block.
-fn sort_cities(xs: *mut Array(City), before: #block(a: City, b: City) -> bool) {
+fn sort_cities(xs: *mut [City], before: #block(a: City, b: City) -> bool) {
     for i in 1..xs.len() {
         let v = xs[i]
         let mut j = i
@@ -177,7 +177,7 @@ fn sort_cities(xs: *mut Array(City), before: #block(a: City, b: City) -> bool) {
     }
 }
 
-fn show(xs: *Array(i32)) {
+fn show(xs: *[i32]) {
     print("[")
     for i, x in xs {
         if i > 0 then print(", ")

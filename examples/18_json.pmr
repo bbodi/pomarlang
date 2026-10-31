@@ -248,7 +248,7 @@ fn newline(out: *mut String, indent: int) {
 }
 
 // Renders node `at`; `indent` < 0 means compact, no whitespace at all.
-fn render(pool: *Array(Node), at: int, out: *mut String, indent: int) {
+fn render(pool: *[Node], at: int, out: *mut String, indent: int) {
     let n = pool[at]
     let v = n.val
     if v as Json.{
@@ -271,7 +271,7 @@ fn render(pool: *Array(Node), at: int, out: *mut String, indent: int) {
     }
 }
 
-fn render_children(pool: *Array(Node), first: int, keyed: bool, out: *mut String, indent: int, open: u8, close: u8) {
+fn render_children(pool: *[Node], first: int, keyed: bool, out: *mut String, indent: int, open: u8, close: u8) {
     push(mut out, open)
     let mut c = first
     let mut i = 0
@@ -296,7 +296,7 @@ fn render_children(pool: *Array(Node), first: int, keyed: bool, out: *mut String
 // --- querying ------------------------------------------------------------
 
 // The member of an object named `key`, or -1.
-fn member(pool: *Array(Node), at: int, key: Str) -> int {
+fn member(pool: *[Node], at: int, key: Str) -> int {
     let v = pool[at].val
     if v as Json.Obj {
         let mut c = v.first
@@ -309,7 +309,7 @@ fn member(pool: *Array(Node), at: int, key: Str) -> int {
 }
 
 // Element i of an array, or -1.
-fn element(pool: *Array(Node), at: int, i: int) -> int {
+fn element(pool: *[Node], at: int, i: int) -> int {
     let v = pool[at].val
     if v as Json.Arr {
         let mut c = v.first
@@ -323,7 +323,7 @@ fn element(pool: *Array(Node), at: int, i: int) -> int {
     return -1
 }
 
-fn number_of(pool: *Array(Node), at: int) -> f64 {
+fn number_of(pool: *[Node], at: int) -> f64 {
     if at < 0 then return 0.0
     let v = pool[at].val
     if v as Json.Num { return v.value }

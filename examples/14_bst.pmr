@@ -67,7 +67,7 @@ fn insert(pool: *mut Array(Node), key: i32) {
 }
 
 // The slot holding key, if any.
-fn find(pool: *Array(Node), key: i32) -> ?int {
+fn find(pool: *[Node], key: i32) -> ?int {
     if pool.len() == 0 then return none
     let mut cur = 0
     loop {
@@ -78,13 +78,13 @@ fn find(pool: *Array(Node), key: i32) -> ?int {
     }
 }
 
-fn min_key(pool: *Array(Node)) -> i32 {
+fn min_key(pool: *[Node]) -> i32 {
     let mut cur = 0
     while pool[cur].left != 0 { set cur = #cast(int, pool[cur].left) }
     return pool[cur].key
 }
 
-fn max_key(pool: *Array(Node)) -> i32 {
+fn max_key(pool: *[Node]) -> i32 {
     let mut cur = 0
     while pool[cur].right != 0 { set cur = #cast(int, pool[cur].right) }
     return pool[cur].key
@@ -98,7 +98,7 @@ fn in_order(pool: *Array(Node), n: int, out: *mut Array(i32)) {
     if r != 0 then in_order(pool, #cast(int, r), mut out)
 }
 
-fn height(pool: *Array(Node), n: int) -> int {
+fn height(pool: *[Node], n: int) -> int {
     let mut h = 0
     let l = pool[n].left
     if l != 0 then set h = height(pool, #cast(int, l))
@@ -116,7 +116,7 @@ fn range(pool: *Array(Node), n: int, lo: i32, hi: i32, out: *mut Array(i32)) {
     if (r != 0) and (pool[n].key < hi) then range(pool, #cast(int, r), lo, hi, mut out)
 }
 
-fn show(xs: *Array(i32), n: int) {
+fn show(xs: *[i32], n: int) {
     print("[")
     for i in 0..min(n, xs.len()) {
         if i > 0 then print(", ")

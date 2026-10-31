@@ -20,7 +20,7 @@ fn make_crc_table() -> Array(u32) {
     return t
 }
 
-fn crc(data: *Array(u8), from: int, to: int) -> u32 {
+fn crc(data: *[u8], from: int, to: int) -> u32 {
     let mut c: u32 = 0xffffffff
     for i in from..to {
         set c = CRC_TABLE[#cast(int, (c ^ data[i]) & 0xff)] ^ (c >> 8)
@@ -49,7 +49,7 @@ fn chunk(out: *mut Array(u8), kind: Str, data: *Array(u8)) {
 }
 
 // Encodes w x h RGB pixels (3 bytes each, rows top to bottom) as a PNG.
-pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
+pub fn encode(w: int, h: int, rgb: *[u8]) -> Array(u8) {
     let row = (w * 3) + 1
     let raw_len = row * h
     let blocks = (raw_len + 65534) / 65535
@@ -99,7 +99,7 @@ pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
     return out
 }
 
-pub fn save(path: Str, w: int, h: int, rgb: *Array(u8)) -> bool {
+pub fn save(path: Str, w: int, h: int, rgb: *[u8]) -> bool {
     let data = encode(w, h, rgb)
     if let done = os::write_file(path, as_str(data)) { return true } else e { return false }
 }

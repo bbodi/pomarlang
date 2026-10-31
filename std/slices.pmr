@@ -1,41 +1,43 @@
-// slices: generic helpers over Array(T), like Go's slices package. Each is checked per element type, so
-// the ones that use `==` or `<` work for numbers (and bools) but not for Str or structs: for those use the
-// `_where` variants, which take a block ({ x => ... }, { x, y => ... }) instead. Arrays are passed as
-// `&a` or `&mut a`; a fixed-size [N]T works as well. Elements are plain values (copied, never owned).
+// slices: generic helpers over Array(T), [N]T and slices, like Go's slices package. Each is checked per
+// element type, so the ones that use `==` or `<` work for numbers (and bools) but not for Str or structs: for
+// those use the `_where` variants, which take a block ({ x => ... }, { x, y => ... }) instead. The ones that
+// read take `*[T]` (pass `a`), the ones that write elements in place take `*mut [T]` (pass `&mut a`); only
+// extend, compact and compact_where change the length, so they take an `Array(T)` (`&mut a`). Elements are
+// plain values (copied, never owned).
 
 // The index of the first element equal to x, or none.
-pub fn index[T](a: *Array(T), x: T) -> ?int {
+pub fn index[T](a: *[T], x: T) -> ?int {
     for i in 0..a.len() { if a[i] == x then return i }
     return none
 }
 
 // Whether some element equals x.
-pub fn contains[T](a: *Array(T), x: T) -> bool {
+pub fn contains[T](a: *[T], x: T) -> bool {
     for i in 0..a.len() { if a[i] == x then return true }
     return false
 }
 
 // The index of the first element for which the block is true, or none.
-pub fn index_where[T](a: *Array(T), pred: #block(x: T) -> bool) -> ?int {
+pub fn index_where[T](a: *[T], pred: #block(x: T) -> bool) -> ?int {
     for i in 0..a.len() { if pred(a[i]) then return i }
     return none
 }
 
 // Whether the block is true for some element.
-pub fn contains_where[T](a: *Array(T), pred: #block(x: T) -> bool) -> bool {
+pub fn contains_where[T](a: *[T], pred: #block(x: T) -> bool) -> bool {
     for i in 0..a.len() { if pred(a[i]) then return true }
     return false
 }
 
 // How many elements the block is true for.
-pub fn count_where[T](a: *Array(T), pred: #block(x: T) -> bool) -> int {
+pub fn count_where[T](a: *[T], pred: #block(x: T) -> bool) -> int {
     let mut n = 0
     for i in 0..a.len() { if pred(a[i]) then set n += 1 }
     return n
 }
 
 // Reverses the elements in place.
-pub fn reverse[T](a: *mut Array(T)) {
+pub fn reverse[T](a: *mut [T]) {
     let mut i = 0
     let mut j = a.len() - 1
     while i < j {
@@ -48,26 +50,26 @@ pub fn reverse[T](a: *mut Array(T)) {
 }
 
 // Whether a and b have the same length and equal elements, in order.
-pub fn equal[T](a: *Array(T), b: *Array(T)) -> bool {
+pub fn equal[T](a: *[T], b: *[T]) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() { if a[i] != b[i] then return false }
     return true
 }
 
 // Like equal, with the block deciding when two elements match (for Str: { x, y => x.eq(y) }).
-pub fn equal_where[T](a: *Array(T), b: *Array(T), same: #block(x: T, y: T) -> bool) -> bool {
+pub fn equal_where[T](a: *[T], b: *[T], same: #block(x: T, y: T) -> bool) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() { if not same(a[i], b[i]) then return false }
     return true
 }
 
 // Sets every element (up to len) to x.
-pub fn fill[T](a: *mut Array(T), x: T) {
+pub fn fill[T](a: *mut [T], x: T) {
     for i in 0..a.len() { set a[i] = x }
 }
 
 // Appends the elements of src to dst. Panics, copying nothing, when they do not fit in dst's capacity.
-pub fn extend[T](dst: *mut Array(T), src: *Array(T)) {
+pub fn extend[T](dst: *mut Array(T), src: *[T]) {
     assert((dst.len() + src.len()) <= dst.cap(), "slices::extend: not enough capacity")
     for i in 0..src.len() { push(mut dst, src[i]) }
 }
@@ -99,7 +101,7 @@ pub fn compact_where[T](a: *mut Array(T), same: #block(x: T, y: T) -> bool) {
 }
 
 // The smallest element by <, or none when empty. With NaNs in a float Array the result is unspecified.
-pub fn min_of[T](a: *Array(T)) -> ?T {
+pub fn min_of[T](a: *[T]) -> ?T {
     if a.len() == 0 then return none
     let mut m = a[0]
     for i in 1..a.len() { if a[i] < m then set m = a[i] }
@@ -107,7 +109,7 @@ pub fn min_of[T](a: *Array(T)) -> ?T {
 }
 
 // The largest element by <, or none when empty. With NaNs in a float Array the result is unspecified.
-pub fn max_of[T](a: *Array(T)) -> ?T {
+pub fn max_of[T](a: *[T]) -> ?T {
     if a.len() == 0 then return none
     let mut m = a[0]
     for i in 1..a.len() { if m < a[i] then set m = a[i] }
@@ -115,7 +117,7 @@ pub fn max_of[T](a: *Array(T)) -> ?T {
 }
 
 // The first smallest element by the block { x, y => x < y }, or none when empty.
-pub fn min_by[T](a: *Array(T), less: #block(x: T, y: T) -> bool) -> ?T {
+pub fn min_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> ?T {
     if a.len() == 0 then return none
     let mut m = a[0]
     for i in 1..a.len() { if less(a[i], m) then set m = a[i] }
@@ -123,7 +125,7 @@ pub fn min_by[T](a: *Array(T), less: #block(x: T, y: T) -> bool) -> ?T {
 }
 
 // The first largest element by the block { x, y => x < y }, or none when empty.
-pub fn max_by[T](a: *Array(T), less: #block(x: T, y: T) -> bool) -> ?T {
+pub fn max_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> ?T {
     if a.len() == 0 then return none
     let mut m = a[0]
     for i in 1..a.len() { if less(m, a[i]) then set m = a[i] }
@@ -143,20 +145,20 @@ pub fn search(n: int, pred: #block(i: int) -> bool) -> int {
 }
 
 // The index of the first element equal to x in an Array sorted ascending, or none. O(log n).
-pub fn binary_search[T](a: *Array(T), x: T) -> ?int {
+pub fn binary_search[T](a: *[T], x: T) -> ?int {
     let i = search(a.len(), { k => not (a[k] < x) })
     if (i < a.len()) and (a[i] == x) then return some(i)
     return none
 }
 
 // Whether the elements are in ascending order by < (equal neighbours are fine). Empty and one element are.
-pub fn is_sorted[T](a: *Array(T)) -> bool {
+pub fn is_sorted[T](a: *[T]) -> bool {
     for i in 1..a.len() { if a[i] < a[i - 1] then return false }
     return true
 }
 
 // Like is_sorted, ordered by the block { x, y => x < y }.
-pub fn is_sorted_by[T](a: *Array(T), less: #block(x: T, y: T) -> bool) -> bool {
+pub fn is_sorted_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> bool {
     for i in 1..a.len() { if less(a[i], a[i - 1]) then return false }
     return true
 }
@@ -165,7 +167,7 @@ pub fn is_sorted_by[T](a: *Array(T), less: #block(x: T, y: T) -> bool) -> bool {
 // sort is an unstable heapsort). Merge sort, O(n log n), on an Array of indexes that lives in a temporary
 // arena (so it works for Str and other elements that cannot be copied into an inner arena); then the
 // elements are moved into place along the permutation's cycles.
-pub fn stable_sort[T](a: *mut Array(T), less: #block(x: T, y: T) -> bool) {
+pub fn stable_sort[T](a: *mut [T], less: #block(x: T, y: T) -> bool) {
     let n = a.len()
     if n < 2 then return
     arena {
@@ -217,7 +219,7 @@ pub fn stable_sort[T](a: *mut Array(T), less: #block(x: T, y: T) -> bool) {
 }
 
 // The sum of the elements (0 for an empty Array). Panics on integer overflow like `+`.
-pub fn sum[T](a: *Array(T)) -> T {
+pub fn sum[T](a: *[T]) -> T {
     let mut s: T = 0
     for i in 0..a.len() { set s += a[i] }
     return s

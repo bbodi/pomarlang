@@ -80,23 +80,23 @@ static mut lumps = Array(Lump).with_cap(0)
 fn require(cond: bool, message: Str) {
     if not cond then panic("mini doom: {}", message)
 }
-fn range_ok(data: Array(u8), at: int, n: int) -> bool {
+fn range_ok(data: *[u8], at: int, n: int) -> bool {
     return (at >= 0) and (n >= 0) and ((at + n) <= data.len())
 }
-fn u16le(data: Array(u8), at: int) -> int {
+fn u16le(data: *[u8], at: int) -> int {
     if not range_ok(data, at, 2) then panic("mini doom: truncated 16-bit WAD field at byte {}", at)
     return #cast(int, data[at]) | (#cast(int, data[at + 1]) << 8)
 }
-fn i16le(data: Array(u8), at: int) -> int {
+fn i16le(data: *[u8], at: int) -> int {
     let value = u16le(data, at)
     return if value >= 32768 then value - 65536 else value
 }
-fn u32le(data: Array(u8), at: int) -> int {
+fn u32le(data: *[u8], at: int) -> int {
     if not range_ok(data, at, 4) then panic("mini doom: truncated 32-bit WAD field at byte {}", at)
     return u16le(data, at) | (u16le(data, at + 2) << 16)
 }
 // An 8-byte name field, cut at the first zero byte. The Str points into the data.
-fn name_at(data: Array(u8), at: int) -> Str {
+fn name_at(data: *[u8], at: int) -> Str {
     if not range_ok(data, at, 8) then panic("mini doom: truncated WAD name at byte {}", at)
     let mut n = 0
     while (n < 8) and (data[at + n] != 0) { set n += 1 }
@@ -111,12 +111,12 @@ fn find_lump(name: Str) -> int {
     }
     return -1
 }
-fn lump_bytes(i: int) -> Array(u8) {
+fn lump_bytes(i: int) -> Slice(u8) {
     require((i >= 0) and (i < lumps.len()), "missing WAD lump")
     let l = lumps[i]
-    return wad.slice(l.start, l.start + l.size)
+    return (&mut wad).slice(l.start, l.start + l.size)
 }
-fn lump(name: Str) -> Array(u8) {
+fn lump(name: Str) -> Slice(u8) {
     let i = find_lump(name)
     if i < 0 then panic("mini doom: missing lump {}", name)
     return lump_bytes(i)
@@ -188,7 +188,7 @@ fn pixel(pic: int, x: int, y: int, color: int) {
     for c in 0..3 { set atlas_pixels[at + c] = palette[(color * 3) + c] }
     set atlas_pixels[at + 3] = 255
 }
-fn paint_patch(pic: int, data: Array(u8), origin_x: int, origin_y: int) {
+fn paint_patch(pic: int, data: *[u8], origin_x: int, origin_y: int) {
     let w = u16le(data, 0)
     require(range_ok(data, 8, w * 4), "truncated patch columns")
     for x in 0..w {
@@ -336,7 +336,7 @@ fn sector_at(p: Float2) -> int {
 // the BSP and then by the leaf's edges to recover each complete convex cell.
 // Append into the caller's scratch array: its capacity is fixed, so the input
 // slices (views into it) stay valid as it fills.
-fn clip_polygon(poly: Array(Float2), origin: Float2, delta: Float2, out: *mut Array(Float2)) {
+fn clip_polygon(poly: Slice(Float2), origin: Float2, delta: Float2, out: *mut Array(Float2)) {
     if poly.len() == 0 then return
     let mut previous = poly[poly.len() - 1]
     let mut d0 = cross2(delta, sub2(previous, origin))
@@ -350,7 +350,7 @@ fn clip_polygon(poly: Array(Float2), origin: Float2, delta: Float2, out: *mut Ar
         set d0 = d1
     }
 }
-fn build_floors(child: int, poly: Array(Float2), depth: int, scratch: *mut Array(Float2)) {
+fn build_floors(child: int, poly: Slice(Float2), depth: int, scratch: *mut Array(Float2)) {
     require(depth <= nodes.len(), "cyclic BSP tree")
     if poly.len() < 3 then return
     // Every activation keeps only slices/indices. The caller owns the one
@@ -387,8 +387,8 @@ fn build_floors(child: int, poly: Array(Float2), depth: int, scratch: *mut Array
     }
     resize(mut scratch, mark)
 }
-fn records(name: Str, size: int) -> Array(u8) {
-    let data = lump(name)
+fn records(name: Str, size: int) -> Slice(u8) {
+    let mut data = lump(name)   // a writable view comes back as one
     if (data.len() <= 0) or ((data.len() % size) != 0) then panic("mini doom: bad {} record size", name)
     return data
 }
@@ -1514,7 +1514,7 @@ void main() {
 """
 
 // The matrices are 16 floats, column-major, as a GLSL mat4 is laid out.
-fn mat_mul(a: *Array(f32), b: *Array(f32)) -> Array(f32) {
+fn mat_mul(a: *[f32], b: *[f32]) -> Array(f32) {
     let mut m = Array(f32).with_len(16)
     for col in 0..4 {
         for row in 0..4 {

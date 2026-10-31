@@ -60,7 +60,7 @@ pub struct Audio {
 }
 
 // Decodes the bytes of a whole .ogg file.
-pub fn decode(bytes: *Array(u8)) -> Audio or DecodeFailed {
+pub fn decode(bytes: *[u8]) -> Audio or DecodeFailed {
     let mut ch: i32 = 0
     let mut rate: i32 = 0
     let mut out: *mut i16 = #cast(*mut i16, 0)
@@ -88,7 +88,7 @@ pub own struct Stream {
     pub frames: int
 }
 
-pub fn open(bytes: *Array(u8)) -> Stream or DecodeFailed {
+pub fn open(bytes: *[u8]) -> Stream or DecodeFailed {
     let mut e: i32 = 0
     if bytes.len() == 0 then return err(DecodeFailed(path = "(empty)"))
     let h = #unsafe open_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut e, #cast(*u8, 0))
@@ -99,7 +99,7 @@ pub fn open(bytes: *Array(u8)) -> Stream or DecodeFailed {
 }
 
 // Fills buf with up to buf.len() interleaved samples; returns frames written, 0 at the end.
-pub fn read(s: *Stream, buf: *mut Array(i16)) -> int {
+pub fn read(s: *Stream, buf: *mut [i16]) -> int {
     if buf.len() == 0 then return 0
     return #cast(int, #unsafe get_samples_short_interleaved(s.h, #cast(i32, s.channels), &mut buf[0], #cast(i32, buf.len())))
 }

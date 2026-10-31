@@ -31,7 +31,7 @@ fn normalize(v: Vec3) -> Vec3 {
 }
 
 // The nearest intersection along the ray, if there is one.
-fn trace(spheres: *Array(Sphere), origin: Vec3, dir: Vec3) -> ?Hit {
+fn trace(spheres: *[Sphere], origin: Vec3, dir: Vec3) -> ?Hit {
     let mut best = Hit(t = 1.0e30, point = ZERO, normal = ZERO, color = ZERO, shine = 0.0)
     let mut found = false
     for s in spheres {
@@ -65,13 +65,13 @@ fn trace(spheres: *Array(Sphere), origin: Vec3, dir: Vec3) -> ?Hit {
     return none
 }
 
-fn shadowed(spheres: *Array(Sphere), p: Vec3) -> bool {
+fn shadowed(spheres: *[Sphere], p: Vec3) -> bool {
     if let h = trace(spheres, p, normalize(sub(LIGHT, p))) { return true }
     return false
 }
 
 // Diffuse light plus a reflection, up to `depth` bounces.
-fn shade(spheres: *Array(Sphere), origin: Vec3, dir: Vec3, depth: int) -> Vec3 {
+fn shade(spheres: *[Sphere], origin: Vec3, dir: Vec3, depth: int) -> Vec3 {
     let found = trace(spheres, origin, dir)
     let h = found orelse { return SKY }
     let to_light = normalize(sub(LIGHT, h.point))

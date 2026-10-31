@@ -1639,6 +1639,13 @@ enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointer
 enum { FK_CHAN = 105 };   /* for over a Channel: received into the variable until closed and empty */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
+static tyg_val container_ptr(u32 a);
+/* the same for an argument that may be passed by value (a String or Str parameter): a value is put in a temporary */
+static tyg_val hdr_addr(u32 a) {
+	TypeId t = vtype(a);
+	if (types.v[t].kind == TY_PTR || (node_cfl[a] & C_ADDR) || (NK(a) == N_MARK && NX(a) == MARK_OWN)) return container_ptr(a);
+	return tyg_addr_of(P, to_mem(gen_value(a), t));
+}
 static tyg_val container_ptr(u32 a) {
 	if (NK(a) == N_MARK && NX(a) == MARK_OWN) {
 		u32 in = NA(a);
@@ -2731,7 +2738,7 @@ static GV gen_builtin(u32 n, int bi) {
 	}
 	case BI_PTR: case BI_AS_BYTES: case BI_AS_BYTES_MUT: {
 		/* the first word of the header: the buffer's address */
-		tyg_val h = container_ptr(A[0]);
+		tyg_val h = hdr_addr(A[0]);
 		return gv_val(hdr_field(h, 0));
 	}
 	case BI_FROM_PTR: {
