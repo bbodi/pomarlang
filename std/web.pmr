@@ -1,0 +1,88 @@
+// A program that runs in a browser: a frame loop and input by polling. Built with
+// `pomar build prog.pmr --target web -o outdir/`; natively and under --target wasm the same
+// code runs, with no events.
+
+#link("rt_web_poll") extern fn rt_web_poll(out: *mut RawEvent) -> int
+#link("rt_web_canvas_w") extern fn rt_web_canvas_w() -> int
+#link("rt_web_canvas_h") extern fn rt_web_canvas_h() -> int
+#link("rt_now") extern fn rt_now() -> f64
+
+// Calls frame(dt) once per frame, dt the seconds since the previous one (0 the first time), until
+// it returns false. frame is the name of a fn(dt: f64) -> bool, written web::run(frame): a function,
+// not a value. Each call runs in an arena block of its own, so what a frame allocates is gone
+// before the next one; state that lasts goes in statics, and an allocation kept there needs copy
+// into an outer arena first (the depth check says so in a debug build).
+// Natively and under node it loops here and returns when frame returns false. In a browser it
+// never returns: the page calls frame on every animation frame, and the program ends when frame
+// returns false. So write nothing after it.
+pub #builtin fn run(frame: #any)
+
+pub union TouchPhase { Start, Move, End }
+
+// MOD_SHIFT and the rest, or-ed together in mods
+pub static MOD_SHIFT = 1
+pub static MOD_CTRL = 2
+pub static MOD_ALT = 4
+pub static MOD_META = 8
+
+// Key codes are the browser's keyCode: letters and digits are their uppercase ASCII code.
+pub static KEY_BACKSPACE = 8
+pub static KEY_TAB = 9
+pub static KEY_ENTER = 13
+pub static KEY_SHIFT = 16
+pub static KEY_CTRL = 17
+pub static KEY_ALT = 18
+pub static KEY_ESCAPE = 27
+pub static KEY_SPACE = 32
+pub static KEY_LEFT = 37
+pub static KEY_UP = 38
+pub static KEY_RIGHT = 39
+pub static KEY_DOWN = 40
+
+pub union Event {
+    Key { code: int, down: bool, mods: int },
+    MouseMove { x: f64, y: f64 },
+    // button: 0 left, 1 middle, 2 right
+    MouseButton { button: int, down: bool, x: f64, y: f64 },
+    Wheel { dx: f64, dy: f64 },
+    Touch { id: int, phase: TouchPhase, x: f64, y: f64 },
+    // the canvas's new size in pixels
+    Resize { w: int, h: int },
+    // the page gained (true) or lost (false) the keyboard
+    Focus: bool,
+}
+
+// One record of the runtime's ring, as the page writes it
+struct RawEvent { kind: i32, a: i32, b: i32, c: i32, x: f64, y: f64 }
+
+// The next input event, or none when there is no more this frame. Mouse and touch positions are
+// in canvas pixels. The page keeps up to 256 events between polls, merges mouse moves, and drops
+// what does not fit. Natively and under node there are no events: always none.
+pub fn poll_event() -> ?Event {
+    let mut r = RawEvent(kind = 0, a = 0, b = 0, c = 0, x = 0.0, y = 0.0)
+    loop {
+        if (#unsafe rt_web_poll(&mut r)) == 0 then return none
+        if r.kind == 1 then return some(Event.Key(code = int(r.a), down = r.b != 0, mods = int(r.c)))
+        if r.kind == 2 then return some(Event.MouseMove(x = r.x, y = r.y))
+        if r.kind == 3 then return some(Event.MouseButton(button = int(r.a), down = r.b != 0, x = r.x, y = r.y))
+        if r.kind == 4 then return some(Event.Wheel(dx = r.x, dy = r.y))
+        if r.kind == 5 {
+            let phase = if r.b == 0 then TouchPhase.Start else if r.b == 1 then TouchPhase.Move else TouchPhase.End
+            return some(Event.Touch(id = int(r.a), phase = phase, x = r.x, y = r.y))
+        }
+        if r.kind == 6 then return some(Event.Resize(w = int(r.a), h = int(r.b)))
+        if r.kind == 7 then return some(Event.Focus(r.a != 0))
+        // an unknown kind from a newer page: skip it
+    }
+}
+
+pub struct Size { pub w: int, pub h: int }
+
+// The canvas's size in pixels (its backing store: CSS size times devicePixelRatio). 0 by 0
+// natively and under node.
+pub fn canvas_size() -> Size {
+    return Size(w = #unsafe rt_web_canvas_w(), h = #unsafe rt_web_canvas_h())
+}
+
+// Seconds on a monotonic clock, as os::now.
+pub fn now() -> f64 { return #unsafe rt_now() }

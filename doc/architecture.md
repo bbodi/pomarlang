@@ -394,5 +394,9 @@ The first implementation follows this plan with these differences:
   generic instance is the generic's module) with the module being checked. Everything else walks
   `tfields` without looking at it.
 - wasm32 goes through tinygen's C output and clang. The runtime has a
-  freestanding branch, and `rt/wasm/host.mjs` provides output, files, time
-  and math.
+  freestanding branch, and `rt/wasm/core.mjs` provides output, files, time
+  and math: `rt/wasm/host.mjs` runs it under node, and `--target web` writes it with
+  `rt/wasm/web.mjs` as the page's `pomar.js`, plus `index.html`, `libs.js` and the `--preload` files.
+- `web::run(frame)` is the one `#builtin` of `std/web.pmr` (`BI_WEB_RUN`). The checker only accepts
+  the name of a `fn(dt: f64) -> bool` there, and gen passes the function's address to `rt_web_run`;
+  functions are still not values anywhere else. Programs that do not import `std/web` never reach it.

@@ -1,0 +1,13 @@
+<!doctype html>
+<!-- test/web.sh: runs the program in a real browser and posts what it printed back to smoke.py -->
+<html><body><canvas style="width: 200px; height: 100px"></canvas><pre id="panic"></pre>
+<script type="module">
+const log = [];
+for (const k of ['log', 'error']) { const o = console[k]; console[k] = (...a) => { log.push(a.join(' ')); o(...a); }; }
+const { run } = await import('./pomar.js');
+try { await run({ wasm: 'smoke.wasm' }); } catch (e) { log.push('error ' + e); }
+const until = Date.now() + 10000;
+while (!document.getElementById('panic').textContent && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
+log.push('page: ' + document.getElementById('panic').textContent.split('\n')[0]);
+await fetch('/result', { method: 'POST', body: log.join('\n') + '\n' });
+</script></body></html>

@@ -1097,6 +1097,56 @@ i64 rt_str_cmp(const u8 *a, const u8 *b) {
 }
 
 /* ======================================================================
+ * std/web: the frame loop and the input events
+ * ====================================================================== */
+typedef u8 (*WebFrame)(double dt);
+/* one frame in an arena of its own, so what it allocates is gone before the next one */
+static u8 web_call(WebFrame f, double dt) {
+	rt_arena_push();
+	u8 go = f(dt);
+	rt_arena_pop();
+	oflush();
+	return go;
+}
+static void web_loop(WebFrame f) {
+	double t = rt_now(), dt = 0;
+	while (web_call(f, dt)) { double n = rt_now(); dt = n - t; t = n; }
+}
+/* one event as std/web reads it: kind, three integers, two floats */
+typedef struct { int32_t kind, a, b, c; double x, y; } WebEvent;
+#ifdef __wasm__
+HOST(host_web_detach) i64 host_web_detach(void);
+/* The browser writes events at head, the program reads at tail; nothing calls into wasm per
+ * event. The host finds the ring through pmr_web_ring and also keeps the canvas size here. */
+#define WEB_RING 256
+static struct { u32 head, tail, cap, width, height, pad[3]; WebEvent ev[WEB_RING]; } web_ring = {0, 0, WEB_RING, 0, 0, {0}, {{0}}};
+__attribute__((export_name("pmr_web_ring"))) void *pmr_web_ring(void) { return &web_ring; }
+i64 rt_web_poll(WebEvent *out) {
+	if (web_ring.tail == web_ring.head) return 0;
+	*out = web_ring.ev[web_ring.tail % WEB_RING];
+	web_ring.tail++;
+	return 1;
+}
+i64 rt_web_canvas_w(void) { return web_ring.width; }
+i64 rt_web_canvas_h(void) { return web_ring.height; }
+static WebFrame web_frame;
+/* A browser must not block: its host throws out of host_web_detach, leaving main's frames and
+ * the arena depth as they are, and calls pmr_web_frame on every animation frame. Under node it
+ * returns 0 and the loop runs here. */
+void rt_web_run(void *f) {
+	web_frame = (WebFrame)f;
+	oflush();
+	if (!host_web_detach()) web_loop(web_frame);
+}
+__attribute__((export_name("pmr_web_frame"))) int32_t pmr_web_frame(double dt) { return web_frame ? web_call(web_frame, dt) : 0; }
+#else
+i64 rt_web_poll(WebEvent *out) { (void)out; return 0; }
+i64 rt_web_canvas_w(void) { return 0; }
+i64 rt_web_canvas_h(void) { return 0; }
+void rt_web_run(void *f) { web_loop((WebFrame)f); }
+#endif
+
+/* ======================================================================
  * Entry
  * ====================================================================== */
 extern void pmr_entry(void);

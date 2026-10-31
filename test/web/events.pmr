@@ -1,0 +1,49 @@
+// Run by test/web.sh in test/web/fake.mjs: the frame loop and the event ring as a browser drives them.
+import "std/web"
+import "std/os"
+
+#link("test_lib_len") extern fn test_lib_len(p: *u8, n: int) -> int
+
+static mut frame_no = 0
+
+fn show(e: web::Event) {
+    if e as web::Event.{
+        Key then println("key {} down {} mods {}", e.code, e.down, e.mods)
+        MouseMove then println("move {} {}", e.x, e.y)
+        MouseButton then println("button {} down {} at {} {}", e.button, e.down, e.x, e.y)
+        Wheel then println("wheel {} {}", e.dx, e.dy)
+        Touch then println("touch {} {} at {} {}", e.id, if e.phase == web::TouchPhase.Start then "start" else if e.phase == web::TouchPhase.Move then "move" else "end", e.x, e.y)
+        Resize then println("resize {} {}", e.w, e.h)
+        Focus then println("focus {}", e.value)
+    }
+}
+
+fn frame(dt: f64) -> bool {
+    set frame_no += 1
+    let mut n = 0
+    loop {
+        let e = web::poll_event() orelse break
+        if frame_no < 3 then show(e)
+        set n += 1
+    }
+    let s = web::canvas_size()
+    println("frame {} dt {.3}: {} events, canvas {}x{}", frame_no, dt, n, s.w, s.h)
+    if frame_no == 3 {
+        // what main wrote to the file is still there
+        let b = os::read_file("data/written.txt") orelse panic("lost the written file")
+        println("written: {}", Str.from_bytes(b))
+    }
+    return frame_no < 4
+}
+
+fn main() {
+    let hi = "from pomarlang"
+    println("lib returned {}", #unsafe test_lib_len(hi.ptr(), hi.len()))
+    let a = os::args()
+    println("args {} {}", len(a), a[0])
+    let b = os::read_file("data/hello.txt") orelse panic("no preloaded file")
+    print("{}", Str.from_bytes(b))
+    if let m = os::read_file("data/missing.txt") { println("read a missing file") } else e { println("missing file: not found") }
+    os::write_file("data/written.txt", "kept") orelse panic("cannot write")
+    web::run(frame)
+}

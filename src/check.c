@@ -35,6 +35,7 @@ const char *bi_names[] = {
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
+	"#web_run",
 };
 static StrId bi_ids[BI_COUNT];
 static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
@@ -43,7 +44,7 @@ static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the re
 static int mem_builtin(StrId name) {
 	const char *s = str_of(name);
 	if (!strcmp(s, "move_out")) return BI_MOVE_OUT;
-	for (int b = BI_MEM_AT; b < BI_COUNT; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
+	for (int b = BI_MEM_AT; b <= BI_MEM_IS_NULL; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
 	return 0;
 }
 /* the builtins whose call carries #unsafe */
@@ -375,12 +376,12 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 /* ---- collection ---- */
 
 /* the std files that declare builtins, by name */
-enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_OTHER };
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_OTHER };
 static int std_kind(u32 mi) {
 	if (!mods.v[mi].is_std) return SK_NONE;
-	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool"};
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web"};
 	const char *n = str_of(mods.v[mi].std_name);
-	for (int i = 0; i < 7; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	for (int i = 0; i < 8; i++) if (!strcmp(n, names[i])) return SK_STR + i;
 	return SK_OTHER;
 }
 
@@ -412,6 +413,7 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
+	if (sk == SK_WEB) return !strcmp(nm, "run") ? BI_WEB_RUN : 0;
 	if (sk == SK_POOL) {
 		static const struct { const char *n; int bi; } pool[] = {
 			{"make", BI_POOL_MAKE}, {"insert", BI_POOL_INSERT}, {"remove", BI_POOL_REMOVE}, {"has", BI_POOL_HAS}, {"len", BI_POOL_LEN},
@@ -3039,6 +3041,26 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		check_block_body(ptoks, 2, extra.v[rec + 1 + bnp], bt, 1, 0, 0, NT(blk), drec);
 		node_aux[blk] = drec;
 		set_type(blk, bt);
+		break;
+	}
+	case BI_WEB_RUN: {
+		/* web::run(frame): frame names a function the runtime calls; it is not a value */
+		if (!argc_is(n, 1, "run")) return set_type(n, T_BAD_ID);
+		u32 a = A[0];
+		int d = -1;
+		if (NK(a) == N_IDENT && lookup_local(NA(a)) < 0) d = module_lookup(cur_mod, NA(a));
+		else if (NK(a) == N_QUAL) {
+			u32 m = lookup_import(cur_mod, NA(a), NT(a));
+			if (m == NONE) { set_type(a, T_BAD_ID); break; }
+			d = module_lookup(m, NB(a));
+			if (d >= 0 && !visible((u32)d, NT(a))) d = -1;
+		}
+		Decl *dd = d >= 0 ? &decls.v[d] : NULL;
+		Sig *s = dd && dd->kind == D_FN && !(dd->flags & (DF_GENERIC | DF_INLINE | DF_BUILTIN)) ? &sigs.v[dd->aux] : NULL;
+		if (!s || s->is_unsafe || s->np != 1 || sparams.v[s->pstart].type != T_F64_ID || sparams.v[s->pstart].own || s->ret != T_BOOL_ID)
+			error_at(NT(a), "web::run takes the name of a fn(dt: f64) -> bool");
+		else node_ref[a] = (u32)d;
+		set_type(a, T_NOTHING_ID);
 		break;
 	}
 	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:

@@ -363,17 +363,144 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 	return failed;
 }
 
+/* ---- --target web: the page around the program ---- */
+static int mkdirs(const char *path) {
+	char p[PATH_MAX]; snprintf(p, sizeof p, "%s", path);
+	for (char *q = p + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(p, 0755); *q = '/'; }
+	return mkdir(p, 0755) == 0 || errno == EEXIST ? 0 : -1;
+}
+static int write_all(const char *path, const char *data, size_t n) {
+	char dir[PATH_MAX]; snprintf(dir, sizeof dir, "%s", path);
+	char *s = strrchr(dir, '/'); if (s) { *s = 0; mkdirs(dir); }
+	FILE *f = fopen(path, "wb");
+	if (!f) { fprintf(stderr, "pomar: cannot write %s\n", path); return 1; }
+	int bad = fwrite(data, 1, n, f) != n;
+	return fclose(f) != 0 || bad;
+}
+static int copy_to(const char *src, const char *dst) {
+	char a[PATH_MAX], b[PATH_MAX];
+	if (realpath(src, a) && realpath(dst, b) && !strcmp(a, b)) return 0;
+	u32 n; char *d = read_file(src, &n);
+	if (!d) { fprintf(stderr, "pomar: cannot read %s\n", src); return 1; }
+	int r = write_all(dst, d, n);
+	free(d);
+	return r;
+}
+
+/* a --preload path, and the files under it: the program opens them by these paths */
+typedef struct { char **v; u32 n, cap; } StrList;
+static void list_push(StrList *l, const char *s) {
+	if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 16; l->v = xrealloc(l->v, l->cap * sizeof *l->v); }
+	l->v[l->n++] = xstrdup(s);
+}
+static int preload_walk(const char *path, StrList *out) {
+	struct stat st;
+	if (stat(path, &st) != 0) { fprintf(stderr, "pomar: --preload %s: no such file or directory\n", path); return 1; }
+	if (!S_ISDIR(st.st_mode)) { list_push(out, path); return 0; }
+	DIR *d = opendir(path);
+	if (!d) { fprintf(stderr, "pomar: cannot open directory %s\n", path); return 1; }
+	StrList names = {0};
+	struct dirent *e;
+	while ((e = readdir(d))) if (e->d_name[0] != '.') list_push(&names, e->d_name);
+	closedir(d);
+	qsort(names.v, names.n, sizeof *names.v, cmp_str);
+	int bad = 0;
+	for (u32 i = 0; i < names.n; i++) {
+		char p[PATH_MAX]; snprintf(p, sizeof p, "%s/%s", path, names.v[i]);
+		bad |= preload_walk(p, out);
+	}
+	return bad;
+}
+
+/* a JSON string, safe inside a <script> */
+static void json_str(char *out, size_t cap, const char *s) {
+	size_t k = 0;
+	out[k++] = '"';
+	for (; *s && k + 8 < cap; s++) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') { out[k++] = '\\'; out[k++] = (char)c; }
+		else if (c < 0x20 || c == '<' || c == '>' || c == '&') k += (size_t)snprintf(out + k, cap - k, "\\u%04x", c);
+		else out[k++] = (char)c;
+	}
+	out[k++] = '"'; out[k] = 0;
+}
+
+/* outdir/pomar.js (core.mjs, then web.mjs), libs.js and the modules it imports, index.html, and the preloaded files */
+static int write_web(const char *outdir, const char *name, char **preloads, int npre) {
+	char src[PATH_MAX], dst[PATH_MAX];
+	u32 n1, n2;
+	snprintf(src, sizeof src, "%s/../rt/wasm/core.mjs", exe_dir); char *core = read_file(src, &n1);
+	snprintf(src, sizeof src, "%s/../rt/wasm/web.mjs", exe_dir); char *web = read_file(src, &n2);
+	if (!core || !web) { fprintf(stderr, "pomar: cannot read the web runtime in %s/../rt/wasm\n", exe_dir); return 1; }
+	char *js = xrealloc(NULL, (size_t)n1 + n2 + 1);
+	memcpy(js, core, n1); memcpy(js + n1, web, n2);
+	snprintf(dst, sizeof dst, "%s/pomar.js", outdir);
+	if (write_all(dst, js, (size_t)n1 + n2)) return 1;
+	/* libs.js, and every relative module it imports */
+	snprintf(src, sizeof src, "%s/../rt/wasm/libs.js", exe_dir);
+	u32 nl; char *libs = read_file(src, &nl);
+	if (!libs) { fprintf(stderr, "pomar: cannot read %s\n", src); return 1; }
+	snprintf(dst, sizeof dst, "%s/libs.js", outdir);
+	if (write_all(dst, libs, nl)) return 1;
+	for (char *p = libs; (p = strstr(p, "./")); p += 2) {
+		char q = p[-1];
+		if (p == libs || (q != '\'' && q != '"')) continue;
+		char *e = strchr(p, q);
+		if (!e || e - p > 200 || memchr(p, '\n', (size_t)(e - p))) continue;
+		char mod[256]; snprintf(mod, sizeof mod, "%.*s", (int)(e - p), p);
+		snprintf(src, sizeof src, "%s/../rt/wasm/%s", exe_dir, mod + 2);
+		snprintf(dst, sizeof dst, "%s/%s", outdir, mod + 2);
+		if (copy_to(src, dst)) return 1;
+	}
+	StrList files = {0};
+	for (int i = 0; i < npre; i++) {
+		char p[PATH_MAX]; snprintf(p, sizeof p, "%s", preloads[i]);
+		while (!strncmp(p, "./", 2)) memmove(p, p + 2, strlen(p + 2) + 1);
+		size_t l = strlen(p);
+		while (l > 1 && p[l - 1] == '/') p[--l] = 0;
+		/* the page serves them from outdir under the same path, so it must stay inside */
+		if (p[0] == '/' || !strcmp(p, "..") || !strncmp(p, "../", 3) || strstr(p, "/../") || (l >= 3 && !strcmp(p + l - 3, "/.."))) {
+			fprintf(stderr, "pomar: --preload %s: give a path inside the current directory\n", preloads[i]); return 1;
+		}
+		if (preload_walk(p, &files)) return 1;
+	}
+	size_t cap = 4096; for (u32 i = 0; i < files.n; i++) cap += strlen(files.v[i]) * 6 + 4;
+	char *list = xcalloc(cap); size_t k = 0;
+	for (u32 i = 0; i < files.n; i++) {
+		snprintf(dst, sizeof dst, "%s/%s", outdir, files.v[i]);
+		if (copy_to(files.v[i], dst)) return 1;
+		char j[PATH_MAX * 6 + 4]; json_str(j, sizeof j, files.v[i]);
+		k += (size_t)snprintf(list + k, cap - k, "%s%s", i ? ", " : "", j);
+	}
+	char wasm[PATH_MAX], wj[PATH_MAX * 6 + 4];
+	snprintf(wasm, sizeof wasm, "%s.wasm", name); json_str(wj, sizeof wj, wasm);
+	char *html = xcalloc(cap + 4096);
+	int hn = snprintf(html, cap + 4096,
+		"<!doctype html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n"
+		"<title>%s</title>\n"
+		"<style>html, body { margin: 0; height: 100%%; overflow: hidden; background: #000; }\n"
+		"canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }\n"
+		"#panic { display: none; position: fixed; inset: 0; margin: 0; padding: 16px; overflow: auto; background: #200; color: #f88; font: 14px/1.4 monospace; white-space: pre-wrap; }</style>\n"
+		"</head><body><canvas tabindex=\"0\"></canvas><pre id=\"panic\"></pre>\n"
+		"<script type=\"module\">import { run } from './pomar.js'; run({ wasm: %s, preload: [%s] });</script>\n"
+		"</body></html>\n", name, wj, list);
+	snprintf(dst, sizeof dst, "%s/index.html", outdir);
+	return write_all(dst, html, (size_t)hn);
+}
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target wasm|web] [--preload path] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
 		"         --stack-trace  panics print the call chain (the default in debug builds; free until a panic on native, a few instructions per call on wasm)\n"
 		"         --no-stack-trace  no call chain (the default with --release)\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
 		"         -j n           code generator threads (default: by program size)\n"
+		"         --target web   -o names a folder: name.wasm, pomar.js, index.html (default name-web)\n"
+		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar check file.pmr\n");
 	exit(2);
@@ -403,7 +530,8 @@ int main(int argc, char **argv) {
 		file = find_main(file);
 	}
 	const char *out = NULL;
-	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
+	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, web = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
+	char **preloads = xcalloc(sizeof(char *) * (size_t)argc); int npre = 0;
 	const char *cc_name = getenv("CC");
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -417,11 +545,14 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--cc")) use_cc = 1;
 		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; }
 		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "wasm")) { wasm = 1; i++; }
+		else if (!strcmp(argv[i], "--target") && i + 1 < argc && !strcmp(argv[i + 1], "web")) { wasm = web = 1; i++; }
+		else if (!strcmp(argv[i], "--preload") && i + 1 < argc) preloads[npre++] = argv[++i];
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check");
 	if (!is_run && !is_check && strcmp(cmd, "build")) usage();
+	if (npre && !web) { fprintf(stderr, "pomar: --preload is for --target web\n"); return 2; }
 
 	double t0 = now_ms();
 	types_init();
@@ -464,6 +595,21 @@ int main(int argc, char **argv) {
 		const char *dot = strrchr(base, '.');
 		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, wasm ? ".wasm" : "");
 		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, wasm ? ".wasm" : "");
+	}
+	/* --target web: exe is outdir/name.wasm, the page goes beside it */
+	char webdir[4096] = "", webname[512] = "";
+	if (web) {
+		if (project_name[0]) snprintf(webname, sizeof webname, "%s", project_name);
+		else {
+			const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
+			const char *dot = strrchr(base, '.');
+			snprintf(webname, sizeof webname, "%.*s", dot ? (int)(dot - base) : (int)strlen(base), base);
+		}
+		if (out) snprintf(webdir, sizeof webdir, "%s", out); else snprintf(webdir, sizeof webdir, "%s-web", webname);
+		size_t l = strlen(webdir);
+		while (l > 1 && webdir[l - 1] == '/') webdir[--l] = 0;
+		if (mkdirs(webdir)) { fprintf(stderr, "pomar: cannot create %s\n", webdir); return 1; }
+		snprintf(exe, sizeof exe, "%s/%s.wasm", webdir, webname);
 	}
 	/* the objects come from tinygen directly, or from tinygen's C through a C compiler */
 	int via_c = use_cc || release || emit_c || wasm;
@@ -536,6 +682,11 @@ int main(int argc, char **argv) {
 	for (int k = 0; k < ngf; k++) {
 		if (!emit_c) remove(gfiles[k]);
 		if (via_c && !wasm) { char o[4200]; snprintf(o, sizeof o, "%s.o", gfiles[k]); remove(o); }
+	}
+	if (web) {
+		if (write_web(webdir, webname, preloads, npre)) return 1;
+		if (is_run) printf("built %s/index.html; serve the folder and open it, e.g. python3 -m http.server -d %s\n", webdir, webdir);
+		return 0;
 	}
 	if (is_run) {
 		char **av = xcalloc(sizeof(char *) * (size_t)(argc + 2));
