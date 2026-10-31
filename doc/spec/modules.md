@@ -13,7 +13,7 @@ import "net/pool" as np        // rename when two last segments collide
 
 The path is relative to the project root, to the std root for `std/`, or to
 the vendor root for `vendor/`. `vendor/` holds bindings to C libraries
-(`vendor/sdl`, `vendor/gl`) that ship with the compiler but are not its
+(`vendor/sdl`, `vendor/gl`, `vendor/sdl3`, `vendor/stb/image`, ...) that ship with the compiler but are not its
 standard library, as Odin's `vendor:` collection.
 The module is referred to by its last path segment, or the `as` name.
 Imports are not transitive, and cycles are an error:

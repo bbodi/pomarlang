@@ -337,9 +337,14 @@ private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 
 Bindings to C libraries live beside std, in `vendor/`. `vendor/sdl`: a window showing RGB frames (`open`, `present`) or an OpenGL 3.3
-context (`open_gl`, `swap`), with keyboard, mouse and quit. `vendor/gl`: the
-OpenGL calls a renderer needs, plus `program(vs, fs)`, buffers, textures, an
-offscreen `target` and `read_rgb` for headless frames.
+context (`open_gl`, `swap`), with keyboard, mouse and quit. `vendor/gl`: OpenGL
+1.0–4.6 core, loaded on first call, plus `program(vs, fs)`, buffers, textures, an
+offscreen `target` and `read_rgb` for headless frames. Also `vendor/sdl3`,
+`vendor/raylib` (+ `vendor/raylib/raymath`)
+and `vendor/stb/{image,image_write,truetype,rect_pack,vorbis}`.
+Raw calls keep the C name without its prefix, in snake_case (`glDrawArrays` is
+`gl::draw_arrays`); each module adds a few safe helpers on top. One example per
+library is in `examples/vendor/`.
 
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
