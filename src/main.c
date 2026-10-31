@@ -248,6 +248,38 @@ static char *find_main(const char *dir) {
 	exit(1);
 }
 
+/* does the module compile a C file of its own for this OS (#c_source, the one build_c_sources builds) */
+static int module_has_c_source(u32 mi) {
+	u32 root = mods.v[mi].root;
+	for (u32 i = 0; i < NB(root); i++) {
+		u32 d = extra.v[NA(root) + i];
+		if (NK(d) != N_LIBRARY || NX(d) != 2) continue;
+		const char *only = NULL;
+		u32 rec = NB(d), n = extra.v[rec];
+		for (u32 k = 0; k < n; k++) if (!strcmp(str_of(extra.v[rec + 1 + 2 * k]), "only")) only = str_of(extra.v[rec + 2 + 2 * k]);
+		if (!only || !strcmp(only, HOST_OS)) return 1;
+	}
+	return 0;
+}
+
+/* --target wasm: a struct crosses by value only to C that clang builds for wasm32 too. Its
+   pointer fields are 8 bytes here and 4 in that C, so a struct holding one cannot cross. An extern
+   in a module without #c_source is a host import, which would get a pointer to the struct (the
+   wasm32 C ABI), not its fields. */
+static void check_wasm_ffi(void) {
+	for (u32 d = 0; d < decls.n; d++) {
+		if (decls.v[d].kind != D_EXTERN) continue;
+		Sig *s = &sigs.v[decls.v[d].aux];
+		for (u32 i = 0; i <= s->np; i++) {
+			TypeId t = i < s->np ? sparams.v[s->pstart + i].type : s->ret;
+			u32 tok = i < s->np ? sparams.v[s->pstart + i].tok : decls.v[d].tok;
+			if (types.v[t].kind != TY_STRUCT) continue;
+			if (ffi_holds_ptr(t)) error_at(tok, "%s holds a pointer, so it can't cross to C by value under --target wasm (C's pointers are 4 bytes there)", type_str(t));
+			else if (!module_has_c_source(decls.v[d].mod)) error_at(tok, "%s can't cross by value to %s under --target wasm: no #c_source in this module, so it is a host import", type_str(t), str_of(decls.v[d].name));
+		}
+	}
+}
+
 /* ---- #c_source: a module's own C files, compiled, cached and linked ---- */
 static u64 fnv64(const void *p, size_t n, u64 h) {
 	const u8 *b = p;
@@ -414,6 +446,7 @@ int main(int argc, char **argv) {
 	for (u32 m = 0; m < mods.n; m++) if (!visit(m, state, &module_init_order)) break;
 	if (n_errors) return 1;
 	check_program();
+	if (wasm && !n_errors && !is_check) check_wasm_ffi();
 	double t2 = now_ms();
 	if (n_errors) return 1;
 	if (is_check) {

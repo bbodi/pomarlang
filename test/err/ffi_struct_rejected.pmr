@@ -1,0 +1,23 @@
+// A struct crosses by value only when every field does.
+struct Vec2 { x: f32, y: f32 }
+struct Named { id: i32, name: Str }
+struct Holder { inner: Named }
+own struct Handle { fd: int }
+#packed struct Wire { a: u8, b: u32 }
+struct Empty { }
+struct Grid { cells: [4]Named }
+struct Opt { o: ?int }
+
+extern fn ok_vec(v: Vec2) -> Vec2
+extern fn bad_str(b: Named) // error: Named.name: Str can't cross to C
+extern fn bad_nested(h: Holder) // error: Holder.inner.name: Str can't cross to C
+extern fn bad_own(own h: Handle) // error: Handle can't cross to C, it is an own type
+extern fn bad_packed(w: Wire) // error: Wire can't cross to C, #packed does not match C's layout
+extern fn bad_empty(n: Empty) // error: Empty can't cross to C, it is empty
+extern fn bad_ret() -> Named // error: Named.name: Str can't cross to C
+extern fn bad_array(a: [4]f32) // error: [4]f32 can't cross to C by value, put it in a struct
+extern fn bad_grid(g: Grid) // error: Grid.cells[].name: Str can't cross to C
+extern fn bad_opt(o: Opt) // error: Opt.o: ?int can't cross to C
+extern fn bad_arr(a: Array(int)) // error: Array(int) cannot cross an extern boundary
+extern fn bad_s(a: Str) // error: Str cannot cross an extern boundary, pass ptr and len
+fn main() {}

@@ -659,14 +659,62 @@ static void inst_error_note(void) {
 	note_at(c->tok, "in %s, instantiated here", inst_name(c->decl, c->args, c->n));
 }
 
-/* ffi: only scalars and pointers to them cross */
-static int ffi_ok(TypeId t) {
+/* ffi: what crosses to C. Numbers, bool and pointers, and by value a plain struct whose every
+   field crosses on its own (a [N]T field too, when T does). The layout needs no conversion:
+   declaration order and natural alignment are C's. On failure `path` names the way down to the
+   offender ("Body.name", "Body.m[]"), `bad` is its type and `why` what is wrong with it. */
+static int ffi_walk(TypeId t, char *path, size_t cap, TypeId *bad, const char **why) {
 	Type *ty = &types.v[t];
 	if (type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_NOTHING) return 1;
 	if (ty->kind == TY_PTR) {
 		Type *p = &types.v[ty->a];
-		return type_is_num(ty->a) || p->kind == TY_BOOL || p->kind == TY_PTR || (p->kind == TY_STRUCT && !(p->flags & (TF_OWN))) || p->kind == TY_NOTHING;
+		if (type_is_num(ty->a) || p->kind == TY_BOOL || p->kind == TY_PTR || (p->kind == TY_STRUCT && !(p->flags & (TF_OWN))) || p->kind == TY_NOTHING) return 1;
+		*bad = t; *why = "can't cross to C"; return 0;
 	}
+	size_t l = strlen(path);
+	if (ty->kind == TY_FIXED) {
+		snprintf(path + l, cap - l, "[]");
+		if (!ffi_walk(ty->a, path, cap, bad, why)) return 0;
+		path[l] = 0;
+		return 1;
+	}
+	*bad = t;
+	if (ty->kind != TY_STRUCT) { *why = "can't cross to C"; return 0; }
+	type_layout(t, NONE);
+	ty = &types.v[t];
+	if (ty->flags & TF_OWN) { *why = "can't cross to C, it is an own type"; return 0; }
+	if (ty->flags & TF_PACKED) { *why = "can't cross to C, #packed does not match C's layout"; return 0; }
+	if (!ty->size) { *why = "can't cross to C, it is empty"; return 0; }
+	for (u32 i = 0; i < ty->count; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		snprintf(path + l, cap - l, ".%s", str_of(f.name));
+		if (!ffi_walk(f.type, path, cap, bad, why)) return 0;
+		path[l] = 0;
+	}
+	return 1;
+}
+
+/* an error for a parameter or result that does not cross, or 0 */
+static int ffi_check(TypeId t, u32 tok) {
+	char path[512];
+	TypeId bad = NONE; const char *why = "";
+	snprintf(path, sizeof path, "%s", type_str(t));
+	/* a [N]T alone has no C form: C passes arrays as pointers */
+	if (types.v[t].kind != TY_FIXED && ffi_walk(t, path, sizeof path, &bad, &why)) return 1;
+	if (types.v[t].kind == TY_FIXED) { error_at(tok, "%s can't cross to C by value, put it in a struct", type_str(t)); return 0; }
+	if (bad == t && types.v[t].kind == TY_STRUCT) error_at(tok, "%s %s", type_str(t), why);
+	else if (bad == t) error_at(tok, "%s cannot cross an extern boundary%s", type_str(t), t == T_STR_ID ? ", pass ptr and len" : "");
+	else error_at(tok, "%s: %s %s", path, type_str(bad), why);
+	return 0;
+}
+
+/* does a type that crosses hold a pointer anywhere: C's pointers are 4 bytes on wasm32, pomarlang's 8 */
+int ffi_holds_ptr(TypeId t) {
+	Type *ty = &types.v[t];
+	if (ty->kind == TY_PTR) return 1;
+	if (ty->kind == TY_FIXED) return ffi_holds_ptr(ty->a);
+	if (ty->kind != TY_STRUCT) return 0;
+	for (u32 i = 0; i < ty->count; i++) if (ffi_holds_ptr(tfields.v[types.v[t].fields + i].type)) return 1;
 	return 0;
 }
 
@@ -691,10 +739,8 @@ static void resolve_sigs(void) {
 			sig_from(d, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 1);
 			Sig *s = &sigs.v[decls.v[d].aux];
 			s->link = extra.v[rec + 3];
-			for (u32 i = 0; i < s->np; i++) if (!ffi_ok(sparams.v[s->pstart + i].type))
-				error_at(sparams.v[s->pstart + i].tok, "%s cannot cross an extern boundary%s", type_str(sparams.v[s->pstart + i].type),
-					sparams.v[s->pstart + i].type == T_STR_ID ? ", pass ptr and len" : "");
-			if (!ffi_ok(s->ret)) error_at(NT(n), "%s cannot cross an extern boundary", type_str(s->ret));
+			for (u32 i = 0; i < s->np; i++) ffi_check(sparams.v[s->pstart + i].type, sparams.v[s->pstart + i].tok);
+			ffi_check(s->ret, NT(n));
 		}
 	}
 }

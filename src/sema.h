@@ -177,6 +177,7 @@ extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */
 void check_program(void);
+int ffi_holds_ptr(TypeId t);   /* a type that crosses to C holds a pointer somewhere */
 u32 builtin_decl_of_call(u32 call);   /* the std declaration a call of a builtin stands for, or NONE: for documentation and jump to definition */
 int module_lookup(u32 mod, StrId name);   /* decl or -1 */
 
