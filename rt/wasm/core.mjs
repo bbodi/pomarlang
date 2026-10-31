@@ -1,7 +1,8 @@
 // The host a pomarlang wasm program imports as `env`, shared by node (host.mjs) and the browser
 // (web.mjs; pomar build --target web joins the two into pomar.js). Platform things come in as io:
 //   write(fd, bytes)       output; fd 1 or 2
-//   files                  { size(path), read(path) -> Uint8Array or null, write(path, bytes) -> bool, remove(path) -> bool }
+//   files                  { size(path), read(path) -> Uint8Array or null, write(path, bytes) -> bool, remove(path) -> bool,
+//                            mtime(path) -> seconds or null, readAt(path, offset, n) -> Uint8Array or null, mkdir(path) -> bool }
 //   stdin()                -> Uint8Array
 //   now()                  -> seconds on a monotonic clock
 //   detach                 true in a browser: web::run returns to the host, which then calls frame()
@@ -50,6 +51,19 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 			u8().set(d, Number(dst));
 			return BigInt(d.length);
 		},
+		host_file_mtime(p, n, outp) {
+			const t = io.files.mtime(str(p, n));
+			if (t === null) return 0n;
+			dv().setFloat64(Number(outp), t, true);
+			return 1n;
+		},
+		host_file_read_at(p, n, off, len, dst) {
+			const d = io.files.readAt(str(p, n), Number(off), Number(len));
+			if (!d) return -1n;
+			u8().set(d, Number(dst));
+			return BigInt(d.length);
+		},
+		host_make_dir(p, n) { return io.files.mkdir(str(p, n)) ? 1n : 0n; },
 		host_file_write(p, n, data, len) { return io.files.write(str(p, n), bytes(data, len).slice()) ? 1n : 0n; },
 		host_file_remove(p, n) { return io.files.remove(str(p, n)) ? 1n : 0n; },
 		host_stdin_size() { if (!stdinData) stdinData = io.stdin(); return BigInt(stdinData.length); },

@@ -410,9 +410,11 @@ against a fake context under node.
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
-`write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
+`write_file(path, data: Str)`, `remove_file(path) -> bool`, `file_size(path) -> int`, `file_mtime(path) -> f64`
+(seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
+(one folder; one already there is fine), `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
-wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there). `std/web`: the frame loop and
+wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it, and `make_dir` always succeeds). `std/web`: the frame loop and
 input events, see The browser.
 
 ## The browser
