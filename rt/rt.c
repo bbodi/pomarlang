@@ -1376,7 +1376,7 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
 double rt_now(void) { return plat_now(); }
 void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
-#ifndef __wasm__
+#if !defined(__wasm__) && !defined(_WIN32)
 /* for std/os_unix.pmr: struct stat's layout differs by OS and by arch, so C reads it */
 i64 rt_file_mtime(const u8 *path, double *out) {
 	struct stat st;
