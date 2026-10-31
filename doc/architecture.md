@@ -312,6 +312,15 @@ under that first record. So the checker sees one module, while tokens, positions
 and debug lines still say which file they come from. The driver probes the
 module's possible file names with `open`, which is all it costs.
 
+`pomar test` loads one more kind of file the same way: `x_test.pmr`, `x_unix_test.pmr` and
+`x_<os>_test.pmr` follow the module's other files (`Module.is_test`), only for the modules under
+test and only in a test build, so a normal build never looks for them. The checker then collects the
+`test_` functions of those files (`test_decls`, with their signatures checked) and gen's `pmr_entry`
+does not call `main`: for each test it asks `rt_test_want(id, len)` whether the binary's first
+argument names it (or is `--list`, which prints the id) and calls the function if so. The driver
+builds once, then runs the binary once per test, in its own process, with both output streams in
+one temporary file, and prints the report.
+
 Reads the root module, follows imports, runs the pipeline, writes one
 object per module into a cache directory named by a hash of the source,
 and links with the system `cc` for now. Unchanged modules are not

@@ -17,6 +17,10 @@ done
 # a module's _wasm file, not the host OS's
 if $POMAR build test/project_os --target wasm --quiet -o "$tmp/os.wasm" 2> "$tmp/os.err" && node rt/wasm/host.mjs "$tmp/os.wasm" > "$tmp/os.got" 2>&1 && printf '[wasm] [host]\n40\n' | cmp -s - "$tmp/os.got"; then pass=$((pass+1))
 else echo "FAIL test/project_os under wasm"; cat "$tmp/os.err" "$tmp/os.got" 2>/dev/null | head -10; fail=$((fail+1)); fi
+# pomar test under node: one process per test, the same report as native
+{ cat test/project_test/expected_test.out; echo "exit 1"; } > "$tmp/t_all.out"
+{ $POMAR test test/project_test --target wasm 2>&1; echo "exit $?"; } | sed 's/  ([0-9.]*s)$//' | grep -v '^      at ' > "$tmp/t_got.out"
+if cmp -s "$tmp/t_all.out" "$tmp/t_got.out"; then pass=$((pass+1)); else echo "FAIL pomar test --target wasm"; diff "$tmp/t_all.out" "$tmp/t_got.out" | head -10; fail=$((fail+1)); fi
 # a struct by value to a host import, or holding a pointer, is refused under wasm
 for f in test/wasm_err/*.pmr; do
 	if $POMAR build "$f" --target wasm --quiet -o "$tmp/err.wasm" 2> "$tmp/err.txt"; then echo "FAIL $f: compiled but should not"; fail=$((fail+1)); continue; fi

@@ -10,6 +10,8 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar run file.pmr -- args    # build and run one file
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
+./build/pomar test .                  # run the tests: every module with a _test file (see Testing)
+./build/pomar test file.pmr --run name -v   # one module's tests, those whose name has "name", with output
                                       # every command prints phase timings on stderr; --quiet hides them
 ./build/pomar build file.pmr --release      # optimised: tinygen's C through the C compiler at -O2
 ./build/pomar build file.pmr --stack-trace  # panics print the call chain (on in debug already; see Panics and the call chain)
@@ -391,6 +393,38 @@ names and imports, so `sys.pmr` calls a private `fn family()` that each OS file 
 `import "lib/sys_windows"` is an error; `pomar check file.pmr --os windows` checks another OS's files. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
+
+## Testing
+
+`pomar test dir|file.pmr` is like `go test`. A test is a top-level `fn test_<name>()` in a `<module>_test.pmr`
+file next to `<module>.pmr`, with no parameters and no result, or the result `Nothing or E` (an `err` fails the test).
+In a test build only, the `_test` file is part of its module like an OS file: the same private names and imports,
+so a test calls private helpers. `foo_unix_test.pmr` and `foo_linux_test.pmr` (OS before `_test`) are read only on
+those OSes. Normal builds never read `_test` files, and `import "foo_test"` is an error. A `test_` fn with another
+signature is a compile error; `test_` fns outside a `_test` file are ordinary functions.
+
+```
+fn test_split() {                     // in str2_test.pmr, for module str2
+    let (a, b) = cut("k=v", "=")      // cut is private to str2
+    assert(a.eq("k"), "key")
+}
+```
+
+With a folder, every module under it that has a `_test` file is tested (the main module too, whose `fn main` is not
+run); with a file (`foo.pmr` or `foo_test.pmr`), that module. One test binary is built; each test then runs in a
+process of its own, so a panic or failed `assert` fails that test and the rest still run. Flags: `--run substr` (only
+tests whose name contains it; a name is `module.test_x`), `-v` (show the output of passing tests too), `--list`
+(print the names, run nothing), and the build flags (`--release`, `--target wasm` runs each test under node,
+other `--target`s under qemu or wine like `pomar run`). Output, then `N passed, M failed`, exit 1 on any failure:
+
+```
+ok    test_parse
+FAIL  test_split  (0.00s)
+    str2_test.pmr:3: panic: key
+5 passed, 1 failed
+```
+
+A test name is shown without its module unless two modules have a test of the same name.
 
 Bindings to C libraries live beside std, in `vendor/`. `vendor/sdl`: a window showing RGB frames (`open`, `present`) or an OpenGL 3.3
 context (`open_gl`, `swap`), with keyboard, mouse and quit. `vendor/gl`: OpenGL

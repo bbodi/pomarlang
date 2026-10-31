@@ -70,6 +70,37 @@ for dir in test/project test/project_*; do
 		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))
 	fi
 done
+# pomar test: _test files join their module, one process per test, a Go-style report. The time of a
+# failure and the call chain lines are dropped, they vary.
+ptest() { $POMAR test "$@" $FLAGS 2>&1; echo "exit $?"; }
+pfilter() { sed 's/  ([0-9.]*s)$//' | grep -v '^      at '; }
+pcheck() {   # name, args, expected output (exit line included)
+	name=$1; want=$2; shift 2
+	if ptest "$@" | pfilter | cmp -s - "$want"; then pass=$((pass+1)); else echo "FAIL pomar test: $name"; ptest "$@" | pfilter | diff "$want" - | head -20; fail=$((fail+1)); fi
+}
+d=test/project_test
+{ cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t_all.out"
+pcheck "the project" "$tmp/t_all.out" $d
+printf 'ok    test_blank\n1 passed, 0 failed\nexit 0\n' > "$tmp/t_run.out"
+pcheck "--run" "$tmp/t_run.out" $d --run test_blank
+printf 'ok    test_verbose_output\n    hello from a passing test\n1 passed, 0 failed\nexit 0\n' > "$tmp/t_v.out"
+pcheck "-v" "$tmp/t_v.out" $d --run test_verbose -v
+printf 'ok    test_twice\nok    test_shared_name\n2 passed, 0 failed\nexit 0\n' > "$tmp/t_main.out"
+pcheck "the main module's tests, main not run" "$tmp/t_main.out" $d/main_test.pmr
+printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\n5 passed, 3 failed\nexit 1\n' $d $d $d > "$tmp/t_file.out"
+pcheck "a file: its module only" "$tmp/t_file.out" $d/lib/words.pmr
+# normal builds ignore _test files and refuse them by name
+if $POMAR build $d --quiet -o "$tmp/pt" 2> "$tmp/pt.err" && $RUN "$tmp/pt" | grep -qx "main ran: 3"; then pass=$((pass+1)); else echo "FAIL a normal build of test/project_test"; cat "$tmp/pt.err"; fail=$((fail+1)); fi
+if $POMAR build $d/main_test.pmr --quiet -o "$tmp/pt" 2> "$tmp/pt.err"; then echo "FAIL main_test.pmr built as a program"; fail=$((fail+1))
+elif grep -qF "is a test file" "$tmp/pt.err"; then pass=$((pass+1)); else echo "FAIL main_test.pmr: wrong error"; cat "$tmp/pt.err"; fail=$((fail+1)); fi
+# a test_ fn with the wrong signature is an error in a test build
+$POMAR test test/err_test/bad_test.pmr --list 2> "$tmp/err.txt" >/dev/null && { echo "FAIL test/err_test: compiled but should not"; fail=$((fail+1)); } || {
+	ok=1
+	grep -o '// error: .*' test/err_test/bad_test.pmr | sed 's|// error: ||' > "$tmp/want.txt"
+	while IFS= read -r want; do grep -qF -- "$want" "$tmp/err.txt" || { echo "FAIL test/err_test: missing error: $want"; ok=0; }; done < "$tmp/want.txt"
+	if grep -q test_fine "$tmp/err.txt" || grep -q test_with_error "$tmp/err.txt"; then echo "FAIL test/err_test: a good test was refused"; ok=0; fi
+	if [ $ok = 1 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
+}
 # std/os reads all of a big stdin, past its first buffer, and sees the arguments
 if $POMAR build test/stdin/big.pmr --quiet -o "$tmp/stdin" 2> "$tmp/stdin.err" &&
 	awk 'BEGIN { for (i = 0; i < 200000; i++) printf "%c", 65 + (i % 26) }' | "$tmp/stdin" x y | grep -qx "200000 bytes, sum 15499928, args 2"; then pass=$((pass+1))

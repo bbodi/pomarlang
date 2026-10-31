@@ -84,6 +84,10 @@ TypeId num_type_of_kw(int numkind);
 int errset_contains(TypeId set, TypeId member); /* member: error struct or set */
 TypeId tfield_type(TypeId st, StrId name, u32 *offset, int *index);
 
+/* pomar test: the build has no fn main to run; the entry runs the test_ functions of the _test files */
+extern int test_build;
+extern VecU32 test_decls;
+
 /* ---- declarations ---- */
 enum { D_FN, D_EXTERN, D_TYPE, D_STATIC, D_IMPORT, D_LOCAL, D_PARAM, D_BLOCKPARAM };
 enum {
