@@ -1,0 +1,35 @@
+// std/path: clean, join, join_all, base, dir, ext, stem, split, is_abs (Go's package path)
+import "std/path"
+
+fn q(s: Str) -> Str { return fmt("\"{}\"", s) }
+
+fn main() {
+    println("-- clean")
+    let cases = ["", ".", "..", "/", "//", "/..", "/../a", "a", "a/", "a//b", "a/./b", "a/b/..", "a/b/../..", "a/b/../../..",
+                 "a/../..", "../a", "../../a/b/../c", "./a", "/a/b/./c/../d/", "a/b//", "...", "a/.../b", "a/..b/c", "../..", "/a/../../b"]
+    for c in cases { println("{} -> {}", q(c), q(path::clean(c))) }
+
+    println("-- join")
+    println("{}", q(path::join("a", "b")))
+    println("{}", q(path::join("a/", "/b")))
+    println("{}", q(path::join("", "b")))
+    println("{}", q(path::join("a", "")))
+    println("{}", q(path::join("", "")))
+    println("{}", q(path::join("/", "a")))
+    println("{}", q(path::join("a", "../b")))
+    println("{}", q(path::join("a", "../..")))
+    println("{}", q(path::join("a/b", "/c/d/")))
+    println("{}", q(path::join_all(["a", "", "b/", "../c"])))
+    println("{}", q(path::join_all(["", ""])))
+    println("{}", q(path::join_all(Array(Str).with_len(0))))
+    println("{}", q(path::join_all(["/", "x", "y"])))
+    println("{}", q(path::join_all(["only"])))
+
+    println("-- base dir ext stem split")
+    let names = ["", "/", "///", "a", "a/", "a/b", "/a/b/", "a/b.txt", "a.b/c", "a/b.tar.gz", ".bashrc", "a/.hidden", "noext", "dot.", "/x.y/"]
+    for n in names {
+        let sp = path::split(n)
+        println("{}: base {} dir {} ext {} stem {} split ({}, {}) abs {}", q(n), q(path::base(n)), q(path::dir(n)), q(path::ext(n)),
+                q(path::stem(n)), q(sp.dir), q(sp.file), path::is_abs(n))
+    }
+}
