@@ -124,7 +124,7 @@ import. `p` is a `*mut T` and the result is a fresh `T`, own if `T` is own: the
 checker treats it like any returned value. The memory at `p` is left as it is
 and the caller promises never to use it as a value again (write a new one
 over it, or leave it). This is how a container takes an element out of raw
-storage; `std/pool` uses it. Without the mark it is the error `mem::move_out
+storage. Without the mark it is the error `mem::move_out
 moves a value out without checks, write #unsafe mem::move_out(p)`.
 
 ## 3c. The `mem::` primitives

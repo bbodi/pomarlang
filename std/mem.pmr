@@ -1,0 +1,27 @@
+// mem::, the raw memory functions. They work without importing this file: mem::at, mem::alloc and the
+// others are always there, and an `import "std/mem"` only brings these declarations (the reference) into
+// view. Each one but is_null reads or writes memory the compiler cannot check, so a call carries the
+// mark: `#unsafe mem::at(p, 3)`. Nothing here is compiled from source.
+
+// The address of element i from p, counted in elements of T: a *T gives a *T, a *mut T a *mut T.
+// Nothing is checked.
+pub #unsafe #builtin fn at[T](p: *T, i: int) -> *T
+
+// Room for n zeroed values of T in the current arena. The type is written: mem::alloc[T](n).
+pub #unsafe #builtin fn alloc[T](n: int) -> *mut T
+
+// The same as alloc: the memory is zero. (Arena memory always is; the name keeps the promise visible.)
+pub #unsafe #builtin fn alloc_zeroed[T](n: int) -> *mut T
+
+// Moves x into the memory at p. What was there is neither read nor ended.
+pub #unsafe #builtin fn write[T](p: *mut T, own x: T)
+
+// Copies n values from src to dst, overlapping or not. Plain values only: own ones are moved one by one
+// with move_out and write.
+pub #unsafe #builtin fn copy[T](dst: *mut T, src: *T, n: int)
+
+// Whether p is the null pointer. Nothing is read, so no mark.
+pub #builtin fn is_null[T](p: *T) -> bool
+
+// The T at p, moved out bit for bit: a fresh value that owns what it held. p is left as it was.
+pub #unsafe #builtin fn move_out[T](p: *mut T) -> T

@@ -77,6 +77,8 @@ typedef struct {
 	u32 root;         /* list node of top-level declarations */
 	u32 *line_start; u32 nlines;
 	int checked_sigs;
+	int is_std;       /* std_dir/NAME.pmr: may declare #builtin; std_name is NAME, kept when a prelude module is renamed */
+	StrId std_name;
 } Module;
 typedef VEC(Module) VecModule;
 extern VecModule mods;

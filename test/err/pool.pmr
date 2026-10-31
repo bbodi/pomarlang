@@ -1,4 +1,4 @@
-// std/pool misuse: the wrong handle, clear on own elements, writing a pool that is read-only.
+// std/pool misuse (builtin types and fns, checked against their declarations): the wrong handle, clear on own elements, writing a pool that is read-only.
 import "std/pool"
 
 struct Ship { hp: int }
@@ -16,8 +16,8 @@ fn mixed() {
 fn own_elems() {
     let mut conns: pool::Pool(Conn) = pool::make(2)
     pool::insert(&mut conns, Conn(id = 1))
-    pool::clear(&mut conns) // error: in elements_must_be_plain[Conn], instantiated here
-} // error: conns.elems not consumed at end of scope
+    pool::clear(&mut conns) // error: no clear for Pool(Conn): elements are own, use pool::free
+} // error: conns not consumed at end of scope
 
 fn read_only(ships: pool::Pool(Ship), h: pool::Handle(Ship)) {
     set ships[h].hp = 1 // error: ships is a parameter; parameters are read-only

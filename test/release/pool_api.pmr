@@ -1,0 +1,85 @@
+// The whole std/pool API under --release: the same program as test/ok/pool_api.pmr (stale handles and a full pool still panic).
+import "std/pool"
+
+struct Ship { name: Str, hp: int }
+struct Fleet { ships: pool::Pool(Ship), lead: ?pool::Handle(Ship) }
+own struct Conn { id: int }
+fn close(own c: Conn) { #unsafe forget(own c) }
+
+fn heal(p: *mut pool::Pool(Ship), h: pool::Handle(Ship)) { set p[h].hp += 10 }
+fn bump(p: *mut pool::Pool(Ship)) { for h, mut s in mut p { set s.hp += 100 } }
+fn hp_of(p: *pool::Pool(Ship), h: pool::Handle(Ship)) -> int { return p[h].hp }
+
+fn main() {
+    // the three ways to make one
+    let mut a: pool::Pool(Ship) = pool::make(4)
+    let mut b = pool::make[Ship](3)
+    let mut c = pool::Pool(Ship).make(2)
+    println("{} {} {}", pool::cap(&a), pool::cap(&b), c.cap())
+
+    let h1 = pool::insert(&mut a, Ship(name = "ann", hp = 10))
+    let h2 = (&mut a).insert(Ship(name = "bob", hp = 20))
+    let h3 = pool::insert(&mut a, Ship(name = "cid", hp = 30))
+    println("len {} {} slots {} {} {}", pool::len(&a), a.len(), pool::slot(h1), h2.slot(), h3.slot())
+    println("has {} {}", pool::has(&a, h2), a.has(h3))
+    println("eq {} {} {}", pool::eq(h1, h1), h1.eq(h2), pool::eq(h2, h3))
+
+    heal(&mut a, h2)
+    println("bob {} {}", a[h2].hp, hp_of(&a, h2))
+    set a[h1].name = "ann2"
+    let mut p = &mut a[h3]
+    set p.hp = 99
+    println("{} {} {}", a[h1].name, a[h2].hp, a[h3].hp)
+
+    // removal, reuse, stale handles
+    let gone = pool::remove(&mut a, h2)
+    println("removed {} {} {}", gone.name, a.has(h2), a.len())
+    let h4 = (&mut a).insert(Ship(name = "dan", hp = 40))
+    println("reused slot {} (was {}), old handle live {}, same {}", h4.slot(), h2.slot(), a.has(h2), h4.eq(h2))
+
+    // loops: read-only pointers, writable pointers, in slot order, with mutation by the body
+    for h, s in a { println("{} {} {}", h.slot(), s.name, s.hp) }
+    for h, mut s in &mut a { set s.hp -= 1 }
+    for h, s in &a { println("{} {}", s.name, s.hp) }
+    let mut sum = 0
+    for h, s in a { set sum += s.hp }
+    println("sum {}", sum)
+    bump(&mut a)
+    println("{}", hp_of(&a, h1))
+
+    // copy follows the elements' memory
+    let mut keep = pool::make[Ship](4)
+    arena {
+        let mut t: pool::Pool(Ship) = pool::make(3)
+        pool::insert(&mut t, Ship(name = fmt("tmp{}", 1).as_str(), hp = 1))
+        let x = pool::insert(&mut t, Ship(name = fmt("tmp{}", 2).as_str(), hp = 2))
+        pool::insert(&mut t, Ship(name = fmt("tmp{}", 3).as_str(), hp = 3))
+        pool::remove(&mut t, x)
+        pool::insert(&mut t, Ship(name = fmt("tmp{}", 4).as_str(), hp = 4))
+        set keep = copy(t)
+    }
+    arena { let junk = Array(u8).with_len(65536) }
+    for h, s in keep { println("{} {} {}", h.slot(), s.name, s.hp) }
+    println("keep {} of {}", keep.len(), keep.cap())
+
+    // clear, and a pool inside a struct
+    pool::clear(&mut a)
+    println("after clear {} {}", a.len(), a.has(h1))
+    let mut f = Fleet(ships = pool::make(2), lead = none)
+    let l = pool::insert(&mut f.ships, Ship(name = "lead", hp = 5))
+    set f.lead = some(l)
+    if let h = f.lead { println("lead {}", f.ships[h].name) }
+
+    // own elements: remove hands one back, free drains the rest
+    let mut conns: pool::Pool(Conn) = pool::make(3)
+    let k1 = pool::insert(&mut conns, Conn(id = 1))
+    pool::insert(&mut conns, Conn(id = 2))
+    pool::insert(&mut conns, Conn(id = 3))
+    close(own pool::remove(&mut conns, k1))
+    let mut left = 0
+    for k in pool::free(own conns) { set left += k.id; close(own k) }
+    println("left {}", left)
+    let mut e = pool::make[int](2)
+    let i1 = pool::insert(&mut e, 7)
+    println("int {} {}", e[i1], c.len())
+}

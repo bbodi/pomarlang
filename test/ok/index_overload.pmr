@@ -23,14 +23,14 @@ fn each(g: *Grid, body: #block(y: int, r: *Row)) {
     for y, r in &g.rows { body(y, r) }
 }
 fn each_mut(g: *mut Grid, body: #block(y: int, r: *mut Row)) {
-    for y, mut r in g.rows { body(y, mut r) }
+    for y, mut r in &mut g.rows { body(y, mut r) }
 }
 
 fn bump(c: *mut Cell) { set c.v += 100 }
 fn show(c: *Cell) -> int { return c.v }
 fn double(c: *mut Cell) { set c.v *= 2 }
 fn bump_any[T](x: *mut T) { }       // generic: its argument is typed once to infer T, and must still be a write
-fn zero(r: *mut Row) { for mut cell in r.cells { set cell.v = 0 } }
+fn zero(r: *mut Row) { for mut cell in &mut r.cells { set cell.v = 0 } }
 
 fn through_ptr(g: *mut Grid) {
     set g[1].cells[0].v = 7        // a write through *mut
@@ -58,7 +58,7 @@ fn main() {
     let mut total = 0
     for y, r in g { for cell in &r.cells { set total += cell.v } }
     println("total {}", total)
-    for y, mut r in g { for mut cell in r.cells { set cell.v += 1 } }
+    for y, mut r in &mut g { for mut cell in &mut r.cells { set cell.v += 1 } }
     println("after each_mut {} {}", g[0].cells[0].v, g[1].cells[2].v)
     for y, r in g {
         if y == 0 then continue
@@ -71,7 +71,7 @@ fn main() {
     bump_any(&mut g[0].cells[2])
     double(&mut g[0].cells[2])
     println("doubled twice {}", g[0].cells[2].v)
-    for mut cell in g[1].cells { set cell.v = 1 }
+    for mut cell in &mut g[1].cells { set cell.v = 1 }
     println("for mut {} {} {}", g[1].cells[0].v, g[1].cells[1].v, g[1].cells[2].v)
     zero(&mut g[0])
     println("zeroed {} {}", g[0].cells[1].v, g[0].cells[2].v)
@@ -82,7 +82,7 @@ fn main() {
     set grids[h][1].cells[1].v = 99
     bump(&mut grids[h][0].cells[0])
     println("pooled {} {}", grids[h][1].cells[1].v, grids[h][0].cells[0].v)
-    for k, mut gr in grids { set gr[0].cells[1].v = 5 }
+    for k, mut gr in &mut grids { set gr[0].cells[1].v = 5 }
     for k, gr in grids { println("each over pool of grids {}", gr[0].cells[1].v) }
 
     // a user index with a pointer base, and a place reached through a field

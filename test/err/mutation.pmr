@@ -40,10 +40,14 @@ fn pattern(xs: *mut Array(int)) {
 
 fn iter_forms(xs: *mut Array(int)) {
     let fixed = [1, 2]
-    for mut p in fixed { set *p = 0 } // error: for mut writes into fixed: it must be let mut
+    for mut p in &mut fixed { set *p = 0 } // error: for mut writes into fixed: it must be let mut
     let mut ys = [1, 2]
-    for mut p in &mut ys { set *p = 0 } // error: write for mut p in ys: the mut on the variable is the mark
-    for mut p in mut xs { set *p = 0 } // error: write for mut p in xs: the mut on the variable is the mark
+    for mut p in ys { set *p = 0 } // error: for mut needs &mut a
+    for mut p in xs { set *p = 0 } // error: for mut needs mut a
+    for p in &mut ys { set *p = 0 } // error: write for mut p in &mut a
+    for mut p in &ys { set *p = 0 } // error: &a is read-only: write &mut a
+    for mut p in &mut xs { set *p = 0 } // error: a is a pointer: write for mut p in mut a
+    for mut p in mut ys { set *p = 0 } // error: mut a needs a *mut pointer: write &mut a
 }
 
 fn main() {}

@@ -181,8 +181,21 @@ static u32 parse_type(void) {
 	return mk(N_TY_RESULT, t, ok, e);
 }
 
+/* set while the parameters and result of a #builtin fn are parsed: only there `...` and #any are types */
+static int builtin_sig;
+
 static u32 parse_type_one(void) {
 	u32 t = P;
+	if (at(T_DOTDOT) && K(P + 1) == T_DOT) {
+		adv(); adv();
+		if (!builtin_sig) error_at(t, "... is only for #builtin fn declarations in std");
+		return mkf(N_TY_ANY, t, 0, 0, 0, 1);
+	}
+	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#any") == 0) {
+		adv();
+		if (!builtin_sig) error_at(t, "#any is only for #builtin fn declarations in std");
+		return mkf(N_TY_ANY, t, 0, 0, 0, 0);
+	}
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
 	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type_one(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
 	if (accept(T_QUESTION)) { u32 in = parse_type_one(); return mk(N_TY_OPT, t, in, 0); }
@@ -762,15 +775,17 @@ static u32 parse_decl(void) {
 	if (at(T_OWN) && (K(P + 1) == T_STRUCT || K(P + 1) == T_UNION || K(P + 1) == T_ERROR)) { adv(); fl |= F_OWN; }
 	u32 t = P;
 	if (unsafefn && !at(T_FN)) error_at(P, "#unsafe before a declaration marks a fn: #unsafe fn name(...)");
-	if (builtinfn && !at(T_FN)) error_at(P, "#builtin before a declaration marks a fn: #builtin fn name(...)");
+	if (builtinfn && !at(T_FN) && !at(T_STRUCT)) error_at(P, "#builtin before a declaration marks a fn or a struct: #builtin fn name(...)");
 	switch (cur()) {
 	case T_FN: {
 		adv();
 		u32 name = expect(T_IDENT, "function name");
 		u32 tp = parse_tparams();
+		builtin_sig = builtinfn;
 		u32 np; u32 ps = parse_params(&np, 1, MAX_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
+		builtin_sig = 0;
 		u32 body = builtinfn ? NONE : parse_block();   /* a #builtin fn has no body: the compiler supplies it */
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body);
 		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), builtinfn);
@@ -781,8 +796,10 @@ static u32 parse_decl(void) {
 		adv();
 		u32 name = expect(T_TIDENT, "struct name");
 		u32 tp = parse_tparams();
-		u32 s, c; parse_fields(&s, &c, 1);
-		u32 node = mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), 0);
+		u32 s = 0, c = 0;
+		if (builtinfn) { if (at(T_LBRACE)) { error_at(P, "a #builtin struct has no fields: the compiler supplies the layout"); u32 fs, fc; parse_fields(&fs, &fc, 1); } }
+		else parse_fields(&s, &c, 1);
+		u32 node = mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), builtinfn);
 		if (tp != NONE) { vpush(generics, node); vpush(generics, tp); vpush(generics, decl_first); }
 		return node;
 	}

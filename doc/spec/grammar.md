@@ -107,11 +107,16 @@ arm         = ( Camel | "else" ) "then" ( expr | block )
 cond        = expr
 loop_stmt   = "loop" block
 while_stmt  = "while" expr block
-for_stmt    = "for" snake { "," snake } "in" expr block
+for_stmt    = "for" for_var { "," for_var } "in" expr block
+for_var     = [ "mut" ] snake
 arena_stmt  = "arena" block
 label       = snake ":"
 place       = snake { "." snake | "[" expr "]" } | "*" place
 ```
+
+A `for` that writes into what it loops over has `mut` on its last variable and
+`&mut` on the container: `for mut p in &mut a`, and `for mut p in mut a` when `a`
+is already a `*mut` pointer (a parameter). Any other spelling is an error.
 
 `if … then expr else expr` is an expression, section 6. A statement that
 starts with `if` is the statement form.

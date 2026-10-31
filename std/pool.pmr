@@ -5,145 +5,67 @@
 //     set ships[h].hp -= 1                  // index_mut
 //     let s = pool::remove(&mut ships, h)   // the value comes back, the slot is reused
 //     for h, s in ships { }                 // each: live slots, s is a *Ship
-//     for h, mut s in ships { }             // each_mut: s is a *mut Ship
+//     for h, mut s in &mut ships { }        // each_mut: s is a *mut Ship
 //     for c in pool::free(own conns) { }    // a pool of own values is drained
 //
 // A slot never moves, so a pointer to an element stays valid until the element is removed. A handle
 // holds the slot and the slot's generation; removing moves the generation on, so an old handle to a
 // reused slot panics instead of reading the next tenant.
+//
+// Pool and Handle are the compiler's builtin types and every function here is its own code: nothing in
+// this file is compiled from source, so a program with a hundred kinds of Pool costs what one does. These
+// declarations are the reference. A Pool(T) is own exactly when T is, and copy(pool) copies the elements
+// with it. Neither type prints, and handles are compared with eq.
 
-pub struct Handle[T] { index: u32, gen: u32 }
+// A slot's name: the slot number and the number of times the slot has been reused, packed in one word.
+pub #builtin struct Handle[T]
 
-pub struct Pool[T] {
-    elems: Array(T),    // slot i is at elems.ptr + i * #sizeof(T); len is top, so copy() sees every slot
-    gens: Array(u32),   // one per slot: odd while the slot is in use
-    spare: Array(u32),  // slots to reuse, a stack of nspare entries
-    top: int,           // slots handed out so far
-    nspare: int,
-    count: int,
-    slots: int,
-}
+// The slots, the generation of each, and the free ones, all allocated in the current arena by make.
+pub #builtin struct Pool[T]
 
-pub fn make[T](cap: int) -> Pool(T) {
-    if cap > 4294967295 { panic("Pool capacity too large") }
-    return Pool(elems = Array(T).with_cap(cap), gens = Array(u32).with_len(cap), spare = Array(u32).with_len(cap), top = 0, nspare = 0, count = 0, slots = cap)
-}
+// A Pool with room for cap elements, allocated in the current arena. Panics when cap is negative or
+// beyond 2^32 - 1. Called as pool::make(n) where the type is known, or Pool(T).make(n).
+pub #builtin fn make[T](cap: int) -> Pool(T)
 
-// The slot a handle names, for printing and tests. A stale handle still has its number.
-pub fn slot[T](h: Handle(T)) -> int { return h.index }
+// The slot number a handle names, for printing and tests. A stale handle still has its number.
+pub #builtin fn slot[T](h: Handle(T)) -> int
 
-pub fn eq[T](a: Handle(T), b: Handle(T)) -> bool {
-    return (a.index == b.index) and (a.gen == b.gen)
-}
+// Whether two handles name the same slot of the same generation. Handles have no ==.
+pub #builtin fn eq[T](a: Handle(T), b: Handle(T)) -> bool
 
-pub fn len[T](p: *Pool(T)) -> int { return p.count }
-pub fn cap[T](p: *Pool(T)) -> int { return p.slots }
+// The number of live elements.
+pub #builtin fn len[T](p: *Pool(T)) -> int
 
-pub fn has[T](p: *Pool(T), h: Handle(T)) -> bool {
-    let i: int = h.index
-    if i >= p.top { return false }
-    return (p.gens[i] == h.gen) and ((h.gen & 1) == 1)
-}
+// The number of slots.
+pub #builtin fn cap[T](p: *Pool(T)) -> int
 
-// where slot i lives. Reading or writing it is the caller's business.
-fn slot_ptr[T](p: *Pool(T), i: int) -> *mut T {
-    return #cast(*mut T, #unsafe mem::at(p.elems.ptr(), i))
-}
+// Whether h names a live element: false for a removed one, even when its slot is reused.
+pub #builtin fn has[T](p: *Pool(T), h: Handle(T)) -> bool
 
-// the slot a live handle names
-fn live_slot[T](p: *Pool(T), h: Handle(T)) -> int {
-    if not has(p, h) { panic("stale handle: its element was removed") }
-    return h.index
-}
+// Puts x in a free slot and gives its handle. Panics with "Pool full" when every slot is in use. O(1).
+pub #builtin fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T)
 
-// slot i is free again; its generation moves on so old handles to it go stale
-fn release[T](p: *mut Pool(T), i: int) {
-    set p.gens[i] = wrapping_add(p.gens[i], 1)
-    set p.spare[p.nspare] = u32(i)
-    set p.nspare += 1
-    set p.count -= 1
-}
+// Takes the element out and gives it back; its slot is free again and h goes stale. Panics on a stale
+// handle. O(1).
+pub #builtin fn remove[T](p: *mut Pool(T), h: Handle(T)) -> T
 
-// the value in slot i, moved out. The slot is left as it was: release it next.
-fn take_slot[T](p: *mut Pool(T), i: int) -> T {
-    return #unsafe mem::move_out(slot_ptr(p, i))
-}
+// Frees every slot, forgetting the elements: for plain elements only (own ones go through free). O(slots).
+pub #builtin fn clear[T](p: *mut Pool(T))
 
-pub fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T) {
-    let mut i = p.top
-    if p.nspare > 0 {
-        set p.nspare -= 1
-        set i = p.spare[p.nspare]
-        // a released slot: what was in it was moved out already, so it is written over unread
-        #unsafe mem::write(slot_ptr(p, i), own x)
-    } else {
-        if p.top >= p.slots { panic("Pool full") }
-        set p.top += 1
-        push(&mut p.elems, own x)
-    }
-    set p.gens[i] = wrapping_add(p.gens[i], 1)
-    set p.count += 1
-    let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
-    return h
-}
+// p[h]: a read-only pointer to the live element. Panics on a stale handle ("stale handle: its element
+// was removed"). O(1).
+pub #builtin fn index[T](p: *Pool(T), h: Handle(T)) -> *T
 
-pub fn remove[T](p: *mut Pool(T), h: Handle(T)) -> T {
-    let i = live_slot(p, h)
-    let x = take_slot(mut p, i)
-    release(mut p, i)
-    return x
-}
+// set p[h].x = v: a writable pointer to the live element. Panics on a stale handle. O(1).
+pub #builtin fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T
 
-// clear drops elements unread, which only plain ones allow. Never called: copying one is the check.
-fn elements_must_be_plain[T](x: *T) { let one: T = *x; #unsafe forget(own one) }
+// `for h, x in p`: every live slot in slot order, the handle and a read-only pointer. Slots added or removed
+// by the body are seen. Only a for loop calls it.
+pub #builtin fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T))
 
-// forgets every element; for plain elements only, own ones go through free
-pub fn clear[T](p: *mut Pool(T)) {
-    if false { elements_must_be_plain(slot_ptr(p, 0)) }
-    let mut i = 0
-    while i < p.top {
-        if (p.gens[i] & 1) == 1 { release(mut p, i) }
-        set i += 1
-    }
-}
+// `for h, mut x in &mut p`: the same with writable pointers. Only a for loop calls it.
+pub #builtin fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
 
-pub fn index[T](p: *Pool(T), h: Handle(T)) -> *T {
-    return slot_ptr(p, live_slot(p, h))
-}
-
-pub fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T {
-    return slot_ptr(p, live_slot(p, h))
-}
-
-// the live slots in slot order; slots added or removed by the body are seen
-pub fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T)) {
-    let mut i = 0
-    while i < p.top {
-        if (p.gens[i] & 1) == 1 {
-            let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
-            body(h, slot_ptr(p, i))
-        }
-        set i += 1
-    }
-}
-
-pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T)) {
-    let mut i = 0
-    while i < p.top {
-        if (p.gens[i] & 1) == 1 {
-            let h: Handle(T) = Handle(index = u32(i), gen = p.gens[i])
-            body(h, mut slot_ptr(p, i))
-        }
-        set i += 1
-    }
-}
-
-// consumes a pool of own values, handing each one to the body
-pub fn free[T](own p: Pool(T), body: #block(own x: T)) {
-    let mut i = 0
-    while i < p.top {
-        if (p.gens[i] & 1) == 1 { body(own take_slot(&mut p, i)) }
-        set i += 1
-    }
-    #unsafe forget(own p.elems)
-}
+// `for x in pool::free(own p)`: consumes the pool, handing every live element to the body in slot order.
+// For a pool of own values, the way to end it. Only a for loop calls it.
+pub #builtin fn free[T](own p: Pool(T), body: #block(own x: T))

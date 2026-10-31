@@ -13,6 +13,8 @@ enum {
 	TY_STRUCT, TY_UNION, TY_ERRSET, TY_BLOCK,
 	TY_TPARAM,    /* a type parameter's placeholder while inferring: a = its index */
 	TY_FIXED,     /* [N]T, a plain value stored inline: a = element, b = N, fields = first token */
+	TY_POOL,      /* Pool(T) of std/pool.pmr: a = element; 56 bytes the runtime fills */
+	TY_HANDLE,    /* Handle(T): a = element; one 64-bit word, slot index low, generation high */
 };
 
 enum {
@@ -55,8 +57,10 @@ TypeId type_ptr(TypeId to, int mut);
 TypeId type_array(TypeId elem);
 TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
+TypeId type_pool(TypeId elem);
+TypeId type_handle(TypeId elem);
 void type_seed_fields(TypeId t);   /* the private fields of an Array or Map type, from the prelude declaration */
-extern u32 array_decl, map_decl, string_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
+extern u32 array_decl, map_decl, string_decl, pool_decl, handle_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
@@ -129,8 +133,11 @@ enum {
 	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL,
 	/* iteration */
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
-	/* constructors, reached only through a #builtin fn of the prelude: never a name in source */
-	BI_WITH_CAP, BI_WITH_LEN,
+	/* reached only through a #builtin fn declaration in std: never a name in source */
+	BI_WITH_CAP, BI_WITH_LEN, BI_PTR, BI_FROM_PTR,
+	/* std/pool.pmr */
+	BI_POOL_MAKE, BI_POOL_INSERT, BI_POOL_REMOVE, BI_POOL_HAS, BI_POOL_LEN, BI_POOL_CAP, BI_POOL_CLEAR, BI_POOL_SLOT,
+	BI_POOL_EQ, BI_POOL_INDEX, BI_POOL_INDEX_MUT, BI_POOL_EACH, BI_POOL_EACH_MUT, BI_POOL_FREE,
 	/* the mem:: namespace (move_out is above): names are "mem::at" and so on, never identifiers */
 	BI_MEM_AT, BI_MEM_ALLOC, BI_MEM_ALLOC_ZEROED, BI_MEM_WRITE, BI_MEM_COPY, BI_MEM_IS_NULL,
 	BI_COUNT
@@ -165,11 +172,12 @@ void sema_tables_grow(void);
 /* the program */
 extern u32 main_decl;
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
-extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod;   /* std/array.pmr, std/map.pmr and std/string.pmr, loaded the same way */
+extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */
 void check_program(void);
+u32 builtin_decl_of_call(u32 call);   /* the std declaration a call of a builtin stands for, or NONE: for documentation and jump to definition */
 int module_lookup(u32 mod, StrId name);   /* decl or -1 */
 
 #endif

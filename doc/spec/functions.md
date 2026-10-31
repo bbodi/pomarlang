@@ -71,16 +71,18 @@ inference works as for any call (arguments, expected type). The parser takes
 `.name(` follows the closing paren; a struct literal names its fields, so the
 two never meet.
 
-`Str` is declared in `std/str.pmr`, so its constructors are ordinary ones:
-`Str.from_bytes(buf)`, `Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)`
-(strings chapter, 3a). `Array` is declared in `std/array.pmr` and has one constructor function,
-`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b), and the `#builtin` ones below. `Map` is declared in
+`Str` is declared in `std/str.pmr`, so its constructors are written like any: `Str.from_bytes(buf)`,
+`Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)` (strings chapter, 3a; from_ptr is a `#builtin fn`).
+`Array` is declared in `std/array.pmr`: `#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b) and the `#builtin` ones below. `Map` is declared in
 `std/map.pmr`: `Map.make()` is `Map has no function make in map`. `String` is declared in `std/string.pmr`.
 
 ### 2a. `#builtin fn`
 
-A declaration with no body whose code the compiler supplies. It is allowed only in the std prelude
-(`std/str.pmr`, `std/array.pmr`, `std/map.pmr`, `std/string.pmr`) and only for names the compiler knows:
+A declaration with no body whose code the compiler supplies. It is allowed only in `std/` and only for names
+the compiler knows. Every builtin function has one, with a doc comment (`std/core.pmr` for the free ones, the type's
+module for the rest), and the compiler never instantiates it. A `#builtin struct` declares a builtin type the same way,
+with no fields (`pub #builtin struct Array[T]`). Two notations exist only in these declarations: `values: ...`, any
+number of printable values, and the type `#any`, a parameter the builtin checks itself. A few, as examples:
 
 ```
 pub #builtin fn with_cap[T](cap: int) -> Array(T)      // Array(int).with_cap(8): empty, room for 8
@@ -118,8 +120,8 @@ pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
   must be `let mut` or a `*mut`. A write to a type with `index` and no
   `index_mut` is the error `T has index but no index_mut, so it cannot be
   written through [ ]`; a type with neither is `T cannot be indexed`.
-- `for a, b in x` is `for a, b in each(x)`; `for a, mut b in x` (a `mut` on
-  the last variable) is `each_mut(&mut x)`. Both functions are inline
+- `for a, b in x` is `for a, b in each(x)`; `for a, mut b in &mut x` (a `mut` on
+  the last variable, `&mut` on the container) is `each_mut(&mut x)`. Both functions are inline
   functions (blocks chapter), so the loop is expanded in place. The number
   of variables is the block's. A type without them is `cannot iterate over
   T: it has no each function`.

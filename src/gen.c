@@ -48,7 +48,7 @@ static tyg_scalar sc(TypeId t) {
 	case TY_BOOL: case TY_I8: case TY_U8: return TYG_I8;
 	case TY_I16: case TY_U16: return TYG_I16;
 	case TY_I32: case TY_U32: return TYG_I32;
-	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: return TYG_I64;
+	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: case TY_HANDLE: return TYG_I64;
 	case TY_F32: return TYG_F32;
 	case TY_F64: return TYG_F64;
 	}
@@ -78,6 +78,7 @@ static const tyg_type *tgtype(TypeId t) {
 	case TY_F32: r = tyg_type_scalar(M, TYG_F32); break;
 	case TY_F64: r = tyg_type_scalar(M, TYG_F64); break;
 	case TY_PTR: case TY_MAP: r = tyg_type_ptr(M); break;
+	case TY_HANDLE: r = tyg_type_int(M, TYG_I64, 0); break;
 	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
 	default: r = tgrecord(t); break;
 	}
@@ -101,6 +102,7 @@ static const tyg_type *tgrecord(TypeId t) {
 	switch (ty->kind) {
 	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
 	case TY_STRING: case TY_ARRAY: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
+	case TY_POOL: for (int k = 0; k < 7; k++) { f[n].type = i64t; f[n++].offset = k * 8; } break;   /* rt.c's RtPool */
 	case TY_FIXED:
 		/* a record around the array, so it can be passed and returned by value in C too */
 		if (tsize(ty->a)) { f[n].type = tyg_type_array(M, tgfield(ty->a), ty->b); f[n++].offset = 0; }
@@ -336,7 +338,7 @@ static void depth_walk(tyg_addr a, TypeId t, int dest_kind, tyg_val dest, u32 to
 	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
 	int k = types.v[t].kind;
 	switch (k) {
-	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: {
+	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: case TY_POOL: {
 		/* a pointer, or a header whose first word is the buffer's address */
 		tyg_val v = tyg_load(P, TYG_I64, a, 0);
 		if (dest_kind == DEST_STATIC) rtcall("rt_depth_check_static", 'v', "ppl", v, str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -1017,13 +1019,13 @@ static GV gen_expr(u32 n) {
 
 /* ---- calls ---- */
 /* ---- copy(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
-enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED };
+enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED, DC_POOL };
 
 /* does a copy of this type have to allocate anything? pointers are shared, not copied */
 static int deep_needed(TypeId t) {
 	Type *ty = &types.v[t];
 	switch (ty->kind) {
-	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: return 1;
+	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: case TY_POOL: return 1;
 	case TY_OPT: case TY_FIXED: return deep_needed(ty->a);
 	case TY_STRUCT:
 		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
@@ -1052,6 +1054,13 @@ static u32 dt_node(DeepTab *d, TypeId t) {
 	case TY_ARRAY: {
 		TypeId et = ty->a;
 		dt_put(d, DC_ARRAY); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
+		u32 e = deep_needed(et) ? dt_node(d, et) : DC_NONE;
+		d->w[at + 2] = e;
+		break;
+	}
+	case TY_POOL: {
+		TypeId et = ty->a;
+		dt_put(d, DC_POOL); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
 		u32 e = deep_needed(et) ? dt_node(d, et) : DC_NONE;
 		d->w[at + 2] = e;
 		break;
@@ -1559,6 +1568,7 @@ static void set_decl_local(u32 d, TypeId t) {
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
+enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointers to the live slots; the last consumes it */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
 static tyg_val container_ptr(u32 a) {
@@ -1690,6 +1700,36 @@ static void gen_for(u32 n) {
 			if (kind == FK_MAP_PTR) tyg_store(P, TYG_I64, store_addr(dstore[vd[1]]), vp, 0);
 			else store(store_addr(dstore[vd[1]]), load(tyg_at_val(vp, 0), vt), vt);
 		}
+		break;
+	}
+	case FK_POOL: case FK_POOL_PTR: case FK_POOL_FREE: {
+		/* every slot handed out so far; the live ones have an odd generation. The variables: the handle and a
+		   pointer to the element (the element itself when the pool is consumed) */
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), container_ptr(cont_node), 0);
+		ct = node_type[NK(cont_node) == N_MARK ? NA(cont_node) : cont_node];
+		if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		tyg_val h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_block chk = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, hdr_field(h, 40)), chk, done);
+		tyg_block_set(P, chk);
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val gen = tyg_load(P, TYG_I32, tyg_at_val(tyg_bin(P, TYG_ADD, hdr_field(h, 8), tyg_bin(P, TYG_MUL, iv, ic(4))), 0), 0);
+		tyg_store(P, TYG_I64, tyg_at_local(aux, 0), tyg_convert(P, TYG_ZEXT, TYG_I64, gen), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_bin(P, TYG_AND, gen, tyg_iconst(P, TYG_I32, 1)), tyg_iconst(P, TYG_I32, 1)), bodyb, step);
+		tyg_block_set(P, bodyb);
+		TypeId et = types.v[ct].a;
+		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
+		iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, iv, ic(tsize(et))));
+		u32 ev = vd[nv - 1];
+		if (nv == 2) tyg_store(P, TYG_I64, store_addr(dstore[vd[0]]), tyg_bin(P, TYG_OR, iv, tyg_bin(P, TYG_SHL, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(32))), 0);
+		if (kind == FK_POOL_FREE) store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
+		else tyg_store(P, TYG_I64, store_addr(dstore[ev]), ep, 0);
 		break;
 	}
 	case FK_SPLIT: {
@@ -2526,6 +2566,91 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
 		return gv_mem(a);
 	}
+	case BI_POOL_MAKE: {
+		/* Pool(T).make(n): the header, and the three tables in the current arena */
+		TypeId et = types.v[rt].a;
+		tyg_val cap = gen_value(A[0]).v;
+		tyg_local cl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), cap, 0);
+		check_or_panic(tyg_cmp(P, TYG_SGE, cap, ic(0)), tok, "negative capacity");
+		tyg_addr a = temp(rt);
+		rtcall("rt_pool_init", 'v', "plllpl", tyg_addr_of(P, a), tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), ic(tsize(et)), ic(talign(et)), str_ptr(file_str(tok)), ic(line_of(tok)));
+		return gv_mem(a);
+	}
+	case BI_POOL_INSERT: {
+		tyg_local hl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
+		TypeId et = types.v[rt].a;
+		GV v = gen_value(A[1]);
+		tyg_val hp = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
+		tyg_val handle = rtcall("rt_pool_take", 'l', "ppl", hp, str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_local hd = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(hd, 0), handle, 0);
+		tyg_val idx = tyg_bin(P, TYG_AND, tyg_load(P, TYG_I64, tyg_at_local(hd, 0), 0), ic(0xffffffff));
+		tyg_val base = hdr_field(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0);
+		tyg_val ep = tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(tsize(et))));
+		depth_check(v, et, DEST_ADDR, ep, tok);
+		store(tyg_at_val(ep, 0), v, et);
+		return gv_val(tyg_load(P, TYG_I64, tyg_at_local(hd, 0), 0));
+	}
+	case BI_POOL_REMOVE: {
+		/* the element comes back, the slot's generation moves on */
+		tyg_local hl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
+		TypeId et = rt;
+		tyg_val hv = gen_value(A[1]).v;
+		tyg_val idx = rtcall("rt_pool_slot", 'l', "plpl", tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), hv, str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_local il = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(il, 0), idx, 0);
+		tyg_addr r = temp(et);
+		tyg_val base = hdr_field(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0);
+		if (tsize(et)) tyg_copy(P, r, tyg_at_val(tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(tsize(et)))), 0), tsize(et));
+		rtcall("rt_pool_release", 'v', "pl", tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0));
+		return load(r, et);
+	}
+	case BI_POOL_HAS: {
+		tyg_local hl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
+		tyg_val hv = gen_value(A[1]).v;
+		return gv_val(tyg_convert(P, TYG_TRUNC, TYG_I8, rtcall("rt_pool_has", 'l', "pl", tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), hv)));
+	}
+	case BI_POOL_LEN: case BI_POOL_CAP: return gv_val(hdr_field(container_ptr(A[0]), bi == BI_POOL_LEN ? 24 : 32));
+	case BI_POOL_CLEAR: rtcall("rt_pool_clear", 'v', "p", container_ptr(A[0])); return gv_val(0);
+	case BI_POOL_SLOT: return gv_val(tyg_bin(P, TYG_AND, gen_value(A[0]).v, ic(0xffffffff)));
+	case BI_POOL_EQ: {
+		tyg_val a = gen_value(A[0]).v;
+		tyg_local al = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(al, 0), a, 0);
+		tyg_val b = gen_value(A[1]).v;
+		return gv_val(tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), b));
+	}
+	case BI_POOL_INDEX: case BI_POOL_INDEX_MUT: {
+		/* p[h]: where the live slot is; a stale handle panics */
+		tyg_local hl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
+		TypeId et = types.v[rt].a;
+		tyg_val hv = gen_value(A[1]).v;
+		tyg_val idx = rtcall("rt_pool_slot", 'l', "plpl", tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), hv, str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_val base = hdr_field(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0);
+		return gv_val(tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(tsize(et)))));
+	}
+	case BI_PTR: {
+		/* the first word of the header: the buffer's address */
+		tyg_val h = container_ptr(A[0]);
+		return gv_val(hdr_field(h, 0));
+	}
+	case BI_FROM_PTR: {
+		/* Str { p, n } or Array { p, n, n } over memory that is not copied */
+		tyg_val p = gen_ptr_arg(A[0]);
+		tyg_local pl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
+		tyg_val nv = gen_value(A[1]).v;
+		tyg_addr a = temp(rt);
+		tyg_store(P, TYG_I64, a, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), nv, 0);
+		if (types.v[rt].kind == TY_ARRAY) tyg_store(P, TYG_I64, addr_off(a, 16), nv, 0);
+		return gv_mem(a);
+	}
 	case BI_MEM_AT: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
@@ -2734,7 +2859,7 @@ static void *gen_worker(void *arg) {
 	char name[512];
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
-		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) continue;   /* only its instances exist */
+		if (dd->kind == D_FN && (dd->flags & (DF_GENERIC | DF_BUILTIN))) continue;   /* only its instances exist; a builtin is the compiler's own code */
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
 			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */

@@ -70,7 +70,7 @@ Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
-`if let mut p = get_ptr(&mut m, k)`, `for mut p in arr`, `{ mut a => ... }`,
+`if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 `if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
@@ -133,7 +133,7 @@ let z = [64]int(fill = 0)     // every element set to the value
 let g: [3]int = [4, 5, 6]     // an untyped list fits when [3]int is expected
 let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
 set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mut
-for x in a { }                // for i, x in a; for mut p in a: *mut T
+for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
 static SIZE = 16              // N: an integer literal or an ALL_CAPS constant
 struct Board { cells: [SIZE]int }
@@ -167,7 +167,7 @@ own `T`.
 `own struct`, `own union` and `own error` declare types that must be consumed
 exactly once on every path: passed with `own x`, returned, stored, or matched
 with `own`. `Result` is always own, so every result must be handled.
-`Array(T)` and `Map(K, V)` are own when their elements are. A leaf own value
+`Array(T)`, `Map(K, V)` and `Pool(T)` are own when their elements are. A leaf own value
 ends with `#unsafe forget(own x)` inside the function that releases it, right
 after the extern call that does the releasing.
 
@@ -205,6 +205,13 @@ a compile error.
 
 ## Builtins
 
+Every builtin type and function is declared in `std/`, with a doc comment: what it does, when it panics, what it
+costs. Read those files as the reference: `std/core.pmr` (the free functions: output, math, `some`, `copy`, ...),
+`std/array.pmr`, `std/map.pmr`, `std/str.pmr`, `std/string.pmr`, `std/pool.pmr`, and `std/mem.pmr` (`mem::`). The
+declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T)` has no body, the compiler
+supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
+`len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
+
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
@@ -218,7 +225,10 @@ a compile error.
 
 ## Pools and index overloading
 
-`std/pool` has `Pool(T)`: fixed slots that are reused, named by generational handles.
+`std/pool` has `Pool(T)`: fixed slots that are reused, named by generational handles. `Pool` and `Handle`
+are builtin types and every function in `std/pool.pmr` is a `#builtin fn`: the compiler supplies them, so
+a program with a hundred kinds of pool compiles like one with a single kind. Pools do not print, and handles
+have no `==`; the file has the full list with the panics.
 
 ```
 import "std/pool"
@@ -230,14 +240,16 @@ let s = pool::remove(&mut ships, h)                   // the value comes back, t
 ships.has(h)                                          // false once removed; ships[h] now panics: stale handle
 ships.len(); ships.cap(); pool::clear(&mut ships)     // clear is for plain elements
 a.eq(b)                                               // handles have no ==
-for h, s in ships { }                                 // each: live slots, s is a *Ship
-for h, mut s in ships { set s.hp += 1 }               // each_mut: s is a *mut Ship
+for h, s in ships { }                                 // live slots in order, s is a *Ship
+for h, mut s in &mut ships { set s.hp += 1 }          // s is a *mut Ship
+ships[h]  pool::index(&ships, h)                      // the same thing; p[h] is the builtin index
 for c in pool::free(own conns) { close(own c) }       // a pool of own values is drained like an Array
 ```
 
 `x[i]` on a user struct or union is `*index(x, i)`, or `*index_mut(&mut x, i)` when the place is
-written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in x`
-is `each_mut(&mut x)`. You write these functions yourself:
+written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in &mut x`
+is `each_mut(&mut x)`. You write these functions yourself (the builtin `Pool` declares the same four, with
+code the compiler supplies):
 
 ```
 pub fn index[T](p: *Pool(T), h: Handle(T)) -> *T
@@ -253,9 +265,10 @@ what may be written, as everywhere.
 ## Str
 
 `Str` is a plain struct declared in `std/str.pmr`, which every program loads
-with no import: `pub struct Str { ptr: *u8, len: int }`. Literals, `{}`,
+with no import: `pub #builtin struct Str`, a declaration with no fields, because the compiler supplies the layout (a
+pointer and a length). Literals, `{}`,
 `for b in s`, `s[i]`, `len(s)`, `split`, `chars` and the builtins above work on
-it. Its fields are private, so no module outside `std` can forge a `Str`: read the
+it. No program can forge a `Str` from fields: read the
 pointer with `s.ptr()` and the length with `s.len()` or `len(s)`, and build one
 from bytes you already have with the constructors in that file:
 
@@ -264,40 +277,42 @@ let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must
 let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
 let c = Str.from_bytes(buf.slice(2, 6))   // a part of it
 let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
-                                      // Str(ptr = p, len = n) is an error outside std/str: private fields
+                                      // Str(ptr = p, len = n) is an error: the fields are private
 ```
 
 ## Array and Map
 
-Like `Str`, `Array` and `Map` are declared in the prelude, in `std/array.pmr` and
-`std/map.pmr`, and every `Array(X)` and `Map(K, V)` is the compiler's builtin type that
-declaration stands for. Their fields are private: `pub struct Array[T] { ptr: *mut T,
-len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int).with_cap(8)`,
-`Array(u8).with_len(n)`, `Map(Str, int).with_cap(32)` and `String.with_cap(64)` are the constructors:
-`#builtin` functions of the prelude (`pub #builtin fn with_cap[T](cap: int) -> Array(T)` and so on), which
-have no body, because the compiler supplies the code, and are allowed in the prelude only. `String` is in the prelude too, `std/string.pmr`, with private fields; `s.ptr()` is its
-read-only buffer address. Literals, indexing and every builtin work as ever. Read the buffer with the accessors in `std/array.pmr`:
+Like `Str`, `Array`, `Map` and `String` are declared in the prelude, in `std/array.pmr`, `std/map.pmr` and
+`std/string.pmr`, and every `Array(X)` and `Map(K, V)` is the compiler's builtin type that declaration stands
+for: `pub #builtin struct Array[T]`, `pub #builtin struct Map[K, V]`, with no fields, since the layout is the
+compiler's and private. `Array(int).with_cap(8)`, `Array(u8).with_len(n)`, `Map(Str, int).with_cap(32)` and
+`String.with_cap(64)` are the constructors: `#builtin` functions (`pub #builtin fn with_cap[T](cap: int) ->
+Array(T)` and so on) with no body, because the compiler supplies the code. `#builtin` is allowed in `std/` only.
+Literals, indexing and every builtin work as ever, and read the buffer with the accessors:
 
 ```
-let p = a.ptr()              // *T, read-only: any Array, also an empty one
+let p = a.ptr()              // *T, read-only: any Array, also an empty one; s.ptr() on a Str or String
 f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not empty
-len(a)  a.len()  cap(a)      // as before; a.ptr, a.len, a.cap are private
+len(a)  a.len()  cap(a)      // a.ptr, a.len, a.cap as fields are private
 let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = cap = 3, nothing copied
 ```
 
-`from_ptr` is a function in `std/array.pmr` (`pub #unsafe fn from_ptr[T](p: *T, n: int) -> Array(T)`),
-so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine).
+`from_ptr` is declared `pub #unsafe #builtin fn from_ptr[T](p: *T, n: int) -> Array(T)`, and a call is
+checked against that signature, so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine).
+Two notations exist only in these declarations: `values: ...` for the arguments of `println` and its kin, and
+`#any` for a parameter that no single type describes (the comparator block of `sort`, the result of `ok`).
 
 ## Loops and blocks
 
 ```
 for i in 0..n { }            // range
 for x in arr { }             // copies; for i, x in arr gives the index too
-for mut p in arr { }         // p: *mut T into arr; arr is let mut, or a *mut Array
+for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p in mut a` when a is a *mut Array
 for p in &arr { }            // p: *T, read-only pointers
-for k, v in map { }          // for k, mut v in map gives v: *mut V
-for h, s in pool { }         // a user type: its each (each_mut for mut), see Pools and index overloading
+for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
+for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
 for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
+// the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
 
@@ -328,7 +343,7 @@ offscreen `target` and `read_rgb` for headless frames.
 
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
-`std/str`, `std/array` and `std/map` are the prelude (see Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
 wasm too, through the host in `rt/wasm/host.mjs`.
@@ -366,8 +381,7 @@ A panic prints its message at `file:line`, then the chain of calls that led to i
 innermost first, one line per frame with the line of the call:
 
 ```
-std/pool.pmr:81: panic: Pool full
-  at std/pool.pmr:81 in insert
+game/world.pmr:40: panic: Pool full
   at game/world.pmr:40 in spawn
   at main.pmr:9 in main
 ```

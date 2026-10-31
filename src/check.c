@@ -5,7 +5,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
-u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE;
+u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE, prelude_core_mod = NONE;
 VecU32 fn_order;
 VecU32 static_order;
 
@@ -31,7 +31,9 @@ const char *bi_names[] = {
 	"asin", "acos", "atan", "fmod", "sort",
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
-	"#with_cap", "#with_len",   /* not identifiers: only a #builtin fn reaches them */
+	"#with_cap", "#with_len", "#ptr", "#from_ptr",   /* not identifiers: only a #builtin fn declaration reaches them */
+	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
+	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
 };
 static StrId bi_ids[BI_COUNT];
@@ -46,7 +48,7 @@ static int mem_builtin(StrId name) {
 }
 /* the builtins whose call carries #unsafe */
 static int bi_is_marked(int b) {
-	return b == BI_FORGET || b == BI_MOVE_OUT || b == BI_MEM_AT || b == BI_MEM_ALLOC || b == BI_MEM_ALLOC_ZEROED || b == BI_MEM_WRITE || b == BI_MEM_COPY;
+	return b == BI_FROM_PTR || b == BI_FORGET || b == BI_MOVE_OUT || b == BI_MEM_AT || b == BI_MEM_ALLOC || b == BI_MEM_ALLOC_ZEROED || b == BI_MEM_WRITE || b == BI_MEM_COPY;
 }
 
 /* ---- module scope: (module, name) -> decl ---- */
@@ -109,6 +111,7 @@ static const char *mod_shown(u32 m) {
 	if (m == prelude_array_mod) return "array";
 	if (m == prelude_map_mod) return "map";
 	if (m == prelude_string_mod) return "string";
+	if (m == prelude_core_mod) return "core";
 	return str_of(mods.v[m].name);
 }
 
@@ -164,9 +167,9 @@ static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 static void fill_type(u32 d, TypeId t);
 
 static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
-	if (d == array_decl || d == map_decl) {
-		/* inside the prelude Array(T) and Map(K, V) are the builtin types, whose declaration is this struct */
-		TypeId bt = d == array_decl ? type_array(args[0]) : type_map(args[0], args[1]);
+	if (d == array_decl || d == map_decl || d == pool_decl || d == handle_decl) {
+		/* Array(T), Map(K, V), Pool(T) and Handle(T) are the builtin types: never instantiated, the declaration is only theirs */
+		TypeId bt = d == array_decl ? type_array(args[0]) : d == map_decl ? type_map(args[0], args[1]) : d == pool_decl ? type_pool(args[0]) : type_handle(args[0]);
 		type_seed_fields(bt);
 		return bt;
 	}
@@ -323,6 +326,7 @@ static TypeId resolve_type(u32 n) {
 		return type_result(ok, e);
 	}
 	case N_TY_NAME: return resolve_type_name(n, 1);
+	case N_TY_ANY: return T_BAD_ID;   /* `...` and #any: the builtin checks that parameter itself */
 	case N_TY_ANON: {
 		TypeId t = type_new(TY_STRUCT, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = NB(n);
@@ -370,43 +374,67 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 
 /* ---- collection ---- */
 
-/* std/array.pmr and std/map.pmr declare the generic structs every Array(T) and Map(K, V) stands for,
-   as std/str.pmr does for Str. Only the shape is checked: both are private-field structs. */
-static void bind_prelude_generic(u32 d, u32 n, int is_array) {
-	static const char *want_array[3] = {"ptr", "len", "cap"};
-	u32 grec, gft;
-	int same = NK(n) == N_STRUCT && NB(n) == (is_array ? 3u : 1u) && generic_params(n, &grec, &gft);
-	for (u32 i = 0; same && i < NB(n); i++) {
-		u32 f = extra.v[NA(n) + i];
-		same = TOKSTR(NT(f)) == intern_c(is_array ? want_array[i] : "handle") && !(NF(f) & F_PUB);
-	}
-	if (!same) error_at(NT(n), is_array ? "Array in the prelude is declared as struct Array[T] { ptr: *mut T, len: int, cap: int }, all private"
-	                                    : "Map in the prelude is declared as struct Map[K, V] { handle: *mut u8 }, private");
-	if (is_array) array_decl = d; else map_decl = d;
-	/* types made before the declaration was known */
-	for (u32 t = 0; t < types.n; t++) if (types.v[t].kind == (is_array ? TY_ARRAY : TY_MAP) && types.v[t].decl == NONE) types.v[t].decl = d;
+/* the std files that declare builtins, by name */
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_OTHER };
+static int std_kind(u32 mi) {
+	if (!mods.v[mi].is_std) return SK_NONE;
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool"};
+	const char *n = str_of(mods.v[mi].std_name);
+	for (int i = 0; i < 7; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	return SK_OTHER;
 }
 
-/* #builtin fn: no body, the compiler runs its own code for the call. Only the prelude has them, and only
-   the names below, each for the type its module declares. */
-static void bind_builtin_fn(u32 d, u32 n, u32 mi) {
-	static const struct { u32 *mod; const char *name; int bi; } known[] = {
-		{&prelude_array_mod, "with_cap", BI_WITH_CAP}, {&prelude_array_mod, "with_len", BI_WITH_LEN}, {&prelude_array_mod, "slice", BI_SLICE},
-		{&prelude_map_mod, "with_cap", BI_WITH_CAP},
-		{&prelude_string_mod, "with_cap", BI_WITH_CAP}, {&prelude_string_mod, "slice", BI_SLICE},
-		{&prelude_mod, "slice", BI_SLICE},
-	};
+/* #builtin struct: no fields, the compiler binds it to its own type and supplies the layout. Only std
+   declares them, and only these: Str and String (fixed type ids), Array, Map, Pool and Handle (generic). */
+static int bind_builtin_struct(u32 d, u32 n, int sk) {
 	StrId name = decls.v[d].name;
-	if (mi != prelude_mod && mi != prelude_array_mod && mi != prelude_map_mod && mi != prelude_string_mod) {
-		error_at(NT(n), "#builtin fn is only for the std prelude");
-		return;
+	const char *nm = str_of(name);
+	u32 grec, gft;
+	int generic = generic_params(n, &grec, &gft);
+	u32 np = generic ? extra.v[grec] : 0;
+	int ok = NK(n) == N_STRUCT;
+	if (ok && sk == SK_STR && !strcmp(nm, "Str") && !generic) { decls.v[d].type = T_STR_ID; types.v[T_STR_ID].decl = d; return 1; }
+	if (ok && sk == SK_STRING && !strcmp(nm, "String") && !generic) { decls.v[d].type = T_STRING_ID; types.v[T_STRING_ID].decl = d; string_decl = d; return 1; }
+	u32 *slot = NULL; int kind = 0;
+	if (ok && sk == SK_ARRAY && !strcmp(nm, "Array") && np == 1) { slot = &array_decl; kind = TY_ARRAY; }
+	else if (ok && sk == SK_MAP && !strcmp(nm, "Map") && np == 2) { slot = &map_decl; kind = TY_MAP; }
+	else if (ok && sk == SK_POOL && !strcmp(nm, "Pool") && np == 1) { slot = &pool_decl; kind = TY_POOL; }
+	else if (ok && sk == SK_POOL && !strcmp(nm, "Handle") && np == 1) { slot = &handle_decl; kind = TY_HANDLE; }
+	if (!slot) { error_at(NT(n), "the compiler has no builtin type %s%s", nm, generic ? "" : " (or not with these type parameters)"); return 0; }
+	*slot = d;
+	/* types made before the declaration was known */
+	for (u32 t = 0; t < types.n; t++) if (types.v[t].kind == kind && types.v[t].decl == NONE) types.v[t].decl = d;
+	return 1;
+}
+
+/* the builtin a #builtin fn of this std file stands for, or 0. Names are the table's, except the few
+   that are not identifiers there, and the pool's, which share names with Map's and Array's. */
+static int builtin_for(int sk, StrId name) {
+	const char *nm = str_of(name);
+	if (sk == SK_MEM) return mem_builtin(name);
+	if (sk == SK_POOL) {
+		static const struct { const char *n; int bi; } pool[] = {
+			{"make", BI_POOL_MAKE}, {"insert", BI_POOL_INSERT}, {"remove", BI_POOL_REMOVE}, {"has", BI_POOL_HAS}, {"len", BI_POOL_LEN},
+			{"cap", BI_POOL_CAP}, {"clear", BI_POOL_CLEAR}, {"slot", BI_POOL_SLOT}, {"eq", BI_POOL_EQ}, {"index", BI_POOL_INDEX},
+			{"index_mut", BI_POOL_INDEX_MUT}, {"each", BI_POOL_EACH}, {"each_mut", BI_POOL_EACH_MUT}, {"free", BI_POOL_FREE},
+		};
+		for (u32 i = 0; i < sizeof pool / sizeof *pool; i++) if (!strcmp(nm, pool[i].n)) return pool[i].bi;
+		return 0;
 	}
-	for (u32 i = 0; i < sizeof known / sizeof *known; i++)
-		if (*known[i].mod == mi && name == intern_c(known[i].name)) {
-			decls.v[d].flags |= DF_BUILTIN; decls.v[d].aux2 = (u32)known[i].bi;
-			return;
-		}
-	error_at(NT(n), "the compiler has no builtin %s for this module", str_of(name));
+	if (!strcmp(nm, "with_cap")) return BI_WITH_CAP;
+	if (!strcmp(nm, "with_len")) return BI_WITH_LEN;
+	if (!strcmp(nm, "ptr")) return BI_PTR;
+	if (!strcmp(nm, "from_ptr")) return BI_FROM_PTR;
+	for (int b = 1; b < BI_WITH_CAP; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) return b;
+	return 0;
+}
+
+/* #builtin fn: no body, the compiler runs its own code for the call. Only std has them. */
+static void bind_builtin_fn(u32 d, u32 n, int sk) {
+	StrId name = decls.v[d].name;
+	int bi = builtin_for(sk, name);
+	if (!bi) { error_at(NT(n), "the compiler has no builtin %s for this module", str_of(name)); return; }
+	decls.v[d].flags |= DF_BUILTIN; decls.v[d].aux2 = (u32)bi;
 }
 
 static void collect_module(u32 mi) {
@@ -435,33 +463,33 @@ static void collect_module(u32 mi) {
 			continue;
 		}
 		if (module_lookup(mi, name) >= 0) { error_at(NT(n), "%s already declared", str_of(name)); continue; }
-		int is_prelude_str = mi == prelude_mod && kind == D_TYPE && name == S_Str;
-		int is_prelude_array = mi == prelude_array_mod && kind == D_TYPE && name == S_Array;
-		int is_prelude_map = mi == prelude_map_mod && kind == D_TYPE && name == S_Map;
-		int is_prelude_string = mi == prelude_string_mod && kind == D_TYPE && name == S_String;
-		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str && !is_prelude_array && !is_prelude_map && !is_prelude_string) error_at(NT(n), "%s is a builtin type", str_of(name));
+		int sk = std_kind(mi);
+		int is_bstruct = NK(n) == N_STRUCT && NX(n);
+		int is_bfn = NK(n) == N_FN && NX(n);
+		if ((is_bstruct || is_bfn) && sk == SK_NONE) { error_at(NT(n), "#builtin is only for std/"); continue; }
+		/* a std struct named like a builtin type must be that builtin type's declaration */
+		int own_name = is_bstruct && ((sk == SK_STR && name == S_Str) || (sk == SK_STRING && name == S_String) || (sk == SK_ARRAY && name == S_Array) || (sk == SK_MAP && name == S_Map));
+		if (kind == D_TYPE && is_builtin_type_name(name) && !own_name) error_at(NT(n), "%s is a builtin type", str_of(name));
 		u32 d = new_decl(kind, mi, name, n, NT(n));
 		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
 		if (kind == D_STATIC && (NF(n) & F_MUT)) decls.v[d].flags |= DF_MUT;
 		if (kind == D_STATIC && !(NF(n) & F_MUT)) decls.v[d].flags |= DF_RO;
 		mtab_put(mi, name, d);
 		node_ref[n] = d;
-		if (is_prelude_array || is_prelude_map) bind_prelude_generic(d, n, is_prelude_array);
-		if (kind == D_FN && NX(n)) bind_builtin_fn(d, n, mi);
+		if (is_bfn) bind_builtin_fn(d, n, sk);
 		u32 grec, gft;
+		if (is_bstruct) {
+			/* the declaration is THE type: the compiler's id or generic stands for it */
+			bind_builtin_struct(d, n, sk);
+			if (generic_params(n, &grec, &gft)) decls.v[d].flags |= DF_GENERIC;
+			continue;
+		}
 		if ((kind == D_TYPE || kind == D_FN) && generic_params(n, &grec, &gft)) {
 			/* generic: nothing to resolve until it is instantiated */
 			decls.v[d].flags |= DF_GENERIC;
 			continue;
 		}
-		if (is_prelude_string) {
-			if (NK(n) != N_STRUCT) error_at(NT(n), "String in the prelude must be a struct");
-			decls.v[d].type = T_STRING_ID; types.v[T_STRING_ID].decl = d; string_decl = d;
-		} else if (is_prelude_str) {
-			/* the declaration of Str is THE Str: the builtin type id stands for this struct */
-			if (NK(n) != N_STRUCT) error_at(NT(n), "Str in the prelude must be a struct");
-			decls.v[d].type = T_STR_ID; types.v[T_STR_ID].decl = d;
-		} else if (kind == D_TYPE) {
+		if (kind == D_TYPE) {
 			int tk = NK(n) == N_STRUCT || NK(n) == N_ERROR ? TY_STRUCT : NK(n) == N_UNION ? TY_UNION : TY_ERRSET;
 			TypeId t = type_new(tk, name);
 			types.v[t].decl = d;
@@ -498,28 +526,8 @@ static void fill_type(u32 d, TypeId t) {
 	u32 n = decls.v[d].node;
 	u32 save_mod = cur_mod;
 	cur_mod = decls.v[d].mod;
-	if (t == T_STR_ID) {
-		/* the fields were seeded by types_init: the declaration must say the same */
-		u32 start = NA(n), count = NB(n);
-		int same = NK(n) == N_STRUCT && count == 2;
-		for (u32 i = 0; same && i < 2; i++) {
-			u32 f = extra.v[start + i];
-			TField want = tfields.v[types.v[T_STR_ID].fields + i];
-			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type && !(NF(f) & F_PUB);
-		}
-		if (!same) error_at(decls.v[d].tok, "Str is declared as struct Str { ptr: *u8, len: int }, both fields private");
-		cur_mod = save_mod;
-		return;
-	}
-	if (t == T_STRING_ID) {
-		u32 start = NA(n), count = NB(n);
-		int same = NK(n) == N_STRUCT && count == 3;
-		for (u32 i = 0; same && i < 3; i++) {
-			u32 f = extra.v[start + i];
-			TField want = tfields.v[types.v[T_STRING_ID].fields + i];
-			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type && !(NF(f) & F_PUB);
-		}
-		if (!same) error_at(decls.v[d].tok, "String is declared as struct String { ptr: *mut u8, len: int, cap: int }, all private");
+	if (t == T_STR_ID || t == T_STRING_ID) {
+		/* a #builtin struct has no fields in source: types_init seeded the private ones the runtime lays out */
 		cur_mod = save_mod;
 		return;
 	}
@@ -667,6 +675,7 @@ static void resolve_sigs(void) {
 		Decl *dd = &decls.v[d];
 		cur_mod = dd->mod;
 		u32 n = dd->node;
+		if (dd->kind == D_FN && (dd->flags & DF_BUILTIN)) continue;   /* the compiler's code: no body, no instances, no Sig */
 		if (dd->kind == D_FN && (dd->flags & DF_GENERIC)) {
 			/* instances get signatures; here only whether it is inline */
 			u32 rec = NA(n);
@@ -1634,7 +1643,7 @@ static TypeId check_index(u32 n) {
 	int sup = suppress_use;
 	TypeId bt = check_expr(NA(n), NONE);
 	write_ctx = 0;
-	if (is_user_type(bt)) return index_by_call(n, bt, w);
+	if (is_user_type(bt) || types.v[types.v[bt].kind == TY_PTR ? types.v[bt].a : bt].kind == TY_POOL) return index_by_call(n, bt, w);   /* Pool's index is a builtin fn in std/pool.pmr */
 	suppress_use = 0;
 	TypeId it = check_value(NB(n), NONE, MV_BORROW);
 	suppress_use = sup;
@@ -1943,7 +1952,7 @@ static void unify(TypeId p, TypeId a, TypeId *bound) {
 		return;
 	case TY_PTR: unify(pt->a, at->kind == TY_PTR ? at->a : a, bound); return;   /* *T also takes a T place */
 	case TY_OPT: unify(pt->a, at->kind == TY_OPT ? at->a : a, bound); return;   /* a T lifts into ?T */
-	case TY_ARRAY: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
+	case TY_ARRAY: case TY_POOL: case TY_HANDLE: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
 	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
 	case TY_FIXED: if (at->kind == TY_FIXED && at->b == pt->b) unify(pt->a, at->a, bound); return;
 	case TY_STRUCT: case TY_UNION: {
@@ -1975,34 +1984,35 @@ static int all_bound(u32 d, const TypeId *bound, u32 np, u32 tok, const char *wh
 	return 1;
 }
 
-/* f[T, U](...): the written type arguments bind the type parameters in order, all of them */
-static u32 explicit_call(u32 n, u32 d) {
+/* f[T, U](...): the written type arguments bind the type parameters in order, all of them; 0 after an error */
+static int explicit_bound(u32 n, u32 d, TypeId *bound, u32 *pntp) {
 	u32 rec = NB(n), at = rec + 1 + extra.v[rec];
 	u32 nt = extra.v[at];
-	TypeId bound[16]; u32 ntp = placeholders(d, bound);
+	TypeId ph[16]; u32 ntp = placeholders(d, ph);
 	const char *fname = str_of(decls.v[d].name);
 	if (nt != ntp) {
 		error_at(NT(n), "%s takes %u type argument%s, got %u", fname, ntp, ntp == 1 ? "" : "s", nt);
-		return NONE;
+		return 0;
 	}
 	int bad = 0;
 	for (u32 i = 0; i < nt; i++) {
 		bound[i] = resolve_type(extra.v[at + 1 + i]);
 		if (types.v[bound[i]].kind == TY_BAD) bad = 1;
 	}
-	if (bad) return NONE;
-	return instantiate_fn(d, bound, ntp, NT(n));
+	*pntp = ntp;
+	return !bad;
 }
 
 /* type parameters a constructor call `Pool(Ship).make(8)` already binds, for infer_call to take once */
 static TypeId ctor_seed[16];
 static int ctor_seeded;
 
-/* the instance a call of generic function d needs, from its arguments */
-static u32 infer_call(u32 n, u32 d, TypeId exp) {
+/* the type arguments a call of generic function d binds: the written ones, or those the arguments and the
+   expected type decide; 0 after an error */
+static int infer_bound(u32 n, u32 d, TypeId exp, TypeId *bound, u32 *pntp) {
 	TypeId seed[16]; int seeded = ctor_seeded;
 	memcpy(seed, ctor_seed, sizeof seed); ctor_seeded = 0;
-	if (NF(n) & F_TARGS) return explicit_call(n, d);
+	if (NF(n) & F_TARGS) return explicit_bound(n, d, bound, pntp);
 	u32 node = decls.v[d].node, rec = NA(node);
 	u32 ps = extra.v[rec], np = extra.v[rec + 1];
 	TypeId ph[16]; u32 ntp = placeholders(d, ph);
@@ -2022,7 +2032,7 @@ static u32 infer_call(u32 n, u32 d, TypeId exp) {
 			for (u32 j = 0; j < np && j < 64; j++) if (TOKSTR(NT(extra.v[ps + j])) == TOKSTR(NT(a))) res[j] = NA(a);
 		} else if (pos < np && pos < 64) res[pos++] = a;
 	}
-	TypeId bound[16]; for (u32 i = 0; i < 16; i++) bound[i] = seeded ? seed[i] : NONE;
+	for (u32 i = 0; i < 16; i++) bound[i] = seeded ? seed[i] : NONE;
 	/* the u32 *call_args buffer is shared: peek_arg may check nested calls, so copy first */
 	u32 args[64]; for (u32 j = 0; j < np && j < 64; j++) args[j] = res[j];
 	/* a nested call in an argument refills the shared argument buffer: keep this call's */
@@ -2034,7 +2044,15 @@ static u32 infer_call(u32 n, u32 d, TypeId exp) {
 	call_args = argbuf.v; call_nargs = argbuf.n;
 	/* a parameter only the return type mentions comes from the type the context expects */
 	if (exp != NONE) for (u32 i = 0; i < ntp; i++) if (bound[i] == NONE) { unify(retpat, exp, bound); break; }
-	if (!all_bound(d, bound, ntp, NT(n), str_of(decls.v[d].name))) return NONE;
+	if (!all_bound(d, bound, ntp, NT(n), str_of(decls.v[d].name))) return 0;
+	*pntp = ntp;
+	return 1;
+}
+
+/* the instance a call of generic function d needs, from its arguments */
+static u32 infer_call(u32 n, u32 d, TypeId exp) {
+	TypeId bound[16]; u32 ntp;
+	if (!infer_bound(n, d, exp, bound, &ntp)) return NONE;
 	return instantiate_fn(d, bound, ntp, NT(n));
 }
 
@@ -2125,9 +2143,98 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	return set_type(n, rt);
 }
 
+/* the builtins whose declaration carries a real signature, and whose calls are checked against it */
+static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE); }
+
+/* A call of a #builtin fn declared with a real signature. It is checked against that signature as a call
+   of a generic fn is: the type parameters are bound from the written type arguments, a constructor's type,
+   the arguments and the expected type, and the parameters resolved under them; the arguments get the same
+   modes, marks and messages as any call's. Nothing is instantiated: the Sig exists for this call only.
+   Then the call goes to gen as a builtin, its arguments in parameter order. */
+static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
+	int bi = (int)decls.v[d].aux2;
+	int marked = in_unsafe;
+	in_unsafe = 0;
+	const char *fname = str_of(decls.v[d].name);
+	u32 node = decls.v[d].node, rec = NA(node);
+	u32 ps = extra.v[rec], np = extra.v[rec + 1];
+	TypeId bound[16]; u32 ntp = 0;
+	if (decls.v[d].flags & DF_GENERIC) {
+		if (!infer_bound(n, d, exp, bound, &ntp)) { check_args_loose(0, 1); return set_type(n, T_BAD_ID); }
+	} else if (NF(n) & F_TARGS) {
+		error_at(NT(n), "%s is not generic, it takes no type arguments", fname);
+		check_args_loose(0, 1);
+		return set_type(n, T_BAD_ID);
+	}
+	u32 sp0 = sparams.n, sg0 = sigs.n;
+	TEnv save = tenv; u32 save_mod = cur_mod;
+	cur_mod = decls.v[d].mod;
+	if (ntp) tenv_set(decl_tparams(d, NULL), bound); else tenv.n = 0;
+	Sig s = {0};
+	s.pstart = sparams.n; s.np = np; s.node = node; s.decl = d; s.local_first = s.local_end = NONE; s.link = NONE;
+	s.is_unsafe = (NF(node) & F_UNSAFEFN) != 0;
+	for (u32 i = 0; i < np; i++) {
+		u32 p = extra.v[ps + i];
+		SigParam sp = {TOKSTR(NT(p)), resolve_type(NA(p)), (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE};
+		vpush(sparams, sp);
+	}
+	u32 ret = extra.v[rec + 2];
+	s.ret = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
+	tenv = save; cur_mod = save_mod;
+	vpush(sigs, s);
+	u32 sig_id = sigs.n - 1;
+	if (s.is_unsafe && !marked) error_at(NT(n), "%s is unsafe, write #unsafe %s(...)", fname, fname);
+	u32 fb = for_block_body; for_node_cur = NONE;
+	u32 res = check_args(n, sig_id, fname, 0);
+	for_block_body = fb;
+	TypeId rt = sigs.v[sig_id].ret;
+	sparams.n = sp0; sigs.n = sg0;
+	/* gen reads the arguments as a builtin call's: a count, then one node per parameter */
+	u32 arec = extra.n;
+	vpush(extra, np);
+	for (u32 j = 0; j < np; j++) vpush(extra, extra.v[res + j]);
+	node_aux[n] = arec;
+	node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi;
+	if (bi == BI_POOL_CLEAR && np == 1 && types.v[rt].kind == TY_NOTHING) {
+		TypeId pt = node_type[extra.v[res]];
+		if (types.v[pt].kind == TY_PTR) pt = types.v[pt].a;
+		if (types.v[pt].kind == TY_POOL && type_is_own(types.v[pt].a)) error_at(NT(n), "no clear for %s: elements are own, use pool::free", type_str(pt));
+	}
+	if (types.v[rt].kind == TY_NEVER) reach = 0;
+	return set_type(n, rt);
+}
+
+/* the builtins that exist only as for-loop sources, called as a loop's iterator */
+static int bi_loop_only(int b) { return b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE; }
+
+/* a call of the builtin that declaration d stands for, from a dot-call or a qualified name */
+static TypeId call_builtin_decl(u32 n, u32 d, TypeId exp, int mark, int via_dot) {
+	int b = (int)decls.v[d].aux2;
+	if (bi_loop_only(b)) {
+		error_at(NT(n), "%s hands out each element: write for x in %s(...) { ... }", str_of(decls.v[d].name), str_of(decls.v[d].name));
+		check_args_loose(0, 1);
+		return set_type(n, T_BAD_ID);
+	}
+	in_unsafe = mark;
+	if (bi_has_sig(b)) return finish_builtin_sig_call(n, d, exp);
+	node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b;
+	(void)via_dot;
+	return check_builtin(n, b, exp);
+}
+
 /* the return type of declaration d, with its type parameters (if any) as placeholders */
 static TypeId fn_ret_pattern(u32 d, TypeId *ph, u32 *ntp) {
-	if (!(decls.v[d].flags & DF_GENERIC)) { *ntp = 0; return sigs.v[decls.v[d].aux].ret; }
+	if (!(decls.v[d].flags & DF_GENERIC)) {
+		*ntp = 0;
+		if (decls.v[d].flags & DF_BUILTIN) {   /* has no Sig: read its result type off the declaration */
+			u32 ret = extra.v[NA(decls.v[d].node) + 2], save_mod = cur_mod;
+			cur_mod = decls.v[d].mod;
+			TypeId r = ret != NONE ? resolve_type(ret) : T_NOTHING_ID;
+			cur_mod = save_mod;
+			return r;
+		}
+		return sigs.v[decls.v[d].aux].ret;
+	}
 	u32 ret = extra.v[NA(decls.v[d].node) + 2];
 	*ntp = placeholders(d, ph);
 	TEnv save = tenv; u32 save_mod = cur_mod;
@@ -2145,7 +2252,7 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP || ty->kind == TY_POOL || ty->kind == TY_HANDLE) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
@@ -2201,17 +2308,20 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (decls.v[fd].flags & DF_BUILTIN) {
 		/* Array(T).with_cap(n) and friends: the compiler's own constructor, the type as written is the result */
 		int bi = (int)decls.v[fd].aux2;
-		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN) {
+		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN && bi != BI_FROM_PTR && bi != BI_POOL_MAKE) {
 			error_at(NT(n), "%s is not a constructor, call it on a value: x.%s(...)", str_of(fname), str_of(fname));
 			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 		}
-		if (written == NONE) {
-			error_at(NT(n), "%s.%s needs its type arguments: %s(...).%s(n)", str_of(first), str_of(fname), str_of(first), str_of(fname));
-			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+		if (bi == BI_WITH_CAP || bi == BI_WITH_LEN) {
+			if (written == NONE) {
+				error_at(NT(n), "%s.%s needs its type arguments: %s(...).%s(n)", str_of(first), str_of(fname), str_of(first), str_of(fname));
+				check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+			}
+			ctor_written = written;
+			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi; in_unsafe = mark;
+			return check_builtin(n, bi, exp);
 		}
-		ctor_written = written;
-		node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi; in_unsafe = mark;
-		return check_builtin(n, bi, exp);
+		/* from_ptr and Pool's make carry real signatures: checked like a generic fn's, below */
 	}
 	if (written != NONE && (decls.v[fd].flags & DF_GENERIC)) {
 		TypeId seed[16]; for (u32 i = 0; i < 16; i++) seed[i] = NONE;
@@ -2219,7 +2329,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 		memcpy(ctor_seed, seed, sizeof seed); ctor_seeded = 1;
 	}
 	in_unsafe = mark;
-	TypeId rt = finish_user_call(n, (u32)fd, exp);
+	TypeId rt = (decls.v[fd].flags & DF_BUILTIN) ? finish_builtin_sig_call(n, (u32)fd, exp) : finish_user_call(n, (u32)fd, exp);
 	ctor_seeded = 0;
 	if (written != NONE && types.v[rt].kind != TY_BAD && ctor_base(rt) != written)
 		error_at(NT(n), "%s.%s returns %s, not %s", str_of(first), str_of(fname), type_str(rt), type_str(written));
@@ -2229,9 +2339,16 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 /* a #builtin fn is reached as Type.name(...) or x.name(...), never by its own name */
 static void builtin_fn_misuse(u32 n, u32 d) {
 	StrId name = decls.v[d].name;
-	if (decls.v[d].aux2 == BI_SLICE) error_at(NT(n), "slice is called on a value: x.slice(i, j)");
-	else error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
+	int bi = (int)decls.v[d].aux2;
+	if (bi == BI_SLICE) error_at(NT(n), "slice is called on a value: x.slice(i, j)");
+	else if (bi == BI_WITH_CAP || bi == BI_WITH_LEN) error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
+	else error_at(NT(n), "%s is a #builtin fn: call it on a value, x.%s(...), or through its module, module::%s(...)", str_of(name), str_of(name), str_of(name));
 	check_args_loose(0, 0);
+}
+/* a #builtin fn named through its module, module::f(...): constructors and slice are called the other way */
+static int builtin_by_module_ok(u32 d) {
+	int bi = (int)decls.v[d].aux2;
+	return bi != BI_WITH_CAP && bi != BI_WITH_LEN && bi != BI_SLICE;
 }
 /* can x.slice(a, b) take a receiver of this type without a prelude function: a [N]T or a pointer to one */
 static int fixed_slice_recv(TypeId t) {
@@ -2251,7 +2368,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		gather_args(n, recv);
 		if (d != NONE) {
 			in_unsafe = mark;
-			if (decls.v[d].flags & DF_BUILTIN) { int b = (int)decls.v[d].aux2; node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
+			if (decls.v[d].flags & DF_BUILTIN) return call_builtin_decl(n, d, exp, mark, 1);
 			return finish_user_call(n, d, exp);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
@@ -2321,7 +2438,11 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		visible((u32)d, NT(callee));
-		if (decls.v[d].flags & DF_BUILTIN) { builtin_fn_misuse(n, (u32)d); return set_type(n, T_BAD_ID); }
+		if (decls.v[d].flags & DF_BUILTIN) {
+			if (!builtin_by_module_ok((u32)d)) { builtin_fn_misuse(n, (u32)d); return set_type(n, T_BAD_ID); }
+			node_ref[callee] = (u32)d;
+			return call_builtin_decl(n, (u32)d, exp, mark, 0);
+		}
 		node_ref[callee] = (u32)d;
 		in_unsafe = mark;
 		return finish_user_call(n, (u32)d, exp);
@@ -3365,7 +3486,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		else if (type_is_num(t)) {}
 		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || type_payloadless(t))) {}
 		else if (ty->kind == TY_STR || ty->kind == TY_STRING) error_at(NT(n), "Str has no %s, use eq", tok_name(op));
-		else if (ty->kind == TY_STRUCT || ty->kind == TY_UNION) error_at(NT(n), "%s has no %s, write eq", type_str(t), tok_name(op));
+		else if (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_HANDLE) error_at(NT(n), "%s has no %s, write eq", type_str(t), tok_name(op));
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
 		return set_type(n, T_BOOL_ID);
 	}
@@ -3738,6 +3859,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 }
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: read-only slots, writable slots, a consumed pool */
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
@@ -3764,6 +3886,7 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 		d = lookup_for_call(call, *name, rt);
 		if (d == NONE) return 1;
 	} else return 0;
+	if (decls.v[d].flags & DF_BUILTIN) return 1;   /* a for-loop source the compiler runs: free, chars, split, each */
 	return decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE);
 }
 
@@ -3771,9 +3894,9 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
    the iterator becomes the dot-call v.each() and the loop goes on as one over an inline function */
 static u32 overload_iter(u32 iter, u32 iter_slot, int want_mut) {
 	u32 inner = iter;
-	int marked = 0;
-	if (NK(inner) == N_MARK && NX(inner) == MARK_MUT) { inner = NA(inner); marked = 1; }
-	else if (NK(inner) == N_ADDR) { inner = NA(inner); marked = 1; }
+	int mark = 0;   /* 1 mut x, 2 &mut x, 3 &x */
+	if (NK(inner) == N_MARK && NX(inner) == MARK_MUT) { inner = NA(inner); mark = 1; }
+	else if (NK(inner) == N_ADDR) { inner = NA(inner); mark = (NF(iter) & F_MUT) ? 2 : 3; }
 	TypeId bt = recv_type_peek_w(inner, want_mut);
 	if (!is_user_type(bt)) return iter;
 	TypeId ub = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
@@ -3782,8 +3905,13 @@ static u32 overload_iter(u32 iter, u32 iter_slot, int want_mut) {
 		error_at(NT(iter), "cannot iterate over %s: it has no %s function, in this module or in its own", type_str(ub), fn);
 		return NONE;
 	}
-	if (marked && (NK(iter) == N_MARK || (NF(iter) & F_MUT))) error_at(NT(iter), "write for mut p in x: the mut on the variable is the mark");
-	else if (marked && want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
+	int isptr = types.v[bt].kind == TY_PTR;
+	if (want_mut) {
+		if (mark == 3) error_at(NT(iter), "&a is read-only: write &mut a");
+		else if (mark == 0) error_at(NT(iter), isptr ? "for mut needs mut a" : "for mut needs &mut a");
+		else if (mark == 1 && !isptr) error_at(NT(iter), "mut a needs a *mut pointer: write &mut a");
+		else if (mark == 2 && isptr) error_at(NT(iter), "a is a pointer: write for mut p in mut a");
+	} else if (mark == 1 || mark == 2) error_at(NT(iter), "write for mut p in &mut a");
 	u32 call = mk_dotcall(NT(iter), fn, want_mut ? mk_mut_recv(NT(iter), inner, bt) : iter, NULL, 0);
 	extra.v[iter_slot] = call;
 	return call;
@@ -3821,14 +3949,35 @@ static void check_for(u32 n) {
 		int is_each = !strcmp(nm, "each"), is_eachi = !strcmp(nm, "each_indexed");
 		int builtin_name = is_free || is_drain || is_split || is_chars || is_each || is_eachi;
 		int user = 0;
-		if (!builtin_name) user = 1;
-		else if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); if (lookup_for_call(iter, bname, rt) != NONE) user = 1; }
+		/* the declaration the callee names, when it is a #builtin fn of std */
+		u32 bdecl = NONE;
+		if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && (decls.v[fd].flags & DF_BUILTIN)) bdecl = fd; }
+		else if (NK(NA(iter)) == N_QUAL) {
+			int m = module_lookup(cur_mod, NA(NA(iter)));
+			if (m >= 0 && decls.v[m].kind == D_IMPORT) { int fd = module_lookup(decls.v[m].aux, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
+		}
+		if (bdecl != NONE && decls.v[bdecl].aux2 == BI_POOL_FREE) kind = FK_POOL_FREE;
+		else if (!builtin_name) user = 1;
+		else if (bdecl != NONE) user = 0;
+		else if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && !(decls.v[fd].flags & DF_BUILTIN)) user = 1; }
 		else if (NK(NA(iter)) != N_IDENT || module_lookup(cur_mod, bname) >= 0) user = 1;
 		if (!user) {
 			gather_args(iter, is_dot ? NA(iter) : NONE);
 			u32 args[4]; u32 na = call_nargs; for (u32 i = 0; i < na && i < 4; i++) args[i] = call_args[i];
 			node_cfl[iter] |= C_BUILTIN;
-			if (is_free || is_drain) {
+			if (kind == FK_POOL_FREE) {
+				/* for x in pool::free(own p): the pool is consumed, every live element handed out */
+				node_ref[iter] = BI_POOL_FREE;
+				if (na != 1) error_at(NT(iter), "free takes the pool");
+				if (NK(args[0]) != N_MARK || NX(args[0]) != MARK_OWN) error_at(NT(args[0]), "free consumes the pool: pool::free(own p)");
+				TypeId c = check_value(args[0], NONE, MV_MOVE);
+				node_cfl[args[0]] |= C_ADDR;
+				if (!is_place(NK(args[0]) == N_MARK ? NA(args[0]) : args[0])) node_cfl[args[0]] |= C_TEMP;
+				if (types.v[c].kind == TY_POOL) { vtypes[0] = types.v[c].a; vflags[0] = DF_MUT; }
+				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "free needs a Pool, not %s", type_str(c));
+				cont = args[0];
+				if (nv != 1) error_at(NT(n), "free gives one variable");
+			} else if (is_free || is_drain) {
 				kind = is_free ? FK_FREE : FK_DRAIN;
 				node_ref[iter] = is_free ? BI_FREE : BI_DRAIN;
 				if (na != 1) error_at(NT(iter), "%s takes the array", nm);
@@ -3893,16 +4042,15 @@ static void check_for(u32 n) {
 	} else {
 	plain_iter:;
 		TypeId c;
-		/* `for mut p in a` is the one way to get writable element pointers: the mut on the
-		   variable is the mark, so the container takes no second one */
+		/* `for mut p in &mut a` is the one way to get writable element pointers (`mut a` for a *mut a): the
+		   variable says it is written, the iterator says what is written. mark: 1 mut a, 2 &mut a, 3 &a */
 		int want_mut = nv >= 1 && (vtoks[nv - 1] & MUT_BIT);
-		if (NK(iter) == N_MARK && NX(iter) == MARK_MUT) {
-			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "a");
-			iter = NA(iter);
-		} else if (NK(iter) == N_ADDR && (NF(iter) & F_MUT)) {
-			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "arr");
-			iter = NA(iter);
-		}
+		int mark = 0;
+		if (NK(iter) == N_MARK && NX(iter) == MARK_MUT) mark = 1;
+		else if (NK(iter) == N_ADDR) mark = (NF(iter) & F_MUT) ? 2 : 3;
+		if (mark == 1 || mark == 2) iter = NA(iter);   /* the mark is syntax: the container is typed without it */
+		if (mark == 3 && want_mut) error_at(NT(iter), "&a is read-only: write &mut a");
+		else if (!want_mut && (mark == 1 || mark == 2)) error_at(NT(iter), "write for mut p in &mut a");
 		if (NK(iter) == N_ADDR) {
 			/* read-only element pointers */
 			TypeId pt = check_expr(iter, NONE);
@@ -3911,14 +4059,18 @@ static void check_for(u32 n) {
 			else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
-			if (want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
+			else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
 		} else {
 			write_ctx = want_mut;   /* for mut writes into a place reached through a user index */
 			c = check_container_arg(iter, 0, "for");
 			write_ctx = 0;
 			TypeId it = node_type[iter];
 			if (want_mut) {
-				int ok = types.v[it].kind == TY_PTR ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
+				int isptr = types.v[it].kind == TY_PTR;
+				int ok = isptr ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
+				if (mark == 0 && types.v[c].kind != TY_BAD) { error_at(NT(iter), isptr ? "for mut needs mut a" : "for mut needs &mut a"); ok = 1; }
+				else if (mark == 1 && !isptr && types.v[c].kind != TY_BAD) { error_at(NT(iter), "mut a needs a *mut pointer: write &mut a"); ok = 1; }
+				else if (mark == 2 && isptr && types.v[c].kind != TY_BAD) { error_at(NT(iter), "a is a pointer: write for mut p in mut a"); ok = 1; }
 				if (!ok && types.v[c].kind != TY_BAD) {
 					u32 r = place_root(iter);
 					if (types.v[it].kind == TY_PTR) error_at(NT(iter), "for mut needs a *mut, this is %s", type_str(it));
@@ -3928,25 +4080,32 @@ static void check_for(u32 n) {
 				mutp = 1;
 				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
-				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
+				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in &mut map: keys cannot be written"); }
+				else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
 				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+				else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
 			}
 		}
 		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
-		if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
+		if (kind == FK_POOL || kind == FK_POOL_PTR) {
+			/* every live slot in slot order: the handle and a pointer to the element */
+			if (nv != 2) error_at(NT(n), "the block of each takes 2 variables");
+			vtypes[0] = type_handle(ct->a); vtypes[1] = type_ptr(ct->a, kind == FK_POOL_PTR);
+			mutp = kind == FK_POOL_PTR;
+		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
-			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
+			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in &mut arr, or free");
 			TypeId vt = (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
 		} else {
-			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use for k, v in &map or for k, mut v in map");
+			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use for k, v in &map or for k, mut v in &mut map");
 			vtypes[0] = ct->a;
 			vtypes[1] = kind == FK_MAP_PTR ? type_ptr(ct->b, mutp) : ct->b;
 			if (nv < 1 || nv > 2) error_at(NT(n), "for over a Map gives k or k, v");
@@ -3958,7 +4117,7 @@ static void check_for(u32 n) {
 	vpush(extra, (u32)kind); vpush(extra, nv);
 	for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
 	vpush(extra, cont);
-	int own_elems = kind == FK_FREE || kind == FK_DRAIN;
+	int own_elems = kind == FK_FREE || kind == FK_DRAIN || kind == FK_POOL_FREE;
 	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
@@ -4126,6 +4285,73 @@ static int scan_block_calls(u32 n, StrId name, int depth) {
 	return 0;
 }
 
+/* does the first parameter of builtin declaration d name the nominal type of t (Array, Map, Str, String, Pool, Handle)? */
+static int first_param_is(u32 d, TypeId t) {
+	u32 rec = NA(decls.v[d].node);
+	if (extra.v[rec + 1] == 0) return 0;
+	u32 pn = NA(extra.v[extra.v[rec]]);
+	while (NK(pn) == N_TY_PTR) pn = NA(pn);
+	if (NK(pn) != N_TY_NAME) return 0;
+	const char *want = str_of(extra.v[NB(pn) + 1]);
+	switch (types.v[t].kind) {
+	case TY_ARRAY: return !strcmp(want, "Array");
+	case TY_MAP: return !strcmp(want, "Map");
+	case TY_STR: return !strcmp(want, "Str");
+	case TY_STRING: return !strcmp(want, "String");
+	case TY_POOL: return !strcmp(want, "Pool");
+	case TY_HANDLE: return !strcmp(want, "Handle");
+	}
+	return 0;
+}
+
+/* The std declaration a call of a builtin stands for: among the #builtin fns of its builtin id, the one whose
+   first parameter is the type of the call's first argument (len on a Map is std/map.pmr's, on a String
+   std/string.pmr's), else the first one declared. Kept for documentation and jump to definition, so it is
+   worked out on demand rather than stored per call. */
+u32 builtin_decl_of_call(u32 call) {
+	if (!(node_cfl[call] & C_BUILTIN) || (NK(call) != N_CALL && NK(call) != N_DOTCALL)) return NONE;
+	u32 bi = node_ref[call], rec = node_aux[call];
+	TypeId t0 = NONE;
+	if (rec != NONE && extra.v[rec] > 0) {
+		t0 = node_type[extra.v[rec + 1]];
+		if (t0 != NONE && types.v[t0].kind == TY_PTR) t0 = types.v[t0].a;
+	}
+	u32 best = NONE;
+	for (u32 d = 0; d < decls.n; d++) {
+		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_BUILTIN) || decls.v[d].aux2 != bi) continue;
+		if (t0 != NONE && first_param_is(d, t0)) return d;
+		if (best == NONE) best = d;
+	}
+	return best;
+}
+
+/* POMAR_DECL_MAP=1: lists every call of a builtin with the std declaration it stands for */
+static void print_decl_map(void) {
+	for (u32 n = 0; n < nodes.n; n++) {
+		u32 d = builtin_decl_of_call(n);
+		if (d == NONE) continue;
+		u32 l1, c1, l2, c2;
+		tok_pos(NT(n), &l1, &c1); tok_pos(decls.v[d].tok, &l2, &c2);
+		fprintf(stderr, "%s:%u:%u: %s -> %s:%u\n", mods.v[toks.v[NT(n)].mod].path, l1, c1, str_of(decls.v[d].name), mods.v[decls.v[d].mod].path, l2);
+	}
+}
+
+/* POMAR_RESOLVE_DECLS=1: resolves every #builtin fn signature, so a typo in a std declaration shows up as an error.
+   Generic declarations are never instantiated, so nothing else would read them. */
+static void lint_builtin_decls(void) {
+	for (u32 d = 0; d < decls.n; d++) {
+		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_BUILTIN)) continue;
+		u32 n = decls.v[d].node, rec = NA(n);
+		TEnv save = tenv; u32 save_mod = cur_mod;
+		cur_mod = decls.v[d].mod;
+		TypeId ph[16];
+		if (decls.v[d].flags & DF_GENERIC) { placeholders(d, ph); tenv_set(decl_tparams(d, NULL), ph); } else tenv.n = 0;
+		for (u32 i = 0; i < extra.v[rec + 1]; i++) resolve_type(NA(extra.v[extra.v[rec] + i]));
+		if (extra.v[rec + 2] != NONE) resolve_type(extra.v[rec + 2]);
+		tenv = save; cur_mod = save_mod;
+	}
+}
+
 void check_program(void) {
 	sema_tables_grow();
 	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
@@ -4140,6 +4366,7 @@ void check_program(void) {
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC)) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
 	resolve_sigs();
+	if (getenv("POMAR_RESOLVE_DECLS")) lint_builtin_decls();
 	/* defaults, checked once in an empty function */
 	for (u32 s = 0; s < sigs.n; s++) for (u32 i = 0; i < sigs.v[s].np; i++) {
 		SigParam *sp = &sparams.v[sigs.v[s].pstart + i];
@@ -4193,6 +4420,7 @@ void check_program(void) {
 		if (cyc) error_at(at_tok, "inline function %s calls itself", str_of(decls.v[d].name));
 		free(seen); free(stack.v);
 	}
+	if (getenv("POMAR_DECL_MAP")) print_decl_map();
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];

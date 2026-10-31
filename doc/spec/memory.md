@@ -114,9 +114,11 @@ moves it back. Two fixes, both local: wrap the loop body in `arena { }`, or
 create the container once outside the loop and `clear` it each round.
 
 Objects that come and go for the life of the program need slot reuse: a
-`Pool(T)`. It is not builtin: it is ordinary code in `std/pool`, written
-with the language's own indexing and loop overloading (functions chapter,
-section 3a).
+`Pool(T)`. `Pool` and `Handle` are builtin types of `std/pool`, declared there
+with `#builtin` (no fields, no bodies: the compiler supplies the code, so a
+program with many kinds of pool compiles like one). Indexing and the loops
+are the language's own overloading (functions chapter, section 3a) applied to
+the builtin `index`, `index_mut`, `each` and `each_mut`.
 
 ```
 import "std/pool"
@@ -125,7 +127,7 @@ let h = pool::insert(&mut ships, Ship(...))          // h: pool::Handle(Ship)
 set ships[h].hp -= 10                                // index_mut by handle
 let s = pool::remove(&mut ships, h)                  // the value comes back, the slot is reused
 ships.has(h)                                         // false once removed
-for h, mut s in ships { }                            // each_mut: live slots, h and s
+for h, mut s in &mut ships { }                       // live slots in order, h and s
 for c in pool::free(own conns) { close(own c) }      // a pool of own values is drained like an Array
 ```
 
@@ -137,9 +139,8 @@ next tenant. A handle indexes pools of its element type only, and has no
 until the element is removed. `Pool(T)` is own when `T` is (ownership
 chapter: an instance of a generic struct takes its own-ness from its
 fields), so a pool of own values must be drained with `free`; `clear` is an
-error for them.
-The elements live in raw storage inside the pool, so `Pool(T)` needs
-nothing from the compiler but `#sizeof`, `#cast` for constness and the `mem::` primitives (ffi chapter, 3c).
+error for them. `copy(pool)` copies the live elements with it. The elements
+live in raw storage the runtime allocates when the pool is made.
 
 ## 6. Pointers
 

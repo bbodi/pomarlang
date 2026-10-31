@@ -54,7 +54,7 @@ forms are the same sugar:
 |--------------------|----------------------|----------------|
 | `for x in arr`     | `each(arr)`          | `T`, a copy, plain `T` only |
 | `for x in &arr`    | `each(&arr)`         | `*T`           |
-| `for mut x in arr` | `each(&mut arr)`     | `*mut T`; `arr` is let mut or a `*mut Array` |
+| `for mut x in &mut arr` | `each(&mut arr)` | `*mut T`; `arr` is let mut (`mut arr` for a `*mut Array`) |
 | `for i, x in arr`  | `each_indexed(arr)`  | `int`, `T`     |
 | `for k, v in map`  | `each(map)`          | `K`, `V`       |
 | `for b in s`       | `each(s)`, `s: Str`  | `u8`           |
@@ -62,7 +62,10 @@ forms are the same sugar:
 
 A struct or union of your own is iterated by its `each` function, `for mut`
 by `each_mut` (functions chapter, 3a): `for h, s in pool` is `each(pool)`
-and `for h, mut s in pool` is `each_mut(&mut pool)`.
+and `for h, mut s in &mut pool` is `each_mut(&mut pool)`. The only writable loop
+is `for mut p in &mut a`: `for mut p in a` is the error `for mut needs &mut a`,
+`for p in &mut a` is `write for mut p in &mut a`, and `for mut p in &a` is
+`&a is read-only: write &mut a`.
 
 `for x in arr` on an `Array(File)` is the error `elements are own, use
 &arr, &mut arr, or free`.

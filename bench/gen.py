@@ -97,7 +97,7 @@ def unit(m, k):
              "    arena {",
              "        let mut tmp = Array(common::Vec2).with_cap(32)",
              "        for i in 0..16 { push(&mut tmp, common::Vec2(x = f64(i), y = f64(n - i))) }",
-             "        for mut q in tmp { set q.x = q.x + q.y }",
+             "        for mut q in &mut tmp { set q.x = q.x + q.y }",
              "        for q in &tmp { if q.x > 4.0 { set acc += 1 } }",
              "    }",
              "    let h = common::Handle(id = n)",

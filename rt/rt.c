@@ -845,12 +845,55 @@ i64 rt_map_remove(RtMap *m, const u8 *k) {
 }
 void rt_map_clear(RtMap *m) { memset(MUSED(m), 0, (size_t)m->slots); m->len = 0; }
 
+/* ---- pools: fixed slots, a free list, a generation per slot (odd: in use) ----
+   Pool(T) of std/pool.pmr: these 56 bytes are the whole value, every field 8 bytes on every target. A handle is
+   the generation over the slot index in one 64-bit word. */
+typedef struct { u64 elems, gens, free; i64 len, cap, top, nfree; } RtPool;
+#define PGENS(p) ((uint32_t *)(uintptr_t)(p)->gens)
+#define PFREE(p) ((uint32_t *)(uintptr_t)(p)->free)
+void rt_pool_init(RtPool *p, i64 cap, i64 esize, i64 align, const char *file, i64 line) {
+	if (cap > 0xffffffffll) rt_panic("Pool capacity too large", 23, file, line);
+	p->elems = (u64)(uintptr_t)rt_alloc(cap * (esize ? esize : 1), align);
+	p->gens = (u64)(uintptr_t)rt_alloc(cap * 4, 4);
+	p->free = (u64)(uintptr_t)rt_alloc(cap * 4, 4);
+	p->len = 0; p->cap = cap; p->top = 0; p->nfree = 0;
+}
+/* a slot for a new element; the handle packs the generation over the index */
+i64 rt_pool_take(RtPool *p, const char *file, i64 line) {
+	i64 i;
+	if (p->nfree) i = PFREE(p)[--p->nfree];
+	else if (p->top < p->cap) i = p->top++;
+	else { rt_panic_full("Pool", file, line); return 0; }
+	PGENS(p)[i]++;
+	p->len++;
+	return (i64)(((u64)PGENS(p)[i] << 32) | (u64)i);
+}
+static int pool_live(RtPool *p, i64 h) {
+	u64 i = (u64)h & 0xffffffffu, g = (u64)h >> 32;
+	return (i64)i < p->top && PGENS(p)[i] == g && (g & 1);
+}
+i64 rt_pool_has(RtPool *p, i64 h) { return pool_live(p, h); }
+/* the slot a live handle names; a stale one panics */
+i64 rt_pool_slot(RtPool *p, i64 h, const char *file, i64 line) {
+	if (!pool_live(p, h)) rt_panic("stale handle: its element was removed", 37, file, line);
+	return (i64)((u64)h & 0xffffffffu);
+}
+void rt_pool_release(RtPool *p, i64 i) {
+	PGENS(p)[i]++;
+	PFREE(p)[p->nfree++] = (uint32_t)i;
+	p->len--;
+}
+void rt_pool_clear(RtPool *p) {
+	for (i64 i = 0; i < p->top; i++) if (PGENS(p)[i] & 1) { PGENS(p)[i]++; PFREE(p)[p->nfree++] = (uint32_t)i; }
+	p->len = 0;
+}
+
 /* ---- copy(x): deep copy of what a value holds memory for ----
    The compiler passes a table describing the type as u32 words, one node per type,
    nodes refer to each other by word index (so recursive types are fine):
      1 Str   2 String   3 Array es elem align   4 Map kstr vsize val
      5 struct n (offset node)*n   6 union poff n (tag node)*n   7 Maybe poff node
-     8 [N]T n es elem
+     8 [N]T n es elem   9 Pool es elem align
    elem/val/node are DC_NONE when that part holds no memory. rt_deep_copy fixes up the
    bitwise copy at p in place, allocating in the enclosing arena. */
 #define DC_NONE 0xFFFFFFFFu
@@ -915,6 +958,18 @@ static void dc_fix(u8 *p, const u8 *tab, u32 nd) {
 	case 8: {
 		u32 n = dc_rd(tab, nd + 1), es = dc_rd(tab, nd + 2), e = dc_rd(tab, nd + 3);
 		for (u32 i = 0; i < n; i++) dc_fix(p + (size_t)i * es, tab, e);
+		break;
+	}
+	case 9: {
+		/* a Pool: its three tables are copied, and the live slots' elements fixed up in the copy */
+		RtPool q; memcpy(&q, p, sizeof q);
+		i64 es = (i64)dc_rd(tab, nd + 1), al = (i64)dc_rd(tab, nd + 3), cs = es ? es : 1;
+		u32 en = dc_rd(tab, nd + 2);
+		q.elems = (u64)(uintptr_t)dc_dup(q.elems, q.top * es, q.cap * cs, al);
+		q.gens = (u64)(uintptr_t)dc_dup(q.gens, q.top * 4, q.cap * 4, 4);
+		q.free = (u64)(uintptr_t)dc_dup(q.free, q.nfree * 4, q.cap * 4, 4);
+		if (en != DC_NONE) for (i64 i = 0; i < q.top; i++) if (PGENS(&q)[i] & 1) dc_fix((u8 *)(uintptr_t)q.elems + i * es, tab, en);
+		memcpy(p, &q, sizeof q);
 		break;
 	}
 	}

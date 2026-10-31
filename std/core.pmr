@@ -1,0 +1,97 @@
+// core: the functions every program has, with no import. This module is part of the prelude like std/str.pmr,
+// and its names are visible unqualified in every module. Nothing here is compiled from source: each #builtin fn is
+// code the compiler supplies for the call, so this file is the reference (the signatures, the panics, the cost)
+// and costs nothing. The functions that belong to one type are in its module: std/array.pmr, std/map.pmr,
+// std/str.pmr, std/string.pmr and std/pool.pmr; the mem:: functions are in std/mem.pmr.
+//
+// Two notations exist only in #builtin fn declarations in std:
+//     values: ...   any number of values of any printable type (numbers, bool, Str, String, enum-like
+//                   unions, errors without fields, pointers)
+//     #any          a parameter whose type the builtin checks itself, because no single type states it
+//
+// Not functions, so not declared here:
+//     u8(x) i32(x) f64(x) ...   number conversions: lossless ones are implicit, the rest are written
+//                               out, and panic in a debug build when the value does not fit
+//     #cast(T, x)               converts keeping the low bits, in every build
+//     #bitcast(T, x)            reinterprets the bits
+//     #sizeof(T)                the size of T in bytes
+//     #unsafe call              marks a call of an extern, an #unsafe fn, forget or an unsafe mem:: function
+//     none                      the empty ?T, a value: let x: ?int = none
+//     range                     a..b is the range; there is no range function
+
+// Prints to stdout. The format is a string literal with {} where a value goes: print("{} + {}", a, b).
+pub #builtin fn print(format: Str, values: ...)
+
+// print and a newline. println("x = {}", x). A single non-literal Str is printed as it is.
+pub #builtin fn println(format: Str, values: ...)
+
+// println to stderr.
+pub #builtin fn eprintln(format: Str, values: ...)
+
+// The same text as println would print, as a String allocated in the current arena (no newline).
+pub #builtin fn fmt(format: Str, values: ...) -> String
+
+// Ends the program with the message and, in a debug build, the call chain. The arguments are those of println.
+pub #builtin fn panic(format: Str, values: ...) -> Never
+
+// Panics with "assertion failed", or with message, unless cond holds.
+pub #builtin fn assert(cond: bool, message: Str = "")
+
+// x as a ?T that holds a value.
+pub #builtin fn some[T](x: T) -> ?T
+
+// A Result that holds the value x. The Result is the one the context asks for (the function's return
+// type, a let with a type), which no signature can name: its error type is not a parameter here, hence #any.
+// ok() with no argument is the Nothing value of a Nothing or E.
+pub #builtin fn ok[T](x: T) -> #any
+
+// A Result that holds the error e; the value type comes from the context, as for ok.
+pub #builtin fn err[E](e: E) -> #any
+
+// A deep copy of x in the enclosing arena: it holds no memory of an inner arena block, so it may leave
+// the block. For plain values only (not own, no *mut inside).
+pub #builtin fn copy[T](x: T) -> T
+
+// Ends an own value without running anything: the value is gone and what it owned is leaked. Written
+// #unsafe forget(own x).
+pub #unsafe #builtin fn forget[T](own x: T)
+
+// Puts x in the place and gives back what was there. Written replace(&mut place, x).
+pub #builtin fn replace[T](p: *mut T, own x: T) -> T
+
+// Empties an optional place and gives back what was in it. Written take(&mut place).
+pub #builtin fn take[T](p: *mut ?T) -> ?T
+
+// The smaller and the larger of two numbers of one type.
+pub #builtin fn min[T](a: T, b: T) -> T
+pub #builtin fn max[T](a: T, b: T) -> T
+
+// The absolute value of a number. Panics on the smallest integer in a debug build.
+pub #builtin fn abs[T](x: T) -> T
+
+// x limited to lo..hi, numbers of one type.
+pub #builtin fn clamp[T](x: T, lo: T, hi: T) -> T
+
+// The math functions take a float and give a float of the same type (an integer argument becomes f64).
+pub #builtin fn sqrt[T](x: T) -> T
+pub #builtin fn sin[T](x: T) -> T
+pub #builtin fn cos[T](x: T) -> T
+pub #builtin fn tan[T](x: T) -> T
+pub #builtin fn asin[T](x: T) -> T
+pub #builtin fn acos[T](x: T) -> T
+pub #builtin fn atan[T](x: T) -> T
+pub #builtin fn exp[T](x: T) -> T
+pub #builtin fn log[T](x: T) -> T
+// Round down, up, to the nearest.
+pub #builtin fn floor[T](x: T) -> T
+pub #builtin fn ceil[T](x: T) -> T
+pub #builtin fn round[T](x: T) -> T
+// The angle of (x, y); a to the power b; the remainder of a / b.
+pub #builtin fn atan2[T](y: T, x: T) -> T
+pub #builtin fn pow[T](a: T, b: T) -> T
+pub #builtin fn fmod[T](a: T, b: T) -> T
+
+// Arithmetic that wraps on purpose, in every build: hashes and random generators. Integers of one type.
+pub #builtin fn wrapping_add[T](a: T, b: T) -> T
+pub #builtin fn wrapping_sub[T](a: T, b: T) -> T
+pub #builtin fn wrapping_mul[T](a: T, b: T) -> T
