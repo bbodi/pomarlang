@@ -372,7 +372,17 @@ The values are library names, never flags; the compiler spells them for the
 linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
 they are skipped: the host provides the calls.
 
-Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills). C memory comes back as
+Numbers, `bool`, pointers and plain structs cross. A struct goes by value, as an argument or a result,
+in C's layout and calling convention, when every field crosses too (nested structs, `[N]T` fields):
+
+```
+struct Vec2 { x: f32, y: f32 }
+#link("b2Body_GetPosition") extern fn body_get_position(b: BodyId) -> Vec2
+```
+
+Own structs, `#packed` ones and anything holding a `Str`, `Array` or union are rejected, and
+the error names the field. Under `--target wasm` a struct by value needs `#c_source` C in the same
+module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills). C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Panics and the call chain

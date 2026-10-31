@@ -36,7 +36,7 @@ own struct File { fd: int }
   chapter. A struct with a `*mut` field has the mutation chapter's
   "contains `*mut`" property.
 - Layout is declaration order, with natural alignment. `#packed` on the
-  declaration removes the padding, for FFI and file formats.
+  declaration removes the padding, for file formats and pointers to C data. The layout of a plain struct is C's, so it crosses the FFI by value (see the FFI chapter); a `#packed` one does not.
 - Equality: `==` is not defined on structs. Write an `eq` function in the
   struct's module when it is needed; the dot-call rule finds it.
 

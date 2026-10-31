@@ -10,9 +10,9 @@ extern fn write(fd: int, buf: *u8, n: usize) -> isize
 extern fn host_log(msg: *u8, n: usize)
 ```
 
-Only these types cross: numeric types, `bool`, pointers to them, and
-pointers to `#packed` structs of them. `Str`, `Array`, `Map`, `String`,
-unions, and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
+These types cross: numeric types, `bool`, pointers (to numbers, `bool`, pointers, and
+plain structs, `#packed` ones included), and a `struct` by value, see 1a. `Str`, `Array`, `Map`,
+`String`, `Pool`, unions, optionals, results and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
 comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
 pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
@@ -21,6 +21,43 @@ pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime fo
 On native an `extern` is a symbol from a linked library. On wasm it is an
 import from the host, module `env`, same name. `#link("name")` on the
 declaration overrides the symbol name.
+
+## 1a. Structs by value
+
+A `struct` crosses as an argument and as a result, using the platform's C ABI: small ones in
+registers, big ones through the hidden return pointer, as the C compiler would.
+
+```
+struct Vec2 { x: f32, y: f32 }
+struct Quad { m: [16]f32, id: u16 }          // C: float m[16]; uint16_t id;
+
+#link("b2Body_GetPosition") extern fn body_get_position(b: BodyId) -> Vec2
+#link("vec_add") extern fn vec_add(a: Vec2, b: Vec2) -> Vec2
+```
+
+A struct crosses when every field crosses on its own: numbers, `bool`, pointers, a struct that
+crosses (nested to any depth), and `[N]T` of a `T` that crosses (C's `float m[16]` inside a
+struct). A `[N]T` alone, as a parameter or result, does not cross: C passes arrays as pointers,
+so wrap it in a struct. Not accepted: own structs, `Str`, `Array`, `Map`, `String`, `Pool`,
+unions, optionals, results, empty structs, and `#packed` structs, whose layout is not C's. The
+error names the field: `Body.name: Str can't cross to C`.
+
+The layout is C's with no conversion: fields in declaration order, each at its natural
+alignment, the size rounded up to the largest alignment (nested structs and arrays included).
+`int` is 64 bits and `usize` 64 bits, so write `i32`, `u32` and so on for C's `int`. A struct
+that is only passed by pointer may be `#packed` or hold anything.
+
+Under `--target wasm`, C is built for wasm32, where a pointer is 4 bytes and pomarlang's is 8.
+Two rules follow:
+
+- A struct holding a pointer (at any depth) cannot cross by value. Pass a pointer to it.
+- A struct crosses by value only to C compiled from a `#c_source` of the same module. An `extern`
+  in a module without `#c_source` is a host import, and wasm32 C passes a struct there by
+  address, so the host would not get its fields: that is an error. (The check is per module, not
+  per symbol: with a `#c_source` in the module, an `extern` the C does not define stays a host
+  import and receives the address.)
+
+Varargs and callbacks are not supported.
 
 ## 2. Libraries
 
@@ -171,3 +208,7 @@ signature. On wasm it is an export; on native an exported symbol.
 | `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
 | `ptr is private to module array` | 3b |
 | `#bitcast between sizes 8 and 4`               | 3       |
+| `Body.name: Str can't cross to C`              | 1a      |
+| `Wire can't cross to C, #packed does not match C's layout` | 1a |
+| `[4]f32 can't cross to C by value, put it in a struct` | 1a |
+| `Slice holds a pointer, so it can't cross to C by value under --target wasm ...` | 1a |
