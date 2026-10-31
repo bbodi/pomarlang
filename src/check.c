@@ -31,7 +31,7 @@ const char *bi_names[] = {
 	"asin", "acos", "atan", "fmod", "sort",
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
-	"#with_cap", "#with_len", "#ptr", "#from_ptr",   /* not identifiers: only a #builtin fn declaration reaches them */
+	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
@@ -425,6 +425,9 @@ static int builtin_for(int sk, StrId name) {
 	if (!strcmp(nm, "with_len")) return BI_WITH_LEN;
 	if (!strcmp(nm, "ptr")) return BI_PTR;
 	if (!strcmp(nm, "from_ptr")) return BI_FROM_PTR;
+	if (!strcmp(nm, "as_bytes")) return BI_AS_BYTES;
+	if (!strcmp(nm, "as_bytes_mut")) return BI_AS_BYTES_MUT;
+	if (!strcmp(nm, "size")) return BI_SIZE;
 	for (int b = 1; b < BI_WITH_CAP; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) return b;
 	return 0;
 }
@@ -2190,7 +2193,7 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 }
 
 /* the builtins whose declaration carries a real signature, and whose calls are checked against it */
-static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE); }
+static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE); }
 
 /* A call of a #builtin fn declared with a real signature. It is checked against that signature as a call
    of a generic fn is: the type parameters are bound from the written type arguments, a constructor's type,

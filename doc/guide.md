@@ -294,6 +294,9 @@ Literals, indexing and every builtin work as ever, and read the buffer with the 
 let p = a.ptr()              // *T, read-only: any Array, also an empty one; s.ptr() on a Str or String
 f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not empty
 len(a)  a.len()  cap(a)      // a.ptr, a.len, a.cap as fields are private
+a.size()                     // len times the element's size, in bytes
+a.as_bytes()                 // *u8 for C that takes any data (GL buffers, textures)
+(&mut a).as_bytes_mut()      // *mut u8 for C to fill, as glReadPixels into an Array(f32)
 let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = cap = 3, nothing copied
 ```
 
@@ -387,7 +390,7 @@ struct Vec2 { x: f32, y: f32 }
 
 Own structs, `#packed` ones and anything holding a `Str`, `Array` or union are rejected, and
 the error names the field. Under `--target wasm` a struct by value needs `#c_source` C in the same
-module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills). C memory comes back as
+module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills), or as `a.as_bytes(), a.size()` to a C `void *`. C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Panics and the call chain

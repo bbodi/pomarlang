@@ -1,0 +1,17 @@
+// as_bytes, as_bytes_mut and size: an Array's buffer as bytes for C, and its size in bytes.
+#link("memcpy") extern fn c_memcpy(d: *mut u8, s: *u8, n: int) -> *u8
+struct V { x: f32, y: f32, c: u8 }
+fn main() {
+    let mut a = Array(f32).with_len(4)
+    set a[1] = 1.0
+    let mut b = Array(u8).with_len(a.size())
+    #unsafe c_memcpy(mut (&mut b).as_bytes_mut(), a.as_bytes(), a.size())
+    println("{} {} {} {}", a.size(), b[6], b[7], len(b))
+    let mut c = Array(u16).with_len(3)
+    #unsafe c_memcpy(mut (&mut c).as_bytes_mut(), b.as_bytes(), 6)
+    println("{} {}", c.size(), c[2])
+    let vs = Array(V).with_len(5)
+    println("{}", vs.size())
+    let e = Array(f64).with_cap(4)
+    println("{}", e.size())
+}

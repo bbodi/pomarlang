@@ -2634,7 +2634,15 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val base = hdr_field(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0);
 		return gv_val(tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(tsize(et)))));
 	}
-	case BI_PTR: {
+	case BI_SIZE: {
+		/* len times the element's size */
+		tyg_val h = container_ptr(A[0]);
+		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		u32 es = tsize(types.v[ct].a);
+		tyg_val n = hdr_field(h, 8);
+		return gv_val(es == 1 ? n : tyg_bin(P, TYG_MUL, n, ic(es)));
+	}
+	case BI_PTR: case BI_AS_BYTES: case BI_AS_BYTES_MUT: {
 		/* the first word of the header: the buffer's address */
 		tyg_val h = container_ptr(A[0]);
 		return gv_val(hdr_field(h, 0));
