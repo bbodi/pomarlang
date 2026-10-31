@@ -31,11 +31,13 @@ every path.
 
 ## 2. Calling with a block
 
-A block is an expression in the argument list, parameters before `=>`:
+A block is an expression in the argument list, parameters before `=>`; a
+block without parameters has no `=>`:
 
 ```
 sort(&mut xs, { a, b => a > b })
 each_line(f, { line => set count += 1 })
+twice({ set count += 1 })
 ```
 
 `for` is sugar for a call whose last parameter is a `#block`: the loop
@@ -115,4 +117,5 @@ Both take labels.
 | `body is a #block and cannot be stored`          | 1       |
 | `elements are own, use &arr, &mut arr, or free`  | 2       |
 | `nothing to break`                               | 4       |
+| `unexpected =>`                                  | 2       |
 | `inline function each_line calls itself`         | 6       |

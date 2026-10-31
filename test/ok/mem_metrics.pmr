@@ -1,0 +1,34 @@
+// mem::used, peak, allocs and depth: the arena counters, always on
+fn main() {
+    let a0 = mem::allocs()
+    let u0 = mem::used()
+    let xs = Array(u8).with_cap(100)
+    println(
+        "one allocation {}, at least 100 bytes {}, depth {}",
+        mem::allocs() - a0,
+        (mem::used() - u0) >= 100,
+        mem::depth(),
+    )
+    arena {
+        println("block starts empty {} {}", mem::used(), mem::peak())
+        let ys = Array(int).with_len(10)
+        let before = mem::used()
+        arena {
+            let zs = Array(u8).with_cap(1000)
+            println("inner: depth {}, holds {} ", mem::depth(), mem::used() >= 1000)
+        }
+        println(
+            "after the inner block: {} same {}, peak {}",
+            mem::depth(),
+            mem::used() == before,
+            mem::peak() >= before,
+        )
+        println("len {} {} {}", xs.len(), ys.len(), mem::peak() >= 80)
+    }
+    println(
+        "back: depth {}, used as before {}, two or more allocations {}",
+        mem::depth(),
+        mem::used() >= (u0 + 100),
+        (mem::allocs() - a0) >= 2,
+    )
+}

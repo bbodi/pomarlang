@@ -141,7 +141,7 @@ primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
             | "(" expr ")" | "struct" call_args | block_expr | if_expr
             | conversion | directive | "[" [ expr { "," expr } ] "]" | fixed_lit
 fixed_lit   = fixed_type "(" "fill" "=" expr ")" | fixed_type "[" [ expr { "," expr } ] "]"
-block_expr  = "{" [ [ snake { "," snake } ] "=>" ] { stmt NL } "}"
+block_expr  = "{" [ snake { "," snake } "=>" ] { stmt NL } "}"   // => only after parameters
 if_expr     = "if" expr "then" expr "else" expr
 conversion  = numeric "(" expr ")"            // u8(x): checked
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"

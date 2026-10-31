@@ -228,7 +228,8 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 #else
 #define TLS __thread
 #endif
-typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; int depth, slot; } Arenas;
+/* peak[d]: the highest bump[d] since depth d was entered; allocs: allocations on this thread, ever (mem::) */
+typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; i64 allocs; int depth, slot; } Arenas;
 static Arenas arenas[MAX_SLOTS];
 static TLS Arenas *A = &arenas[0];
 static u8 *region_of(Arenas *a, int d) { return slot_region(a->slot, d); }
@@ -260,6 +261,8 @@ static void *bump_alloc(Arenas *a, int d, i64 size, i64 align) {
 	u8 *p = (u8 *)(((uintptr_t)a->bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
 	if ((size_t)(p + size - region_of(a, d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
 	a->bump[d] = p + size;
+	a->allocs++;
+	if (a->bump[d] > a->peak[d]) a->peak[d] = a->bump[d];
 	plat_commit(p, a->bump[d]);
 	zero_dirty(a, d, p, size);
 	return p;  /* fresh memory is zero; reused memory is cleared on reset, or here when poisoned */
@@ -275,6 +278,7 @@ void rt_arena_push(void) {
 	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	a->depth++;
 	a->bump[a->depth] = region_of(a, a->depth);
+	a->peak[a->depth] = a->bump[a->depth];
 }
 void rt_arena_pop(void) {
 	Arenas *a = A;
@@ -284,6 +288,17 @@ void rt_arena_pop(void) {
 	a->depth--;
 }
 int rt_arena_depth(void) { return A->depth; }
+
+/* mem::used, mem::peak, mem::allocs, mem::depth: what the current arena block holds, the most it held
+ * since it was entered, every allocation of this thread so far, and the depth. Reads of the fields above. */
+i64 rt_mem_used(void) { Arenas *a = A; return a->bump[a->depth] - region_of(a, a->depth); }
+i64 rt_mem_peak(void) {
+	Arenas *a = A; u8 *base = region_of(a, a->depth), *p = a->peak[a->depth];
+	if (p < a->bump[a->depth]) p = a->bump[a->depth];   /* depth 0 before its first allocation */
+	return p - base;
+}
+i64 rt_mem_allocs(void) { return A->allocs; }
+i64 rt_mem_depth(void) { return A->depth; }
 
 /* ======================================================================
  * Output and formatting
@@ -1585,13 +1600,22 @@ i64 rt_str_cmp(const u8 *a, const u8 *b) {
  * ====================================================================== */
 typedef u8 (*WebFrame)(double dt);
 /* one frame in an arena of its own, so what it allocates is gone before the next one */
+static struct { double ms; i64 bytes, allocs; } web_last;   /* web::frame(): the frame that ran last */
 static u8 web_call(WebFrame f, double dt) {
+	i64 allocs0 = A->allocs;
+	double t0 = rt_now();
 	rt_arena_push();
 	u8 go = f(dt);
+	web_last.bytes = rt_mem_used();
 	rt_arena_pop();
+	web_last.allocs = A->allocs - allocs0;
+	web_last.ms = (rt_now() - t0) * 1000.0;
 	oflush();
 	return go;
 }
+double rt_web_frame_ms(void) { return web_last.ms; }
+i64 rt_web_frame_bytes(void) { return web_last.bytes; }
+i64 rt_web_frame_allocs(void) { return web_last.allocs; }
 static void web_loop(WebFrame f) {
 	double t = rt_now(), dt = 0;
 	while (web_call(f, dt)) { double n = rt_now(); dt = n - t; t = n; }

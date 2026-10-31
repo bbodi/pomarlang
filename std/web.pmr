@@ -6,6 +6,9 @@
 #link("rt_web_canvas_w") extern fn rt_web_canvas_w() -> int
 #link("rt_web_canvas_h") extern fn rt_web_canvas_h() -> int
 #link("rt_now") extern fn rt_now() -> f64
+#link("rt_web_frame_ms") extern fn rt_web_frame_ms() -> f64
+#link("rt_web_frame_bytes") extern fn rt_web_frame_bytes() -> int
+#link("rt_web_frame_allocs") extern fn rt_web_frame_allocs() -> int
 
 // Calls frame(dt) once per frame, dt the seconds since the previous one (0 the first time), until
 // it returns false. frame is the name of a fn(dt: f64) -> bool, written web::run(frame): a function,
@@ -77,6 +80,20 @@ pub fn poll_event() -> ?Event {
 }
 
 pub struct Size { pub w: int, pub h: int }
+
+// What the last frame cost: its time in milliseconds, the bytes its arena block held when it ended,
+// and the allocations it made. All zero before the first frame has run.
+pub struct Frame { pub ms: f64, pub bytes: int, pub allocs: int }
+
+// The frame that ran last, as web::run measured it: read it at the start of the next frame, or after
+// run returns natively. Cheap: three reads of what the runtime recorded anyway.
+pub fn frame() -> Frame {
+    return Frame(
+        ms     = #unsafe rt_web_frame_ms(),
+        bytes  = #unsafe rt_web_frame_bytes(),
+        allocs = #unsafe rt_web_frame_allocs(),
+    )
+}
 
 // The canvas's size in pixels (its backing store: CSS size times devicePixelRatio). 0 by 0
 // natively and under node.
