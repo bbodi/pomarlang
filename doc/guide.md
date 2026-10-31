@@ -378,7 +378,7 @@ conversion checks, the arena depth check, a full `Array`, `Map` or `Pool`, a sta
 The exit code is the same, 101.
 
 Debug builds keep the chain by default. It costs a few instructions per call (about a third on
-a recursive `fib`, a few percent on most programs); `--no-stack-trace` turns it off.
+a recursive `fib`, 5 to 15% on the example games); `--no-stack-trace` turns it off.
 `--release` builds without it and pay nothing; `--stack-trace` turns it on there too (a call
 is then compared against the C compiler's inlining, so recursive code slows down more).
 
