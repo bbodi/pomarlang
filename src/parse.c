@@ -191,6 +191,18 @@ static u32 parse_type(void) {
 /* set while the parameters and result of a #builtin fn are parsed: only there `...` and #any are types */
 static int builtin_sig;
 
+/* *[T] is *Slice(T), *mut [T] is *mut Slice(T); *[N]T (a number or CONST inside) is a pointer to a fixed array.
+   Kept out of line so the common type path stays small. */
+__attribute__((noinline)) static u32 parse_slice_ptr(u32 t, int m) {
+	u32 lb = adv();
+	u32 el = parse_type();
+	expect(T_RBRACK, "]");
+	u32 start = extra.n;
+	xput(1); xput(intern("Slice", 5)); xput(1); xput(el);
+	u32 sl = mk(N_TY_NAME, lb, NONE, start);
+	return mkf(N_TY_PTR, t, sl, 0, m, 0);
+}
+
 static u32 parse_type_one(void) {
 	u32 t = P;
 	if (at(T_DOTDOT) && K(P + 1) == T_DOT) {
@@ -206,16 +218,7 @@ static u32 parse_type_one(void) {
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
 	if (accept(T_STAR)) {
 		int m = accept(T_MUT) ? F_MUT : 0;
-		if (at(T_LBRACK) && !fixed_count_at(P + 1)) {
-			/* *[T] is *Slice(T), *mut [T] is *mut Slice(T); *[N]T (a number or CONST inside) is a pointer to a fixed array */
-			u32 lb = adv();
-			u32 el = parse_type();
-			expect(T_RBRACK, "]");
-			u32 start = extra.n;
-			xput(1); xput(intern("Slice", 5)); xput(1); xput(el);
-			u32 sl = mk(N_TY_NAME, lb, NONE, start);
-			return mkf(N_TY_PTR, t, sl, 0, m, 0);
-		}
+		if (at(T_LBRACK) && !fixed_count_at(P + 1)) return parse_slice_ptr(t, m);
 		u32 in = parse_type_one();
 		return mkf(N_TY_PTR, t, in, 0, m, 0);
 	}

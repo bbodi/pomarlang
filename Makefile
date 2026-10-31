@@ -1,7 +1,9 @@
 # pomarlang: the compiler is C99 and links tinygen from TINYGEN (a checkout of github.com/bbodi/tinygen).
 TINYGEN ?= $(HOME)/dev/misc/tinygen
 CC ?= cc
-CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -D_DEFAULT_SOURCE
+# aligned functions, loops and jumps: without them small edits shift the lexer and parser loops and parse time moves by ~10%
+ALIGN := -falign-functions=64 -falign-loops=32 $(shell $(CC) -falign-jumps=32 -Werror -c -x c /dev/null -o /dev/null 2>/dev/null && echo -falign-jumps=32)
+CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -D_DEFAULT_SOURCE $(ALIGN)
 SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/gen.c src/main.c
 
 all: build/pomar build/rt.o
