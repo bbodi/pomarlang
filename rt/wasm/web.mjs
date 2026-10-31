@@ -13,20 +13,91 @@ export async function preload(paths, fetchFn = fetch) {
 	return files;
 }
 
-// os:: files over an in-memory map: reads stay synchronous, writes last until the page closes
+// os:: files over an in-memory map: reads stay synchronous, writes last until the page closes.
+// A folder exists when a file is under it or make_dir made it, and a file or folder needs its folder to
+// exist, as on disk. The root and the working folder are "/" at first.
 export function memFiles(files) {
-	const key = (p) => p.replace(/^(\.\/)+/, '');
-	// a file's time is when the page got or wrote it; folders are implied by the paths
+	let cwd = '';   // the working folder as a key: no slashes at the ends, '' for the root
+	// a path as the map's key: from cwd unless it starts with '/', with . and .. resolved
+	const key = (p) => {
+		const out = [];
+		for (const part of (p.startsWith('/') ? p : `${cwd}/${p}`).split('/')) {
+			if (part === '..') out.pop();
+			else if (part !== '' && part !== '.') out.push(part);
+		}
+		return out.join('/');
+	};
+	// a file's time is when the page got or wrote it
 	const times = new Map();
+	const dirs = new Set(['tmp']);   // temp_dir()
 	const loaded = Date.now() / 1000;
+	const under = (k) => (k === '' ? '' : `${k}/`);
+	const isDir = (k) => {
+		if (k === '' || dirs.has(k)) return true;
+		for (const f of files.keys()) if (f.startsWith(`${k}/`)) return true;
+		return false;
+	};
+	// the folder a key is in; it must exist for the key to be made
+	const parentOk = (k) => isDir(k.slice(0, Math.max(0, k.lastIndexOf('/'))));
+	// the folders above a key become real, so they stay when the last file in them goes
+	const keepParents = (k) => { for (let i = k.indexOf('/'); i >= 0; i = k.indexOf('/', i + 1)) dirs.add(k.slice(0, i)); };
+	// the names directly under folder key k, with whether each is a folder
+	const children = (k) => {
+		const pre = under(k), found = new Map();
+		for (const f of [...files.keys(), ...dirs]) {
+			if (!f.startsWith(pre) || f === k) continue;
+			const rest = f.slice(pre.length), slash = rest.indexOf('/');
+			const name = slash < 0 ? rest : rest.slice(0, slash);
+			if (slash >= 0 || dirs.has(f)) found.set(name, true);
+			else if (!found.has(name)) found.set(name, false);
+		}
+		return found;
+	};
 	return {
 		size(p) { const d = files.get(key(p)); return d ? d.length : -1; },
-		mtime(p) { return files.has(key(p)) ? times.get(key(p)) ?? loaded : null; },
+		mtime(p) { const k = key(p); return files.has(k) ? times.get(k) ?? loaded : null; },
 		readAt(p, off, n) { const d = files.get(key(p)); return d ? d.subarray(Math.min(off, d.length), Math.min(off + n, d.length)) : null; },
-		mkdir() { return true; },
+		mkdir(p) { const k = key(p); if (files.has(k) || !parentOk(k)) return isDir(k); dirs.add(k); return true; },
 		read(p) { return files.get(key(p)) || null; },
-		write(p, b) { files.set(key(p), b); times.set(key(p), Date.now() / 1000); return true; },
-		remove(p) { return files.delete(key(p)); },
+		write(p, b) { const k = key(p); if (k === '' || isDir(k) || !parentOk(k)) return false; files.set(k, b); times.set(k, Date.now() / 1000); return true; },
+		remove(p) { const k = key(p); if (!files.has(k)) return false; keepParents(k); return files.delete(k); },
+		kind(p) { const k = key(p); return files.has(k) ? 1 : isDir(k) ? 2 : 0; },
+		list(p) {
+			const k = key(p);
+			if (!isDir(k)) return null;
+			return [...children(k)].map(([name, dir]) => ({ name, isDir: dir }));
+		},
+		rename(a, b) {
+			const from = key(a), to = key(b);
+			if (from === '' || to === from) return from !== '';
+			if (!parentOk(to) || (!files.has(from) && !isDir(from))) return false;
+			keepParents(from);
+			if (files.has(from)) {
+				if (isDir(to)) return false;
+				files.set(to, files.get(from)); times.set(to, times.get(from) ?? loaded);
+				files.delete(from); times.delete(from);
+				return true;
+			}
+			if (!isDir(from) || files.has(to) || to.startsWith(`${from}/`) || (isDir(to) && children(to).size > 0)) return false;
+			// a folder moves with everything under it
+			for (const f of [...files.keys()]) {
+				if (f.startsWith(`${from}/`)) {
+					const n = to + f.slice(from.length);
+					files.set(n, files.get(f)); times.set(n, times.get(f) ?? loaded); files.delete(f); times.delete(f);
+				}
+			}
+			for (const d of [...dirs]) if (d === from || d.startsWith(`${from}/`)) { dirs.delete(d); dirs.add(to + d.slice(from.length)); }
+			dirs.add(to);
+			return true;
+		},
+		rmdir(p) {
+			const k = key(p);
+			if (k === '' || files.has(k) || !isDir(k) || children(k).size > 0) return false;
+			dirs.delete(k);
+			return true;
+		},
+		chdir(p) { const k = key(p); if (!isDir(k)) return false; cwd = k; return true; },
+		cwd() { return `/${cwd}`; },
 	};
 }
 

@@ -17,6 +17,15 @@
 #link("_fseeki64") extern fn c_fseeki64(f: *u8, offset: int, whence: i32) -> i32
 #link("_wstat64") extern fn c_stat64(path: *u8, out: *mut Stat64) -> i32
 #link("_wmkdir") extern fn c_mkdir(path: *u8) -> i32
+#link("rt_path_kind") extern fn rt_path_kind(path: *u8, follow: int) -> int
+#link("rt_list_dir") extern fn rt_list_dir(path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_rename") extern fn rt_rename(from: *u8, to: *u8) -> int
+#link("rt_remove_dir") extern fn rt_remove_dir(path: *u8) -> int
+#link("rt_chdir") extern fn rt_chdir(path: *u8) -> int
+#link("rt_getcwd") extern fn rt_getcwd(buf: *mut u8, cap: int) -> int
+#link("rt_getenv") extern fn rt_getenv(name: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_setenv") extern fn rt_setenv(name: *u8, value: *u8) -> int
+#link("rt_temp_dir") extern fn rt_temp_dir(buf: *mut u8, cap: int) -> int
 #link("Sleep") extern fn win_sleep(ms: u32)
 
 // The OS the program was built for: linux, macos, windows or wasm.
@@ -136,3 +145,102 @@ fn stdin_bytes() -> Str {
 fn pause(seconds: f64) {
     if seconds > 0.0 then #unsafe win_sleep(u32(seconds * 1000.0))
 }
+
+// the string with a nul after it, for the runtime's calls (they take UTF-8 and widen it themselves)
+fn c_path(path: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(path.len() + 1)
+    if path.len() > 0 then #unsafe mem::copy(&mut b[0], path.ptr(), path.len())
+    return b
+}
+
+// 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
+fn path_kind(path: Str, follow: bool) -> int {
+    let p = c_path(path)
+    return #unsafe rt_path_kind(p.ptr(), if follow then 1 else 0)
+}
+
+// the entries as repeated 'd' or 'f', the name, a nul; none when path is no folder
+fn dir_bytes(path: Str) -> ?Array(u8) {
+    let p = c_path(path)
+    let mut buf = Array(u8).with_len(4096)
+    loop {
+        let n = #unsafe rt_list_dir(p.ptr(), &mut buf[0], buf.len())
+        if n < 0 then return none
+        if n <= buf.len() then return some(buf.slice(0, n))
+        set buf = Array(u8).with_len(n)   // it did not fit: ask again with room
+    }
+}
+
+fn move_path(from: Str, to: Str) -> bool {
+    let a = c_path(from)
+    let b = c_path(to)
+    return (#unsafe rt_rename(a.ptr(), b.ptr())) != 0
+}
+
+fn delete_dir(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_remove_dir(p.ptr())) != 0
+}
+
+fn set_cwd(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_chdir(p.ptr())) != 0
+}
+
+fn get_cwd() -> ?Str {
+    let mut buf = Array(u8).with_len(1024)
+    loop {
+        let n = #unsafe rt_getcwd(&mut buf[0], buf.len())
+        if n < 0 then return none
+        if n < buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+fn env_get(name: Str) -> ?Str {
+    let p = c_path(name)
+    let mut buf = Array(u8).with_len(256)
+    loop {
+        let n = #unsafe rt_getenv(p.ptr(), &mut buf[0], buf.len())
+        if n < 0 then return none
+        if n < buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+fn env_set(name: Str, value: Str) -> bool {
+    let a = c_path(name)
+    let b = c_path(value)
+    return (#unsafe rt_setenv(a.ptr(), b.ptr())) != 0
+}
+
+fn tmp_dir() -> Str {
+    let mut buf = Array(u8).with_len(1024)
+    loop {
+        let n = #unsafe rt_temp_dir(&mut buf[0], buf.len())
+        if n < buf.len() then return Str.from_bytes(buf.slice(0, n))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+// the file calls under File: a C FILE* kept in an int; mode 0 read, 1 create, 2 append
+fn fh_open(path: Str, mode: int) -> int {
+    let p = wide(path)
+    let m = wide(if mode == 0 then "rb" else if mode == 1 then "wb" else "ab")
+    let f = #unsafe c_wfopen(p.ptr(), m.ptr())
+    if mem::is_null(f) then return -1
+    return #cast(int, f)
+}
+
+fn fh_read(h: int, buf: *mut u8, n: int) -> int { return #unsafe c_fread(mut buf, 1, n, #cast(*u8, h)) }
+
+fn fh_write(h: int, p: *u8, n: int) -> int { return #unsafe c_fwrite(p, 1, n, #cast(*u8, h)) }
+
+// from: 0 start, 1 current, 2 end; the new position
+fn fh_seek(h: int, offset: int, from: int) -> int {
+    let f = #cast(*u8, h)
+    if (#unsafe c_fseeki64(f, offset, i32(from))) != 0 then return -1
+    return #unsafe c_ftell(f)
+}
+
+fn fh_close(h: int) -> bool { return (#unsafe c_fclose(#cast(*u8, h))) == 0 }

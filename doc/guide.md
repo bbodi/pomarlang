@@ -418,8 +418,33 @@ against a fake context under node.
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
-wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it, and `make_dir` always succeeds). `std/web`: the frame loop and
+wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it). `std/web`: the frame loop and
 input events, see The browser.
+
+`std/os` folders and files (errors: `FsError = NotFound | WriteFailed | OpFailed{op, path}`, which `IoError` widens to; '/' works as separator on every OS):
+
+```
+os::read_dir(p) -> Array(DirEntry) or FsError   // DirEntry { name, is_dir }, sorted by bytes, no . or ..; a link is not a dir
+os::exists(p)  os::is_dir(p)  os::is_file(p)    // links followed
+os::rename(a, b)  os::remove_dir(p) (empty)  os::remove_all(p) (a tree, nothing there is fine, links not followed)
+os::make_dir_all(p) -> Nothing or DirFailed     os::append_file(p, s)  os::copy_file(src, dst)
+os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> bool
+let mut f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
+os::create(p)  os::open_append(p)                    // write (truncate), write at the end
+os::read(&mut f, &mut buf) -> int or FsError   // up to buf.len() bytes (not cap) into buf; 0 is the end; buf's len stays
+os::read_all(&mut f)   os::write(&mut f, "text")   os::write_bytes(&mut f, bytes)
+os::seek(&mut f, off, os::Whence.Start | Current | End) -> int   os::tell(&f)  os::size(&f)   // -1 when it cannot tell
+os::close(own f) -> bool                             // false when closing failed (a write that did not land)
+for line in os::lines(&mut f) { }                    // no \n or \r\n; valid inside the block only; a read error ends it
+```
+
+In a browser, files are the in-memory map: a folder must exist before a file goes in it (`make_dir`), `temp_dir()` is
+`/tmp`, `getenv` sees only what `setenv` set, `cwd` starts at `/`. Under wasm a `File` is held by the host and its
+writes reach the file when it is closed.
+
+`std/path` (Go's `path`, text only, '/' only; a '\' is an ordinary character, "C:/x" is not absolute):
+`clean(p)`, `join(a, b)`, `join_all(parts: Array(Str))`, `base(p)`, `dir(p)`, `ext(p)` (".gz", with the dot),
+`stem(p)` (base without ext), `is_abs(p)`, `split(p) -> Split { dir, file }`. Results are in the current arena or parts of the argument.
 
 ## The browser
 

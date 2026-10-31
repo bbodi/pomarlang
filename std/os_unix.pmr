@@ -12,6 +12,16 @@
 #link("unlink") extern fn c_unlink(path: *u8) -> i32
 #link("rt_file_mtime") extern fn rt_file_mtime(path: *u8, out: *mut f64) -> int
 #link("rt_make_dir") extern fn rt_make_dir(path: *u8) -> int
+#link("rt_file_open") extern fn rt_file_open(path: *u8, mode: int) -> int
+#link("rt_path_kind") extern fn rt_path_kind(path: *u8, follow: int) -> int
+#link("rt_list_dir") extern fn rt_list_dir(path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_rename") extern fn rt_rename(from: *u8, to: *u8) -> int
+#link("rt_remove_dir") extern fn rt_remove_dir(path: *u8) -> int
+#link("rt_chdir") extern fn rt_chdir(path: *u8) -> int
+#link("rt_getcwd") extern fn rt_getcwd(buf: *mut u8, cap: int) -> int
+#link("rt_getenv") extern fn rt_getenv(name: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_setenv") extern fn rt_setenv(name: *u8, value: *u8) -> int
+#link("rt_temp_dir") extern fn rt_temp_dir(buf: *mut u8, cap: int) -> int
 #link("nanosleep") extern fn c_nanosleep(req: *Timespec, rem: *mut Timespec) -> i32
 
 struct Timespec { sec: int, nsec: int }
@@ -144,3 +154,88 @@ fn pause(seconds: f64) {
     let mut rest = Timespec(sec = 0, nsec = 0)
     #unsafe c_nanosleep(t, &mut rest)
 }
+
+// 0 nothing there, 1 a file, 2 a folder, 3 something else; follow = false looks at a link itself
+fn path_kind(path: Str, follow: bool) -> int {
+    let p = c_path(path)
+    return #unsafe rt_path_kind(p.ptr(), if follow then 1 else 0)
+}
+
+// the entries as repeated 'd' or 'f', the name, a nul; none when path is no folder
+fn dir_bytes(path: Str) -> ?Array(u8) {
+    let p = c_path(path)
+    let mut buf = Array(u8).with_len(4096)
+    loop {
+        let n = #unsafe rt_list_dir(p.ptr(), &mut buf[0], buf.len())
+        if n < 0 then return none
+        if n <= buf.len() then return some(buf.slice(0, n))
+        set buf = Array(u8).with_len(n)   // it did not fit: ask again with room
+    }
+}
+
+fn move_path(from: Str, to: Str) -> bool {
+    let a = c_path(from)
+    let b = c_path(to)
+    return (#unsafe rt_rename(a.ptr(), b.ptr())) != 0
+}
+
+fn delete_dir(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_remove_dir(p.ptr())) != 0
+}
+
+fn set_cwd(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_chdir(p.ptr())) != 0
+}
+
+fn get_cwd() -> ?Str {
+    let mut buf = Array(u8).with_len(1024)
+    loop {
+        let n = #unsafe rt_getcwd(&mut buf[0], buf.len())
+        if n < 0 then return none
+        if n < buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+fn env_get(name: Str) -> ?Str {
+    let p = c_path(name)
+    let mut buf = Array(u8).with_len(256)
+    loop {
+        let n = #unsafe rt_getenv(p.ptr(), &mut buf[0], buf.len())
+        if n < 0 then return none
+        if n < buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+fn env_set(name: Str, value: Str) -> bool {
+    let a = c_path(name)
+    let b = c_path(value)
+    return (#unsafe rt_setenv(a.ptr(), b.ptr())) != 0
+}
+
+fn tmp_dir() -> Str {
+    let mut buf = Array(u8).with_len(1024)
+    loop {
+        let n = #unsafe rt_temp_dir(&mut buf[0], buf.len())
+        if n < buf.len() then return Str.from_bytes(buf.slice(0, n))
+        set buf = Array(u8).with_len(n + 1)
+    }
+}
+
+// the file calls under File: a descriptor; mode 0 read, 1 create, 2 append
+fn fh_open(path: Str, mode: int) -> int {
+    let p = c_path(path)
+    return #unsafe rt_file_open(p.ptr(), mode)
+}
+
+fn fh_read(h: int, buf: *mut u8, n: int) -> int { return #unsafe c_read(i32(h), mut buf, n) }
+
+fn fh_write(h: int, p: *u8, n: int) -> int { return #unsafe c_write(i32(h), p, n) }
+
+// from: 0 start, 1 current, 2 end
+fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe c_lseek(i32(h), offset, i32(from)) }
+
+fn fh_close(h: int) -> bool { return (#unsafe c_close(i32(h))) == 0 }

@@ -1,8 +1,12 @@
-// The operating system: arguments, files, time, exit.
+// The operating system: arguments, files and folders, streaming files, environment, time, exit.
 //
 // What differs by OS is in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
 // declares the same private functions: arg_count, arg, file_bytes, file_len, file_time, bytes_at,
-// put_file, delete_file, new_dir, stdin_bytes and pause. Time and exit stay in the runtime, which needs them itself.
+// put_file, delete_file, new_dir, stdin_bytes, pause; path_kind, dir_bytes, move_path, delete_dir,
+// set_cwd, get_cwd, env_get, env_set, tmp_dir; and fh_open, fh_read, fh_write, fh_seek, fh_close for File.
+// Time and exit stay in the runtime, which needs them itself.
+//
+// Paths are Str. Use '/' on every OS, Windows takes it too (std/path works on '/' only).
 
 #link("rt_now") extern fn rt_now() -> f64
 #link("rt_exit") extern fn rt_exit(code: int)
@@ -10,7 +14,19 @@
 pub error NotFound { path: Str }
 pub error WriteFailed { path: Str }
 pub error DirFailed { path: Str }
+pub error OpFailed { op: Str, path: Str }
 pub error IoError = NotFound | WriteFailed
+// What the folder and File functions return: IoError and the failures of other calls. IoError widens to it.
+pub error FsError = NotFound | WriteFailed | OpFailed
+
+// One entry of a folder. A link is never a folder here (a link to a folder has is_dir false).
+pub struct DirEntry { pub name: Str, pub is_dir: bool }
+
+// Where seek counts from.
+pub union Whence { Start, Current, End }
+
+// An open file. Own: it must end with close, on every path.
+pub own struct File { h: int, path: Str }
 
 // The program's arguments, without the program name.
 pub fn args() -> Array(Str) {
@@ -60,6 +76,41 @@ pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
 // Deletes a file; false when it could not.
 pub fn remove_file(path: Str) -> bool { return delete_file(path) }
 
+// Appends data to the file, which is made when missing.
+pub fn append_file(path: Str, data: Str) -> Nothing or FsError {
+    let mut f = open_append(path) orelse e { return err(e) }
+    let r = write(&mut f, data)
+    close(own f)
+    return r
+}
+
+// Copies a file's bytes to dst, replacing it. The new file gets the default permissions, not src's.
+pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
+    let mut a = open(src) orelse e { return err(e) }
+    let mut b = create(dst) orelse e {
+        close(own a)
+        return err(e)
+    }
+    let mut buf = Array(u8).with_len(65536)
+    let mut bad = 0   // 1: read failed, 2: write failed
+    loop {
+        let n = read(&mut a, &mut buf) orelse e {
+            set bad = 1
+            break
+        }
+        if n == 0 then break
+        write_bytes(&mut b, buf.slice(0, n)) orelse e {
+            set bad = 2
+            break
+        }
+    }
+    close(own a)
+    let closed = close(own b)
+    if bad == 1 then return err(OpFailed(op = "copy_file", path = src))
+    if (bad == 2) or (not closed) then return err(WriteFailed(path = dst))
+    return ok()
+}
+
 // All of standard input, in the current arena.
 pub fn read_stdin() -> Str { return stdin_bytes() }
 
@@ -72,4 +123,274 @@ pub fn sleep(seconds: f64) { pause(seconds) }
 pub fn exit(code: int) -> Never {
     #unsafe rt_exit(code)
     panic("exit returned")
+}
+
+// ---- folders and paths ----
+
+// NotFound when nothing is at path, else OpFailed for op.
+fn fail(op: Str, path: Str) -> FsError {
+    if path_kind(path, true) == 0 then return NotFound(path = path)
+    return OpFailed(op = op, path = path)
+}
+
+// Whether something is at path (a link is followed: a dangling link is not there).
+pub fn exists(path: Str) -> bool { return path_kind(path, true) != 0 }
+
+// Whether path is a folder (a link to one counts).
+pub fn is_dir(path: Str) -> bool { return path_kind(path, true) == 2 }
+
+// Whether path is an ordinary file (a link to one counts).
+pub fn is_file(path: Str) -> bool { return path_kind(path, true) == 1 }
+
+// a before b, byte by byte
+fn name_less(a: Str, b: Str) -> bool {
+    let n = min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] then return a[i] < b[i]
+    }
+    return a.len() < b.len()
+}
+
+// The entries of a folder, sorted by name, without . and .., in the current arena.
+pub fn read_dir(path: Str) -> Array(DirEntry) or FsError {
+    let raw = dir_bytes(path) orelse { return err(fail("read_dir", path)) }
+    // the bytes are repeated: 'd' or 'f', the name, a nul
+    let mut count = 0
+    for b in raw { if b == 0 then set count += 1 }
+    let mut out = Array(DirEntry).with_cap(count)
+    let mut i = 0
+    while i < raw.len() {
+        let mut j = i + 1
+        while raw[j] != 0 { set j += 1 }
+        push(&mut out, DirEntry(name = Str.from_bytes(raw.slice(i + 1, j)), is_dir = raw[i] == 100))
+        set i = j + 1
+    }
+    sort(&mut out, { a, b => name_less(a.name, b.name) })
+    return ok(out)
+}
+
+// Renames or moves a file or folder, replacing a file already at to where the OS lets it.
+pub fn rename(from: Str, to: Str) -> Nothing or FsError {
+    if not move_path(from, to) then return err(fail("rename", from))
+    return ok()
+}
+
+// Deletes a folder, which must be empty.
+pub fn remove_dir(path: Str) -> Nothing or FsError {
+    if not delete_dir(path) then return err(fail("remove_dir", path))
+    return ok()
+}
+
+// Deletes path and everything under it. Nothing there is fine. Links are removed, not followed.
+pub fn remove_all(path: Str) -> Nothing or FsError {
+    let k = path_kind(path, false)
+    if k == 0 then return ok()
+    if k != 2 {
+        // a file, or a link; Windows removes a link to a folder as a folder
+        if delete_file(path) or delete_dir(path) then return ok()
+        return err(OpFailed(op = "remove_all", path = path))
+    }
+    let entries = read_dir(path) orelse e { return err(e) }
+    for en in entries {
+        remove_all(fmt("{}/{}", path, en.name)) orelse e { return err(e) }
+    }
+    if not delete_dir(path) then return err(OpFailed(op = "remove_all", path = path))
+    return ok()
+}
+
+// Makes a folder and the missing ones above it; one already there is fine.
+pub fn make_dir_all(path: Str) -> Nothing or DirFailed {
+    if is_dir(path) then return ok()
+    for i in 1..path.len() {
+        if path[i] == 47 {
+            let up = path.slice(0, i)
+            if (path[i - 1] != 47) and (not is_dir(up)) then new_dir(up)   // a failure shows in the last step
+        }
+    }
+    if not new_dir(path) then return err(DirFailed(path = path))
+    return ok()
+}
+
+// The working folder.
+pub fn cwd() -> Str or FsError {
+    let d = get_cwd() orelse { return err(OpFailed(op = "cwd", path = "")) }
+    return ok(d)
+}
+
+// Makes path the working folder: relative paths from now on start there.
+pub fn chdir(path: Str) -> Nothing or FsError {
+    if not set_cwd(path) then return err(fail("chdir", path))
+    return ok()
+}
+
+// The folder for scratch files, without a trailing slash: $TMPDIR or /tmp, the user's temp folder on
+// Windows, /tmp under wasm.
+pub fn temp_dir() -> Str { return tmp_dir() }
+
+// The value of an environment variable, or none when it is not set. A copy, in the current arena.
+// Under a browser there is no environment: it only holds what setenv put there.
+pub fn getenv(name: Str) -> ?Str { return env_get(name) }
+
+// Sets an environment variable for this program and the ones it starts. False when the OS refuses.
+pub fn setenv(name: Str, value: Str) -> bool { return env_set(name, value) }
+
+// ---- streaming files ----
+
+// Opens a file to read, from its start. NotFound when it is not there.
+pub fn open(path: Str) -> File or FsError {
+    let h = fh_open(path, 0)
+    if h < 0 then return err(fail("open", path))
+    return ok(File(h = h, path = path))
+}
+
+// Makes a file to write, or empties the one there.
+pub fn create(path: Str) -> File or FsError {
+    let h = fh_open(path, 1)
+    if h < 0 then return err(WriteFailed(path = path))
+    return ok(File(h = h, path = path))
+}
+
+// Opens a file to write at its end, making it when missing.
+pub fn open_append(path: Str) -> File or FsError {
+    let h = fh_open(path, 2)
+    if h < 0 then return err(WriteFailed(path = path))
+    return ok(File(h = h, path = path))
+}
+
+// Reads up to buf.len() bytes (its length, not its capacity) into buf from the current position, and
+// says how many: 0 means the end of the file (also for an empty buf). buf's length does not change: use
+// buf.slice(0, n). The count may be below buf.len() before the end.
+pub fn read(f: *mut File, buf: *mut Array(u8)) -> int or FsError {
+    if buf.len() == 0 then return ok(0)
+    let n = fh_read(f.h, &mut buf[0], buf.len())
+    if n < 0 then return err(OpFailed(op = "read", path = f.path))
+    return ok(n)
+}
+
+// The rest of the file from the current position, in the current arena.
+pub fn read_all(f: *mut File) -> Array(u8) or FsError {
+    // one byte beyond the bytes left, so the read that finds the end does not need to grow
+    let left = size(f) - tell(f)
+    let mut buf = Array(u8).with_len(if left > 0 then left + 1 else 8192)
+    let mut n = 0
+    loop {
+        if n == buf.len() {
+            let mut bigger = Array(u8).with_len(2 * n)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], n)
+            set buf = bigger
+        }
+        let got = fh_read(f.h, &mut buf[n], buf.len() - n)
+        if got < 0 then return err(OpFailed(op = "read_all", path = f.path))
+        if got == 0 then break
+        set n += got
+    }
+    return ok(buf.slice(0, n))
+}
+
+// Writes all of data at the current position (at the end for a file from open_append).
+pub fn write(f: *mut File, data: Str) -> Nothing or FsError {
+    let mut done = 0
+    while done < data.len() {
+        let w = fh_write(f.h, #unsafe mem::at(data.ptr(), done), data.len() - done)
+        if w <= 0 then return err(WriteFailed(path = f.path))
+        set done += w
+    }
+    return ok()
+}
+
+// Writes all of b, as write does.
+pub fn write_bytes(f: *mut File, b: Array(u8)) -> Nothing or FsError {
+    let mut done = 0
+    while done < b.len() {
+        let w = fh_write(f.h, #unsafe mem::at(b.ptr(), done), b.len() - done)
+        if w <= 0 then return err(WriteFailed(path = f.path))
+        set done += w
+    }
+    return ok()
+}
+
+// Moves the position by offset from the start, the current position or the end; the new position, counted
+// from the start. Panics on a negative result. Seeking past the end is fine: a write there leaves a hole of zeros.
+pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
+    let mut w = 0
+    if from as Whence.{
+        Start then set w = 0
+        Current then set w = 1
+        End then set w = 2
+    }
+    let r = fh_seek(f.h, offset, w)
+    if r < 0 then return err(OpFailed(op = "seek", path = f.path))
+    return ok(r)
+}
+
+// The position, in bytes from the start; -1 when the file cannot tell.
+pub fn tell(f: *File) -> int { return fh_seek(f.h, 0, 1) }
+
+// The file's size in bytes; -1 when it cannot tell. The position stays.
+pub fn size(f: *File) -> int {
+    let at = fh_seek(f.h, 0, 1)
+    if at < 0 then return -1
+    let end = fh_seek(f.h, 0, 2)
+    fh_seek(f.h, at, 0)
+    return end
+}
+
+// Closes the file and ends it; false when the OS reported a problem (data not written, for a file made
+// with create or open_append). The file is closed either way.
+pub fn close(own f: File) -> bool {
+    let closed = fh_close(f.h)
+    #unsafe forget(own f)
+    return closed
+}
+
+// The lines of the rest of the file, without their \n or \r\n; the last one only when not empty. A read
+// error ends it like the end of the file. A line is valid inside the block only, copy it to keep it.
+//     for line in os::lines(&mut f) { println("{}", line) }
+pub fn lines(f: *mut File, body: #block(line: Str)) {
+    let mut buf = Array(u8).with_len(65536)
+    let mut start = 0   // the unread bytes are buf[start..end]
+    let mut end = 0
+    let mut eof = false
+    loop {
+        // a whole line in the buffer?
+        let mut nl = -1
+        let mut i = start
+        while i < end {
+            if buf[i] == 10 {
+                set nl = i
+                break
+            }
+            set i += 1
+        }
+        if nl >= 0 {
+            let mut stop = nl
+            if (stop > start) and (buf[stop - 1] == 13) then set stop -= 1
+            body(Str.from_bytes(buf.slice(start, stop)))
+            set start = nl + 1
+            continue
+        }
+        if eof {
+            let mut stop = end
+            if (stop > start) and (buf[stop - 1] == 13) then set stop -= 1
+            if stop > start then body(Str.from_bytes(buf.slice(start, stop)))
+            break
+        }
+        // no: move the rest down, grow when it fills the buffer, read more
+        if start > 0 {
+            #unsafe mem::copy(&mut buf[0], &buf[start], end - start)
+            set end -= start
+            set start = 0
+        }
+        if end == buf.len() {
+            let mut bigger = Array(u8).with_len(2 * end)
+            #unsafe mem::copy(&mut bigger[0], &buf[0], end)
+            set buf = bigger
+        }
+        let got = fh_read(f.h, &mut buf[end], buf.len() - end)
+        if got <= 0 {
+            set eof = true
+        } else {
+            set end += got
+        }
+    }
 }

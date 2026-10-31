@@ -1394,6 +1394,167 @@ i64 rt_make_dir(const u8 *path) {
 	if (mkdir((const char *)path, 0755) == 0) return 1;
 	return stat((const char *)path, &st) == 0 && S_ISDIR(st.st_mode);
 }
+/* for the streaming File: mode 0 read, 1 create or truncate, 2 append (flag values differ by OS) */
+i64 rt_file_open(const u8 *path, i64 mode) {
+	int flags = mode == 0 ? O_RDONLY : mode == 1 ? (O_WRONLY | O_CREAT | O_TRUNC) : (O_WRONLY | O_CREAT | O_APPEND);
+	return open((const char *)path, flags | O_CLOEXEC, 0644);
+}
+#endif
+
+#ifndef __wasm__
+/* For std/os_unix.pmr and os_windows.pmr: folders, environment, working folder. Paths and names are
+ * UTF-8 with a nul. Calls that fill a buffer return the length wanted (retry when it is above cap) or -1. */
+#ifdef _WIN32
+static int rt_wide(const u8 *s, wchar_t *w, int wn) { return MultiByteToWideChar(CP_UTF8, 0, (const char *)s, -1, w, wn); }
+static i64 rt_narrow(const wchar_t *w, u8 *buf, i64 cap) {   /* the UTF-8 length of w; copied with a nul when it fits */
+	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, 0, 0, 0, 0);
+	if (n <= 0) return -1;
+	if (n <= cap) WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)buf, (int)cap, 0, 0);
+	return n - 1;
+}
+#define RT_WPATH(var, path) wchar_t var[4096]; if (rt_wide(path, var, 4096) <= 0) return -1
+#else
+#include <dirent.h>
+#endif
+/* 0 missing, 1 file, 2 folder, 3 other; follow = 0 looks at a link itself (never 2 for a link) */
+i64 rt_path_kind(const u8 *path, i64 follow) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	DWORD a = GetFileAttributesW(w);
+	if (a == INVALID_FILE_ATTRIBUTES) return 0;
+	if (!follow && (a & FILE_ATTRIBUTE_REPARSE_POINT)) return 3;
+	return (a & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+#else
+	struct stat st;
+	if ((follow ? stat((const char *)path, &st) : lstat((const char *)path, &st)) != 0) return 0;
+	return S_ISDIR(st.st_mode) ? 2 : S_ISREG(st.st_mode) ? 1 : 3;
+#endif
+}
+/* the entries of a folder, minus . and .., as repeated: 'd' or 'f', the name, a nul. A link is an 'f'. */
+i64 rt_list_dir(const u8 *path, u8 *buf, i64 cap) {
+	i64 need = 0;
+#ifdef _WIN32
+	wchar_t pat[4100]; int n = rt_wide(path, pat, 4096);
+	if (n <= 0) return -1;
+	if (n > 1 && pat[n - 2] != L'\\' && pat[n - 2] != L'/') pat[n++ - 1] = L'\\';
+	pat[n - 1] = L'*'; pat[n] = 0;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) return -1;
+	do {
+		if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+		u8 tmp[1024]; i64 len = rt_narrow(fd.cFileName, tmp, 1024);
+		if (len < 0 || len >= 1024) continue;
+		if (need + len + 2 <= cap) {
+			buf[need] = ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) ? 'd' : 'f';
+			memcpy(buf + need + 1, tmp, (size_t)len + 1);
+		}
+		need += len + 2;
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+#else
+	DIR *d = opendir((const char *)path);
+	if (!d) return -1;
+	struct dirent *e;
+	size_t pl = strlen((const char *)path);
+	while ((e = readdir(d))) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+		size_t len = strlen(e->d_name);
+		int dir;
+#ifdef DT_DIR
+		if (e->d_type == DT_DIR) dir = 1;
+		else if (e->d_type != DT_UNKNOWN) dir = 0;
+		else
+#endif
+		{
+			char full[4096]; struct stat st;
+			if (pl + len + 2 > sizeof full) { dir = 0; }
+			else { memcpy(full, path, pl); full[pl] = '/'; memcpy(full + pl + 1, e->d_name, len + 1); dir = lstat(full, &st) == 0 && S_ISDIR(st.st_mode); }
+		}
+		if (need + (i64)len + 2 <= cap) { buf[need] = dir ? 'd' : 'f'; memcpy(buf + need + 1, e->d_name, len + 1); }
+		need += (i64)len + 2;
+	}
+	closedir(d);
+#endif
+	return need;
+}
+i64 rt_rename(const u8 *from, const u8 *to) {
+#ifdef _WIN32
+	RT_WPATH(a, from); RT_WPATH(b, to);
+	return MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING) ? 1 : 0;
+#else
+	return rename((const char *)from, (const char *)to) == 0;
+#endif
+}
+i64 rt_remove_dir(const u8 *path) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	return RemoveDirectoryW(w) ? 1 : 0;
+#else
+	return rmdir((const char *)path) == 0;
+#endif
+}
+i64 rt_chdir(const u8 *path) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	return SetCurrentDirectoryW(w) ? 1 : 0;
+#else
+	return chdir((const char *)path) == 0;
+#endif
+}
+i64 rt_getcwd(u8 *buf, i64 cap) {
+#ifdef _WIN32
+	wchar_t w[4096];
+	DWORD n = GetCurrentDirectoryW(4096, w);
+	if (n == 0 || n >= 4096) return -1;
+	return rt_narrow(w, buf, cap);
+#else
+	char tmp[4096];
+	if (!getcwd(tmp, sizeof tmp)) return -1;
+	i64 n = (i64)strlen(tmp);
+	if (n + 1 <= cap) memcpy(buf, tmp, (size_t)n + 1);
+	return n;
+#endif
+}
+/* -1 when the variable is not set */
+i64 rt_getenv(const u8 *name, u8 *buf, i64 cap) {
+#ifdef _WIN32
+	RT_WPATH(wn, name);
+	wchar_t w[32768];
+	DWORD n = GetEnvironmentVariableW(wn, w, 32768);
+	if (n == 0 || n >= 32768) return -1;   /* an empty value counts as unset on Windows */
+	return rt_narrow(w, buf, cap);
+#else
+	const char *v = getenv((const char *)name);
+	if (!v) return -1;
+	i64 n = (i64)strlen(v);
+	if (n + 1 <= cap) memcpy(buf, v, (size_t)n + 1);
+	return n;
+#endif
+}
+i64 rt_setenv(const u8 *name, const u8 *value) {
+#ifdef _WIN32
+	RT_WPATH(wn, name); RT_WPATH(wv, value);
+	return SetEnvironmentVariableW(wn, wv) ? 1 : 0;
+#else
+	return setenv((const char *)name, (const char *)value, 1) == 0;
+#endif
+}
+i64 rt_temp_dir(u8 *buf, i64 cap) {
+#ifdef _WIN32
+	wchar_t w[4096];
+	DWORD n = GetTempPathW(4096, w);
+	if (n == 0 || n >= 4096) return -1;
+	if (n > 3 && (w[n - 1] == L'\\' || w[n - 1] == L'/')) w[n - 1] = 0;   /* no trailing slash, except for C:\ */
+	return rt_narrow(w, buf, cap);
+#else
+	const char *v = getenv("TMPDIR");
+	if (!v || !*v) v = "/tmp";
+	i64 n = (i64)strlen(v);
+	if (n + 1 <= cap) memcpy(buf, v, (size_t)n + 1);
+	return n;
+#endif
+}
 #endif
 
 void rt_str_trim(u8 *s) {

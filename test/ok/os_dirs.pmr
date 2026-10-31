@@ -1,0 +1,121 @@
+// std/os folders: read_dir, exists, is_dir, is_file, rename, remove_dir, remove_all, make_dir_all,
+// append_file, copy_file, cwd and chdir, getenv and setenv, temp_dir
+import "std/os"
+
+fn why(e: os::FsError) -> Str {
+    if e as os::FsError.{
+        NotFound then return "not found"
+        WriteFailed then return "write failed"
+        OpFailed then return fmt("{} failed", e.op)
+    }
+    return "?"
+}
+
+fn show(path: Str) {
+    let es = os::read_dir(path) orelse e {
+        println("read_dir: {}", why(e))
+        return
+    }
+    let mut line = String.with_cap(200)
+    for en in es {
+        push_str(&mut line, en.name)
+        if en.is_dir then push_str(&mut line, "/")
+        push_str(&mut line, " ")
+    }
+    println("[{}] {}", es.len(), line.as_str())
+}
+
+fn text(path: Str) -> Str {
+    let b = os::read_file(path) orelse e { return "<missing>" }
+    return Str.from_bytes(b)
+}
+
+fn main() {
+    let root = fmt("{}/pomar_test_dirs", os::temp_dir())
+    os::remove_all(root) orelse e { println("cleanup: {}", why(e)); return }
+    println("fresh: exists {}, dir {}, file {}", os::exists(root), os::is_dir(root), os::is_file(root))
+
+    // make_dir_all: several levels, twice, a trailing slash
+    let deep = fmt("{}/a/b/c", root)
+    os::make_dir_all(deep) orelse e { println("make_dir_all failed"); return }
+    os::make_dir_all(deep) orelse e { println("make_dir_all again failed"); return }
+    os::make_dir_all(fmt("{}/t/", root)) orelse e { println("make_dir_all slash failed"); return }
+    println("a/b dir {}, file {}", os::is_dir(fmt("{}/a/b", root)), os::is_file(fmt("{}/a/b", root)))
+
+    // read_dir sorts by bytes: Z before _x before a10 before a2 before the folder b
+    for n in ["a2", "a10", "_x", "Z"] { os::write_file(fmt("{}/a/{}", root, n), n) orelse e { println("write failed"); return } }
+    show(root)
+    show(fmt("{}/a", root))
+    show(deep)
+    show(fmt("{}/nope", root))
+    show(fmt("{}/a/b", root))
+    os::write_file(fmt("{}/f.txt", root), "x") orelse e { return }
+    show(fmt("{}/f.txt", root))
+    println("file: exists {}, dir {}, file {}", os::exists(fmt("{}/f.txt", root)), os::is_dir(fmt("{}/f.txt", root)), os::is_file(fmt("{}/f.txt", root)))
+
+    // append_file makes the file, then adds
+    let log = fmt("{}/log.txt", root)
+    os::append_file(log, "one\n") orelse e { println("append failed"); return }
+    os::append_file(log, "two\n") orelse e { println("append failed"); return }
+    os::append_file(log, "") orelse e { println("append failed"); return }
+    println("log: {}", text(log).trim())
+    os::append_file(fmt("{}/nope/x", root), "x") orelse e { println("append: {}", why(e)) }
+
+    // copy_file: a copy, over an existing file, an empty file, a big one, a missing source
+    let cp = fmt("{}/copy.txt", root)
+    os::copy_file(log, cp) orelse e { println("copy failed"); return }
+    println("copy: {}", text(cp).trim())
+    os::write_file(cp, "old content that is longer than the new one") orelse e { return }
+    os::copy_file(fmt("{}/f.txt", root), cp) orelse e { println("copy failed"); return }
+    println("over: {}", text(cp))
+    os::write_file(fmt("{}/empty", root), "") orelse e { return }
+    os::copy_file(fmt("{}/empty", root), cp) orelse e { println("copy failed"); return }
+    println("empty copy: {} bytes", os::file_size(cp) orelse -1)
+    let mut big = String.with_cap(200000)
+    for i in 0..200000 { push(&mut big, #cast(u8, 97 + (i % 26))) }
+    os::write_file(fmt("{}/big", root), big.as_str()) orelse e { return }
+    os::copy_file(fmt("{}/big", root), cp) orelse e { println("copy failed"); return }
+    println("big copy same: {}", text(cp).eq(big.as_str()))
+    os::copy_file(fmt("{}/nope", root), cp) orelse e { println("copy: {}", why(e)) }
+
+    // rename: a file, a folder with its content, onto a missing parent, a missing source
+    os::rename(cp, fmt("{}/moved.txt", root)) orelse e { println("rename failed"); return }
+    println("renamed: old {}, new {}", os::exists(cp), os::exists(fmt("{}/moved.txt", root)))
+    os::rename(fmt("{}/a", root), fmt("{}/z", root)) orelse e { println("rename dir failed"); return }
+    println("dir moved: {} {}", os::exists(fmt("{}/a", root)), os::is_file(fmt("{}/z/a10", root)))
+    os::rename(fmt("{}/gone", root), fmt("{}/x", root)) orelse e { println("rename: {}", why(e)) }
+    os::rename(log, fmt("{}/no/parent/log", root)) orelse e { println("rename: {}", why(e)) }
+
+    // remove_dir: only an empty one
+    os::remove_dir(fmt("{}/z", root)) orelse e { println("remove_dir: {}", why(e)) }
+    os::remove_dir(fmt("{}/z/b/c", root)) orelse e { println("remove_dir failed"); return }
+    os::remove_dir(fmt("{}/z/b/c", root)) orelse e { println("remove_dir again: {}", why(e)) }
+    os::remove_dir(fmt("{}/t", root)) orelse e { println("remove_dir failed"); return }
+    show(root)
+
+    // cwd and chdir: relative paths follow
+    let before = os::cwd() orelse e { println("cwd failed"); return }
+    os::chdir(fmt("{}/z", root)) orelse e { println("chdir failed"); return }
+    println("in z: {}, b is dir {}, root dir {}", os::is_file("a10"), os::is_dir("b"), os::is_dir(root))
+    let inside = os::cwd() orelse e { println("cwd failed"); return }
+    println("cwd ends with z: {}", inside.ends_with("z"))
+    os::chdir("nope") orelse e { println("chdir: {}", why(e)) }
+    os::chdir(before) orelse e { println("chdir back failed"); return }
+    println("back: {}", (os::cwd() orelse "").eq(before))
+
+    // the environment
+    println("unset: {}", (os::getenv("POMAR_TEST_NO_SUCH_VAR") orelse "none"))
+    println("set: {}", os::setenv("POMAR_TEST_VAR", "va lue=1"))
+    println("get: {}", os::getenv("POMAR_TEST_VAR") orelse "none")
+    os::setenv("POMAR_TEST_VAR", "second")
+    println("again: {}", os::getenv("POMAR_TEST_VAR") orelse "none")
+    println("temp_dir is a folder: {}", os::is_dir(os::temp_dir()))
+
+    // remove_all: a tree, one already gone, a plain file
+    os::remove_all(root) orelse e { println("remove_all: {}", why(e)); return }
+    println("removed: {}", os::exists(root))
+    os::remove_all(root) orelse e { println("remove_all again: {}", why(e)) }
+    os::write_file(root, "file") orelse e { return }
+    os::remove_all(root) orelse e { println("remove_all file: {}", why(e)) }
+    println("removed file: {}", os::exists(root))
+}
