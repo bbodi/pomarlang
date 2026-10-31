@@ -14,6 +14,9 @@ for name in pool_api copy_deep_fixed_pool pool pool_own index_overload ffi_struc
 	node --stack-size=7800 rt/wasm/host.mjs "$tmp/$name.wasm" > "$tmp/$name.got" 2>&1
 	if cmp -s "test/ok/$name.out" "$tmp/$name.got"; then pass=$((pass+1)); else echo "FAIL test/ok/$name.pmr under wasm: output differs"; diff "test/ok/$name.out" "$tmp/$name.got" | head -10; fail=$((fail+1)); fi
 done
+# a module's _wasm file, not the host OS's
+if $POMAR build test/project_os --target wasm --quiet -o "$tmp/os.wasm" 2> "$tmp/os.err" && node rt/wasm/host.mjs "$tmp/os.wasm" > "$tmp/os.got" 2>&1 && printf '[wasm] [host]\n40\n' | cmp -s - "$tmp/os.got"; then pass=$((pass+1))
+else echo "FAIL test/project_os under wasm"; cat "$tmp/os.err" "$tmp/os.got" 2>/dev/null | head -10; fail=$((fail+1)); fi
 # a struct by value to a host import, or holding a pointer, is refused under wasm
 for f in test/wasm_err/*.pmr; do
 	if $POMAR build "$f" --target wasm --quiet -o "$tmp/err.wasm" 2> "$tmp/err.txt"; then echo "FAIL $f: compiled but should not"; fail=$((fail+1)); continue; fi

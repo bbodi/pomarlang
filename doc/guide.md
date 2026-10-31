@@ -350,7 +350,13 @@ One file is one module. `import "lib/geom"` (relative to the project folder,
 the main file's folder) or `import "std/os"`. A project needs no build file:
 `pomar build dir` takes the folder's `main.pmr`, or else its one file that
 declares `fn main`, and names the output after the folder. Libraries a module
-needs are declared in it with `#library`. Use names as `geom::length(v)`; declarations are
+needs are declared in it with `#library`.
+
+Code for one OS goes in its own file, as in Go: module `sys` is `sys.pmr` plus
+`sys_linux.pmr`, `sys_macos.pmr`, `sys_windows.pmr`, `sys_wasm.pmr` (`--target wasm`/`web`)
+or `sys_unix.pmr` (linux and macos), whichever exist for the build's `--target` (else the host). The files share private
+names and imports, so `sys.pmr` calls a private `fn family()` that each OS file declares.
+`import "lib/sys_windows"` is an error; `pomar check file.pmr --os windows` checks another OS's files. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
 
@@ -377,7 +383,7 @@ against a fake context under node.
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
-`now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
+`now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
 wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there). `std/web`: the frame loop and
 input events, see The browser.
 

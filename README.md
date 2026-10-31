@@ -30,6 +30,7 @@ build/pomar build .                             # a project folder, no build fil
 build/pomar run file.pmr -- args
 build/pomar build file.pmr -o prog
 build/pomar check file.pmr
+build/pomar check file.pmr --os windows         # the files for another OS: sys_windows.pmr instead of sys_linux.pmr
 build/pomar build file.pmr --release            # optimised, through the C compiler at -O2
 build/pomar build file.pmr --cc=clang           # debug objects from a C compiler instead of tinygen
 build/pomar build file.pmr --stack-trace        # panics print the call chain (default in debug, off in --release); free until a panic on native

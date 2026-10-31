@@ -76,6 +76,8 @@ the module links it with no build flags:
 
 The first argument is the name on every platform. `linux`, `macos` and
 `windows` override it on one OS; `only` restricts the directive to one OS.
+A directive in a file for one OS, such as `gl_linux.pmr` (modules chapter, 1b),
+applies on that OS only.
 Values are names, never linker flags: the compiler turns them into the
 spelling of the linker in use. `#framework` applies on macOS only.
 

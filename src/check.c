@@ -442,9 +442,20 @@ static void bind_builtin_fn(u32 d, u32 n, int sk) {
 	decls.v[d].flags |= DF_BUILTIN; decls.v[d].aux2 = (u32)bi;
 }
 
-static void collect_module(u32 mi) {
+/* " in file.pmr" when the earlier declaration is in another file of the module */
+static const char *other_file(int d, u32 tok) {
+	static char buf[4200];
+	u32 f = toks.v[decls.v[d].tok].mod;
+	if (f == toks.v[tok].mod) return "";
+	snprintf(buf, sizeof buf, " in %s", mods.v[f].path);
+	return buf;
+}
+
+/* fi is one file; its declarations go to its module, mods.v[fi].unit, with the module's other files */
+static void collect_module(u32 fi) {
+	u32 mi = mods.v[fi].unit;
 	cur_mod = mi;
-	u32 root = mods.v[mi].root;
+	u32 root = mods.v[fi].root;
 	for (u32 i = 0; i < NB(root); i++) {
 		u32 n = extra.v[NA(root) + i];
 		StrId name = TOKSTR(NT(n));
@@ -461,13 +472,17 @@ static void collect_module(u32 mi) {
 			/* the driver resolved the module index into node_aux */
 			u32 target = node_aux[n];
 			StrId alias = NB(n) != NONE ? NB(n) : mods.v[target].name;
+			int prev = module_lookup(mi, alias);
+			/* another file of the module imports it too: imports are the module's */
+			if (prev >= 0 && decls.v[prev].kind == D_IMPORT && decls.v[prev].aux == target && toks.v[decls.v[prev].tok].mod != fi) continue;
 			u32 d = new_decl(D_IMPORT, mi, alias, n, NT(n));
 			decls.v[d].aux = target;
-			if (module_lookup(mi, alias) >= 0) error_at(NT(n), "%s already declared", str_of(alias));
+			if (prev >= 0) error_at(NT(n), "%s already declared%s", str_of(alias), other_file(prev, NT(n)));
 			mtab_put(mi, alias, d);
 			continue;
 		}
-		if (module_lookup(mi, name) >= 0) { error_at(NT(n), "%s already declared", str_of(name)); continue; }
+		int prev = module_lookup(mi, name);
+		if (prev >= 0) { error_at(NT(n), "%s already declared%s", str_of(name), other_file(prev, NT(n))); continue; }
 		int sk = std_kind(mi);
 		int is_bstruct = NK(n) == N_STRUCT && NX(n);
 		int is_bfn = NK(n) == N_FN && NX(n);
@@ -4403,7 +4418,7 @@ static void print_decl_map(void) {
 		if (d == NONE) continue;
 		u32 l1, c1, l2, c2;
 		tok_pos(NT(n), &l1, &c1); tok_pos(decls.v[d].tok, &l2, &c2);
-		fprintf(stderr, "%s:%u:%u: %s -> %s:%u\n", mods.v[toks.v[NT(n)].mod].path, l1, c1, str_of(decls.v[d].name), mods.v[decls.v[d].mod].path, l2);
+		fprintf(stderr, "%s:%u:%u: %s -> %s:%u\n", mods.v[toks.v[NT(n)].mod].path, l1, c1, str_of(decls.v[d].name), mods.v[toks.v[decls.v[d].tok].mod].path, l2);
 	}
 }
 

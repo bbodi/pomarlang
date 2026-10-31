@@ -270,6 +270,13 @@ Release builds without the switch emit none of this, and `rt.c` is compiled with
 <compiler> build main.src -o prog
 ```
 
+A module record is one file. A module of several files (`sys.pmr`, `sys_linux.pmr`,
+modules chapter 1b) loads its files for the target as consecutive records; each
+points at the first with `unit`, and the collect pass files every declaration
+under that first record. So the checker sees one module, while tokens, positions
+and debug lines still say which file they come from. The driver probes the
+module's possible file names with `open`, which is all it costs.
+
 Reads the root module, follows imports, runs the pipeline, writes one
 object per module into a cache directory named by a hash of the source,
 and links with the system `cc` for now. Unchanged modules are not
