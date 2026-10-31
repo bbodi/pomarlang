@@ -13,7 +13,7 @@ make                                  # builds build/pomar and build/rt.o
                                       # every command prints phase timings on stderr; --quiet hides them
 ./build/pomar build file.pmr --release      # optimised: tinygen's C through the C compiler at -O2
 ./build/pomar build file.pmr --stack-trace  # panics print the call chain (on in debug already; see Panics and the call chain)
-./build/pomar build file.pmr --no-stack-trace   # debug without the chain: no per-call cost
+./build/pomar build file.pmr --no-stack-trace   # debug without the chain
 ./build/pomar build file.pmr --cc           # debug, but objects from the C compiler instead of tinygen
 ./build/pomar build file.pmr --cc=clang     # pick the C compiler (default: $CC, else cc)
 ./build/pomar build file.pmr --emit-c       # also keep the generated C file
@@ -381,23 +381,34 @@ conversion checks, the arena depth check, a full `Array`, `Map` or `Pool`, a sta
 `orelse panic`. A chain longer than 30 frames shows the first 20, `... N more`, and the last 10.
 The exit code is the same, 101.
 
-Debug builds keep the chain by default. It costs a few instructions per call (about a third on
-a recursive `fib`, 5 to 15% on the example games); `--no-stack-trace` turns it off.
-`--release` builds without it and pay nothing; `--stack-trace` turns it on there too (a call
-is then compared against the C compiler's inlining, so recursive code slows down more).
+Debug builds keep the chain by default, and it costs nothing while the program runs: the
+chain is rebuilt when the panic happens. Natively the runtime walks the frame pointers, then
+reads the program's own symbols and line table from `/proc/self/exe` to turn each return
+address into a function and a line. `--no-stack-trace` prints no chain. `--release` builds
+without it; `--stack-trace` turns it on there too, and compiles the C with `-g
+-fno-omit-frame-pointer`, so the C compiler's inlining can merge a small function into its
+caller and drop that frame. Under `--target wasm` there is no stack to walk, so a shadow stack
+costs a few instructions per call (about a third on a recursive `fib`).
 
-Frames live in a fixed array in the runtime, not in arena memory: 262143 deep natively, 65535
-under `--target wasm`. A deeper call panics with `stack overflow in f` and the chain, so runaway
-recursion ends cleanly instead of in a segfault. The machine stack must hold that many frames:
-natively the runtime raises the soft stack limit to 256 MB (1 KB per frame), so only a function
-with more than 1 KB of locals can overflow it first. Under wasm the host's stack is about 8 MB,
-enough for 65535 frames of up to about 120 bytes, which covers ordinary code; a function with
-big locals can still hit node's `RangeError: Maximum call stack size exceeded`.
+The line of a frame is the statement that holds the call: a call in the second line of a
+statement reports the first. A panic in the runtime itself (`arena region exhausted`, an
+allocation) has no line of its own, so its innermost frame shows the statement that called it.
+
+Runaway recursion ends in `stack overflow in f` and the chain, not a segfault. Natively the
+runtime raises the soft stack limit to 256 MB when the program starts (the depth is the limit
+over the frame size: a few million small frames, so a runaway recursion touches that much
+memory before it stops) and catches the fault at the end of the stack on a stack of its own.
+Under wasm the shadow stack holds 65535 frames and the host's stack is about 8 MB, enough for
+65535 frames of up to about 120 bytes, which covers ordinary code; a function with big locals
+can still hit node's `RangeError: Maximum call stack size exceeded`.
 
 Inline functions (those with `#block` parameters) have no frame: a panic in one is reported in
 the function that called it. Code inlined from another module shows its own location marked
-`(inlined)`, then the calling frame. A panic in the runtime itself (`arena region exhausted`, an
-allocation) has no line, so its innermost frame shows none.
+`(inlined)`, then the calling frame.
+
+On macOS the chain shows function names and files without lines (the linker leaves the line
+table in the object files), and a stack overflow is a plain segfault. A stripped executable
+or one without `/proc` prints no chain.
 
 ## Limits
 
