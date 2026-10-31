@@ -59,7 +59,7 @@ concatenation are functions, so a line that does string work says so.
 
 ```
 s.len()                       // int, bytes
-s[i]                          // u8, bounds-checked
+s[i]                          // u8, bounds-checked, read-only: set s[i] is an error
 s.eq(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy
 s.starts_with(t)
@@ -103,6 +103,7 @@ function in its module, found with the dot-call rule.
 | `write c'a' for a byte or "a" for a Str` | 2     |
 | `not a single byte`                    | 2       |
 | `Str has no ==, use eq`                | 3       |
+| `a Str is read-only: write into a copy made with bytes()` | 3 |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

@@ -1,0 +1,23 @@
+// a Str literal lives in read-only memory: no safe route turns its bytes writable
+extern fn fill(p: *mut u8, c: int, n: int)
+
+fn view(xs: *[u8]) -> Slice(u8) {
+    return xs.slice(0, 1)          // error: read-only value cannot be stored as Slice(u8)
+}
+
+fn poke(xs: *[u8]) {
+    set xs[0] = c'x'               // error: read-only, reached through a read-only value
+    let p: *mut u8 = xs.ptr        // error: *T does not convert to *mut T
+}
+
+fn main() {
+    let mut s = "abc"
+    set s[0] = c'x'                // error: a Str is read-only: write into a copy made with bytes()
+    let w: Slice(u8) = s           // error: expected Slice(u8), found Str
+    let q: *mut u8 = s.ptr()       // error: *T does not convert to *mut T
+    #unsafe fill(s.ptr(), 0, 1)    // error: *T does not convert to *mut T
+    let b = s.as_bytes_mut()       // error: no as_bytes_mut for Str
+    for mut c in mut s {}          // error: for mut cannot write into Str
+    let mut t = s.bytes()
+    set t[0] = c'x'
+}

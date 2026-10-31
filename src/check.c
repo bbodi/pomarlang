@@ -4022,7 +4022,9 @@ static void check_set(u32 n) {
 	if (!is_place(place)) { error_at(NT(place), "cannot assign to this"); check_expr(val, NONE); return; }
 	if (!writable(place)) {
 		u32 root = place_root(place);
-		if (root != NONE && root < decls.n) {
+		if (NK(place) == N_INDEX && types.v[node_type[NA(place)]].kind == TY_STR) {
+			error_at(NT(place), "a Str is read-only: write into a copy made with bytes()");
+		} else if (root != NONE && root < decls.n) {
 			u32 d = root;
 			StrId nm = decls.v[d].name;
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(nm));
@@ -4362,7 +4364,7 @@ static void check_for(u32 n) {
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in &mut map: keys cannot be written"); }
 				else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
-				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
+				else if (types.v[c].kind != TY_BAD) { error_at(NT(iter), "for mut cannot write into %s", type_str(c)); c = T_BAD_ID; }
 			} else {
 				if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
@@ -4372,9 +4374,12 @@ static void check_for(u32 n) {
 				else if (types.v[c].kind == TY_CHANNEL) kind = FK_CHAN;
 			}
 		}
-		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
+		/* a rejected source: the variables stay T_BAD_ID, c has no element types to read */
+		int rejected = kind < 0;
+		if (rejected) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
-		if (kind == FK_CHAN) {
+		if (rejected) {
+		} else if (kind == FK_CHAN) {
 			if (nv != 1) error_at(NT(n), "for over a Channel gives one variable, the message");
 			vtypes[0] = ct->a;
 		} else if (kind == FK_POOL || kind == FK_POOL_PTR) {
