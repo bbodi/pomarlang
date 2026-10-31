@@ -1,0 +1,24 @@
+own struct File { fd: int }
+struct Band { y0: int, px: *mut Array(int) }
+
+fn fill(own b: Band) { set b.px[0] = 1 }
+fn close(own f: File) { #unsafe forget(own f) }
+fn open() -> File { return File(fd = 1) }
+fn look(b: Band) {
+    set b.px[0] = 1 // error: read-only, reached through a read-only value
+}
+fn pass_on(b: Band) {
+    fill(own b) // error: read-only value cannot be passed by own: Band holds a *mut that fill could write through
+}
+fn by_ptr(own p: *mut Band) {} // error: p cannot be own: a pointer parameter only borrows
+fn by_block(own body: #block(x: int)) {} // error: body cannot be own: a #block parameter only borrows
+
+fn main() {
+    let mut fb = Array(int).with_len(2)
+    let mut b = Band(y0 = 0, px = &mut fb)
+    fill(b) // error: fill takes b by own, write fill(own b)
+    fill(Band(y0 = 1, px = &mut fb)) // error: fill takes b by own, write fill(own ...)
+    close(open()) // error: close takes f by own, write close(own ...)
+    let ro = Band(y0 = 0, px = &mut fb)
+    fill(own ro) // error: read-only value cannot be passed by own
+}
