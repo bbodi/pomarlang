@@ -327,6 +327,19 @@ let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 byt
                                       // Str(ptr = p, len = n) is an error: the fields are private
 ```
 
+### Embedding files
+
+```
+static FONT = #embed("data/font.ttf")   // Str of the file's bytes, in read-only data
+let cfg = #embed("../cfg/default.txt")  // also fine in a function
+```
+
+The path is a string literal, relative to the folder of the `.pmr` file that
+holds the `#embed` (absolute paths work too). A missing file is a compile error
+naming the resolved path. Binary-safe; `{}` inside the file is data. No copy:
+`FONT.bytes()` copies into the arena, `FONT[i]` and `for b in FONT` read in place.
+Costs nothing in programs that do not use it. Not usable as a format string.
+
 ## Array and Map
 
 Like `Str`, `Array`, `Map` and `String` are declared in the prelude, in `std/array.pmr`, `std/map.pmr` and

@@ -140,7 +140,7 @@ block_expr  = "{" [ [ snake { "," snake } ] "=>" ] { stmt NL } "}"
 if_expr     = "if" expr "then" expr "else" expr
 conversion  = numeric "(" expr ")"            // u8(x): checked
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
-            | "#here" | "#unsafe" postfix
+            | "#here" | "#unsafe" postfix | "#embed" "(" string ")"
 binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
             | "and" | "or" | "&" | "|" | "^" | "<<" | ">>" | ".." | "orelse"
 ```

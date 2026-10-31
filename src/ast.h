@@ -49,6 +49,7 @@ enum {
 	/* expressions */
 	N_INT, N_FLOAT,  /* a=index into nums */
 	N_STR,       /* a=StrId */
+	N_EMBED,     /* #embed("file"): a=StrId of the file's bytes; a Str like N_STR, never a format string */
 	N_CHAR,      /* a=index into nums */
 	N_BOOL,      /* aux=value */
 	N_IDENT,     /* tok=name, a=StrId */

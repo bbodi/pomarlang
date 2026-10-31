@@ -1140,7 +1140,7 @@ static int value_depth(u32 n) {
 	switch (NK(n)) {
 	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth_of(n, 1);
 	case N_MARK: return value_depth(NA(n));
-	case N_STR: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
+	case N_STR: case N_EMBED: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
 	case N_TYPEREF: return 0;
 	case N_CALL: case N_DOTCALL:
 		/* a struct, union or variant constructor allocates nothing: it is as inner as
@@ -1268,7 +1268,7 @@ static int place_stack_mem(u32 n) {
 		return types.v[bt].kind == TY_FIXED && place_stack_mem(NA(n));
 	}
 	case N_DEREF: return stack_addr(NA(n));
-	case N_STR: return 0;
+	case N_STR: case N_EMBED: return 0;
 	}
 	return !is_place(n);   /* a temporary */
 }
@@ -3732,7 +3732,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		break;
 	}
 	case N_CHAR: t = set_type(n, T_U8_ID); break;
-	case N_STR: t = set_type(n, T_STR_ID); break;
+	case N_STR: case N_EMBED: t = set_type(n, T_STR_ID); break;
 	case N_BOOL: t = set_type(n, T_BOOL_ID); break;
 	case N_IDENT: t = check_ident(n, exp); break;
 	case N_QUAL: {
