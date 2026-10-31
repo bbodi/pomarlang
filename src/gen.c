@@ -2906,6 +2906,10 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val p = gen_value(A[0]).v;
 		return gv_val(tyg_cmp(P, TYG_EQ, p, ic(0)));
 	}
+	case BI_MEM_USED: return gv_val(rtcall("rt_mem_used", 'l', ""));
+	case BI_MEM_PEAK: return gv_val(rtcall("rt_mem_peak", 'l', ""));
+	case BI_MEM_ALLOCS: return gv_val(rtcall("rt_mem_allocs", 'l', ""));
+	case BI_MEM_DEPTH: return gv_val(rtcall("rt_mem_depth", 'l', ""));
 	case BI_MOVE_OUT: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_addr r = temp(rt);

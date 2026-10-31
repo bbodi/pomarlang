@@ -234,6 +234,11 @@ arena {                          // a temporary arena, reset at the end
 }                                // `set kept = tmp` here is an error: tmp dies with the block
 ```
 
+`mem::used()`, `mem::peak()`, `mem::allocs()` and `mem::depth()` read the arena counters (bytes in the
+current block, the most it held, allocations so far on this thread, the depth), on every build and without
+an import; `web::frame()` gives the last frame's `ms`, `bytes` and `allocs`. For time per function use
+`perf record -g` on the native binary, which keeps frame pointers and symbols.
+
 Debug builds also check, at run time, every store of memory into a static or
 an outer place: a function that puts an inner arena's `Array` into a static
 panics with `value from arena depth 1 stored into depth 0 (a static), use
@@ -444,6 +449,7 @@ fn each_even(n: int, body: #block(i: int)) {   // a #block function is expanded 
 for i in each_even(10) { println("{}", i) }
 sort(&mut xs, { a, b => a > b })               // a block argument to a builtin
 find_first(&xs, { x => x > 8 })                // or to your own #block function
+twice({ set n += 1 })                          // no parameters, no =>
 ```
 
 `return` inside a block returns from the function the block is written in.
@@ -658,7 +664,8 @@ fn main() { web::run(frame) }              // nothing after it: in a browser it 
   down, x, y }`, `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`.
   Positions are canvas pixels. The page writes them into a ring of 256 in wasm memory and never
   calls in per event. Natively and under node there are none.
-- `web::canvas_size() -> web::Size` (`w`, `h` in device pixels; 0 natively), `web::now() -> f64`.
+- `web::canvas_size() -> web::Size` (`w`, `h` in device pixels; 0 natively), `web::now() -> f64`,
+  `web::frame() -> web::Frame` (`ms`, `bytes`, `allocs` of the frame that ran last).
 - JS libraries: `rt/wasm/libs.js` exports a list of `(h) => ({ ...env imports })`, merged into
   the imports an `extern` sees (FFI chapter, section 6); the build copies it and the modules it
   imports next to `pomar.js`.

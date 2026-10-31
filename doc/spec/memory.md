@@ -155,6 +155,29 @@ A slice of own elements does not exist: `no slice of own elements`.
 own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
 `Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` has no `{}` format.
 
+## 4b. Measuring
+
+The runtime counts as it allocates, on every build: one increment and one
+compare per allocation. `mem::` reads the counters, with no import and no
+mark:
+
+```
+mem::used()      // bytes the current arena block holds now
+mem::peak()      // the most it has held since it was entered
+mem::allocs()    // allocations on this thread so far; two reads bracket a piece of code
+mem::depth()     // 0 in the global arena, one more per enclosing block
+```
+
+`web::frame()` (std/web) is the same for the frame that ran last: its
+milliseconds, the bytes its arena block held at its end, and the allocations
+it made. The pattern section 5 warns about, temporaries in a long loop
+outside any block, shows as `mem::used()` growing at depth 0 while
+`mem::peak()` of each frame stays flat.
+
+Time per function is not measured here: the native binary keeps frame
+pointers and its symbols (`--stack-trace` keeps them in `--release` too), so
+`perf record -g` and its report work on it as they are.
+
 ## 5. Long-lived state
 
 State created once and mutated in place lives in the global arena with no
