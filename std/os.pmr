@@ -78,16 +78,16 @@ pub fn remove_file(path: Str) -> bool { return delete_file(path) }
 
 // Appends data to the file, which is made when missing.
 pub fn append_file(path: Str, data: Str) -> Nothing or FsError {
-    let mut f = open_append(path) orelse e { return err(e) }
-    let r = write(&mut f, data)
+    let own f = open_append(path) orelse e { return err(e) }
+    let own r = write(&mut f, data)
     close(own f)
     return r
 }
 
 // Copies a file's bytes to dst, replacing it. The new file gets the default permissions, not src's.
 pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
-    let mut a = open(src) orelse e { return err(e) }
-    let mut b = create(dst) orelse e {
+    let own a = open(src) orelse e { return err(e) }
+    let own b = create(dst) orelse e {
         close(own a)
         return err(e)
     }

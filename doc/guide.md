@@ -522,7 +522,7 @@ os::exists(p)  os::is_dir(p)  os::is_file(p)    // links followed
 os::rename(a, b)  os::remove_dir(p) (empty)  os::remove_all(p) (a tree, nothing there is fine, links not followed)
 os::make_dir_all(p) -> Nothing or DirFailed     os::append_file(p, s)  os::copy_file(src, dst)
 os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> bool
-let mut f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
+let own f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
 os::create(p)  os::open_append(p)                    // write (truncate), write at the end
 os::read(&mut f, &mut buf) -> int or FsError   // up to buf.len() bytes (not cap) into buf; 0 is the end; buf's len stays
 os::read_all(&mut f)   os::write(&mut f, "text")   os::write_bytes(&mut f, bytes)

@@ -10,20 +10,20 @@ fn main() {
     let path = fmt("{}/a.txt", dir)
 
     // create truncates; write in pieces; size and tell
-    let mut w = os::create(path) orelse e { panic("create failed") }
+    let own w = os::create(path) orelse e { panic("create failed") }
     os::write(&mut w, "hello") orelse e { panic("write failed") }
     os::write(&mut w, ", ") orelse e { panic("write failed") }
     os::write_bytes(&mut w, "world\n".bytes()) orelse e { panic("write failed") }
     os::write(&mut w, "") orelse e { panic("write failed") }
     println("tell {}, size {}", os::tell(&w), os::size(&w))
     println("closed {}", os::close(own w))
-    let mut again = os::create(path) orelse e { panic("create failed") }
+    let own again = os::create(path) orelse e { panic("create failed") }
     println("truncated: size {}", os::size(&again))
     os::write(&mut again, "0123456789") orelse e { panic("write failed") }
     os::close(own again)
 
     // read: in small pieces up to the end, then 0 again
-    let mut f = os::open(path) orelse e { panic("open failed") }
+    let own f = os::open(path) orelse e { panic("open failed") }
     let mut buf = Array(u8).with_len(4)
     let n1 = os::read(&mut f, &mut buf) orelse e { panic("read failed") }
     println("read {}: {}", n1, s(buf.slice(0, n1)))
@@ -54,7 +54,7 @@ fn main() {
     os::close(own f)
 
     // append goes to the end, also after a seek
-    let mut ap = os::open_append(path) orelse e { panic("append failed") }
+    let own ap = os::open_append(path) orelse e { panic("append failed") }
     os::write(&mut ap, "AB") orelse e { panic("failed") }
     os::seek(&mut ap, 0, os::Whence.Start) orelse e { panic("failed") }
     os::write(&mut ap, "CD") orelse e { panic("failed") }
@@ -62,7 +62,7 @@ fn main() {
     println("appended: {}", s(os::read_file(path) orelse Array(u8).with_len(0)))
 
     // overwrite in the middle through seek; a write past the end leaves zeros
-    let mut ow = os::create(path) orelse e { panic("failed") }
+    let own ow = os::create(path) orelse e { panic("failed") }
     os::write(&mut ow, "abcdef") orelse e { panic("failed") }
     os::seek(&mut ow, 2, os::Whence.Start) orelse e { panic("failed") }
     os::write(&mut ow, "XY") orelse e { panic("failed") }
@@ -76,15 +76,15 @@ fn main() {
     println("{} bytes, {} zeros, start {}", got.len(), zeros, s(got.slice(0, 6)))
 
     // a file bigger than the read_all guess, and than one read
-    let mut big = os::create(path) orelse e { panic("failed") }
+    let own big = os::create(path) orelse e { panic("failed") }
     let chunk = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     for i in 0..5000 { os::write(&mut big, chunk) orelse e { panic("failed") } }
     os::close(own big)
-    let mut rb = os::open(path) orelse e { panic("failed") }
+    let own rb = os::open(path) orelse e { panic("failed") }
     let all = os::read_all(&mut rb) orelse e { panic("failed") }
     println("big: {} bytes, last {}", all.len(), s(all.slice(all.len() - 4, all.len())))
     os::close(own rb)
-    let mut rc = os::open(path) orelse e { panic("failed") }
+    let own rc = os::open(path) orelse e { panic("failed") }
     os::seek(&mut rc, 100, os::Whence.Start) orelse e { panic("failed") }
     let part = os::read_all(&mut rc) orelse e { panic("failed") }
     println("from 100: {} bytes", part.len())
@@ -105,10 +105,10 @@ fn main() {
     }
 
     // lines: \n, \r\n, empty lines, no newline at the end, one longer than the buffer
-    let mut lw = os::create(path) orelse e { panic("failed") }
+    let own lw = os::create(path) orelse e { panic("failed") }
     os::write(&mut lw, "first\nsecond\r\n\n\nfifth") orelse e { panic("failed") }
     os::close(own lw)
-    let mut lf = os::open(path) orelse e { panic("failed") }
+    let own lf = os::open(path) orelse e { panic("failed") }
     let mut k = 0
     for line in os::lines(&mut lf) {
         set k += 1
@@ -116,18 +116,18 @@ fn main() {
     }
     os::close(own lf)
 
-    let mut lw2 = os::create(path) orelse e { panic("failed") }
+    let own lw2 = os::create(path) orelse e { panic("failed") }
     os::write(&mut lw2, "x\n") orelse e { panic("failed") }
     for i in 0..70000 { os::write(&mut lw2, "y") orelse e { panic("failed") } }
     os::write(&mut lw2, "\nz\n") orelse e { panic("failed") }
     os::close(own lw2)
-    let mut lf2 = os::open(path) orelse e { panic("failed") }
+    let own lf2 = os::open(path) orelse e { panic("failed") }
     for line in os::lines(&mut lf2) { println("line of {} bytes starting {}", line.len(), line.slice(0, 1)) }
     os::close(own lf2)
 
-    let mut lw3 = os::create(path) orelse e { panic("failed") }
+    let own lw3 = os::create(path) orelse e { panic("failed") }
     os::close(own lw3)
-    let mut lf3 = os::open(path) orelse e { panic("failed") }
+    let own lf3 = os::open(path) orelse e { panic("failed") }
     let mut empty = 0
     for line in os::lines(&mut lf3) { set empty += 1 }
     println("lines in an empty file: {}", empty)
