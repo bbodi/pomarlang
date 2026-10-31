@@ -16,9 +16,9 @@ fn pull[T](slot: *mut T) -> T {
 }
 
 fn main() {
-    let mut a = Array(Conn).with_cap(4)
+    let own a = Array(Conn).with_cap(4)
     push(&mut a, Conn(id = 1, name = "one"))
-    let c = pull(mut at_mut(&mut a, 0))
+    let own c = pull(mut at_mut(&mut a, 0))
     println("{} {}", c.id, c.name)
     close(own c)
     #unsafe forget(own a)       // the slot is spent, the array is not used again
@@ -30,11 +30,11 @@ fn main() {
     println("{} {}", x, y)
 
     // a pool of own structs: insert, remove, free
-    let mut conns: pool::Pool(Conn) = pool::make(4)
+    let own conns: pool::Pool(Conn) = pool::make(4)
     let h1 = pool::insert(&mut conns, Conn(id = 10, name = "ten"))
     let h2 = pool::insert(&mut conns, Conn(id = 20, name = "twenty"))
     let h3 = pool::insert(&mut conns, Conn(id = 30, name = "thirty"))
-    let r = pool::remove(&mut conns, h2)
+    let own r = pool::remove(&mut conns, h2)
     println("removed {} {}", r.id, r.name)
     close(own r)
     let h4 = pool::insert(&mut conns, Conn(id = 40, name = "forty"))

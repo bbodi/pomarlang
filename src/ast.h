@@ -31,7 +31,7 @@ enum {
 	N_LIBRARY,   /* #library, #framework (aux 1) or #c_source (aux 2): a=name StrId, b=extra[n, key, value...] */
 	/* statements */
 	N_BLOCK,     /* a,b = statements */
-	N_LET,       /* tok=name; a=init, b=type or NONE; flags F_MUT, F_OWN (init marked own) */
+	N_LET,       /* tok=name; a=init, b=type or NONE; flags F_MUT, F_OWN (let own) */
 	N_SET,       /* aux=op token; a=place, b=value; flags F_OWN */
 	N_IF,        /* a=cond; b=extra[then, else]; then/else are blocks, exprs or statements */
 	N_IFLET,     /* tok=name; a=extra[value, then, else, else_bind_tok]; flags F_OWN */

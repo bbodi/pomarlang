@@ -672,7 +672,8 @@ static u32 parse_stmt(void) {
 	switch (cur()) {
 	case T_LET: {
 		adv();
-		int fl = accept(T_MUT) ? F_MUT : 0;
+		int fl = accept(T_MUT) ? F_MUT : accept(T_OWN) ? F_OWN : 0;
+		if (at(T_MUT) || at(T_OWN)) { error_at(P, "let takes mut or own, not both: an own binding is already writable"); adv(); }
 		u32 name = expect_value_name();
 		u32 ty = NONE;
 		if (accept(T_COLON)) ty = parse_type();

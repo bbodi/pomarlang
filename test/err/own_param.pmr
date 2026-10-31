@@ -32,7 +32,7 @@ fn chains() {
 }
 fn spawned() {
     let mut fb = Array(int).with_len(2)
-    let t = thread::spawn(render, Band(y0 = 0, px = &mut fb)) // error: render takes b by own, write render(own ...)
+    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb)) // error: render takes b by own, write render(own ...)
     let b = thread::join(own t)
 }
 
@@ -44,4 +44,12 @@ fn main() {
     close(open()) // error: close takes f by own, write close(own ...)
     let ro = Band(y0 = 0, px = &mut fb)
     fill(own ro) // error: read-only value cannot be passed by own
+}
+
+fn lets() {
+    let f = open() // error: File is own, write let own f
+    close(own f)
+    let mut g = open() // error: File is own, write let own g
+    close(own g)
+    let own n = 1 // error: int is plain: write let n or let mut n
 }

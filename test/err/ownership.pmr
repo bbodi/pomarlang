@@ -6,27 +6,27 @@ fn close(own f: File) { #unsafe forget(own f) }
 fn read(f: *File) -> int { return f.fd }
 
 fn leak() {
-    let f = open()
+    let own f = open()
 } // error: f not consumed at end of scope
 
 fn one_branch(c: bool) {
-    let f = open()
+    let own f = open()
     if c { close(own f) } // error: f consumed in the then-branch but not in the missing else
 }
 
 fn twice() {
-    let f = open()
+    let own f = open()
     close(own f)
     close(own f) // error: use of consumed path f
 }
 
 fn no_mark() {
-    let f = open()
+    let own f = open()
     close(f) // error: File is own, write own f
 }
 
 fn in_loop() {
-    let f = open()
+    let own f = open()
     for i in 0..3 {
         close(own f) // error: the loop body consumes outer path f
     }
@@ -37,7 +37,7 @@ fn dropped() {
 }
 
 fn overwrite() {
-    let mut f = open()
+    let own f = open()
     set f = open() // error: assignment would drop live own value f
     close(own f)
 }
@@ -55,9 +55,9 @@ fn strand(own fs: Array(File)) {
 }
 
 fn through_ptr(p: *mut Pool) {
-    let c = pop(&mut p.conns) orelse { return }
+    let own c = pop(&mut p.conns) orelse { return }
     close(own c)
-    let x = own p.conns // error: cannot consume through *mut
+    let own x = own p.conns // error: cannot consume through *mut
 }
 
 fn plain_free() {
@@ -66,7 +66,7 @@ fn plain_free() {
 }
 
 fn read_after_close() -> int {
-    let f = open()
+    let own f = open()
     close(own f)
     return f.fd // error: use of consumed path f
 }

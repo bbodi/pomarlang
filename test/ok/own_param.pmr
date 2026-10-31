@@ -25,6 +25,12 @@ fn p(own d: Div, n: int) -> Div { set d.pad = n; push(mut d.log, n); return d }
 
 fn bump[T](own x: T, f: T) -> T { set x = f; return x }
 
+// one generic body for both kinds: let own is fine when T turns out plain
+fn keep[T](own x: T) -> T { let own y = own x; return y }
+
+own struct Ticket { id: int }
+fn punch(own t: Ticket) -> int { #unsafe forget(own t); return 1 }
+
 fn render(own b: Band) -> int {
     for y in b.y0..b.y1 { set b.px[y] = y * y }
     return b.y1 - b.y0
@@ -42,6 +48,9 @@ fn main() {
     println("{} {}", a.n, a.items.len())
 
     println("{}", bump(own 1, 2))
+    let own t = keep(own Ticket(id = 5))
+    set t.id += 1                                      // an own binding is writable
+    println("{} {} {}", keep(own 3), t.id, punch(own t))
 
     let mut log = Array(int).with_cap(8)
     let d = div(&mut log).column().p(16)
@@ -52,9 +61,9 @@ fn main() {
 
     // a worker per band, each writing its rows of one framebuffer
     let mut img = Array(int).with_len(12)
-    let t0 = thread::spawn(render, own Band(y0 = 0, y1 = 4, px = &mut img))
-    let t1 = thread::spawn(render, own Band(y0 = 4, y1 = 8, px = &mut img))
-    let t2 = thread::spawn(render, own Band(y0 = 8, y1 = 12, px = &mut img))
+    let own t0 = thread::spawn(render, own Band(y0 = 0, y1 = 4, px = &mut img))
+    let own t1 = thread::spawn(render, own Band(y0 = 4, y1 = 8, px = &mut img))
+    let own t2 = thread::spawn(render, own Band(y0 = 8, y1 = 12, px = &mut img))
     let rows = thread::join(own t0) + thread::join(own t1) + thread::join(own t2)
     println("{} rows, {} {}", rows, img[3], img[11])
 }
