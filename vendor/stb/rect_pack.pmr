@@ -1,0 +1,40 @@
+// stb_rect_pack: pack rectangles into a bigger one, for texture and glyph atlases.
+#c_source("c/impl_rect_pack.c", include = "c")
+
+pub static HEURISTIC_SKYLINE_BL_SORT_HEIGHT: i32 = 0
+pub static HEURISTIC_SKYLINE_BF_SORT_HEIGHT: i32 = 1
+
+// Same layout as stbrp_rect.
+pub struct Rect {
+    pub id: i32        // yours
+    pub w: i32         // input
+    pub h: i32
+    pub x: i32         // output, valid when was_packed is not 0
+    pub y: i32
+    pub was_packed: i32
+}
+
+// stbrp_context is 72 bytes on 64-bit; this keeps room to spare.
+pub struct Context { raw: [16]u64 }
+
+// Empty state for init_target to fill.
+pub fn context() -> Context { return Context(raw = [16]u64(fill = 0)) }
+
+#link("stbrp_init_target") pub extern fn init_target(ctx: *mut Context, width: i32, height: i32, nodes: *mut u64, num_nodes: i32)
+#link("stbrp_pack_rects") pub extern fn pack_rects(ctx: *mut Context, rects: *mut Rect, num_rects: i32) -> i32
+#link("stbrp_setup_allow_out_of_mem") pub extern fn setup_allow_out_of_mem(ctx: *mut Context, allow: i32)
+#link("stbrp_setup_heuristic") pub extern fn setup_heuristic(ctx: *mut Context, heuristic: i32)
+
+pub fn rect(id: int, w: int, h: int) -> Rect {
+    return Rect(id = #cast(i32, id), w = #cast(i32, w), h = #cast(i32, h), x = 0, y = 0, was_packed = 0)
+}
+
+// Places every rect into a w x h area; sets x, y and was_packed. False when some did not fit.
+pub fn pack(w: int, h: int, rects: *mut Array(Rect)) -> bool {
+    if rects.len() == 0 then return true
+    let mut ctx = context()
+    // a node is 16 bytes on 64-bit; one per column is enough
+    let mut nodes = Array(u64).with_len((w + 1) * 2)
+    #unsafe init_target(&mut ctx, #cast(i32, w), #cast(i32, h), &mut nodes[0], #cast(i32, w + 1))
+    return (#unsafe pack_rects(&mut ctx, &mut rects[0], #cast(i32, rects.len()))) != 0
+}

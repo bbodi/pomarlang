@@ -1,0 +1,130 @@
+// ======================= Safe layer =======================
+// Str-based wrappers over the raw calls above. A Window and an AudioOut are own: close them on every path.
+
+pub error OpenFailed { reason: Str }
+
+fn cstr(s: Str) -> *u8 {
+    let mut b = Array(u8).with_cap(s.len() + 1)
+    for c in s { push(&mut b, c) }
+    push(&mut b, 0)
+    return b.ptr()
+}
+
+// A C string from SDL as a Str copy; SDL's own string stays untouched.
+pub fn from_cstr(p: *u8) -> Str {
+    if mem::is_null(p) then return ""
+    return copy(Str.from_cstr(p, 65536))
+}
+
+// SDL's last error message.
+pub fn error_str() -> Str { return from_cstr(#unsafe get_error()) }
+
+// A zeroed event to poll into.
+pub fn new_event() -> Event { return Event(raw = [16]u64(fill = 0)) }
+
+// Next pending event into e; false when the queue is empty.
+//   let mut e = sdl3::new_event()
+//   while sdl3::poll(&mut e) { ... sdl3::event_type(&e) ... }
+pub fn poll(e: *mut Event) -> bool { return #unsafe poll_event(mut e) }
+
+pub own struct Window {
+    pub win: *u8
+    pub ren: *u8
+}
+
+// Starts the video subsystem and opens a window with a 2D renderer. flags: WINDOW_RESIZABLE etc, 0 for none.
+pub fn open(title: Str, w: int, h: int, flags: u64) -> Window or OpenFailed {
+    if not (#unsafe init(INIT_VIDEO)) then return err(OpenFailed(reason = error_str()))
+    let mut win: *u8 = #cast(*u8, 0)
+    let mut ren: *u8 = #cast(*u8, 0)
+    if not (#unsafe create_window_and_renderer(cstr(title), #cast(i32, w), #cast(i32, h), flags, &mut win, &mut ren)) {
+        return err(OpenFailed(reason = error_str()))
+    }
+    return ok(Window(win = win, ren = ren))
+}
+
+pub fn close(own w: Window) {
+    #unsafe destroy_renderer(w.ren)
+    #unsafe destroy_window(w.win)
+    #unsafe quit()
+    #unsafe forget(own w)
+}
+
+pub fn set_title(w: *Window, title: Str) { #unsafe set_window_title(w.win, cstr(title)) }
+
+// The window size in pixels.
+pub fn size(w: *Window) -> struct { w: int, h: int } {
+    let mut x: i32 = 0
+    let mut y: i32 = 0
+    #unsafe get_window_size_in_pixels(w.win, &mut x, &mut y)
+    return struct(w = #cast(int, x), h = #cast(int, y))
+}
+
+// Clears the frame to a color. Pair with end_frame.
+pub fn begin_frame(w: *Window, r: u8, g: u8, b: u8) {
+    #unsafe set_render_draw_color(w.ren, r, g, b, 255)
+    #unsafe render_clear(w.ren)
+}
+
+pub fn end_frame(w: *Window) { #unsafe render_present(w.ren) }
+
+pub fn color(w: *Window, r: u8, g: u8, b: u8, a: u8) { #unsafe set_render_draw_color(w.ren, r, g, b, a) }
+
+// A filled rectangle in the current color.
+pub fn fill_rect(w: *Window, x: f32, y: f32, wd: f32, h: f32) {
+    let r = FRect(x = x, y = y, w = wd, h = h)
+    #unsafe render_fill_rect(w.ren, &r)
+}
+
+pub fn line(w: *Window, x1: f32, y1: f32, x2: f32, y2: f32) {
+    #unsafe render_line(w.ren, x1, y1, x2, y2)
+}
+
+pub fn hint(name: Str, value: Str) -> bool { return #unsafe set_hint(cstr(name), cstr(value)) }
+
+// Is the key held now (a SCANCODE_ constant).
+pub fn scancode_down(scancode: i32) -> bool {
+    let mut n: i32 = 0
+    let state = #unsafe get_keyboard_state(&mut n)
+    if (scancode < 0) or (scancode >= n) then return false
+    return *(#unsafe mem::at(state, #cast(int, scancode)))
+}
+
+// The text of a TextInput event.
+pub fn text_str(e: *Event) -> Str { return from_cstr(text_text(e)) }
+
+// ---- Audio: a mono f32 playback stream. Samples are pushed with audio_put; no callback needed.
+
+pub own struct AudioOut {
+    pub stream: *u8
+    pub rate: int
+}
+
+// Opens the default playback device, paused until audio_resume.
+pub fn open_audio(rate: int) -> AudioOut or OpenFailed {
+    if not (#unsafe init_sub_system(INIT_AUDIO)) then return err(OpenFailed(reason = error_str()))
+    let spec = AudioSpec(format = AUDIO_F32, channels = 1, freq = #cast(i32, rate))
+    let s = #unsafe open_audio_device_stream(AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, #cast(*u8, 0), #cast(*u8, 0))
+    if mem::is_null(s) {
+        #unsafe quit_sub_system(INIT_AUDIO)
+        return err(OpenFailed(reason = error_str()))
+    }
+    return ok(AudioOut(stream = s, rate = rate))
+}
+
+pub fn audio_resume(a: *AudioOut) { #unsafe resume_audio_stream_device(a.stream) }
+
+// Queues the samples for playback.
+pub fn audio_put(a: *AudioOut, samples: *Array(f32)) -> bool {
+    if samples.len() == 0 then return true
+    return #unsafe put_audio_stream_data(a.stream, #bitcast(*u8, samples.ptr()), #cast(i32, samples.len() * 4))
+}
+
+// Bytes still queued, not yet played.
+pub fn audio_queued(a: *AudioOut) -> int { return #cast(int, #unsafe get_audio_stream_queued(a.stream)) }
+
+pub fn close_audio(own a: AudioOut) {
+    #unsafe destroy_audio_stream(a.stream)
+    #unsafe quit_sub_system(INIT_AUDIO)
+    #unsafe forget(own a)
+}

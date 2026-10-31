@@ -1,0 +1,179 @@
+#link("pomar_gl_debug_output") extern fn debug_output_raw()
+
+pub error ShaderFailed { log: String }
+
+fn zstr(s: Str) -> Array(u8) {
+    let mut b = Array(u8).with_cap(s.len() + 1)
+    for c in s { push(&mut b, c) }
+    push(&mut b, 0)
+    return b
+}
+
+fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
+    let s = #unsafe create_shader(kind)
+    let mut p: *u8 = src.ptr()
+    let mut n: i32 = #cast(i32, src.len())
+    #unsafe shader_source(s, 1, &mut p, &n)
+    #unsafe compile_shader(s)
+    let mut status: i32 = 0
+    #unsafe get_shader_iv(s, COMPILE_STATUS, &mut status)
+    if status == 0 {
+        let mut log = Array(u8).with_len(4096)
+        let mut len: i32 = 0
+        #unsafe get_shader_info_log(s, 4096, &mut len, &mut log[0])
+        let stage = if kind == VERTEX_SHADER then "vertex" else if kind == COMPUTE_SHADER then "compute" else "fragment"
+        return err(ShaderFailed(log = fmt("{} shader: {}", stage, Str.from_bytes(log.slice(0, #cast(int, len))))))
+    }
+    return ok(s)
+}
+
+// A program from GLSL vertex and fragment sources.
+pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
+    let vs = compile_stage(VERTEX_SHADER, vertex) orelse e { return err(e) }
+    let fs = compile_stage(FRAGMENT_SHADER, fragment) orelse e { return err(e) }
+    return link_stages(vs, fs)
+}
+
+// A compute program from one GLSL 430 source (GL 4.3).
+pub fn compute_program(source: Str) -> u32 or ShaderFailed {
+    let cs = compile_stage(COMPUTE_SHADER, source) orelse e { return err(e) }
+    return link_stages(cs, 0)
+}
+
+// Links and deletes the stages; `b` is 0 when there is only one.
+fn link_stages(a: u32, b: u32) -> u32 or ShaderFailed {
+    let p = #unsafe create_program()
+    #unsafe attach_shader(p, a)
+    if b != 0 then #unsafe attach_shader(p, b)
+    #unsafe link_program(p)
+    #unsafe delete_shader(a)
+    if b != 0 then #unsafe delete_shader(b)
+    let mut status: i32 = 0
+    #unsafe get_program_iv(p, LINK_STATUS, &mut status)
+    if status == 0 {
+        let mut log = Array(u8).with_len(4096)
+        let mut len: i32 = 0
+        #unsafe get_program_info_log(p, 4096, &mut len, &mut log[0])
+        return err(ShaderFailed(log = fmt("link: {}", Str.from_bytes(log.slice(0, #cast(int, len))))))
+    }
+    return ok(p)
+}
+
+pub fn uniform(p: u32, name: Str) -> i32 {
+    let z = zstr(name)
+    return #unsafe get_uniform_location(p, z.ptr())
+}
+
+pub fn gen_vertex_array() -> u32 { let mut v: u32 = 0; #unsafe gen_vertex_arrays(1, &mut v); return v }
+pub fn gen_buffer() -> u32 { let mut b: u32 = 0; #unsafe gen_buffers(1, &mut b); return b }
+pub fn gen_texture() -> u32 { let mut t: u32 = 0; #unsafe gen_textures(1, &mut t); return t }
+
+// Uploads floats to the bound buffer of `target`.
+pub fn buffer_f32(target: u32, data: *Array(f32), usage: u32) {
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
+}
+pub fn buffer_u32(target: u32, data: *Array(u32), usage: u32) {
+    #unsafe buffer_data(target, data.len() * 4, #cast(*u8, data.ptr()), usage)
+}
+pub fn buffer_u8(target: u32, data: *Array(u8), usage: u32) {
+    #unsafe buffer_data(target, data.len(), data.ptr(), usage)
+}
+
+// Float vertex attribute `index`: `size` floats at byte `offset` within a `stride`-byte vertex.
+pub fn attrib_f32(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), FLOAT, 0, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+// Normalized unsigned bytes, read as floats 0..1.
+pub fn attrib_u8n(index: u32, size: int, stride: int, offset: int) {
+    #unsafe vertex_attrib_pointer(index, #cast(i32, size), UNSIGNED_BYTE, 1, #cast(i32, stride), #cast(*u8, offset))
+    #unsafe enable_vertex_attrib_array(index)
+}
+
+pub fn draw(mode: u32, first: int, count: int) { #unsafe draw_arrays(mode, #cast(i32, first), #cast(i32, count)) }
+
+pub fn uniform_mat4(loc: i32, m: *Array(f32)) { #unsafe uniform_matrix4fv(loc, 1, 0, m.ptr()) }
+
+// An RGBA texture from w*h*4 bytes, nearest filtering, repeating.
+pub fn texture_rgba(w: int, h: int, data: *Array(u8), mipmaps: bool) -> u32 {
+    let t = gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, t)
+    #unsafe pixel_store(UNPACK_ALIGNMENT, 1)
+    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, data.ptr())
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, if mipmaps then NEAREST_MIPMAP_LINEAR else NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_S, REPEAT)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_WRAP_T, REPEAT)
+    if mipmaps then #unsafe generate_mipmap(TEXTURE_2D)
+    return t
+}
+
+// The current framebuffer's pixels as w*h*3 RGB bytes, rows top to bottom (what lib/png wants).
+pub fn read_rgb(w: int, h: int) -> Array(u8) {
+    let mut raw = Array(u8).with_len(w * h * 3)
+    #unsafe pixel_store(PACK_ALIGNMENT, 1)
+    #unsafe finish()
+    #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, &mut raw[0])
+    // GL rows run bottom to top
+    let mut out = Array(u8).with_len(w * h * 3)
+    let row = w * 3
+    for y in 0..h {
+        let src = (h - 1 - y) * row
+        for x in 0..row { set out[(y * row) + x] = raw[src + x] }
+    }
+    return out
+}
+
+// An offscreen framebuffer with a colour texture and a depth buffer, for headless rendering.
+pub struct Target { fbo: u32, color: u32, depth: u32, w: int, h: int }
+
+pub fn target(w: int, h: int) -> Target {
+    let mut fbo: u32 = 0
+    #unsafe gen_framebuffers(1, &mut fbo)
+    #unsafe bind_framebuffer(FRAMEBUFFER, fbo)
+    let color = gen_texture()
+    #unsafe bind_texture(TEXTURE_2D, color)
+    #unsafe tex_image_2d(TEXTURE_2D, 0, RGBA8, #cast(i32, w), #cast(i32, h), 0, RGBA, UNSIGNED_BYTE, #cast(*u8, 0))
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MIN_FILTER, NEAREST)
+    #unsafe tex_parameter(TEXTURE_2D, TEXTURE_MAG_FILTER, NEAREST)
+    #unsafe framebuffer_texture_2d(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, color, 0)
+    let mut depth: u32 = 0
+    #unsafe gen_renderbuffers(1, &mut depth)
+    #unsafe bind_renderbuffer(RENDERBUFFER, depth)
+    #unsafe renderbuffer_storage(RENDERBUFFER, DEPTH_COMPONENT24, #cast(i32, w), #cast(i32, h))
+    #unsafe framebuffer_renderbuffer(FRAMEBUFFER, DEPTH_ATTACHMENT, RENDERBUFFER, depth)
+    return Target(fbo = fbo, color = color, depth = depth, w = w, h = h)
+}
+
+pub fn bind_target(t: *Target) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, t.fbo)
+    #unsafe viewport(0, 0, #cast(i32, t.w), #cast(i32, t.h))
+}
+
+pub fn bind_screen(w: int, h: int) {
+    #unsafe bind_framebuffer(FRAMEBUFFER, 0)
+    #unsafe viewport(0, 0, #cast(i32, w), #cast(i32, h))
+}
+
+// 0 when all is well, else the GL error code.
+pub fn error_code() -> u32 { return #unsafe get_error_raw() }
+
+// A GL string such as VERSION, RENDERER or SHADING_LANGUAGE_VERSION.
+pub fn string(name: u32) -> Str {
+    let p = #unsafe get_string(name)
+    if mem::is_null(p) then return ""
+    let s = Str.from_cstr(p, 1024)
+    return copy(s)
+}
+
+// True when the context is at least GL major.minor.
+pub fn version_at_least(major: int, minor: int) -> bool {
+    let mut ma: i32 = 0
+    let mut mi: i32 = 0
+    #unsafe get_integerv(MAJOR_VERSION, &mut ma)
+    #unsafe get_integerv(MINOR_VERSION, &mut mi)
+    return (#cast(int, ma) > major) or ((#cast(int, ma) == major) and (#cast(int, mi) >= minor))
+}
+
+// Prints the driver's debug messages to stderr (GL 4.3 or KHR_debug).
+pub fn debug_output() { #unsafe debug_output_raw() }
