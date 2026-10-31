@@ -1,5 +1,6 @@
 /* The runtime linked into every pomarlang program: the memory image and its arenas,
- * maps, printing and formatting, panics, and the few OS calls the std library wraps.
+ * maps, printing and formatting, panics, threads, and the clock, exit and arguments. The rest of
+ * std/os is pomarlang, in std/os_unix.pmr, os_wasm.pmr and os_windows.pmr.
  * It builds for Linux and macOS with libc, and freestanding for wasm32, where a small
  * host (rt/wasm/host.mjs) provides output, files, time and math. */
 #ifndef _GNU_SOURCE
@@ -23,16 +24,8 @@ HOST(host_write) void host_write(i64 fd, const u8 *p, i64 n);
 HOST(host_exit) void host_exit(i64 code);
 HOST(host_fmt_f64) i64 host_fmt_f64(double v, i64 prec, u8 *buf);
 HOST(host_parse_f64) i64 host_parse_f64(const u8 *s, i64 n, double *out);
-HOST(host_file_size) i64 host_file_size(const u8 *path, i64 plen);
-HOST(host_file_read) i64 host_file_read(const u8 *path, i64 plen, u8 *dst);
-HOST(host_file_write) i64 host_file_write(const u8 *path, i64 plen, const u8 *data, i64 n);
-HOST(host_stdin_size) i64 host_stdin_size(void);
-HOST(host_stdin_read) void host_stdin_read(u8 *dst);
-HOST(host_argc) i64 host_argc(void);
-HOST(host_arg_len) i64 host_arg_len(i64 i);
-HOST(host_arg_copy) void host_arg_copy(i64 i, u8 *dst);
 HOST(host_now) double host_now(void);
-HOST(host_file_remove) i64 host_file_remove(const u8 *path, i64 plen);
+/* arguments, files and stdin are host calls straight from std/os_wasm.pmr */
 
 /* freestanding: the C the compiler and clang emit call these */
 void *memcpy(void *d, const void *s, size_t n) { u8 *a = d; const u8 *b = s; while (n--) *a++ = *b++; return d; }
@@ -91,6 +84,7 @@ static u8 *slot_region(int s, int d) { (void)s; return region_base(d); }
 #define SLOTS_USABLE 1
 static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64)n); }
 static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
+static double plat_now(void) { return host_now(); }
 static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
 i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n, out); }
 #else
@@ -142,6 +136,7 @@ static int addr_region(uintptr_t a) {
 }
 static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
 static void plat_exit(int code) { fflush(stdout); exit(code); }
+static double plat_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
 static int fmt_f64(double v, i64 prec, char *b) {
 	int n;
 	if (prec >= 0) return snprintf(b, 64, "%.*f", (int)prec, v);
@@ -1115,82 +1110,12 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 }
 
 /* ======================================================================
- * The OS, for std/os
+ * The OS, for std/os. Files, stdin and sleep are in std/os_unix.pmr, os_wasm.pmr and
+ * os_windows.pmr; these few are here because the runtime needs them too.
  * ====================================================================== */
-#ifdef __wasm__
-i64 rt_argc(void) { return host_argc(); }
-const u8 *rt_argv(i64 i) {
-	i64 n = host_arg_len(i);
-	u8 *p = rt_alloc(n + 1, 1);
-	host_arg_copy(i, p);
-	return p;
-}
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
-/* the size of a file, or -1; then its bytes into a buffer of that size (the caller allocates) */
-i64 rt_file_size(const u8 *path, i64 plen) { return host_file_size(path, plen); }
-i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) { return host_file_read(path, plen, buf) == n ? n : -1; }
-i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) { return host_file_write(path, plen, data, n); }
-i64 rt_remove_file(const u8 *path, i64 plen) { return host_file_remove(path, plen); }
-double rt_now(void) { return host_now(); }
+double rt_now(void) { return plat_now(); }
 void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
-void rt_sleep(double s) { (void)s; }
-i64 rt_read_stdin(u8 **out) {
-	i64 n = host_stdin_size();
-	u8 *p = rt_alloc(n, 16);
-	host_stdin_read(p);
-	*out = p;
-	return n;
-}
-#else
-static int g_argc; static char **g_argv;
-i64 rt_argc(void) { return g_argc; }
-const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
-i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
-/* the size of a file, or -1; then its bytes into a buffer of that size (the caller allocates) */
-i64 rt_file_size(const u8 *path, i64 plen) {
-	char p[4096]; if (plen >= (i64)sizeof p) return -1;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "rb");
-	if (!f) return -1;
-	fseek(f, 0, SEEK_END); long n = ftell(f);
-	fclose(f);
-	return n;
-}
-i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) {
-	char p[4096]; if (plen >= (i64)sizeof p) return -1;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "rb");
-	if (!f) return -1;
-	size_t got = fread(buf, 1, (size_t)n, f);
-	fclose(f);
-	return got == (size_t)n ? n : -1;
-}
-i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) {
-	char p[4096]; if (plen >= (i64)sizeof p) return 0;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "wb");
-	if (!f) return 0;
-	size_t w = fwrite(data, 1, (size_t)n, f);
-	fclose(f);
-	return w == (size_t)n;
-}
-i64 rt_remove_file(const u8 *path, i64 plen) {
-	char p[4096]; if (plen >= (i64)sizeof p) return 0;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	return remove(p) == 0;
-}
-double rt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
-void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
-void rt_sleep(double s) { struct timespec ts; ts.tv_sec = (time_t)s; ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9); nanosleep(&ts, NULL); }
-i64 rt_read_stdin(u8 **out) {
-	size_t cap = 1 << 16, n = 0;
-	u8 *buf = malloc(cap);
-	size_t r;
-	while ((r = fread(buf + n, 1, cap - n, stdin)) > 0) { n += r; if (n == cap) { cap *= 2; buf = realloc(buf, cap); } }
-	u8 *p = rt_alloc((i64)n, 16); memcpy(p, buf, n); free(buf);
-	*out = p; return (i64)n;
-}
-#endif
 
 void rt_str_trim(u8 *s) {
 	const u8 *p = str_ptr8(s); i64 n = str_len8(s);
@@ -1309,7 +1234,6 @@ void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i
 	rt_arena_pop();
 }
 u8 *rt_join(u8 *rec, const char *file, i64 line) { (void)file; (void)line; return rec + ((RtThread *)rec)->roff; }
-i64 rt_cpu_count(void) { return 1; }
 i64 rt_atomic_add(i64 *p, i64 n) { i64 o = *p; *p = o + n; return o; }
 i64 rt_atomic_load(const i64 *p) { return *p; }
 void rt_atomic_store(i64 *p, i64 v) { *p = v; }
@@ -1369,7 +1293,6 @@ u8 *rt_join(u8 *rec, const char *file, i64 line) {
 	__atomic_sub_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
 	return rec + t->roff;
 }
-i64 rt_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (i64)n : 1; }
 i64 rt_atomic_add(i64 *p, i64 n) { return __atomic_fetch_add(p, n, __ATOMIC_SEQ_CST); }
 i64 rt_atomic_load(const i64 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 void rt_atomic_store(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
@@ -1529,6 +1452,10 @@ __attribute__((export_name("pmr_start"))) void pmr_start(void) {
 	oflush();
 }
 #else
+/* the arguments, for std/os_unix.pmr */
+static int g_argc; static char **g_argv;
+i64 rt_argc(void) { return g_argc; }
+const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
 int main(int argc, char **argv) {
 	g_argc = argc; g_argv = argv;
 #if defined(PMR_HAS_TRACE) && !defined(__wasm__)

@@ -1,4 +1,46 @@
-// std/os on wasm: the parts of the os module only this OS gets.
+// std/os on wasm: the host (rt/wasm/core.mjs) does the work.
+
+#link("host_argc") extern fn host_argc() -> int
+#link("host_arg_len") extern fn host_arg_len(i: int) -> int
+#link("host_arg_copy") extern fn host_arg_copy(i: int, dst: *mut u8)
+#link("host_file_size") extern fn host_file_size(path: *u8, plen: int) -> int
+#link("host_file_read") extern fn host_file_read(path: *u8, plen: int, dst: *mut u8) -> int
+#link("host_file_write") extern fn host_file_write(path: *u8, plen: int, data: *u8, n: int) -> int
+#link("host_file_remove") extern fn host_file_remove(path: *u8, plen: int) -> int
+#link("host_stdin_size") extern fn host_stdin_size() -> int
+#link("host_stdin_read") extern fn host_stdin_read(dst: *mut u8)
 
 // The OS the program was built for: linux, macos, windows or wasm.
 pub static NAME: Str = "wasm"
+
+fn arg_count() -> int { return #unsafe host_argc() }
+
+fn arg(i: int) -> Str {
+    let mut b = Array(u8).with_len(#unsafe host_arg_len(i) + 1)
+    #unsafe host_arg_copy(i, &mut b[0])
+    return Str.from_bytes(b.slice(0, b.len() - 1))
+}
+
+fn file_bytes(path: Str) -> ?Array(u8) {
+    let n = #unsafe host_file_size(path.ptr(), path.len())
+    if n < 0 then return none
+    // one byte more, so an empty file has a byte to point at
+    let mut buf = Array(u8).with_len(n + 1)
+    if (#unsafe host_file_read(path.ptr(), path.len(), &mut buf[0])) != n then return none
+    return some(buf.slice(0, n))
+}
+
+fn put_file(path: Str, data: Str) -> bool {
+    return (#unsafe host_file_write(path.ptr(), path.len(), data.ptr(), data.len())) != 0
+}
+
+fn delete_file(path: Str) -> bool { return (#unsafe host_file_remove(path.ptr(), path.len())) != 0 }
+
+fn stdin_bytes() -> Str {
+    let n = #unsafe host_stdin_size()
+    let mut buf = Array(u8).with_len(n + 1)
+    #unsafe host_stdin_read(&mut buf[0])
+    return Str.from_bytes(buf.slice(0, n))
+}
+
+fn pause(seconds: f64) {}
