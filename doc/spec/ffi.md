@@ -139,6 +139,6 @@ signature. On wasm it is an export; on native an exported symbol.
 | `Str cannot cross an extern boundary, pass ptr and len` | 1 |
 | `write is extern, write #unsafe write(…)`      | 2       |
 | `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
-| `ptr is private to module std_array` | 3b |
+| `ptr is private to module array` | 3b |
 | `#array is gone: use #unsafe Array(T).from_ptr(p, n)` | 3b |
 | `#bitcast between sizes 8 and 4`               | 3       |

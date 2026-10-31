@@ -86,5 +86,5 @@ function in its module, found with the dot-call rule.
 | `Str has no ==, use eq`                | 3       |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `#str is gone: use #unsafe Str.from_ptr(p, n), ...` | 3a |
-| `ptr is private to module std_str`     | 1       |
+| `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

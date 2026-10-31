@@ -86,10 +86,21 @@ static u32 lookup_import(u32 mod, StrId name, u32 tok) {
 	return decls.v[d].aux;
 }
 
+/* a module as the current module names it: its import alias, or for the prelude,
+   which nobody imports, the name of its std file */
+static const char *mod_shown(u32 m) {
+	for (u32 d = 0; d < decls.n; d++)
+		if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod && decls.v[d].aux == m) return str_of(decls.v[d].name);
+	if (m == prelude_mod) return "str";
+	if (m == prelude_array_mod) return "array";
+	if (m == prelude_map_mod) return "map";
+	return str_of(mods.v[m].name);
+}
+
 /* A name from another module must be pub. */
 static int visible(u32 d, u32 tok) {
 	if (decls.v[d].mod != cur_mod && !(decls.v[d].flags & DF_PUB)) {
-		error_at(tok, "%s is private to module %s", str_of(decls.v[d].name), str_of(mods.v[decls.v[d].mod].name));
+		error_at(tok, "%s is private to module %s", str_of(decls.v[d].name), mod_shown(decls.v[d].mod));
 		return 0;
 	}
 	return 1;
@@ -1366,7 +1377,7 @@ static int field_visible(TypeId t, int idx, u32 tok) {
 	TField *f = &tfields.v[types.v[t].fields + idx];
 	u32 d = types.v[t].decl;
 	if (!f->priv || d == NONE || decls.v[d].mod == cur_mod) return 1;
-	error_at(tok, "%s is private to module %s", str_of(f->name), str_of(mods.v[decls.v[d].mod].name));
+	error_at(tok, "%s is private to module %s", str_of(f->name), mod_shown(decls.v[d].mod));
 	return 0;
 }
 
@@ -2037,7 +2048,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	u32 tmod = decls.v[td].mod;
 	int fd = module_lookup(tmod, fname);
 	if (fd < 0 || decls.v[fd].kind != D_FN) {
-		error_at(NT(n), "%s has no function %s in %s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : str_of(mods.v[tmod].name));
+		error_at(NT(n), "%s has no function %s in %s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : mod_shown(tmod));
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	if (!visible((u32)fd, NT(n))) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
