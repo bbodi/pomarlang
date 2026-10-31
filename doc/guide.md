@@ -404,9 +404,8 @@ those OSes. Normal builds never read `_test` files, and `import "foo_test"` is a
 signature is a compile error; `test_` fns outside a `_test` file are ordinary functions.
 
 ```
-fn test_split() {                     // in str2_test.pmr, for module str2
-    let (a, b) = cut("k=v", "=")      // cut is private to str2
-    assert(a.eq("k"), "key")
+fn test_blank() {                     // in words_test.pmr, for module words
+    assert(blank(""), "empty")        // blank is private to words
 }
 ```
 
@@ -419,8 +418,8 @@ other `--target`s under qemu or wine like `pomar run`). Output, then `N passed, 
 
 ```
 ok    test_parse
-FAIL  test_split  (0.00s)
-    str2_test.pmr:3: panic: key
+FAIL  test_blank  (0.00s)
+    words_test.pmr:2: panic: empty
 5 passed, 1 failed
 ```
 
