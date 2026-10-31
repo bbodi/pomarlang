@@ -1,0 +1,112 @@
+// stb_vorbis: decode Ogg Vorbis audio to 16-bit samples. decode gives it all at once;
+// open streams from memory.
+import "std/os"
+#c_source("c/impl_vorbis.c", include = "c")
+
+#link("stb_vorbis_decode_memory") pub extern fn decode_memory(mem: *u8, len: i32, channels: *mut i32, sample_rate: *mut i32, output: *mut *mut i16) -> i32
+#link("stb_vorbis_open_memory") pub extern fn open_memory(data: *u8, len: i32, err_code: *mut i32, alloc_buffer: *u8) -> *u8
+#link("stb_vorbis_close") pub extern fn close_c(f: *u8)
+#link("stb_vorbis_get_info") pub extern fn get_info(f: *u8) -> Info
+#link("stb_vorbis_get_error") pub extern fn get_error(f: *u8) -> i32
+#link("stb_vorbis_stream_length_in_samples") pub extern fn stream_length_in_samples(f: *u8) -> u32
+#link("stb_vorbis_stream_length_in_seconds") pub extern fn stream_length_in_seconds(f: *u8) -> f32
+#link("stb_vorbis_seek_start") pub extern fn seek_start(f: *u8) -> i32
+#link("stb_vorbis_seek") pub extern fn seek(f: *u8, sample_number: u32) -> i32
+#link("stb_vorbis_get_sample_offset") pub extern fn get_sample_offset(f: *u8) -> i32
+#link("stb_vorbis_get_samples_short_interleaved") pub extern fn get_samples_short_interleaved(f: *u8, channels: i32, buffer: *mut i16, num_shorts: i32) -> i32
+#link("stb_vorbis_get_samples_float_interleaved") pub extern fn get_samples_float_interleaved(f: *u8, channels: i32, buffer: *mut f32, num_floats: i32) -> i32
+#link("free") extern fn c_free(p: *u8)
+
+// stb_vorbis_info
+pub struct Info {
+    pub sample_rate: u32
+    pub channels: i32
+    pub setup_memory_required: u32
+    pub setup_temp_memory_required: u32
+    pub temp_memory_required: u32
+    pub max_frame_size: i32
+}
+
+// Error codes of get_error and open_memory.
+pub static ERR_NEED_MORE_DATA: i32 = 1
+pub static ERR_INVALID_API_MIXING: i32 = 2
+pub static ERR_OUTOFMEM: i32 = 3
+pub static ERR_FEATURE_NOT_SUPPORTED: i32 = 4
+pub static ERR_TOO_MANY_CHANNELS: i32 = 5
+pub static ERR_FILE_OPEN_FAILURE: i32 = 6
+pub static ERR_SEEK_WITHOUT_LENGTH: i32 = 7
+pub static ERR_UNEXPECTED_EOF: i32 = 10
+pub static ERR_SEEK_INVALID: i32 = 11
+pub static ERR_INVALID_SETUP: i32 = 20
+pub static ERR_INVALID_STREAM: i32 = 21
+pub static ERR_MISSING_CAPTURE_PATTERN: i32 = 30
+pub static ERR_INVALID_STREAM_STRUCTURE_VERSION: i32 = 31
+pub static ERR_CONTINUED_PACKET_FLAG_INVALID: i32 = 32
+pub static ERR_INCORRECT_STREAM_SERIAL_NUMBER: i32 = 33
+pub static ERR_INVALID_FIRST_PAGE: i32 = 34
+pub static ERR_BAD_PACKET_TYPE: i32 = 35
+pub static ERR_CANT_FIND_LAST_PAGE: i32 = 36
+pub static ERR_SEEK_FAILED: i32 = 37
+pub static ERR_OGG_SKELETON_NOT_SUPPORTED: i32 = 38
+
+pub error DecodeFailed { path: Str }
+
+// All of a file's audio: `frames` samples per channel, interleaved in `samples`.
+pub struct Audio {
+    pub channels: int
+    pub sample_rate: int
+    pub frames: int
+    pub samples: Array(i16)
+}
+
+// Decodes the bytes of a whole .ogg file.
+pub fn decode(bytes: *Array(u8)) -> Audio or DecodeFailed {
+    let mut ch: i32 = 0
+    let mut rate: i32 = 0
+    let mut out: *mut i16 = #cast(*mut i16, 0)
+    if bytes.len() == 0 then return err(DecodeFailed(path = "(empty)"))
+    let n = #unsafe decode_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut ch, &mut rate, &mut out)
+    if n < 0 then return err(DecodeFailed(path = "(memory)"))
+    let total = #cast(int, n) * #cast(int, ch)
+    let mut samples = Array(i16).with_len(total)
+    if total > 0 { #unsafe mem::copy(&mut samples[0], out, total) }
+    #unsafe c_free(#cast(*u8, out))
+    return ok(Audio(channels = #cast(int, ch), sample_rate = #cast(int, rate), frames = #cast(int, n), samples = samples))
+}
+
+pub fn load(path: Str) -> Audio or DecodeFailed {
+    let bytes = os::read_file(path) orelse e { return err(DecodeFailed(path = path)) }
+    let a = decode(&bytes) orelse e { return err(DecodeFailed(path = path)) }
+    return ok(a)
+}
+
+// A stream over file bytes held in memory; the bytes must stay alive as long as it does.
+pub own struct Stream {
+    h: *u8
+    pub channels: int
+    pub sample_rate: int
+    pub frames: int
+}
+
+pub fn open(bytes: *Array(u8)) -> Stream or DecodeFailed {
+    let mut e: i32 = 0
+    if bytes.len() == 0 then return err(DecodeFailed(path = "(empty)"))
+    let h = #unsafe open_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut e, #cast(*u8, 0))
+    if mem::is_null(h) then return err(DecodeFailed(path = "(memory)"))
+    let info = #unsafe get_info(h)
+    return ok(Stream(h = h, channels = #cast(int, info.channels), sample_rate = #cast(int, info.sample_rate),
+        frames = #cast(int, #unsafe stream_length_in_samples(h))))
+}
+
+// Fills buf with up to buf.len() interleaved samples; returns frames written, 0 at the end.
+pub fn read(s: *Stream, buf: *mut Array(i16)) -> int {
+    if buf.len() == 0 then return 0
+    return #cast(int, #unsafe get_samples_short_interleaved(s.h, #cast(i32, s.channels), &mut buf[0], #cast(i32, buf.len())))
+}
+
+pub fn rewind(s: *Stream) { #unsafe seek_start(s.h) }
+
+pub fn close(own s: Stream) {
+    #unsafe close_c(s.h)
+    #unsafe forget(own s)
+}
