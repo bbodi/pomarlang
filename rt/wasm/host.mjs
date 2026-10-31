@@ -2,6 +2,7 @@
 //   node rt/wasm/host.mjs prog.wasm [args...]
 // The imports are core.mjs's; this file gives them node's files, output and clock.
 import fs from 'node:fs';
+import os from 'node:os';
 import { createHost } from './core.mjs';
 import libs from './libs.js';
 
@@ -31,8 +32,18 @@ const io = {
 				return b.subarray(0, got);
 			} catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
 		},
+		kind(p, follow) {
+			try { const st = follow ? fs.statSync(p) : fs.lstatSync(p); return st.isDirectory() ? 2 : st.isFile() ? 1 : 3; } catch { return 0; }
+		},
+		list(p) { try { return fs.readdirSync(p, { withFileTypes: true }).map((e) => ({ name: e.name, isDir: e.isDirectory() })); } catch { return null; } },
+		rename(a, b) { try { fs.renameSync(a, b); return true; } catch { return false; } },
+		rmdir(p) { try { fs.rmdirSync(p); return true; } catch { return false; } },
+		chdir(p) { try { process.chdir(p); return true; } catch { return false; } },
+		cwd() { return process.cwd(); },
 		mkdir(p) { try { fs.mkdirSync(p); return true; } catch { try { return fs.statSync(p).isDirectory(); } catch { return false; } } },
 	},
+	env: { get: (n) => process.env[n] ?? null, set: (n, v) => { process.env[n] = v; return true; } },
+	tmpdir: () => os.tmpdir(),
 	stdin() { try { return fs.readFileSync(0); } catch { return new Uint8Array(0); } },
 	now: () => performance.now() / 1000,
 	detach: false,

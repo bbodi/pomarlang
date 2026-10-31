@@ -12,6 +12,13 @@ if ! $POMAR build events.pmr --target web --preload data -o "$tmp/events" --quie
 	echo "FAIL test/web/events.pmr: does not build"; sed 's/^/    /' "$tmp/err" | head -10; fail=$((fail+1))
 elif node fake.mjs "$tmp/events" > "$tmp/events.got" 2>&1 && cmp -s events.out "$tmp/events.got"; then pass=$((pass+1))
 else echo "FAIL test/web/events.pmr under fake.mjs: output differs"; diff events.out "$tmp/events.got" | head -10; fail=$((fail+1)); fi
+# std/os folders and File over the in-memory files, with the same output as on disk
+for name in os_dirs os_file; do
+	if ! $POMAR build ../ok/$name.pmr --target web -o "$tmp/$name" --quiet 2> "$tmp/err"; then
+		echo "FAIL test/ok/$name.pmr: does not build for web"; sed 's/^/    /' "$tmp/err" | head -10; fail=$((fail+1))
+	elif node memfs.mjs "$tmp/$name" > "$tmp/$name.got" 2>&1 && cmp -s ../ok/$name.out "$tmp/$name.got"; then pass=$((pass+1))
+	else echo "FAIL test/ok/$name.pmr over memFiles: output differs"; diff ../ok/$name.out "$tmp/$name.got" | head -10; fail=$((fail+1)); fi
+done
 # the folder holds what the page loads
 for f in index.html pomar.js libs.js events.wasm data/hello.txt; do
 	[ -f "$tmp/events/$f" ] || { echo "FAIL --target web: no $f in the output folder"; fail=$((fail+1)); }

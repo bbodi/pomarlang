@@ -2,7 +2,11 @@
 // (web.mjs; pomar build --target web joins the two into pomar.js). Platform things come in as io:
 //   write(fd, bytes)       output; fd 1 or 2
 //   files                  { size(path), read(path) -> Uint8Array or null, write(path, bytes) -> bool, remove(path) -> bool,
-//                            mtime(path) -> seconds or null, readAt(path, offset, n) -> Uint8Array or null, mkdir(path) -> bool }
+//                            mtime(path) -> seconds or null, readAt(path, offset, n) -> Uint8Array or null, mkdir(path) -> bool,
+//                            kind(path, follow) -> 0 nothing, 1 file, 2 folder, 3 other, list(path) -> [{ name, isDir }] or null,
+//                            rename(from, to) -> bool, rmdir(path) -> bool, chdir(path) -> bool, cwd() -> string }
+//   env                    optional { get(name) -> string or null, set(name, value) -> bool }, else a map of its own
+//   tmpdir()               optional, the scratch folder; else /tmp
 //   stdin()                -> Uint8Array
 //   now()                  -> seconds on a monotonic clock
 //   detach                 true in a browser: web::run returns to the host, which then calls frame()
@@ -23,6 +27,17 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 	const str = (p, n) => dec.decode(bytes(p, n));
 	const args = argv.map((a) => enc.encode(a));
 	let stdinData = null;
+	// streaming files (std/os File): the whole file is held here and goes back to io.files.write on close
+	const fhs = new Map();
+	let nextFh = 1;
+	const envMap = io.env ? null : new Map();
+	const envGet = (n) => (envMap ? envMap.get(n) ?? null : io.env.get(n));
+	// a string into dst when it fits in cap bytes; its byte length either way
+	const putStr = (s, dst, cap) => {
+		const b = enc.encode(s);
+		if (b.length <= Number(cap)) u8().set(b, Number(dst));
+		return BigInt(b.length);
+	};
 	const h = { memory: () => memory, u8, dv, str, canvas };
 
 	const f32 = (f) => (x, y) => Math.fround(f(x, y));
@@ -66,6 +81,90 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 		host_make_dir(p, n) { return io.files.mkdir(str(p, n)) ? 1n : 0n; },
 		host_file_write(p, n, data, len) { return io.files.write(str(p, n), bytes(data, len).slice()) ? 1n : 0n; },
 		host_file_remove(p, n) { return io.files.remove(str(p, n)) ? 1n : 0n; },
+		host_path_kind(p, n, follow) { return BigInt(io.files.kind(str(p, n), follow !== 0n)); },
+		// the entries as 'd' or 'f', the name, a nul; the length wanted (nothing is written beyond cap), -1 when it is no folder
+		host_dir_list(p, n, dst, cap) {
+			const l = io.files.list(str(p, n));
+			if (!l) return -1n;
+			const parts = [];
+			let need = 0;
+			for (const e of l) {
+				const b = enc.encode(e.name);
+				parts.push([e.isDir ? 100 : 102, b]);
+				need += b.length + 2;
+			}
+			if (need <= Number(cap)) {
+				let at = Number(dst);
+				const m = u8();
+				for (const [k, b] of parts) { m[at++] = k; m.set(b, at); at += b.length; m[at++] = 0; }
+			}
+			return BigInt(need);
+		},
+		host_rename(a, an, b, bn) { return io.files.rename(str(a, an), str(b, bn)) ? 1n : 0n; },
+		host_remove_dir(p, n) { return io.files.rmdir(str(p, n)) ? 1n : 0n; },
+		host_chdir(p, n) { return io.files.chdir(str(p, n)) ? 1n : 0n; },
+		host_getcwd(dst, cap) { return putStr(io.files.cwd(), dst, cap); },
+		host_getenv(p, n, dst, cap) { const v = envGet(str(p, n)); return v === null ? -1n : putStr(v, dst, cap); },
+		host_setenv(p, n, v, vn) {
+			if (envMap) envMap.set(str(p, n), str(v, vn)); else if (!io.env.set(str(p, n), str(v, vn))) return 0n;
+			return 1n;
+		},
+		host_temp_dir(dst, cap) { return putStr(io.tmpdir ? io.tmpdir() : '/tmp', dst, cap); },
+		// mode 0 read, 1 create or empty, 2 append; a handle, or -1
+		host_fh_open(p, n, mode) {
+			const path = str(p, n), m = Number(mode);
+			let data;
+			if (m === 1) { if (!io.files.write(path, new Uint8Array(0))) return -1n; data = new Uint8Array(0); }
+			else {
+				const d = io.files.read(path);
+				if (m === 2) {
+					if (!d && !io.files.write(path, new Uint8Array(0))) return -1n;
+					data = d ? d.slice() : new Uint8Array(0);
+				} else if (!d) return -1n;
+				else data = d;
+			}
+			const h = nextFh++;
+			fhs.set(h, { path, mode: m, data, len: data.length, pos: m === 2 ? data.length : 0, dirty: false });
+			return BigInt(h);
+		},
+		host_fh_read(h, dst, n) {
+			const f = fhs.get(Number(h));
+			if (!f || f.mode !== 0) return -1n;
+			const k = Math.max(0, Math.min(Number(n), f.len - f.pos));
+			u8().set(f.data.subarray(f.pos, f.pos + k), Number(dst));
+			f.pos += k;
+			return BigInt(k);
+		},
+		host_fh_write(h, src, n) {
+			const f = fhs.get(Number(h));
+			if (!f || f.mode === 0) return -1n;
+			const k = Number(n);
+			if (f.mode === 2) f.pos = f.len;
+			if (f.pos + k > f.data.length) {
+				const bigger = new Uint8Array(Math.max(f.pos + k, 2 * f.data.length, 64));
+				bigger.set(f.data.subarray(0, f.len));
+				f.data = bigger;
+			}
+			f.data.set(bytes(src, k), f.pos);
+			f.pos += k;
+			if (f.pos > f.len) f.len = f.pos;
+			f.dirty = true;
+			return BigInt(k);
+		},
+		host_fh_seek(h, off, whence) {
+			const f = fhs.get(Number(h));
+			if (!f) return -1n;
+			const at = [0, f.pos, f.len][Number(whence)] + Number(off);
+			if (at < 0) return -1n;
+			f.pos = at;
+			return BigInt(at);
+		},
+		host_fh_close(h) {
+			const f = fhs.get(Number(h));
+			if (!f) return 0n;
+			fhs.delete(Number(h));
+			return !f.dirty || io.files.write(f.path, f.data.slice(0, f.len)) ? 1n : 0n;
+		},
 		host_stdin_size() { if (!stdinData) stdinData = io.stdin(); return BigInt(stdinData.length); },
 		host_stdin_read(dst) { u8().set(stdinData, Number(dst)); },
 		host_argc() { return BigInt(args.length); },
