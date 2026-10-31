@@ -107,7 +107,7 @@ static const tyg_type *tgrecord(TypeId t) {
 	if (ty->count + 4 > 64) f = xrealloc(NULL, (ty->count + 4) * sizeof *f);   /* a record, whatever its field count */
 	const tyg_type *i64t = tyg_type_scalar(M, TYG_I64), *i32t = tyg_type_scalar(M, TYG_I32);
 	switch (ty->kind) {
-	case TY_STR: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
+	case TY_STR: case TY_SLICE: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; break;
 	case TY_STRING: case TY_ARRAY: f[n].type = i64t; f[n++].offset = 0; f[n].type = i64t; f[n++].offset = 8; f[n].type = i64t; f[n++].offset = 16; break;
 	case TY_POOL: for (int k = 0; k < 7; k++) { f[n].type = i64t; f[n++].offset = k * 8; } break;   /* rt.c's RtPool */
 	case TY_FIXED:
@@ -345,7 +345,7 @@ static void depth_walk(tyg_addr a, TypeId t, int dest_kind, tyg_val dest, u32 to
 	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
 	int k = types.v[t].kind;
 	switch (k) {
-	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: case TY_POOL: case TY_THREAD: case TY_CHANNEL: {
+	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: case TY_SLICE: case TY_POOL: case TY_THREAD: case TY_CHANNEL: {
 		/* a pointer, or a header whose first word is the buffer's address */
 		tyg_val v = tyg_load(P, TYG_I64, a, 0);
 		if (dest_kind == DEST_STATIC) rtcall("rt_depth_check_static", 'v', "ppl", v, str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -508,7 +508,8 @@ static GV convert(GV g, TypeId from, TypeId to, u32 tok) {
 		store(addr_off(a, types.v[to].payload_off), inner, types.v[to].a);
 		return gv_mem(a);
 	}
-	if (f->kind == TY_STRING && t->kind == TY_STR) {
+	if ((f->kind == TY_STRING && t->kind == TY_STR) || (f->kind == TY_ARRAY && t->kind == TY_SLICE)) {
+		/* the first two words are the same: a fresh header over the same buffer */
 		tyg_addr a = temp(to);
 		tyg_copy(P, a, g.a, 16);
 		return gv_mem(a);
@@ -618,8 +619,37 @@ static GV gen_value(u32 n) {
 	return g;
 }
 
+/* an Array, [N]T, String or Str (or a pointer to one) given where *Slice(T) or *mut Slice(T) is wanted.
+   Read-only, the header's first two words already are a Slice, so its address does. A writable slice
+   (and a [N]T, which has no header) gets a header of its own, so writes to its len or ptr leave the source alone. */
+static tyg_val gen_slice_arg(u32 a) {
+	TypeId pt = node_conv[a], at = node_type[a];
+	tyg_val h; TypeId src;
+	if (node_cfl[a] & C_ADDR) {
+		src = at;
+		if ((node_cfl[a] & C_TEMP) || !gen_is_place(a)) h = tyg_addr_of(P, to_mem(gen_expr(a), at));
+		else h = tyg_addr_of(P, gen_place(a));
+	} else {
+		src = types.v[at].a;
+		h = gen_expr(a).v;
+	}
+	int fixed = types.v[src].kind == TY_FIXED;
+	if (!types.v[pt].b && !fixed) return h;
+	tyg_addr t = temp(types.v[pt].a);
+	if (fixed) {
+		tyg_store(P, TYG_I64, t, h, 0);
+		tyg_store(P, TYG_I64, addr_off(t, 8), ic(types.v[src].b), 0);
+	} else {
+		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
+		tyg_store(P, TYG_I64, t, tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0), 0), 0);
+		tyg_store(P, TYG_I64, addr_off(t, 8), tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 8), 0), 0);
+	}
+	return tyg_addr_of(P, t);
+}
+
 /* a pointer argument: an implicit address, or a pointer value */
 static tyg_val gen_ptr_arg(u32 a) {
+	if (node_conv[a] != NONE && types.v[node_conv[a]].kind == TY_PTR && types.v[types.v[node_conv[a]].a].kind == TY_SLICE) return gen_slice_arg(a);
 	if (node_cfl[a] & C_ADDR) {
 		if ((node_cfl[a] & C_TEMP) || !gen_is_place(a)) {
 			GV g = gen_expr(a);
@@ -1037,7 +1067,7 @@ static int deep_needed(TypeId t) {
 	Type *ty = &types.v[t];
 	switch (ty->kind) {
 	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: case TY_POOL: return 1;
-	case TY_PTR: case TY_THREAD: case TY_CHANNEL: return dt_reloc;
+	case TY_PTR: case TY_SLICE: case TY_THREAD: case TY_CHANNEL: return dt_reloc;
 	case TY_OPT: case TY_FIXED: return deep_needed(ty->a);
 	case TY_STRUCT:
 		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
@@ -1063,7 +1093,7 @@ static u32 dt_node(DeepTab *d, TypeId t) {
 	switch (ty->kind) {
 	case TY_STR: dt_put(d, DC_STR); break;
 	case TY_STRING: dt_put(d, DC_STRING); break;
-	case TY_PTR: case TY_THREAD: case TY_CHANNEL: dt_put(d, DC_PTR); break;
+	case TY_PTR: case TY_SLICE: case TY_THREAD: case TY_CHANNEL: dt_put(d, DC_PTR); break;
 	case TY_ARRAY: {
 		TypeId et = ty->a;
 		dt_put(d, DC_ARRAY); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
@@ -2371,12 +2401,11 @@ static GV gen_builtin(u32 n, int bi) {
 		check_or_panic(tyg_bin(P, TYG_AND, ok1, ok2), tok, "slice out of range");
 		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
 		from = tyg_load(P, TYG_I64, tyg_at_local(fl, 0), 0); to = tyg_load(P, TYG_I64, tyg_at_local(tl, 0), 0);
-		u32 es = types.v[ct].kind == TY_ARRAY || fixed ? tsize(types.v[ct].a) : 1;
+		u32 es = types.v[ct].kind == TY_ARRAY || types.v[ct].kind == TY_SLICE || fixed ? tsize(types.v[ct].a) : 1;
 		tyg_addr r = temp(rt);
 		tyg_store(P, TYG_I64, r, tyg_bin(P, TYG_ADD, fixed ? h : hdr_field(h, 0), tyg_bin(P, TYG_MUL, from, ic(es))), 0);
 		tyg_val nlen = tyg_bin(P, TYG_SUB, to, from);
 		tyg_store(P, TYG_I64, addr_off(r, 8), nlen, 0);
-		if (types.v[rt].kind == TY_ARRAY) tyg_store(P, TYG_I64, addr_off(r, 16), nlen, 0);
 		return gv_mem(r);
 	}
 	case BI_PUT: case BI_HAS: case BI_REMOVE: case BI_GET_PTR: {
@@ -2557,6 +2586,14 @@ static GV gen_builtin(u32 n, int bi) {
 			return gv_val(tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0));
 		}
 		if (is_scalar(t)) return v;
+		if (types.v[t].kind == TY_SLICE) {
+			/* the copy of a view is an Array of its own: len = cap = the view's length */
+			tyg_addr r = temp(rt);
+			tyg_copy(P, r, v.a, 16);
+			tyg_store(P, TYG_I64, addr_off(r, 16), tyg_load(P, TYG_I64, addr_off(r, 8), 0), 0);
+			rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, r), deep_table(rt), ic(deep_root(rt)));
+			return gv_mem(r);
+		}
 		tyg_addr r = temp(rt);
 		tyg_copy(P, r, v.a, tsize(t) < tsize(rt) ? tsize(t) : tsize(rt));
 		if (deep_needed(t)) rtcall("rt_deep_copy", 'v', "ppl", tyg_addr_of(P, r), deep_table(t), ic(deep_root(t)));

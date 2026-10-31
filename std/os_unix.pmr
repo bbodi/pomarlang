@@ -105,7 +105,8 @@ fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
         set got += r
     }
     #unsafe c_close(fd)
-    return some(buf.slice(0, got))
+    resize(&mut buf, got)
+    return some(buf)
 }
 
 fn new_dir(path: Str) -> bool {
@@ -168,7 +169,10 @@ fn dir_bytes(path: Str) -> ?Array(u8) {
     loop {
         let n = #unsafe rt_list_dir(p.ptr(), &mut buf[0], buf.len())
         if n < 0 then return none
-        if n <= buf.len() then return some(buf.slice(0, n))
+        if n <= buf.len() {
+            resize(&mut buf, n)
+            return some(buf)
+        }
         set buf = Array(u8).with_len(n)   // it did not fit: ask again with room
     }
 }

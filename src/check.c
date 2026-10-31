@@ -91,13 +91,13 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 }
 
 /* ---- names ---- */
-static StrId S_Maybe, S_Str, S_String, S_Array, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
+static StrId S_Maybe, S_Str, S_String, S_Array, S_Slice, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
 	S_main, S_ptr, S_len, S_cap, S_file, S_line;
 static u32 cur_mod;
 static u32 next_error_tag = 1;
 
 static int is_builtin_type_name(StrId s) {
-	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
+	return s == S_Maybe || s == S_Str || s == S_String || s == S_Array || s == S_Slice || s == S_Map || s == S_Result || s == S_Nothing || s == S_Never || s == S_SourceLoc;
 }
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
@@ -171,9 +171,9 @@ static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 static void fill_type(u32 d, TypeId t);
 
 static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
-	if (d == array_decl || d == map_decl || d == pool_decl || d == handle_decl || d == thread_decl || d == channel_decl) {
+	if (d == array_decl || d == slice_decl || d == map_decl || d == pool_decl || d == handle_decl || d == thread_decl || d == channel_decl) {
 		/* Array(T), Map(K, V), Pool(T), Handle(T), Thread(R) and Channel(T) are the builtin types: never instantiated, the declaration is only theirs */
-		TypeId bt = d == array_decl ? type_array(args[0]) : d == map_decl ? type_map(args[0], args[1]) : d == pool_decl ? type_pool(args[0])
+		TypeId bt = d == array_decl ? type_array(args[0]) : d == slice_decl ? type_slice(args[0]) : d == map_decl ? type_map(args[0], args[1]) : d == pool_decl ? type_pool(args[0])
 			: d == thread_decl ? type_thread(args[0]) : d == channel_decl ? type_channel(args[0]) : type_handle(args[0]);
 		type_seed_fields(bt);
 		return bt;
@@ -254,6 +254,12 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 		else if (first == S_Array) {
 			if (na != 1) { error_at(tok, "Array takes one type: Array(T)"); return T_BAD_ID; }
 			t = type_array(resolve_type(args[0]));
+		} else if (first == S_Slice) {
+			if (na != 1) { error_at(tok, "Slice takes one type: Slice(T)"); return T_BAD_ID; }
+			TypeId e = resolve_type(args[0]);
+			if (type_is_own(e)) error_at(tok, "no slice of own elements: Slice(%s)", type_str(e));
+			t = type_slice(e);
+			type_seed_fields(t);
 		} else if (first == S_Map) {
 			if (na != 2) { error_at(tok, "Map takes two types: Map(K, V)"); return T_BAD_ID; }
 			TypeId k = resolve_type(args[0]);
@@ -408,6 +414,7 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 	if (ok && sk == SK_STRING && !strcmp(nm, "String") && !generic) { decls.v[d].type = T_STRING_ID; types.v[T_STRING_ID].decl = d; string_decl = d; return 1; }
 	u32 *slot = NULL; int kind = 0;
 	if (ok && sk == SK_ARRAY && !strcmp(nm, "Array") && np == 1) { slot = &array_decl; kind = TY_ARRAY; }
+	else if (ok && sk == SK_ARRAY && !strcmp(nm, "Slice") && np == 1) { slot = &slice_decl; kind = TY_SLICE; }
 	else if (ok && sk == SK_MAP && !strcmp(nm, "Map") && np == 2) { slot = &map_decl; kind = TY_MAP; }
 	else if (ok && sk == SK_POOL && !strcmp(nm, "Pool") && np == 1) { slot = &pool_decl; kind = TY_POOL; }
 	else if (ok && sk == SK_POOL && !strcmp(nm, "Handle") && np == 1) { slot = &handle_decl; kind = TY_HANDLE; }
@@ -508,7 +515,7 @@ static void collect_module(u32 fi) {
 		int is_bfn = NK(n) == N_FN && NX(n);
 		if ((is_bstruct || is_bfn) && sk == SK_NONE) { error_at(NT(n), "#builtin is only for std/"); continue; }
 		/* a std struct named like a builtin type must be that builtin type's declaration */
-		int own_name = is_bstruct && ((sk == SK_STR && name == S_Str) || (sk == SK_STRING && name == S_String) || (sk == SK_ARRAY && name == S_Array) || (sk == SK_MAP && name == S_Map));
+		int own_name = is_bstruct && ((sk == SK_STR && name == S_Str) || (sk == SK_STRING && name == S_String) || (sk == SK_ARRAY && (name == S_Array || name == S_Slice)) || (sk == SK_MAP && name == S_Map));
 		if (kind == D_TYPE && is_builtin_type_name(name) && !own_name) error_at(NT(n), "%s is a builtin type", str_of(name));
 		u32 d = new_decl(kind, mi, name, n, NT(n));
 		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
@@ -1281,6 +1288,18 @@ static int is_fixed_bytes(u32 n) {
 	TypeId t = node_type[n];
 	return t != NONE && types.v[t].kind == TY_FIXED;
 }
+/* an argument that makes a *Slice over a [N]T living in this frame: what a call gets is a view of stack bytes */
+static int stack_view(u32 n);
+static int slice_of_stack(u32 a) {
+	while (NK(a) == N_NAMED) a = NA(a);
+	TypeId c = node_conv[a];
+	if (c == NONE || types.v[c].kind != TY_PTR || types.v[types.v[c].a].kind != TY_SLICE) return 0;
+	TypeId t = node_type[a];
+	if (t == NONE) return 0;
+	if (types.v[t].kind == TY_FIXED) return place_stack_mem(NK(a) == N_MARK ? NA(a) : a);
+	if (types.v[t].kind == TY_PTR && types.v[types.v[t].a].kind == TY_FIXED) return stack_addr(a) || stack_view(a);
+	return 0;
+}
 static int stack_view(u32 n) {
 	if (n == NONE) return 0;
 	switch (NK(n)) {
@@ -1320,10 +1339,10 @@ static int stack_view(u32 n) {
 				}
 			}
 		}
-		if (NK(n) == N_DOTCALL && stack_view(NA(n))) return 1;
+		if (NK(n) == N_DOTCALL && (stack_view(NA(n)) || slice_of_stack(NA(n)))) return 1;
 		u32 rec = NB(n);
 		if (rec == NONE) return 0;
-		for (u32 i = 0; i < extra.v[rec]; i++) if (stack_view(extra.v[rec + 1 + i])) return 1;
+		for (u32 i = 0; i < extra.v[rec]; i++) { u32 a = extra.v[rec + 1 + i]; if (stack_view(a) || slice_of_stack(a)) return 1; }
 		return 0;
 	}
 	}
@@ -1347,8 +1366,12 @@ static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok) {
 		: "a pointer into a local variable cannot be stored here: it would outlive the function");
 }
 
+/* a.slice(i, j) without &mut or mut: a view that must not become writable */
+static int ro_view(u32 n) {
+	return (NK(n) == N_CALL || NK(n) == N_DOTCALL) && (node_cfl[n] & (C_BUILTIN | C_RO)) == (C_BUILTIN | C_RO) && node_ref[n] == BI_SLICE;
+}
 static void check_launder(u32 n, TypeId t, u32 tok) {
-	if ((node_cfl[n] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(n))
+	if ((types.v[t].flags & TF_HAS_MUT) && (((node_cfl[n] & C_RO) && is_place(n)) || ro_view(n)))
 		error_at(tok, "read-only value cannot be stored as %s: it holds a *mut", type_str(t));
 }
 
@@ -1373,6 +1396,7 @@ static int convertible(TypeId from, TypeId to) {
 	if (t->kind == TY_ERRSET && ((f->flags & TF_ERROR) || f->kind == TY_ERRSET)) return errset_contains(to, from);
 	if (t->kind == TY_OPT) { if (f->kind == TY_NONE_LIT) return 1; return convertible(from, t->a); }
 	if (f->kind == TY_STRING && t->kind == TY_STR) return 1;
+	if (f->kind == TY_ARRAY && t->kind == TY_SLICE && f->a == t->a) return 1;   /* a fresh header over the same buffer */
 	if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && f->b && !t->b) return 1;
 	return 0;
 }
@@ -1634,9 +1658,9 @@ static TypeId check_field(u32 n) {
 	StrId f = TOKSTR(NT(n));
 	u32 off = 0;
 	TypeId ft = NONE;
-	if (types.v[bt].kind == TY_ARRAY || types.v[bt].kind == TY_MAP) type_seed_fields(bt);   /* the prelude's private fields */
+	if (types.v[bt].kind == TY_ARRAY || types.v[bt].kind == TY_MAP || types.v[bt].kind == TY_SLICE) type_seed_fields(bt);   /* the prelude's private fields; a Slice's are public */
 	Type *b = &types.v[bt];
-	if (b->kind == TY_STRUCT || b->kind == TY_STR || b->kind == TY_STRING || b->kind == TY_ARRAY || b->kind == TY_MAP) {
+	if (b->kind == TY_STRUCT || b->kind == TY_STR || b->kind == TY_STRING || b->kind == TY_ARRAY || b->kind == TY_MAP || b->kind == TY_SLICE) {
 		int idx = -1;
 		ft = tfield_type(bt, f, &off, &idx);
 		if (ft != NONE && !field_visible(bt, idx, NT(n))) return set_type(n, T_BAD_ID);
@@ -1742,7 +1766,7 @@ static TypeId check_index(u32 n) {
 	if (types.v[bt].kind == TY_PTR) { if (!types.v[bt].b) ro = 1; bt = types.v[bt].a; node_cfl[n] |= C_AUTODEREF; }
 	TypeId et;
 	switch (types.v[bt].kind) {
-	case TY_ARRAY: et = types.v[bt].a; break;
+	case TY_ARRAY: case TY_SLICE: et = types.v[bt].a; break;
 	case TY_FIXED:
 		et = types.v[bt].a;
 		/* a constant index is checked now */
@@ -1807,6 +1831,36 @@ static void check_args_loose(u32 from, int skip_blocks) {
 	free(c);
 }
 
+/* the element type a Slice view of a source type has: an Array, a [N]T, a Slice, and bytes for Str and String */
+static TypeId slice_elem_of(TypeId src) {
+	Type *t = &types.v[src];
+	switch (t->kind) {
+	case TY_ARRAY: case TY_FIXED: case TY_SLICE: return t->a;
+	case TY_STR: case TY_STRING: return T_U8_ID;
+	}
+	return NONE;
+}
+
+/* an Array, [N]T, String or Str (or a pointer to one) where *Slice(T) or *mut Slice(T) is wanted: the argument is
+   marked to be converted (gen makes the slice header). 0 when src is not such a source, nothing reported. */
+static int slice_conv(u32 a, TypeId src, TypeId pt, const char *fname) {
+	TypeId P = types.v[pt].a, et = slice_elem_of(src);
+	if (types.v[P].kind != TY_SLICE || types.v[src].kind == TY_SLICE || et == NONE || et != types.v[P].a) return 0;
+	if (type_is_own(et)) error_at(NT(a), "no slice of own elements: %s is own", type_str(et));
+	else if (types.v[pt].b && types.v[src].kind == TY_STR) error_at(NT(a), "%s takes *mut [u8], a Str is read-only", fname);
+	else node_conv[a] = pt;
+	return 1;
+}
+
+/* the pointee of a pointer parameter as the messages spell it: [T] for a Slice(T), as in *[T] */
+static const char *ptee(TypeId P) {
+	if (types.v[P].kind != TY_SLICE) return type_str(P);
+	static __thread char bufs[4][256]; static __thread int bi;
+	char *r = bufs[bi++ & 3];
+	snprintf(r, 256, "[%s]", type_str(types.v[P].a));
+	return r;
+}
+
 static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	TypeId P = types.v[pt].a; int m = types.v[pt].b != 0;
 	if (NK(a) == N_MARK && NX(a) == MARK_OWN) { error_at(NT(a), "%s only borrows this argument, drop the own", fname); }
@@ -1820,19 +1874,21 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		}
 		if (!m) { error_at(NT(a), "nothing to mutate"); return; }
 		if (!types.v[t].b) { error_at(NT(a), "%s is read-only; declare it let mut, or take *mut", type_str(t)); return; }
+		if (slice_conv(a, types.v[t].a, pt, fname)) return;
 		coerce(a, t, pt, NT(a));
 		return;
 	}
 	TypeId t = check_expr(a, NONE);
 	if (NK(a) == N_ADDR) {
-		if (m && !(NF(a) & F_MUT)) error_at(NT(a), "%s takes *mut %s, write &mut", fname, type_str(P));
+		if (m && !(NF(a) & F_MUT)) error_at(NT(a), "%s takes *mut %s, write &mut", fname, ptee(P));
 		else if (!m && (NF(a) & F_MUT)) error_at(NT(a), "nothing to mutate");
+		if (types.v[t].kind == TY_PTR && slice_conv(a, types.v[t].a, pt, fname)) return;
 		coerce(a, t, pt, NT(a));
 		return;
 	}
 	if (types.v[t].kind == TY_PTR) {
 		if (m) {
-			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, write %s(mut p)", fname, type_str(P), fname);
+			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, write %s(mut p)", fname, ptee(P), fname);
 			else if (node_cfl[a] & C_RO) {
 				u32 r = place_root(a);
 				if (r != NONE) error_at(NT(a), "%s is read-only; declare it let mut to write through it", str_of(decls.v[r].name));
@@ -1840,13 +1896,20 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 			} else coerce(a, t, pt, NT(a));
 			return;
 		}
+		if (slice_conv(a, types.v[t].a, pt, fname)) return;
 		coerce(a, t, pt, NT(a));
 		return;
 	}
-	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x)", fname, type_str(P), fname); return; }
+	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x)", fname, ptee(P), fname); return; }
+	if (slice_conv(a, t, pt, fname)) {
+		node_cfl[a] |= C_ADDR;
+		if (!is_place(a)) node_cfl[a] |= C_TEMP;
+		return;
+	}
 	if (t != P && types.v[t].kind != TY_BAD) {
 		/* a String passed where *Str is wanted, or a variant where *Union is: not a place of the right type */
-		error_at(NT(a), "expected %s or a %s, found %s", type_str(pt), type_str(P), type_str(t));
+		if (types.v[P].kind == TY_SLICE) error_at(NT(a), "expected %s: an Array, a [N]T or a slice of %s, found %s", type_str(pt), type_str(types.v[P].a), type_str(t));
+		else error_at(NT(a), "expected %s or a %s, found %s", type_str(pt), ptee(P), type_str(t));
 		return;
 	}
 	node_cfl[a] |= C_ADDR;
@@ -2052,6 +2115,7 @@ static void unify(TypeId p, TypeId a, TypeId *bound) {
 	case TY_ARRAY: case TY_POOL: case TY_HANDLE: case TY_THREAD: case TY_CHANNEL: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
 	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
 	case TY_FIXED: if (at->kind == TY_FIXED && at->b == pt->b) unify(pt->a, at->a, bound); return;
+	case TY_SLICE: { TypeId e = slice_elem_of(a); if (e != NONE) unify(pt->a, e, bound); return; }   /* *[T] takes an Array, [N]T, Slice, Str or String */
 	case TY_STRUCT: case TY_UNION: {
 		if (pt->targs == NONE) return;
 		TypeId ai = (at->flags & TF_VARIANT) ? at->a : a;
@@ -2390,7 +2454,7 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP || ty->kind == TY_POOL || ty->kind == TY_HANDLE || ty->kind == TY_THREAD || ty->kind == TY_CHANNEL) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_SLICE || ty->kind == TY_MAP || ty->kind == TY_POOL || ty->kind == TY_HANDLE || ty->kind == TY_THREAD || ty->kind == TY_CHANNEL) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
@@ -2804,7 +2868,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
 		int k = types.v[c].kind;
-		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && !(k == TY_STR && bi == BI_LEN) && !(k == TY_FIXED && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
+		if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && !(k == TY_STR && bi == BI_LEN) && !((k == TY_FIXED || k == TY_SLICE) && bi == BI_LEN) && k != TY_BAD) error_at(NT(n), "%s of %s", nm, type_str(c));
 		r = T_INT_ID;
 		break;
 	}
@@ -2827,7 +2891,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			r = type_opt(types.v[c].b);
 			break;
 		}
-		if (k != TY_ARRAY) { if (k != TY_BAD) error_at(NT(n), "%s needs an Array, not %s", nm, type_str(c)); check_value(A[1], T_INT_ID, MV_BORROW); r = T_BAD_ID; break; }
+		if (k != TY_ARRAY && k != TY_SLICE) { if (k != TY_BAD) error_at(NT(n), "%s needs an Array or a Slice, not %s", nm, type_str(c)); check_value(A[1], T_INT_ID, MV_BORROW); r = T_BAD_ID; break; }
 		check_value(A[1], T_INT_ID, MV_BORROW);
 		TypeId et = types.v[c].a;
 		if (bi == BI_GET && type_is_own(et)) error_at(NT(n), "no get for %s: elements are own, use at or pop", type_str(c));
@@ -2860,23 +2924,26 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	}
 	case BI_SLICE: {
 		if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
-		TypeId c = check_container_arg(A[0], 0, nm);
+		/* (&mut a).slice(i, j) and (mut p).slice(i, j) give a writable view; a.slice(i, j) a read-only one */
+		int wview = (NK(A[0]) == N_ADDR && (NF(A[0]) & F_MUT)) || (NK(A[0]) == N_MARK && NX(A[0]) == MARK_MUT);
+		TypeId c = check_container_arg(A[0], wview, nm);
 		check_value(A[1], T_INT_ID, MV_BORROW); check_value(A[2], T_INT_ID, MV_BORROW);
 		int k = types.v[c].kind;
-		if (k == TY_ARRAY) { if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements"); r = c; }
-		else if (k == TY_STR || k == TY_STRING) r = T_STR_ID;
-		else if (k == TY_FIXED) {
-			/* a view of the elements of [N]T: an Array(T) whose buffer is the array itself */
+		if (k == TY_ARRAY || k == TY_FIXED || k == TY_SLICE) {
+			/* a view of the elements: a Slice(T) sharing the buffer, no copy */
 			if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements");
-			r = type_array(types.v[c].a);
+			r = type_slice(types.v[c].a);
+			type_seed_fields(r);
+			if (!wview) node_cfl[n] |= C_RO;
 		}
+		else if (k == TY_STR || k == TY_STRING) { r = T_STR_ID; if (wview && k == TY_STR) error_at(NT(n), "nothing to mutate"); }
 		else { if (k != TY_BAD) error_at(NT(n), "slice of %s", type_str(c)); r = T_BAD_ID; }
 		break;
 	}
 	case BI_LAST: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
-		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "last needs an Array"); r = T_BAD_ID; break; }
+		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "last needs an Array or a Slice"); r = T_BAD_ID; break; }
 		if (type_is_own(types.v[c].a)) error_at(NT(n), "no last for own elements, use at");
 		r = type_opt(types.v[c].a);
 		break;
@@ -2927,7 +2994,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_AS_STR: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
-		if (!(types.v[c].kind == TY_ARRAY && types.v[c].a == T_U8_ID) && types.v[c].kind != TY_STRING && types.v[c].kind != TY_BAD) error_at(NT(n), "as_str needs an Array(u8) or a String");
+		if (!((types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) && types.v[c].a == T_U8_ID) && types.v[c].kind != TY_STRING && types.v[c].kind != TY_BAD) error_at(NT(n), "as_str needs an Array(u8), a Slice(u8) or a String");
 		r = T_STR_ID; break;
 	}
 	case BI_BYTES: {
@@ -2957,8 +3024,9 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId t = check_value(A[0], NONE, MV_BORROW);
 		if (type_is_own(t)) error_at(NT(n), "cannot copy %s: it is own", type_str(t));
-		else if (types.v[t].flags & TF_HAS_MUT) error_at(NT(n), "cannot copy %s: it holds a *mut", type_str(t));
+		else if ((types.v[t].flags & TF_HAS_MUT) && types.v[t].kind != TY_SLICE) error_at(NT(n), "cannot copy %s: it holds a *mut", type_str(t));
 		r = t; if (types.v[t].kind == TY_STRING) r = T_STRING_ID;
+		if (types.v[t].kind == TY_SLICE) r = type_array(types.v[t].a);   /* a copy of a view is an Array of its own */
 		break;
 	}
 	case BI_FORGET: {
@@ -3130,7 +3198,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_SORT: {
 		if (cn < 1 || cn > 2) { error_at(NT(n), "sort(&mut arr) or sort(&mut arr, { a, b => a < b })"); r = T_BAD_ID; break; }
 		TypeId c = check_container_arg(A[0], 1, nm);
-		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "sort needs an Array"); r = T_BAD_ID; break; }
+		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "sort needs an Array or a Slice"); r = T_BAD_ID; break; }
 		TypeId et = types.v[c].a;
 		if (type_is_own(et)) error_at(NT(n), "sort of own elements is not supported");
 		if (cn == 1) {
@@ -4267,7 +4335,7 @@ static void check_for(u32 n) {
 			/* read-only element pointers */
 			TypeId pt = check_expr(iter, NONE);
 			c = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
-			if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+			if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY_PTR;
 			else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
@@ -4290,13 +4358,13 @@ static void check_for(u32 n) {
 					else error_at(NT(iter), "for mut needs a writable container");
 				}
 				mutp = 1;
-				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
+				if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY_PTR;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in &mut map: keys cannot be written"); }
 				else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
-				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY;
+				if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
@@ -4387,6 +4455,7 @@ static void check_stmt(u32 n) {
 		if (NA(n) != NONE) {
 			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[fsig->decl].name) : "this");
 			TypeId t = check_value(NA(n), fret, MV_RET);
+			if (types.v[t].kind == TY_SLICE) check_launder(NA(n), t, NT(NA(n)));   /* a view of read-only data would come back writable */
 			check_escape(NA(n), t, 0, NT(n));
 			check_stack_escape(NA(n), t, NONE, NT(n));
 		} else if (fret != T_NOTHING_ID && fret != T_BAD_ID) error_at(NT(n), "return needs a value of type %s", type_str(fret));
@@ -4511,7 +4580,8 @@ static int first_param_is(u32 d, TypeId t) {
 	if (NK(pn) != N_TY_NAME) return 0;
 	const char *want = str_of(extra.v[NB(pn) + 1]);
 	switch (types.v[t].kind) {
-	case TY_ARRAY: return !strcmp(want, "Array");
+	case TY_ARRAY: return !strcmp(want, "Array") || !strcmp(want, "Slice");   /* the reading functions take *[T] */
+	case TY_SLICE: return !strcmp(want, "Slice");
 	case TY_MAP: return !strcmp(want, "Map");
 	case TY_STR: return !strcmp(want, "Str");
 	case TY_STRING: return !strcmp(want, "String");
@@ -4588,7 +4658,7 @@ static void collect_tests(u32 nd) {
 
 void check_program(void) {
 	sema_tables_grow();
-	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
+	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Slice = intern_c("Slice"); S_Map = intern_c("Map");
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");

@@ -204,7 +204,21 @@ static u32 parse_type_one(void) {
 		return mkf(N_TY_ANY, t, 0, 0, 0, 0);
 	}
 	if (is_numeric_kw(cur())) { adv(); return mkf(N_TY_NUM, t, 0, 0, 0, K(t) - T_INT_T); }
-	if (accept(T_STAR)) { int m = accept(T_MUT) ? F_MUT : 0; u32 in = parse_type_one(); return mkf(N_TY_PTR, t, in, 0, m, 0); }
+	if (accept(T_STAR)) {
+		int m = accept(T_MUT) ? F_MUT : 0;
+		if (at(T_LBRACK) && !fixed_count_at(P + 1)) {
+			/* *[T] is *Slice(T), *mut [T] is *mut Slice(T); *[N]T (a number or CONST inside) is a pointer to a fixed array */
+			u32 lb = adv();
+			u32 el = parse_type();
+			expect(T_RBRACK, "]");
+			u32 start = extra.n;
+			xput(1); xput(intern("Slice", 5)); xput(1); xput(el);
+			u32 sl = mk(N_TY_NAME, lb, NONE, start);
+			return mkf(N_TY_PTR, t, sl, 0, m, 0);
+		}
+		u32 in = parse_type_one();
+		return mkf(N_TY_PTR, t, in, 0, m, 0);
+	}
 	if (accept(T_QUESTION)) { u32 in = parse_type_one(); return mk(N_TY_OPT, t, in, 0); }
 	if (at(T_LBRACK) && fixed_count_at(P + 1)) {
 		adv(); u32 cnt = parse_primary(); expect(T_RBRACK, "]");

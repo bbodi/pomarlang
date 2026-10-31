@@ -44,7 +44,8 @@ fn file_bytes(path: Str) -> ?Array(u8) {
     // one byte more, so an empty file has a byte to point at
     let mut buf = Array(u8).with_len(n + 1)
     if (#unsafe host_file_read(path.ptr(), path.len(), &mut buf[0])) != n then return none
-    return some(buf.slice(0, n))
+    resize(&mut buf, n)
+    return some(buf)
 }
 
 fn file_len(path: Str) -> int { return #unsafe host_file_size(path.ptr(), path.len()) }
@@ -59,7 +60,8 @@ fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
     let mut buf = Array(u8).with_len(n + 1)
     let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, n, &mut buf[0])
     if got < 0 then return none
-    return some(buf.slice(0, got))
+    resize(&mut buf, got)
+    return some(buf)
 }
 
 fn new_dir(path: Str) -> bool { return (#unsafe host_make_dir(path.ptr(), path.len())) != 0 }
@@ -90,7 +92,10 @@ fn dir_bytes(path: Str) -> ?Array(u8) {
     loop {
         let n = #unsafe host_dir_list(path.ptr(), path.len(), &mut buf[0], buf.len())
         if n < 0 then return none
-        if n <= buf.len() then return some(buf.slice(0, n))
+        if n <= buf.len() {
+            resize(&mut buf, n)
+            return some(buf)
+        }
         set buf = Array(u8).with_len(n)   // it did not fit: ask again with room
     }
 }

@@ -1,22 +1,22 @@
 // What stays allowed next to the stack-view rule: a pointer to a local Array or Str header handed to a call
 // that returns Str or Array (the result points into the header's arena buffer, not the stack), views that are
 // copied, measured or printed before the function ends, and slices of arena arrays.
-struct Pair { name: Str, nums: Array(int) }
+struct Pair { name: Str, nums: Slice(int) }
 
-fn name_of(p: *Array(u8), at: int) -> Str { return Str.from_bytes(p.slice(at, len(p))) }
+fn name_of(p: *[u8], at: int) -> Str { return Str.from_bytes(p.slice(at, len(p))) }
 
 fn first_word(text: *Str) -> Str { return text.slice(0, 3) }
 
-fn tail(p: *Array(int)) -> Array(int) { return p.slice(1, len(p)) }
+fn tail(p: *mut [int]) -> Slice(int) { return (mut p).slice(1, len(p)) }
 
 fn pair(names: *Array(u8)) -> Pair {
     let mut nums = Array(int).with_cap(4)
     push(&mut nums, 1)
     push(&mut nums, 2)
-    return Pair(name = name_of(names, 1), nums = tail(&nums))
+    return Pair(name = name_of(names, 1), nums = tail(&mut nums))
 }
 
-fn count(v: Array(u8)) -> int { return len(v) }
+fn count(v: *[u8]) -> int { return len(v) }
 
 fn describe() -> String {
     let local = [8]u8(fill = 66)

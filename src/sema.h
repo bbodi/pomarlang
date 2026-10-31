@@ -17,6 +17,7 @@ enum {
 	TY_HANDLE,    /* Handle(T): a = element; one 64-bit word, slot index low, generation high */
 	TY_THREAD,    /* Thread(R) of std/thread.pmr: a = result; the address of the runtime's record, own */
 	TY_CHANNEL,   /* Channel(T): a = message; the address of the runtime's channel */
+	TY_SLICE,     /* Slice(T) of std/array.pmr: a = element; { ptr, len }, a view of someone else's buffer */
 };
 
 enum {
@@ -57,6 +58,7 @@ extern TypeId T_SOURCELOC;
 void types_init(void);
 TypeId type_ptr(TypeId to, int mut);
 TypeId type_array(TypeId elem);
+TypeId type_slice(TypeId elem);
 TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
 TypeId type_pool(TypeId elem);
@@ -64,7 +66,7 @@ TypeId type_handle(TypeId elem);
 TypeId type_thread(TypeId result);
 TypeId type_channel(TypeId msg);
 void type_seed_fields(TypeId t);   /* the private fields of an Array or Map type, from the prelude declaration */
-extern u32 array_decl, map_decl, string_decl, pool_decl, handle_decl, thread_decl, channel_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
+extern u32 array_decl, slice_decl, map_decl, string_decl, pool_decl, handle_decl, thread_decl, channel_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);

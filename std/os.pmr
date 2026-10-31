@@ -99,7 +99,7 @@ pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
             break
         }
         if n == 0 then break
-        write_bytes(&mut b, buf.slice(0, n)) orelse e {
+        write(&mut b, buf.slice(0, n)) orelse e {
             set bad = 2
             break
         }
@@ -257,10 +257,11 @@ pub fn open_append(path: Str) -> File or FsError {
     return ok(File(h = h, path = path))
 }
 
-// Reads up to buf.len() bytes (its length, not its capacity) into buf from the current position, and
-// says how many: 0 means the end of the file (also for an empty buf). buf's length does not change: use
-// buf.slice(0, n). The count may be below buf.len() before the end.
-pub fn read(f: *mut File, buf: *mut Array(u8)) -> int or FsError {
+// Reads up to len(buf) bytes into buf from the current position, and says how many: 0 means the end of the
+// file (also for an empty buf). Nothing grows: buf is an Array, a [N]u8 or a slice, written through
+// &mut buf, and its length does not change; use buf.slice(0, n) for what was read. The count may be below
+// len(buf) before the end.
+pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
     if buf.len() == 0 then return ok(0)
     let n = fh_read(f.h, &mut buf[0], buf.len())
     if n < 0 then return err(OpFailed(op = "read", path = f.path))
@@ -284,25 +285,16 @@ pub fn read_all(f: *mut File) -> Array(u8) or FsError {
         if got == 0 then break
         set n += got
     }
-    return ok(buf.slice(0, n))
+    resize(&mut buf, n)
+    return ok(buf)
 }
 
-// Writes all of data at the current position (at the end for a file from open_append).
-pub fn write(f: *mut File, data: Str) -> Nothing or FsError {
+// Writes all of data at the current position (at the end for a file from open_append). data is bytes:
+// a Str, a String, an Array(u8), a [N]u8 or a slice of bytes.
+pub fn write(f: *mut File, data: *[u8]) -> Nothing or FsError {
     let mut done = 0
     while done < data.len() {
         let w = fh_write(f.h, #unsafe mem::at(data.ptr(), done), data.len() - done)
-        if w <= 0 then return err(WriteFailed(path = f.path))
-        set done += w
-    }
-    return ok()
-}
-
-// Writes all of b, as write does.
-pub fn write_bytes(f: *mut File, b: Array(u8)) -> Nothing or FsError {
-    let mut done = 0
-    while done < b.len() {
-        let w = fh_write(f.h, #unsafe mem::at(b.ptr(), done), b.len() - done)
         if w <= 0 then return err(WriteFailed(path = f.path))
         set done += w
     }

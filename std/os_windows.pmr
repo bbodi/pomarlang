@@ -71,7 +71,8 @@ fn file_bytes(path: Str) -> ?Array(u8) {
     let got = #unsafe c_fread(&mut buf[0], 1, n, f)
     #unsafe c_fclose(f)
     if got != n then return none
-    return some(buf.slice(0, n))
+    resize(&mut buf, n)
+    return some(buf)
 }
 
 fn file_len(path: Str) -> int {
@@ -100,7 +101,8 @@ fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
     let mut buf = Array(u8).with_len(n + 1)
     let got = #unsafe c_fread(&mut buf[0], 1, n, f)
     #unsafe c_fclose(f)
-    return some(buf.slice(0, got))
+    resize(&mut buf, got)
+    return some(buf)
 }
 
 fn new_dir(path: Str) -> bool {
@@ -166,7 +168,10 @@ fn dir_bytes(path: Str) -> ?Array(u8) {
     loop {
         let n = #unsafe rt_list_dir(p.ptr(), &mut buf[0], buf.len())
         if n < 0 then return none
-        if n <= buf.len() then return some(buf.slice(0, n))
+        if n <= buf.len() {
+            resize(&mut buf, n)
+            return some(buf)
+        }
         set buf = Array(u8).with_len(n)   // it did not fit: ask again with room
     }
 }
