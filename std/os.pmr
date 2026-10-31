@@ -1,14 +1,15 @@
 // The operating system: arguments, files, time, exit.
 //
 // What differs by OS is in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
-// declares the same private functions: arg_count, arg, file_bytes, put_file, delete_file,
-// stdin_bytes and pause. Time and exit stay in the runtime, which needs them itself.
+// declares the same private functions: arg_count, arg, file_bytes, file_len, file_time, bytes_at,
+// put_file, delete_file, new_dir, stdin_bytes and pause. Time and exit stay in the runtime, which needs them itself.
 
 #link("rt_now") extern fn rt_now() -> f64
 #link("rt_exit") extern fn rt_exit(code: int)
 
 pub error NotFound { path: Str }
 pub error WriteFailed { path: Str }
+pub error DirFailed { path: Str }
 pub error IoError = NotFound | WriteFailed
 
 // The program's arguments, without the program name.
@@ -23,6 +24,32 @@ pub fn args() -> Array(Str) {
 pub fn read_file(path: Str) -> Array(u8) or IoError {
     if let b = file_bytes(path) { return ok(b) }
     return err(NotFound(path = path))
+}
+
+// The size of a file in bytes.
+pub fn file_size(path: Str) -> int or IoError {
+    let n = file_len(path)
+    if n < 0 then return err(NotFound(path = path))
+    return ok(n)
+}
+
+// When the file last changed, in seconds since 1970 UTC.
+pub fn file_mtime(path: Str) -> f64 or IoError {
+    if let t = file_time(path) { return ok(t) }
+    return err(NotFound(path = path))
+}
+
+// Up to n bytes of the file from byte offset, fewer at its end, in the current arena.
+pub fn read_file_at(path: Str, offset: int, n: int) -> Array(u8) or IoError {
+    if (offset < 0) or (n < 0) then panic("read_file_at: negative offset or length")
+    if let b = bytes_at(path, offset, n) { return ok(b) }
+    return err(NotFound(path = path))
+}
+
+// Makes one folder; its parent must exist. A folder already there is fine.
+pub fn make_dir(path: Str) -> Nothing or DirFailed {
+    if not new_dir(path) then return err(DirFailed(path = path))
+    return ok()
 }
 
 pub fn write_file(path: Str, data: Str) -> Nothing or IoError {

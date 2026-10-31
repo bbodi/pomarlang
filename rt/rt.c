@@ -1116,6 +1116,25 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
 double rt_now(void) { return plat_now(); }
 void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
+#ifndef __wasm__
+/* for std/os_unix.pmr: struct stat's layout differs by OS and by arch, so C reads it */
+i64 rt_file_mtime(const u8 *path, double *out) {
+	struct stat st;
+	if (stat((const char *)path, &st) != 0) return 0;
+#ifdef __APPLE__
+	*out = (double)st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9;
+#else
+	*out = (double)st.st_mtim.tv_sec + st.st_mtim.tv_nsec / 1e9;
+#endif
+	return 1;
+}
+/* 1 when path is a folder afterwards: made now, or there already */
+i64 rt_make_dir(const u8 *path) {
+	struct stat st;
+	if (mkdir((const char *)path, 0755) == 0) return 1;
+	return stat((const char *)path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+#endif
 
 void rt_str_trim(u8 *s) {
 	const u8 *p = str_ptr8(s); i64 n = str_len8(s);

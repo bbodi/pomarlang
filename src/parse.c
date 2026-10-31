@@ -122,20 +122,27 @@ static u32 parse_params(u32 *count, int allow_default, u32 max) {
 	return list_end(mark, count);
 }
 
-/* [N]T: a count that is one integer literal or ALL_CAPS name, then ] */
+/* [N]T: a count that is one integer literal, ALL_CAPS name or mod::ALL_CAPS, then ] */
 static int is_caps_tok(u32 p) {
 	if (K(p) != T_IDENT) return 0;
 	const char *s = str_of(TOKSTR(p)); int letter = 0;
 	for (; *s; s++) { if (*s >= 'A' && *s <= 'Z') letter = 1; else if (!((*s >= '0' && *s <= '9') || *s == '_')) return 0; }
 	return letter;
 }
-static int fixed_count_at(u32 p) { return (K(p) == T_INT || is_caps_tok(p)) && K(p + 1) == T_RBRACK; }
+/* the count's token length, 0 when p does not start one */
+static u32 fixed_count_at(u32 p) {
+	if ((K(p) == T_INT || is_caps_tok(p)) && K(p + 1) == T_RBRACK) return 1;
+	if (K(p) == T_IDENT && K(p + 1) == T_COLONCOLON && is_caps_tok(p + 2) && K(p + 3) == T_RBRACK) return 3;
+	return 0;
+}
 /* in an expression, [N] starts a fixed-array type only when a type follows */
 static int fixed_type_in_expr(void) {
-	if (!at(T_LBRACK) || !fixed_count_at(P + 1)) return 0;
-	int k = K(P + 3);
+	u32 c = at(T_LBRACK) ? fixed_count_at(P + 1) : 0;
+	if (!c) return 0;
+	u32 q = P + c + 2;
+	int k = K(q);
 	return is_numeric_kw(k) || k == T_TIDENT || k == T_LBRACK || k == T_STAR || k == T_QUESTION ||
-		(k == T_IDENT && K(P + 4) == T_COLONCOLON);   /* [N]mod::T */
+		(k == T_IDENT && K(q + 1) == T_COLONCOLON);   /* [N]mod::T */
 }
 static int no_fill_args;   /* parsing the element type of [N]T(fill = x): the ( is not type arguments */
 

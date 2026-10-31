@@ -5,6 +5,9 @@
 #link("host_arg_copy") extern fn host_arg_copy(i: int, dst: *mut u8)
 #link("host_file_size") extern fn host_file_size(path: *u8, plen: int) -> int
 #link("host_file_read") extern fn host_file_read(path: *u8, plen: int, dst: *mut u8) -> int
+#link("host_file_mtime") extern fn host_file_mtime(path: *u8, plen: int, out: *mut f64) -> int
+#link("host_file_read_at") extern fn host_file_read_at(path: *u8, plen: int, offset: int, n: int, dst: *mut u8) -> int
+#link("host_make_dir") extern fn host_make_dir(path: *u8, plen: int) -> int
 #link("host_file_write") extern fn host_file_write(path: *u8, plen: int, data: *u8, n: int) -> int
 #link("host_file_remove") extern fn host_file_remove(path: *u8, plen: int) -> int
 #link("host_stdin_size") extern fn host_stdin_size() -> int
@@ -29,6 +32,23 @@ fn file_bytes(path: Str) -> ?Array(u8) {
     if (#unsafe host_file_read(path.ptr(), path.len(), &mut buf[0])) != n then return none
     return some(buf.slice(0, n))
 }
+
+fn file_len(path: Str) -> int { return #unsafe host_file_size(path.ptr(), path.len()) }
+
+fn file_time(path: Str) -> ?f64 {
+    let mut t = 0.0
+    if (#unsafe host_file_mtime(path.ptr(), path.len(), &mut t)) == 0 then return none
+    return some(t)
+}
+
+fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
+    let mut buf = Array(u8).with_len(n + 1)
+    let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, n, &mut buf[0])
+    if got < 0 then return none
+    return some(buf.slice(0, got))
+}
+
+fn new_dir(path: Str) -> bool { return (#unsafe host_make_dir(path.ptr(), path.len())) != 0 }
 
 fn put_file(path: Str, data: Str) -> bool {
     return (#unsafe host_file_write(path.ptr(), path.len(), data.ptr(), data.len())) != 0

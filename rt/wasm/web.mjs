@@ -16,10 +16,16 @@ export async function preload(paths, fetchFn = fetch) {
 // os:: files over an in-memory map: reads stay synchronous, writes last until the page closes
 export function memFiles(files) {
 	const key = (p) => p.replace(/^(\.\/)+/, '');
+	// a file's time is when the page got or wrote it; folders are implied by the paths
+	const times = new Map();
+	const loaded = Date.now() / 1000;
 	return {
 		size(p) { const d = files.get(key(p)); return d ? d.length : -1; },
+		mtime(p) { return files.has(key(p)) ? times.get(key(p)) ?? loaded : null; },
+		readAt(p, off, n) { const d = files.get(key(p)); return d ? d.subarray(Math.min(off, d.length), Math.min(off + n, d.length)) : null; },
+		mkdir() { return true; },
 		read(p) { return files.get(key(p)) || null; },
-		write(p, b) { files.set(key(p), b); return true; },
+		write(p, b) { files.set(key(p), b); times.set(key(p), Date.now() / 1000); return true; },
 		remove(p) { return files.delete(key(p)); },
 	};
 }

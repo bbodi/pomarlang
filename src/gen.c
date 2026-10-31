@@ -2076,14 +2076,15 @@ static void fmt_emit(FmtPrep *fp) {
 }
 
 static const char *math_fn(int bi, int f32) {
-	static const char *d[] = {"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log", "asin", "acos", "atan", "fmod"};
-	static const char *f[] = {"sqrtf", "sinf", "cosf", "tanf", "atan2f", "floorf", "ceilf", "roundf", "powf", "expf", "logf", "asinf", "acosf", "atanf", "fmodf"};
+	static const char *d[] = {"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log", "asin", "acos", "atan", "fmod", "log2", "hypot"};
+	static const char *f[] = {"sqrtf", "sinf", "cosf", "tanf", "atan2f", "floorf", "ceilf", "roundf", "powf", "expf", "logf", "asinf", "acosf", "atanf", "fmodf", "log2f", "hypotf"};
 	int i;
 	switch (bi) {
 	case BI_SQRT: i = 0; break; case BI_SIN: i = 1; break; case BI_COS: i = 2; break; case BI_TAN: i = 3; break;
 	case BI_ATAN2: i = 4; break; case BI_FLOOR: i = 5; break; case BI_CEIL: i = 6; break; case BI_ROUND: i = 7; break;
 	case BI_POW: i = 8; break; case BI_EXP: i = 9; break; case BI_LOG: i = 10; break; case BI_ASIN: i = 11; break;
-	case BI_ACOS: i = 12; break; case BI_ATAN: i = 13; break; default: i = 14; break;
+	case BI_ACOS: i = 12; break; case BI_ATAN: i = 13; break; case BI_LOG2: i = 15; break; case BI_HYPOT: i = 16; break;
+	default: i = 14; break;
 	}
 	return f32 ? f[i] : d[i];
 }
@@ -2823,6 +2824,11 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val r = arith(bi == BI_WRAPPING_ADD ? T_PLUS : bi == BI_WRAPPING_SUB ? T_MINUS : T_STAR, a, b, rt);
 		wrapping_now = 0;
 		return gv_val(r);
+	}
+	case BI_POPCOUNT: case BI_CTZ: case BI_CLZ: {
+		TypeId at = vtype(A[0]);
+		tyg_val c = tyg_intrin(P, bi == BI_POPCOUNT ? TYG_POPCOUNT : bi == BI_CTZ ? TYG_CTZ : TYG_CLZ, gen_value(A[0]).v);
+		return gv_val(tsize(at) < 8 ? tyg_convert(P, TYG_ZEXT, TYG_I64, c) : c);
 	}
 	case BI_MIN: case BI_MAX: {
 		tyg_val a = gen_value(A[0]).v, b = gen_value(A[1]).v;
