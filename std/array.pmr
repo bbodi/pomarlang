@@ -88,10 +88,12 @@ pub fn grow[T](a: *mut Array(T), cap: int) {
     set *a = b
 }
 
-// Sorts in place: with one argument numbers or Str ascending, with a comparator { a, b => a < b } by it.
-// The comparator is a block, written as the second argument; no single type states that, hence #any.
-// Plain elements only. O(n log n).
-pub #builtin fn sort[T](a: *mut [T], less: #any)
+// Sorts numbers or Str in place, ascending. Plain elements only. Heapsort: O(n log n), not stable.
+pub #builtin fn sort[T](a: *mut [T])
+
+// Sorts in place by the comparator: sort_by(&mut xs, { a, b => a.key < b.key }). Plain elements only.
+// Heapsort: O(n log n), not stable; slices::stable_sort keeps equal elements in order.
+pub #builtin fn sort_by[T](a: *mut [T], less: #block(a: T, b: T) -> bool)
 
 // The bytes of an Array(u8) or a Slice(u8) as a Str sharing its buffer. O(1).
 pub #builtin fn as_str(a: *[u8]) -> Str

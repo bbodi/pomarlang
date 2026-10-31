@@ -14,7 +14,7 @@ fn each_line(f: *File, body: #block(line: Str)) {
     }
 }
 
-fn sort(xs: *mut [T], less: #block(a: T, b: T) -> bool)
+fn sort_by(xs: *mut [T], less: #block(a: T, b: T) -> bool)
 fn free(own arr: Array(T), body: #block(own x: T))    where own T
 fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T
 ```
@@ -35,7 +35,7 @@ A block is an expression in the argument list, parameters before `=>`; a
 block without parameters has no `=>`:
 
 ```
-sort(&mut xs, { a, b => a > b })
+sort_by(&mut xs, { a, b => a > b })
 each_line(f, { line => set count += 1 })
 twice({ set count += 1 })
 ```

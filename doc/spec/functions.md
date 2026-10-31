@@ -146,6 +146,7 @@ the current module when the function's first parameter is the type.
 | `-a`              | `op_neg(a)`                 |
 | `a == b`, `a != b` | `op_eq(a, b)`, `not op_eq(a, b)` |
 | `a < b` `a <= b` `a > b` `a >= b` | `op_cmp(a, b) < 0` and so on: `op_cmp` returns an `int`, negative, zero or positive |
+| `{}` in a format    | `op_fmt(a)`, a `Str` or `String` (strings chapter, 5) |
 
 ```
 struct Vec2 { x: f64, y: f64 }

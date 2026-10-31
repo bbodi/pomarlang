@@ -117,7 +117,8 @@ pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
 // All of standard input, in the current arena.
 pub fn read_stdin() -> Str { return stdin_bytes() }
 
-// Seconds on a monotonic clock.
+// Seconds on a monotonic clock, as an f64. For measuring, std/time reads the same clock in whole
+// nanoseconds: time::now(), and a Duration that prints itself.
 pub fn now() -> f64 { return #unsafe rt_now() }
 
 // Waits; returns at once under wasm, which cannot block.
@@ -168,7 +169,7 @@ pub fn read_dir(path: Str) -> Array(DirEntry) or FsError {
         push(&mut out, DirEntry(name = Str.from_bytes(raw.slice(i + 1, j)), is_dir = raw[i] == 100))
         set i = j + 1
     }
-    sort(&mut out, { a, b => name_less(a.name, b.name) })
+    sort_by(&mut out, { a, b => name_less(a.name, b.name) })
     return ok(out)
 }
 

@@ -89,6 +89,7 @@ static u8 *slot_region(int s, int d) { (void)s; return region_base(d); }
 static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64)n); }
 static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
 static double plat_now(void) { return host_now(); }
+static i64 plat_now_ns(void) { return (i64)(host_now() * 1e9); }   /* the page's clock, rounded as the browser rounds it */
 static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
 i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n, out); }
 #else
@@ -188,8 +189,16 @@ static double plat_now(void) {
 	QueryPerformanceCounter(&t);
 	return (double)t.QuadPart / (double)freq.QuadPart;
 }
+static i64 plat_now_ns(void) {
+	static LARGE_INTEGER freq; LARGE_INTEGER t;
+	if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t);
+	/* whole seconds first, so the product does not overflow at a 10 MHz counter */
+	return (t.QuadPart / freq.QuadPart) * 1000000000LL + (t.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart;
+}
 #else
 static double plat_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
+static i64 plat_now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (i64)ts.tv_sec * 1000000000LL + ts.tv_nsec; }
 #endif
 static int fmt_f64(double v, i64 prec, char *b) {
 	int n;
@@ -1397,6 +1406,7 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
  * ====================================================================== */
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
 double rt_now(void) { return plat_now(); }
+i64 rt_now_ns(void) { return plat_now_ns(); }   /* std/time: the same clock in whole nanoseconds */
 void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
 #if !defined(__wasm__) && !defined(_WIN32)
 /* for std/os_unix.pmr: struct stat's layout differs by OS and by arch, so C reads it */

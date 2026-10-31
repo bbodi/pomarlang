@@ -258,11 +258,11 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers and Str, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
-| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
+| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces; a struct prints through its module's `op_fmt(x) -> Str` |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
@@ -390,7 +390,7 @@ let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = 
 `from_ptr` is declared `pub #unsafe #builtin fn from_ptr[T](p: *T, n: int) -> Array(T)`, and a call is
 checked against that signature, so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine).
 Two notations exist only in these declarations: `values: ...` for the arguments of `println` and its kin, and
-`#any` for a parameter that no single type describes (the comparator block of `sort`, the result of `ok`).
+`#any` for a type that no single type describes (the result of `ok`, which the context decides; the function `thread::spawn` runs).
 
 The builtins and `std/` follow one convention: a read-only parameter is never a `*Array(T)`. A function that reads
 elements takes `*[T]`, one that writes elements takes `*mut [T]`, only `push pop clear resize insert_at remove_at` and
@@ -447,7 +447,7 @@ fn each_even(n: int, body: #block(i: int)) {   // a #block function is expanded 
     for i in 0..n { if (i % 2) == 0 then body(i) }
 }
 for i in each_even(10) { println("{}", i) }
-sort(&mut xs, { a, b => a > b })               // a block argument to a builtin
+sort_by(&mut xs, { a, b => a > b })               // a block argument to a builtin
 find_first(&xs, { x => x > 8 })                // or to your own #block function
 twice({ set n += 1 })                          // no parameters, no =>
 ```
@@ -579,6 +579,17 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
 wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it). `std/web`: the frame loop and
 input events, see The browser.
+
+`std/time` (`import "std/time"`): the monotonic clock in whole nanoseconds, for measuring. `os::now()` is the same
+clock as an f64 of seconds.
+
+```
+let start = time::now()                       // Instant
+let took = time::now() - start                // Duration; or start.elapsed()
+println("{}", took)                           // 1.52ms: ns, us, ms or s, up to three decimals
+if took > time::from_ms(16) { }               // from_nanos from_us from_ms from_secs(f64); + - * k / k == < ...
+took.nanos()  took.us()  took.ms()  took.secs()
+```
 
 `std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
 

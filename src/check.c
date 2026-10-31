@@ -30,7 +30,7 @@ const char *bi_names[] = {
 	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
-	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort",
+	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort", "sort_by",
 	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
 	"each", "each_indexed", "range", "split_byte", "chars",
 	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
@@ -2810,7 +2810,8 @@ static int fnptr_decl(int d) {
 static TypeId check_call(u32 n, TypeId exp) {
 	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
 	in_unsafe = 0;
-	if (NK(n) == N_DOTCALL && NK(NA(n)) == N_TYPEREF) return check_type_call(n, exp, mark);
+	/* Type.f(args) is a constructor call; a call the checker made itself (x.op_fmt() on a variant value) is not */
+	if (NK(n) == N_DOTCALL && NK(NA(n)) == N_TYPEREF && !(node_cfl[n] & C_USERIDX)) return check_type_call(n, exp, mark);
 	if (NK(n) == N_DOTCALL) {
 		StrId name = TOKSTR(NT(n));
 		u32 recv = NA(n);
@@ -3040,6 +3041,9 @@ static int fmt_arg_ok(TypeId t) {
 		|| (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0) || ty->kind == TY_ERRSET;
 }
 
+static int op_overloadable(TypeId t);
+static u32 lookup_op(const char *fn, TypeId ta);
+
 static TypeId check_fmt_args(u32 n, u32 *call_args, u32 call_nargs, u32 first) {
 	if (first >= call_nargs) { error_at(NT(n), "missing format string"); return T_BAD_ID; }
 	u32 pat = call_args[first];
@@ -3057,8 +3061,22 @@ static TypeId check_fmt_args(u32 n, u32 *call_args, u32 call_nargs, u32 first) {
 	u32 c = count_placeholders(NA(pat), NT(pat));
 	if (c != call_nargs - first - 1) error_at(NT(n), "the format has %u placeholders but %u arguments follow", c, call_nargs - first - 1);
 	for (u32 i = first + 1; i < call_nargs; i++) {
-		TypeId t = check_value(call_args[i], NONE, MV_BORROW);
-		if (!fmt_arg_ok(t)) error_at(NT(call_args[i]), "%s cannot be formatted", type_str(t));
+		u32 a = call_args[i];
+		TypeId t = check_value(a, NONE, MV_BORROW);
+		if (op_overloadable(t) && lookup_op("op_fmt", t) != NONE) {
+			/* {} on a type with an op_fmt prints what it gives: the argument becomes x.op_fmt() */
+			u32 recv = mk_node(NK(a), NF(a), NX(a), NT(a), NA(a), NB(a));
+			u32 rec = extra.n;
+			vpush(extra, 0);
+			NK(a) = N_DOTCALL; NF(a) = 0; NX(a) = 0; NT(a) = synth_tok(NT(a), "op_fmt"); NA(a) = recv; NB(a) = rec;
+			node_cfl[a] = C_USERIDX;
+			TypeId rt = check_value(a, NONE, MV_BORROW);
+			if (types.v[rt].kind != TY_STR && types.v[rt].kind != TY_STRING && types.v[rt].kind != TY_BAD)
+				error_at(NT(a), "op_fmt gives %s; it must give a Str or a String", type_str(rt));
+			continue;
+		}
+		if (fmt_arg_ok(t)) continue;
+		error_at(NT(a), "%s cannot be formatted%s", type_str(t), op_overloadable(t) ? ", write op_fmt" : "");
 	}
 	return T_NOTHING_ID;
 }
@@ -3466,18 +3484,20 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = arith_unify(A[0], a, A[1], b, NT(n));
 		break;
 	}
-	case BI_SORT: {
-		if (cn < 1 || cn > 2) { error_at(NT(n), "sort(&mut arr) or sort(&mut arr, { a, b => a < b })"); r = T_BAD_ID; break; }
+	case BI_SORT: case BI_SORT_BY: {
+		/* sort(&mut a) orders numbers and Str; sort_by(&mut a, { a, b => a < b }) orders by the block */
+		int by = bi == BI_SORT_BY;
+		if (!argc_is(n, by ? 2 : 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 1, nm);
-		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "sort needs an Array or a Slice"); r = T_BAD_ID; break; }
+		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs an Array or a Slice", nm); r = T_BAD_ID; break; }
 		TypeId et = types.v[c].a;
-		if (type_is_own(et)) error_at(NT(n), "sort of own elements is not supported");
-		if (cn == 1) {
-			if (!type_is_num(et) && types.v[et].kind != TY_STR) error_at(NT(n), "sort without a comparator needs numbers or Str, not %s; pass { a, b => ... }", type_str(et));
+		if (type_is_own(et)) error_at(NT(n), "%s of own elements is not supported", nm);
+		if (!by) {
+			if (!type_is_num(et) && types.v[et].kind != TY_STR) error_at(NT(n), "sort orders numbers and Str, not %s: sort_by(&mut arr, { a, b => ... }) says how", type_str(et));
 			break;
 		}
 		u32 blk = A[1];
-		if (NK(blk) != N_BLOCKEXPR) { error_at(NT(blk), "sort takes a block: { a, b => a < b }"); check_expr(blk, NONE); break; }
+		if (NK(blk) != N_BLOCKEXPR) { error_at(NT(blk), "sort_by takes a block: { a, b => a < b }"); check_expr(blk, NONE); break; }
 		TypeId bt = type_new(TY_BLOCK, NONE);
 		types.v[bt].fields = tfields.n; types.v[bt].count = 2;
 		TField f1 = {intern_c("a"), et, 0, NT(blk), 0}, f2 = {intern_c("b"), et, 0, NT(blk), 0};

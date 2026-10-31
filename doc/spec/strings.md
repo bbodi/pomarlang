@@ -97,8 +97,11 @@ byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
 ## 5. Formatting
 
 `fmt(pattern, args…)` builds a `String` in the current arena with `{}`
-placeholders. Arguments are the builtin types and any struct with a `fmt`
-function in its module, found with the dot-call rule.
+placeholders. Arguments are numbers, `bool`, `Str`, `String`, pointers,
+payload-less unions and errors, and any struct or union whose module declares
+`op_fmt` (functions chapter, 3c), a function from the type to a `Str` or a
+`String`; `{}` then prints what it gives. `std/time`'s `Duration` prints
+itself as `1.52ms` that way.
 
 ## 6. Errors
 
@@ -110,5 +113,7 @@ function in its module, found with the dot-call rule.
 | `a Str is read-only: write into a copy made with bytes()` | 3 |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `from_cstr is unsafe, write #unsafe from_cstr(...)` | 3a |
+| `Point cannot be formatted, write op_fmt`  | 5       |
+| `op_fmt gives int; it must give a Str or a String` | 5 |
 | `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

@@ -151,7 +151,7 @@ A slice of own elements does not exist: `no slice of own elements`.
 
 **Operations.** `len` (function and field), `s[i]`, `for x in s`, `for i, x in s`, `for p in &s`,
 `for mut p in &mut s` (writable source only), `at`, `at_mut`, `get`, `last`, `ptr`, `size`, `as_bytes`,
-`as_str` for `Slice(u8)`, `sort` and `slice` work as they do on an `Array`. `copy(s)` is a new `Array(T)` of its
+`as_str` for `Slice(u8)`, `sort`, `sort_by` and `slice` work as they do on an `Array`. `copy(s)` is a new `Array(T)` of its
 own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
 `Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` has no `{}` format.
 
@@ -174,9 +174,10 @@ it made. The pattern section 5 warns about, temporaries in a long loop
 outside any block, shows as `mem::used()` growing at depth 0 while
 `mem::peak()` of each frame stays flat.
 
-Time per function is not measured here: the native binary keeps frame
-pointers and its symbols (`--stack-trace` keeps them in `--release` too), so
-`perf record -g` and its report work on it as they are.
+Time is `std/time`: `time::now()` and `Duration`, whole nanoseconds on the
+monotonic clock. Time per function is not measured here: the native binary
+keeps frame pointers and its symbols (`--stack-trace` keeps them in
+`--release` too), so `perf record -g` and its report work on it as they are.
 
 ## 5. Long-lived state
 

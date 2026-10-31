@@ -1,0 +1,117 @@
+// time: the monotonic clock for measuring, after Go's time.Since and Rust's Instant. `import "std/time"`.
+// An Instant is a point on the clock, a Duration a length of time; both hold whole nanoseconds, so the
+// difference of two Instants loses nothing, and a Duration prints itself in the unit that fits. The clock
+// is the one os::now reads (seconds, as an f64): use that for a plain number, this for arithmetic and output.
+//
+//     let start = time::now()
+//     work()
+//     let took = time::now() - start          // Duration; or start.elapsed()
+//     println("work took {}", took)           // 1.52ms
+//     if took > time::from_ms(16) { slow() }
+//     took.ms()  took.secs()  took.nanos()
+//
+// A read costs one call of the clock. In a browser the clock is the page's performance.now, which the
+// browser rounds to between 5 and 100 microseconds; natively and under node it is as fine as the OS gives.
+import "std/strings"
+
+#link("rt_now_ns") extern fn rt_now_ns() -> int
+
+// A point on the monotonic clock. Only the difference of two means anything; it is not a date.
+pub struct Instant { n: int }
+
+// A length of time in whole nanoseconds. It may be negative.
+pub struct Duration { n: int }
+
+// The clock now.
+pub fn now() -> Instant { return Instant(n = #unsafe rt_now_ns()) }
+
+// The time from start until now: start.elapsed().
+pub fn elapsed(start: Instant) -> Duration { return Duration(n = (#unsafe rt_now_ns()) - start.n) }
+
+// a - b: the time from b to a.
+pub fn op_sub(a: Instant, b: Instant) -> Duration { return Duration(n = a.n - b.n) }
+
+// a + d: the instant d later.
+pub fn op_add(a: Instant, d: Duration) -> Instant { return Instant(n = a.n + d.n) }
+
+pub fn op_eq(a: Instant, b: Instant) -> bool { return a.n == b.n }
+
+pub fn op_cmp(a: Instant, b: Instant) -> int { return cmp(a.n, b.n) }
+
+fn cmp(a: int, b: int) -> int {
+    if a < b then return -1
+    if a > b then return 1
+    return 0
+}
+
+// A Duration from a count of nanoseconds, microseconds, milliseconds, or seconds (which may be fractional).
+pub fn from_nanos(n: int) -> Duration { return Duration(n = n) }
+
+pub fn from_us(n: int) -> Duration { return Duration(n = n * 1000) }
+
+pub fn from_ms(n: int) -> Duration { return Duration(n = n * 1000000) }
+
+pub fn from_secs(s: f64) -> Duration { return Duration(n = int(s * 1000000000.0)) }
+
+// The length as whole nanoseconds, and as microseconds, milliseconds and seconds with a fraction.
+pub fn nanos(d: Duration) -> int { return d.n }
+
+pub fn us(d: Duration) -> f64 { return f64(d.n) / 1000.0 }
+
+pub fn ms(d: Duration) -> f64 { return f64(d.n) / 1000000.0 }
+
+pub fn secs(d: Duration) -> f64 { return f64(d.n) / 1000000000.0 }
+
+// Arithmetic: d + d, d - d, -d, d * k and d / k with an int k (the division rounds toward zero and panics
+// on 0, like /), and the comparisons.
+pub fn op_add(a: Duration, b: Duration) -> Duration { return Duration(n = a.n + b.n) }
+
+pub fn op_sub(a: Duration, b: Duration) -> Duration { return Duration(n = a.n - b.n) }
+
+pub fn op_neg(d: Duration) -> Duration { return Duration(n = 0 - d.n) }
+
+pub fn op_mul(d: Duration, k: int) -> Duration { return Duration(n = d.n * k) }
+
+pub fn op_div(d: Duration, k: int) -> Duration { return Duration(n = d.n / k) }
+
+pub fn op_eq(a: Duration, b: Duration) -> bool { return a.n == b.n }
+
+pub fn op_cmp(a: Duration, b: Duration) -> int { return cmp(a.n, b.n) }
+
+// {} prints a Duration in the unit that fits, with up to three decimals and no trailing zeros:
+// 830ns, 12.5us, 1.52ms, 2.001s, -4ms.
+pub fn op_fmt(d: Duration) -> Str {
+    let neg = d.n < 0
+    let n = if neg then 0 - d.n else d.n
+    let mut out = String.with_cap(32)
+    if neg then push(&mut out, c'-')
+    if n < 1000 {
+        push_str(&mut out, strings::format_int(n, 10))
+        push_str(&mut out, "ns")
+    } else if n < 1000000 {
+        scaled(&mut out, n, 1000, "us")
+    } else if n < 1000000000 {
+        scaled(&mut out, n, 1000000, "ms")
+    } else {
+        scaled(&mut out, n, 1000000000, "s")
+    }
+    return out.as_str()
+}
+
+// whole units, then up to three decimals without the trailing zeros
+fn scaled(out: *mut String, n: int, scale: int, unit: Str) {
+    push_str(mut out, strings::format_int(n / scale, 10))
+    let mut frac = ((n % scale) * 1000) / scale
+    if frac > 0 {
+        push(mut out, c'.')
+        let mut digits = 3
+        while (frac % 10) == 0 {
+            set frac = frac / 10
+            set digits -= 1
+        }
+        let s = strings::format_int(frac, 10)
+        for i in 0..(digits - s.len()) { push(mut out, c'0') }
+        push_str(mut out, s)
+    }
+    push_str(mut out, unit)
+}

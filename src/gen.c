@@ -2948,7 +2948,7 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val c2 = tyg_cmp(P, cmp_cond(T_GT, rt), y, hi);
 		return gv_val(tyg_select(P, c2, hi, y));
 	}
-	case BI_SORT: return gen_sort(A, na, tok);
+	case BI_SORT: case BI_SORT_BY: return gen_sort(A, na, tok);
 	default:
 		if (bi >= BI_SQRT && bi <= BI_FMOD) {
 			int f32 = sc(rt) == TYG_F32;
