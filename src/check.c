@@ -378,9 +378,10 @@ static void bind_prelude_generic(u32 d, u32 n, int is_array) {
    the names below, each for the type its module declares. */
 static void bind_builtin_fn(u32 d, u32 n, u32 mi) {
 	static const struct { u32 *mod; const char *name; int bi; } known[] = {
-		{&prelude_array_mod, "with_cap", BI_WITH_CAP}, {&prelude_array_mod, "with_len", BI_WITH_LEN},
+		{&prelude_array_mod, "with_cap", BI_WITH_CAP}, {&prelude_array_mod, "with_len", BI_WITH_LEN}, {&prelude_array_mod, "slice", BI_SLICE},
 		{&prelude_map_mod, "with_cap", BI_WITH_CAP},
-		{&prelude_string_mod, "with_cap", BI_WITH_CAP},
+		{&prelude_string_mod, "with_cap", BI_WITH_CAP}, {&prelude_string_mod, "slice", BI_SLICE},
+		{&prelude_mod, "slice", BI_SLICE},
 	};
 	StrId name = decls.v[d].name;
 	if (mi != prelude_mod && mi != prelude_array_mod && mi != prelude_map_mod && mi != prelude_string_mod) {
@@ -2101,6 +2102,10 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (decls.v[fd].flags & DF_BUILTIN) {
 		/* Array(T).with_cap(n) and friends: the compiler's own constructor, the type as written is the result */
 		int bi = (int)decls.v[fd].aux2;
+		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN) {
+			error_at(NT(n), "%s is not a constructor, call it on a value: x.%s(...)", str_of(fname), str_of(fname));
+			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+		}
 		if (written == NONE) {
 			error_at(NT(n), "%s.%s needs its type arguments: %s(...).%s(n)", str_of(first), str_of(fname), str_of(first), str_of(fname));
 			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
@@ -2125,9 +2130,16 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 /* a #builtin fn is reached as Type.name(...) or x.name(...), never by its own name */
 static void builtin_fn_misuse(u32 n, u32 d) {
 	StrId name = decls.v[d].name;
-	error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
+	if (decls.v[d].aux2 == BI_SLICE) error_at(NT(n), "slice(x, i, j) is gone: write x.slice(i, j)");
+	else error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
 	check_args_loose(0, 0);
 }
+/* can x.slice(a, b) take a receiver of this type without a prelude function: a [N]T or a pointer to one */
+static int fixed_slice_recv(TypeId t) {
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	return types.v[t].kind == TY_FIXED;
+}
+
 static TypeId check_call(u32 n, TypeId exp) {
 	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
 	in_unsafe = 0;
@@ -2144,6 +2156,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return finish_user_call(n, d, exp);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
+			if (b == BI_SLICE && !fixed_slice_recv(rt)) break;   /* slice belongs to Array, Str and String, and a fixed array */
 			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp);
 		}
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
@@ -2184,6 +2197,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
+		if (name == bi_ids[BI_SLICE]) { error_at(NT(callee), "slice(x, i, j) is gone: write x.slice(i, j)"); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);

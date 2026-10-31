@@ -87,7 +87,13 @@ pub #builtin fn with_cap[T](cap: int) -> Array(T)      // Array(int).with_cap(8)
 pub #builtin fn with_len[T](n: int) -> Array(T)        // Array(u8).with_len(n): n zeroed elements, plain T only
 pub #builtin fn with_cap[K, V](cap: int) -> Map(K, V)  // Map(Str, int).with_cap(32)
 pub #builtin fn with_cap(cap: int) -> String           // String.with_cap(64)
+pub #builtin fn slice[T](a: *Array(T), from: int, to: int) -> Array(T)   // a.slice(1, 3)
+pub #builtin fn slice(s: Str, from: int, to: int) -> Str                 // s.slice(1, 3)
+pub #builtin fn slice(s: *String, from: int, to: int) -> Str             // in std/string.pmr
 ```
+
+`slice` is a dot-call only: `a.slice(i, j)`, bounds-checked, sharing the buffer. The free form `slice(a, i, j)` is gone
+and says so. A fixed array `[N]T` has no module, so it takes `x.slice(i, j)` from the compiler directly (memory chapter).
 
 The type arguments are written before the dot; `Array.with_cap(8)` is an error. The constructors allocate in the
 current arena, never grow, and panic on a negative size. `Array(T, cap = n)`, `Array(T, len = n)`,

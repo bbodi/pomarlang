@@ -203,7 +203,7 @@ a compile error.
 
 ## Builtins
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
@@ -260,7 +260,7 @@ from bytes you already have with the constructors in that file:
 ```
 let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must stay valid
 let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
-let c = Str.from_bytes(slice(buf, 2, 6))   // a part of it
+let c = Str.from_bytes(buf.slice(2, 6))   // a part of it
 let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
                                       // Str(ptr = p, len = n) is an error outside std/str: private fields
 ```
