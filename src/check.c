@@ -801,7 +801,7 @@ typedef struct { StrId name; u32 decl; } Local;
 static VEC(Local) locals;
 static VEC(u32) scope_marks;
 
-static Sig *fsig;               /* function being checked */
+static Sig *fsig;               /* function being checked; sigs grows when a generic is instantiated, so mid-body read sigs.v[fsig_id] */
 static u32 fsig_id;
 static TypeId fret;
 static int reach;               /* current point is reachable */
@@ -2283,7 +2283,7 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 		if (d2 == NONE) { check_args_loose(0, 1); in_unsafe = 0; return set_type(n, T_BAD_ID); }
 		d = d2;
 	}
-	if (sigs.v[decls.v[d].aux].is_inline && fsig && fsig->is_inline) { vpush(inline_edges, fsig->decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
+	if (sigs.v[decls.v[d].aux].is_inline && fsig && sigs.v[fsig_id].is_inline) { vpush(inline_edges, sigs.v[fsig_id].decl); vpush(inline_edges, d); vpush(inline_edges, NT(n)); }
 	Sig *s = &sigs.v[decls.v[d].aux];
 	const char *fname = str_of(decls.v[d].name);
 	if (s->is_extern && !marked) error_at(NT(n), "%s is extern, write #unsafe %s(...)", fname, fname);
@@ -4458,7 +4458,7 @@ static void check_stmt(u32 n) {
 	case N_RETURN: {
 		for (u32 i = loops.n; i-- > 0;) if (loops.v[i].kind == LK_BLOCK && loops.v[i].own_block) { error_at(NT(n), "return would leave the remaining own values unconsumed"); break; }
 		if (NA(n) != NONE) {
-			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[fsig->decl].name) : "this");
+			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[sigs.v[fsig_id].decl].name) : "this");
 			TypeId t = check_value(NA(n), fret, MV_RET);
 			if (types.v[t].kind == TY_SLICE) check_launder(NA(n), t, NT(NA(n)));   /* a view of read-only data would come back writable */
 			check_escape(NA(n), t, 0, NT(n));
