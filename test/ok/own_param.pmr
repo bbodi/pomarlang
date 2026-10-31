@@ -1,0 +1,47 @@
+// A parameter declared own is the callee's to write, whatever its type; the caller always writes own.
+import "std/thread"
+
+struct Band { y0: int, y1: int, px: *mut Array(int) }
+struct Acc { n: int, items: Array(int) }
+
+// writes through the *mut it was handed, and to its own copy
+fn fill(own b: Band) {
+    for y in b.y0..b.y1 { set b.px[y] = y * 10 }
+    set b.y0 = -1
+}
+
+// grows the array it holds and gives the result back
+fn add(own a: Acc, x: int) -> Acc {
+    set a.n += 1
+    push(&mut a.items, x)
+    return a
+}
+
+fn bump[T](own x: T, f: T) -> T { set x = f; return x }
+
+fn render(own b: Band) -> int {
+    for y in b.y0..b.y1 { set b.px[y] = y * y }
+    return b.y1 - b.y0
+}
+
+fn main() {
+    let mut fb = Array(int).with_len(8)
+    let mut b = Band(y0 = 0, y1 = 4, px = &mut fb)   // let mut: a plain let is read-only, and own hands over the right to write
+    fill(own b)
+    fill(own Band(y0 = 4, y1 = 8, px = &mut fb))
+    println("{} {} {}", fb[1], fb[7], b.y0)
+
+    let mut a = Acc(n = 0, items = Array(int).with_cap(4))
+    for i in 0..3 { set a = add(own a, i) }
+    println("{} {}", a.n, a.items.len())
+
+    println("{}", bump(own 1, 2))
+
+    // a worker per band, each writing its rows of one framebuffer
+    let mut img = Array(int).with_len(12)
+    let t0 = thread::spawn(render, own Band(y0 = 0, y1 = 4, px = &mut img))
+    let t1 = thread::spawn(render, own Band(y0 = 4, y1 = 8, px = &mut img))
+    let t2 = thread::spawn(render, own Band(y0 = 8, y1 = 12, px = &mut img))
+    let rows = thread::join(own t0) + thread::join(own t1) + thread::join(own t2)
+    println("{} rows, {} {}", rows, img[3], img[11])
+}

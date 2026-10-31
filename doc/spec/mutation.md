@@ -39,7 +39,7 @@ parameter of type `*mut T` or `Ref(mut …)` (the caller wrote `&mut` or
 
 ## 2. Parameters
 
-A by-value parameter of a plain type is read-only. `set` on it is an error,
+A by-value parameter of a plain type is read-only unless it is declared `own`. `set` on it is an error,
 `&mut` of it is an error, and every `*mut` reached through it reads as `*`
 (section 5). The caller passed it without a mark, so nothing reachable from
 it may change, through any depth.
@@ -86,10 +86,26 @@ pointer into the subject's place: if that is a local, it cannot be returned or
 stored past the function, like `&mut local`. A Result behind a pointer is not
 supported: `if let through a pointer needs an optional`.
 
-A by-value parameter of an own type belongs to the callee. It is a writable
-root, as if declared `let mut`: `set` works, `&mut` may be taken of it, and
-its `*mut` fields keep `mut`. The caller marked it `own`, so it gave up
-everything reachable from it.
+A parameter declared `own` belongs to the callee, whatever its type. It is a
+writable root, as if declared `let mut`: `set` works, `&mut` may be taken of
+it, and its `*mut` fields keep `mut`. The caller marked it `own`, so it gave
+up everything reachable from it. An own type's parameter must be declared
+`own`; a plain one may be. A pointer or `#block` parameter cannot be `own`.
+
+```
+struct Band { y0: int, y1: int, px: *mut Array(u32) }
+
+fn render(own b: Band) {
+    for y in b.y0..b.y1 { set b.px[y] = shade(y) }    // ok: b was handed over
+}
+render(own Band(y0 = 0, y1 = 8, px = &mut img))
+```
+
+The caller writes `own` at every call, even for a temporary: `render(b)` is
+the error `render takes b by own, write render(own b)`. The argument must be
+writable when its type holds a `*mut`, exactly like `mut p` (section 4): a
+plain `let` or a read-only parameter cannot be handed on with `own`, or the
+callee would write through a pointer its caller only lent read-only.
 
 A parameter of type `*mut T` or `Ref(mut …)` is a writable root too: the
 caller wrote `&mut` or `mut`. Every other parameter is read-only.
@@ -137,8 +153,8 @@ whether a name is a value or a pointer to tell what the callee receives.
 
 | Parameter type       | Argument       | Mark required        |
 |----------------------|----------------|----------------------|
-| `T`, plain           | `f(x)`         | none, `x` is copied. `f(own x)` is allowed and makes `x` dead after |
-| `T`, own             | `f(own x)`     | `own`                |
+| `T`, plain           | `f(x)`         | none, `x` is copied  |
+| `own x: T`, plain or own | `f(own x)` | `own`, always; `x` is copied and the callee may write through it |
 | `*T`                 | `f(x)`         | none, the address is taken implicitly |
 | `*mut T`, argument is a binding `x: T` | `f(&mut x)` | `&mut`, the address is taken |
 | `*mut T`, argument is already a `*mut T` | `f(mut p)` | `mut`, the pointer is passed along |
@@ -208,6 +224,8 @@ Globals are left as is for now.
 | `assignment outside set`                       | 1       |
 | `read-only, reached through *T`                | 5       |
 | `read-only, s is a by-value parameter`        | 2       |
+| `f takes b by own, write f(own b)`             | 2       |
+| `read-only value cannot be passed by own`      | 2       |
 | `r is not let mut`                             | 1       |
 | `read-only value cannot be stored as Slice`    | 5       |
 | `cannot take &mut of a read-only place`        | 5       |

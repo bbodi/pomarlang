@@ -632,7 +632,8 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 			s.is_inline = 1;
 			if (is_extern) error_at(sparams.v[s.pstart + i].tok, "an extern cannot take a #block");
 		}
-		if (sparams.v[s.pstart + i].own && !type_is_own(pt) && types.v[pt].kind != TY_BLOCK) { /* `own` on a plain parameter is allowed and means nothing */ }
+		if (sparams.v[s.pstart + i].own && (types.v[pt].kind == TY_PTR || types.v[pt].kind == TY_BLOCK))
+			error_at(sparams.v[s.pstart + i].tok, "%s cannot be own: a %s parameter only borrows", str_of(sparams.v[s.pstart + i].name), types.v[pt].kind == TY_PTR ? "pointer" : "#block");
 		if (type_is_own(pt) && !sparams.v[s.pstart + i].own && types.v[pt].kind != TY_PTR)
 			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
 	}
@@ -1917,8 +1918,14 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
 		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value", fname, type_str(pt)); check_expr(a, NONE); continue; }
 		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
+		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
+		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
+		if (sp->own && !marked && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
+			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
 		if (type_is_own(pt)) check_escape(a, t, 0, NT(a));
+		if (sp->own && marked && (node_cfl[NA(a)] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(NA(a)))
+			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut that %s could write through", type_str(t), fname);
 	}
 	u32 rec = extra.n;
 	for (u32 j = 0; j < np; j++) vpush(extra, res[j]);
@@ -4402,6 +4409,7 @@ static void check_fn(u32 d) {
 		if (types.v[pt].kind == TY_BLOCK) fl = 0;
 		else if (type_is_own(pt)) fl = DF_MUT | DF_OWNPARAM;
 		else if (types.v[pt].kind == TY_PTR) fl = 0;
+		else if (sp->own) fl = DF_MUT;   /* the caller wrote own: it handed the value over */
 		else fl = DF_RO;
 		u32 pd = declare_local(D_PARAM, sp->name, pt, sp->tok, fl);
 		sparams.v[fsig->pstart + i].decl = pd;
