@@ -377,7 +377,8 @@ find_first(&xs, { x => x > 8 })                // or to your own #block function
 ## Modules
 
 One file is one module. `import "lib/geom"` (relative to the project folder,
-the main file's folder) or `import "std/os"`. A project needs no build file:
+the main file's folder), `import "../game/world"` (relative to the importing file, for a tool in
+`tools/` that uses the game's modules) or `import "std/os"`. A project needs no build file:
 `pomar build dir` takes the folder's `main.pmr`, or else its one file that
 declares `fn main`, and names the output after the folder. Libraries a module
 needs are declared in it with `#library`.

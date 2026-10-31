@@ -85,11 +85,32 @@ static int load_file(const char *path, StrId import_path, u32 unit, StrId name) 
 	return (int)mi;
 }
 
+/* p with "." and "dir/.." taken out, in place: the one spelling a module is known by */
+static void norm_path(char *p) {
+	char *seg[512]; int n = 0, abs = p[0] == '/';
+	for (char *t = strtok(p + abs, "/"); t; t = strtok(NULL, "/")) {
+		if (!strcmp(t, ".")) continue;
+		if (!strcmp(t, "..") && n > 0 && strcmp(seg[n - 1], "..")) { n--; continue; }
+		if (!strcmp(t, "..") && abs) continue;
+		if (n == 512) fatal("path too deep");
+		seg[n++] = t;
+	}
+	char out[8192]; size_t o = 0;
+	if (abs) out[o++] = '/';
+	for (int i = 0; i < n; i++) o += (size_t)snprintf(out + o, sizeof out - o, "%s%s", i ? "/" : "", seg[i]);
+	if (!o) out[o++] = '.';
+	out[o] = 0;
+	memcpy(p, out, o + 1);
+}
+
 /* The module at prefix (a path without .pmr): prefix.pmr, then prefix_unix.pmr and prefix_<os>.pmr
    for the target. Its files get consecutive indices; the first one is the module. A file that is
    not .pmr is a module on its own. */
 static u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 tok) {
-	for (u32 i = 0; i < mods.n; i++) if (mods.v[i].key && !strcmp(mods.v[i].key, exact ? exact : prefix)) return i;
+	char key[8192];
+	snprintf(key, sizeof key, "%s", exact ? exact : prefix);
+	norm_path(key);
+	for (u32 i = 0; i < mods.n; i++) if (mods.v[i].key && !strcmp(mods.v[i].key, key)) return i;
 	const char *base = strrchr(exact ? exact : prefix, '/'); base = base ? base + 1 : exact ? exact : prefix;
 	const char *dot = exact ? strrchr(base, '.') : NULL;
 	StrId name = intern(base, dot ? (u32)(dot - base) : (u32)strlen(base));
@@ -116,7 +137,7 @@ static u32 load_module(const char *prefix, const char *exact, StrId import_path,
 		if (tok != NONE) error_at(tok, "%s", msg); else fprintf(stderr, "pomar: %s\n", msg);
 		exit(1);
 	}
-	mods.v[unit].key = xstrdup(exact ? exact : prefix);
+	mods.v[unit].key = xstrdup(key);
 	return unit;
 }
 
@@ -139,6 +160,13 @@ static void load_imports(const char *root_dir) {
 			char path[8192];
 			if (!strncmp(ip, "std/", 4)) snprintf(path, sizeof path, "%s/%s", std_dir, ip + 4);
 			else if (!strncmp(ip, "vendor/", 7)) snprintf(path, sizeof path, "%s/%s", vendor_dir, ip + 7);
+			else if (!strncmp(ip, "./", 2) || !strncmp(ip, "../", 3)) {
+				/* relative to the importing file's folder */
+				char *d = dir_of(mods.v[mi].path);
+				snprintf(path, sizeof path, "%s/%s", d, ip);
+				free(d);
+				norm_path(path);
+			}
 			else snprintf(path, sizeof path, "%s/%s", root_dir, ip);
 			u32 target = load_module(path, NULL, NA(n), NT(n));
 			sema_tables_grow();

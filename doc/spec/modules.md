@@ -9,10 +9,15 @@ once, and the checker needs only the signatures of what it imports.
 import "std/array"
 import "net/pool"
 import "net/pool" as np        // rename when two last segments collide
+import "../game/world"         // from the importing file's folder
 ```
 
 The path is relative to the project root, to the std root for `std/`, or to
-the vendor root for `vendor/`. `vendor/` holds bindings to C libraries
+the vendor root for `vendor/`. A path that starts with `./` or `../` is
+relative to the folder of the file that imports it, so `tools/pack.pmr` can
+reach `game/world.pmr` with `import "../game/world"`. A module is one module
+however it is reached: `"game/world"` from the root and `"../game/world"`
+from `tools/` name the same file, and it loads once. `vendor/` holds bindings to C libraries
 (`vendor/sdl`, `vendor/gl`, `vendor/sdl3`, `vendor/stb/image`, ...) that ship with the compiler but are not its
 standard library, as Odin's `vendor:` collection.
 The module is referred to by its last path segment, or the `as` name.
