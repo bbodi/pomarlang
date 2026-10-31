@@ -150,7 +150,7 @@ let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
 set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mut
 for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
-static SIZE = 16              // N: an integer literal or an ALL_CAPS constant
+static SIZE = 16              // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
 struct Board { cells: [SIZE]int }
 ```
 
@@ -233,7 +233,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
-| Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
+| Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |

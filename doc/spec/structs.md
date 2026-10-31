@@ -58,7 +58,8 @@ type. They cannot be `own`, and cannot be matched by name in a union.
 copied by assignment, passed and returned by value, and allocates nothing.
 It works as a local, a field, a union payload, a static and a parameter.
 `N` is an integer literal or an ALL_CAPS constant (a `static` that is an
-integer literal, or another such constant), and must be greater than 0.
+integer literal, or another such constant), here or in an imported module
+(`[world::CHUNK]u8`), and must be greater than 0.
 `[8][8]Cell` is 8 rows of 8 cells; a pointer is `*[32]u8`, taken with `&a`
 and `&mut a` like any value.
 

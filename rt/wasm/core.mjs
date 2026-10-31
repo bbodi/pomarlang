@@ -67,6 +67,7 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 		asinf: f32(Math.asin), acosf: f32(Math.acos), atanf: f32(Math.atan), atan2f: f32(Math.atan2),
 		floorf: f32(Math.floor), ceilf: f32(Math.ceil), roundf: f32(Math.round), powf: f32(Math.pow),
 		expf: f32(Math.exp), logf: f32(Math.log), fmodf: f32((a, b) => a % b),
+		log2: Math.log2, hypot: Math.hypot, log2f: f32(Math.log2), hypotf: f32(Math.hypot),
 	};
 	for (const lib of libs) Object.assign(env, lib(h));
 
