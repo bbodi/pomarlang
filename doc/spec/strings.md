@@ -6,7 +6,7 @@
 |------------------|-------------------------------------------------------|
 | `u8`             | one byte                                              |
 | `Str`            | a plain slice of bytes, UTF-8, pointer plus length    |
-| `String(cap = n)` | a fixed-capacity byte builder in the current arena   |
+| `String`         | a fixed-capacity byte builder in the current arena, `String.with_cap(n)` |
 
 `Str` is a plain struct, `pub struct Str { ptr: *u8, len: int }`, declared in
 `std/str.pmr`. That module is the prelude: every program loads it without an
@@ -58,7 +58,7 @@ The functions in `std/str.pmr`, called as `Str.fn(args)` (functions chapter, 3b)
 
 ```
 #unsafe Str.from_ptr(p, n)    // n bytes at p; nothing copied or checked, p must outlive the Str
-Str.from_bytes(b)             // all of an Array(u8), sharing its bytes; slice(b, i, j) first for a part
+Str.from_bytes(b)             // all of an Array(u8), sharing its bytes; b.slice(i, j) first for a part
 Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen bytes; a null p gives ""
 ```
 

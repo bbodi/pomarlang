@@ -26,7 +26,7 @@ pub struct Pool[T] {
 
 pub fn make[T](cap: int) -> Pool(T) {
     if cap > 4294967295 { panic("Pool capacity too large") }
-    return Pool(elems = Array(T, cap = cap), gens = Array(u32, len = cap), spare = Array(u32, len = cap), top = 0, nspare = 0, count = 0, slots = cap)
+    return Pool(elems = Array(T).with_cap(cap), gens = Array(u32).with_len(cap), spare = Array(u32).with_len(cap), top = 0, nspare = 0, count = 0, slots = cap)
 }
 
 // The slot a handle names, for printing and tests. A stale handle still has its number.
@@ -47,7 +47,7 @@ pub fn has[T](p: *Pool(T), h: Handle(T)) -> bool {
 
 // where slot i lives. Reading or writing it is the caller's business.
 fn slot_ptr[T](p: *Pool(T), i: int) -> *mut T {
-    return #cast(*mut T, #cast(int, p.elems.ptr()) + (i * #sizeof(T)))
+    return #cast(*mut T, #unsafe mem::at(p.elems.ptr(), i))
 }
 
 // the slot a live handle names
@@ -74,9 +74,8 @@ pub fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T) {
     if p.nspare > 0 {
         set p.nspare -= 1
         set i = p.spare[p.nspare]
-        // a released slot: what replace hands back was moved out already
-        let old = replace(&mut *slot_ptr(p, i), own x)
-        #unsafe forget(own old)
+        // a released slot: what was in it was moved out already, so it is written over unread
+        #unsafe mem::write(slot_ptr(p, i), own x)
     } else {
         if p.top >= p.slots { panic("Pool full") }
         set p.top += 1

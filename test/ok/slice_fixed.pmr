@@ -1,0 +1,59 @@
+// x.slice(i, j) of a fixed array [N]T is an Array(T) view of its elements, bounds-checked against N.
+struct Event { text: [16]u8, n: int }
+
+static mut keep = [8]u8(fill = 65)
+
+// the event arrives behind a pointer: the array is not this function's own memory
+fn label(e: *Event) -> Str { return Str.from_bytes(e.text.slice(0, e.n)) }
+
+// a static array lives for the whole program
+fn static_part(n: int) -> Str { return Str.from_bytes(keep.slice(0, n)) }
+
+// a view used and gone before the function returns: copy to leave
+fn owned(e: Event) -> Str {
+    let view = Str.from_bytes(e.text.slice(1, e.n))
+    return copy(view)
+}
+
+fn total(v: Array(u8)) -> int {
+    let mut s = 0
+    for b in v { set s += int(b) }
+    return s
+}
+
+fn main() {
+    let mut e = Event(text = [16]u8(fill = 0), n = 5)
+    for i in 0..5 { set e.text[i] = u8(104 + i) }
+    println("{}", label(&e))
+    println("{}", static_part(3))
+    println("{}", owned(e))
+
+    // a local array, sliced, used inside the function
+    let mut local = [6]u8(fill = 1)
+    set local[3] = 10
+    let v = local.slice(2, 5)
+    println("{} {} {}", len(v), cap(v), total(v))
+    let s = Str.from_bytes(local.slice(0, 2))
+    println("{}", len(s))
+    let whole = local.slice(0, 6)
+    println("{}", total(whole))
+    let pl = &local
+    println("{}", total(pl.slice(1, 3)))
+    set local[2] = 7
+    println("{} {}", v[0], local.slice(2, 3)[0])
+
+    // an array of structs, an array of ints
+    let nums = [4]int[3, 4, 5, 6]
+    let mid = nums.slice(1, 3)
+    println("{} {}", mid[0], mid[1])
+    let empty = nums.slice(4, 4)
+    println("{}", len(empty))
+
+    // a view of the local, copied out, outlives the block that made it
+    let mut kept = Array(u8).with_cap(0)
+    arena {
+        let tmp = local.slice(0, 3)
+        set kept = copy(tmp)
+    }
+    println("{}", len(kept))
+}

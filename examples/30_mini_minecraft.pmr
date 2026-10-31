@@ -103,10 +103,10 @@ fn new_player(x: f32, y: f32, z: f32, grounded: bool) -> Player {
 }
 fn new_game(seed: u32) -> Game {
     return Game(version = 1, seed = seed, player = new_player(0.0, 0.0, 0.0, false),
-        bag = Array(i32, len = 8), tool = 0, selected = 0)
+        bag = Array(i32).with_len(8), tool = 0, selected = 0)
 }
 static mut game = new_game(1)
-static mut blocks = Array(u8, len = 256000)
+static mut blocks = Array(u8).with_len(256000)
 static mut day_time: f32 = 90.0       // Morning; zero is sunrise.
 
 fn fl(i: int) -> f32 { return #cast(f32, i) }
@@ -136,17 +136,17 @@ struct Mesh {
     count: int,
     dirty: bool,
 }
-static mut meshes = Array(Mesh, len = 25)       // CHUNKS_X * CHUNKS_Z
-static mut lamps = Array(vec::Float4, len = 16)
+static mut meshes = Array(Mesh).with_len(25)       // CHUNKS_X * CHUNKS_Z
+static mut lamps = Array(vec::Float4).with_len(16)
 static mut lamp_count = 0
-static mut message = String(cap = 100)
+static mut message = String.with_cap(100)
 static mut message_time: f32 = 0.0
 
 // Cosmetic fragments are a fixed pool: breaking another block reuses the
 // oldest slots. They never affect collisions, inventory, or saved games.
 static MAX_DEBRIS = 48
 struct Debris { pos: vec::Float3, velocity: vec::Float3, life: f32, tile: int }
-static mut debris = Array(Debris, len = 48)
+static mut debris = Array(Debris).with_len(48)
 static mut next_debris = 0
 
 fn clear_debris() {
@@ -675,7 +675,7 @@ fn header_size() -> int { return HEADER }
 static CLOCK_SIZE = 4
 
 fn save_image() -> Array(u8) {
-    let mut image = Array(u8, cap = 4 + HEADER + VOLUME + CLOCK_SIZE)
+    let mut image = Array(u8).with_cap(4 + HEADER + VOLUME + CLOCK_SIZE)
     for c in "GSM2" { push(&mut image, c) }
     put32(&mut image, game.version)
     put32(&mut image, game.seed)
@@ -829,7 +829,7 @@ fn pixel(tile: int, x: int, y: int, out: *mut Array(u8)) {
 }
 // The atlas as a GL texture: nearest filtering, clamped (Goose's sampler).
 fn make_atlas() -> u32 {
-    let mut pixels = Array(u8, cap = (TILE_SIZE * TILES) * TILE_SIZE * 4)
+    let mut pixels = Array(u8).with_cap((TILE_SIZE * TILES) * TILE_SIZE * 4)
     for y in 0..TILE_SIZE {
         for tile in 0..TILES {
             for x in 0..TILE_SIZE { pixel(tile, x, y, &mut pixels) }
@@ -881,7 +881,7 @@ fn corner(i: int) -> vec::Float2 {
     if i == 2 then return vec::f2(1.0, 1.0)
     return vec::f2(-1.0, 1.0)
 }
-static mut column_top = Array(int, len = 6400)      // WIDTH * DEPTH
+static mut column_top = Array(int).with_len(6400)      // WIDTH * DEPTH
 
 fn offset(c: Cell, dir: Cell, amount: int) -> Cell {
     return cell(c.x + (dir.x * amount), c.y + (dir.y * amount), c.z + (dir.z * amount))
@@ -974,8 +974,8 @@ fn rebuild_chunk(cx: int, cz: int) {
                 }
             }
         }
-        let mut vertices = Array(Vertex, cap = (faces * 4) + 1)
-        let mut indices = Array(u32, cap = (faces * 6) + 1)
+        let mut vertices = Array(Vertex).with_cap((faces * 4) + 1)
+        let mut indices = Array(u32).with_cap((faces * 6) + 1)
         for y in 0..HEIGHT {
             for z in (cz * CHUNK)..((cz + 1) * CHUNK) {
                 for x in (cx * CHUNK)..((cx + 1) * CHUNK) {
@@ -1378,7 +1378,7 @@ fn walks(n: int, dx: f32, dy: f32, jump: bool, run: bool, sneak: bool) {
 }
 fn bag_is(a: int, b: i32) -> bool { return game.bag[a] == b }
 fn bag_copy() -> Array(i32) {
-    let mut c = Array(i32, len = 8)
+    let mut c = Array(i32).with_len(8)
     for i in 0..SLOTS { set c[i] = game.bag[i] }
     return c
 }
@@ -1401,7 +1401,7 @@ fn gameplay_tests() {
     assert(abs(day_time - 0.25) < 0.001)
     generate(123)
     assert(checksum == world_checksum())
-    let mut counts = Array(int, len = 13)
+    let mut counts = Array(int).with_len(13)
     for i in 0..VOLUME { set counts[#cast(int, blocks[i])] += 1 }
     assert((counts[#cast(int, WOOD)] > 20) and (counts[#cast(int, WATER)] > 20) and (counts[#cast(int, COAL)] > 20))
     generate(321)
@@ -1552,7 +1552,7 @@ fn gameplay_tests() {
     set day_time = 450.0
     assert((not restore(&bad_clock, bad_clock.len())) and (day_time == 450.0))
     let grid_start = 4 + header_size()
-    let mut legacy = Array(u8, cap = grid_start + VOLUME)
+    let mut legacy = Array(u8).with_cap(grid_start + VOLUME)
     for i in 0..(grid_start + VOLUME) { push(&mut legacy, image[i]) }
     set legacy[3] = c'1'
     assert(restore(&legacy, legacy.len()) and (day_time == 90.0))
@@ -1627,8 +1627,8 @@ fn make_gpu() -> Gpu {
 fn set4(loc: i32, v: vec::Float4) { #unsafe gl::uniform4f(loc, v.x, v.y, v.z, v.w) }
 
 // Per-frame scratch with a fixed capacity, reused every frame.
-static mut hud_vertices = Array(HudVertex, cap = 300000)
-static mut fragments = Array(Vertex, cap = 288)         // MAX_DEBRIS * 6
+static mut hud_vertices = Array(HudVertex).with_cap(300000)
+static mut fragments = Array(Vertex).with_cap(288)         // MAX_DEBRIS * 6
 
 // --- the program: input, simulation, mesh updates, and drawing ---------------
 

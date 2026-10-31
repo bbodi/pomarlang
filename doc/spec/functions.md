@@ -74,9 +74,30 @@ two never meet.
 `Str` is declared in `std/str.pmr`, so its constructors are ordinary ones:
 `Str.from_bytes(buf)`, `Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)`
 (strings chapter, 3a). `Array` is declared in `std/array.pmr` and has one constructor function,
-`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b). `Map` is declared in `std/map.pmr` and has none:
-`Map.make()` is `Map has no function make in map`. `String` has none: `String.make()` is
-`String has no constructor functions`.
+`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b), and the `#builtin` ones below. `Map` is declared in
+`std/map.pmr`: `Map.make()` is `Map has no function make in map`. `String` is declared in `std/string.pmr`.
+
+### 2a. `#builtin fn`
+
+A declaration with no body whose code the compiler supplies. It is allowed only in the std prelude
+(`std/str.pmr`, `std/array.pmr`, `std/map.pmr`, `std/string.pmr`) and only for names the compiler knows:
+
+```
+pub #builtin fn with_cap[T](cap: int) -> Array(T)      // Array(int).with_cap(8): empty, room for 8
+pub #builtin fn with_len[T](n: int) -> Array(T)        // Array(u8).with_len(n): n zeroed elements, plain T only
+pub #builtin fn with_cap[K, V](cap: int) -> Map(K, V)  // Map(Str, int).with_cap(32)
+pub #builtin fn with_cap(cap: int) -> String           // String.with_cap(64)
+pub #builtin fn slice[T](a: *Array(T), from: int, to: int) -> Array(T)   // a.slice(1, 3)
+pub #builtin fn slice(s: Str, from: int, to: int) -> Str                 // s.slice(1, 3)
+pub #builtin fn slice(s: *String, from: int, to: int) -> Str             // in std/string.pmr
+```
+
+`slice` is a dot-call only: `a.slice(i, j)`, bounds-checked, sharing the buffer. A fixed array `[N]T` (or a pointer to one) takes it too and gives an `Array(T)` view of its elements; one in a stack frame is a view that cannot outlive the function (memory chapter, section 6). The free form `slice(a, i, j)` is gone
+and says so. A fixed array `[N]T` has no module, so it takes `x.slice(i, j)` from the compiler directly (memory chapter, section 6: one in a stack frame is a view that cannot outlive the function).
+
+The type arguments are written before the dot; `Array.with_cap(8)` is an error. The constructors allocate in the
+current arena, never grow, and panic on a negative size. `Array(T, cap = n)`, `Array(T, len = n)`,
+`Map(K, V, cap = n)` and `String(cap = n)` are gone: each is an error that names the replacement.
 
 ## 3a. Index and loop overloading
 

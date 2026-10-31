@@ -19,7 +19,7 @@ pub error IoError = NotFound | WriteFailed
 // The program's arguments, without the program name.
 pub fn args() -> Array(Str) {
     let n = #unsafe rt_argc()
-    let mut out = Array(Str, cap = n)
+    let mut out = Array(Str).with_cap(n)
     for i in 1..n {
         let p = #unsafe rt_argv(i)
         push(&mut out, #unsafe Str.from_ptr(p, #unsafe rt_strlen(p)))
@@ -31,7 +31,7 @@ pub fn args() -> Array(Str) {
 pub fn read_file(path: Str) -> Array(u8) or IoError {
     let n = #unsafe rt_file_size(path.ptr(), path.len())
     if n < 0 then return err(NotFound(path = path))
-    let mut buf = Array(u8, len = n)
+    let mut buf = Array(u8).with_len(n)
     // an empty file has no first byte to point at, and nothing to read
     if n > 0 {
         if (#unsafe rt_file_read(path.ptr(), path.len(), &mut buf[0], n)) < 0 then return err(NotFound(path = path))

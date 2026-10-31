@@ -7,7 +7,7 @@
 enum {
 	N_NONE,
 	/* declarations */
-	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body] */
+	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body]; aux 1: #builtin, body is NONE */
 	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN */
 	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED */
 	N_FIELD,     /* tok=name; a=type */
@@ -70,7 +70,6 @@ enum {
 	N_HERE,
 	N_UNSAFE,    /* a=call */
 	N_ARRAYLIT,  /* a,b = elements */
-	N_NEWCONT,   /* tok=Array/Map/String; a=extra[ntypes, types..., nargs, args...] */
 	N_ANONLIT,   /* a,b = named args */
 	N_LIST,      /* a,b = items (module top level) */
 	N_SIZEOF,    /* a=type */

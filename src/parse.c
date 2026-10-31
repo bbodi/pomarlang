@@ -300,6 +300,26 @@ static int type_args_then_call_at(u32 lp) {
 	return q > lp + 1 && K(q) == T_RPAREN && K(q + 1) == T_DOT && K(q + 2) == T_IDENT && K(q + 3) == T_LPAREN;
 }
 
+/* At `(` after a type name: type arguments, then a named argument, Array(int, cap = 8)? */
+static int type_args_then_named_at(u32 lp) {
+	u32 q = lp + 1;
+	int depth = 1, start = 1;
+	for (; K(q) != T_EOF; q++) {
+		int k = K(q);
+		if (start) {
+			start = 0;
+			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK ||
+				(k == T_IDENT && K(q + 1) == T_COLONCOLON);
+			if (!tyk) return 0;
+		}
+		if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) depth++;
+		else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) { if (--depth == 0) return 0; }
+		else if (k == T_COMMA && depth == 1) { start = 1; if (K(q + 1) == T_IDENT && K(q + 2) == T_EQ) return 1; }
+		else if (k == T_EQ && depth == 1) return 0;
+	}
+	return 0;
+}
+
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -322,32 +342,23 @@ static u32 parse_primary(void) {
 		}
 		return mk(N_IDENT, t, TOKSTR(t), 0);
 	case T_TIDENT: {
-		StrId s = TOKSTR(t);
-		const char *nm = str_of(s);
-		if (K(P + 1) == T_LPAREN && (!strcmp(nm, "Array") || !strcmp(nm, "Map") || !strcmp(nm, "String")) && !type_args_then_call_at(P + 1) && !(strcmp(nm, "String") && K(P + 2) == T_IDENT && K(P + 3) == T_EQ)) {
-			/* Array(name = value ...) is a struct literal, the prelude's Array(ptr = p, ...): a container's first argument is a type */
-			adv(); adv();
-			u32 mark = list_begin();
-			int ntypes = !strcmp(nm, "Array") ? 1 : !strcmp(nm, "Map") ? 2 : 0;
-			for (int i = 0; i < ntypes; i++) {
-				vpush(scratch, parse_type());
-				if (!accept(T_COMMA)) break;
+		const char *nm = str_of(TOKSTR(t));
+		if (K(P + 1) == T_LPAREN && type_args_then_named_at(P + 1)) {
+			/* Array(T, cap = n): the container constructors were calls of the type, now they are functions of it */
+			u32 key = P + 2;
+			int depth = 0;
+			while (K(key) != T_EOF && !(depth == 0 && K(key) == T_COMMA && K(key + 1) == T_IDENT && K(key + 2) == T_EQ)) {
+				if (K(key) == T_LPAREN || K(key) == T_LBRACK) depth++;
+				else if (K(key) == T_RPAREN || K(key) == T_RBRACK) depth--;
+				key++;
 			}
-			u32 tys[4]; u32 nty = scratch.n - mark; for (u32 i = 0; i < nty; i++) tys[i] = scratch.v[mark + i];
-			scratch.n = mark;
-			u32 args[8]; u32 na = 0;
-			while (!at(T_RPAREN) && !at(T_EOF)) {
-				u32 a;
-				if (at(T_IDENT) && K(P + 1) == T_EQ) { u32 name = adv(); adv(); a = mk(N_NAMED, name, parse_expr(), 0); }
-				else a = parse_expr();
-				if (na < 8) args[na++] = a;
-				if (!accept(T_COMMA)) break;
-			}
-			expect(T_RPAREN, ")");
-			u32 rec = extra.n;
-			xput(nty); for (u32 i = 0; i < nty; i++) xput(tys[i]);
-			xput(na); for (u32 i = 0; i < na; i++) xput(args[i]);
-			return mk(N_NEWCONT, t, rec, 0);
+			const char *kn = str_of(TOKSTR(key + 1));
+			const char *targs = !strcmp(nm, "Map") ? "K, V" : "T";
+			error_at(t, "%s(%s, %s = n) is gone: write %s(%s).with_%s(n)", nm, targs, kn, nm, targs, kn);
+			depth = 0;
+			adv();
+			do { if (at(T_LPAREN)) depth++; else if (at(T_RPAREN)) depth--; adv(); } while (depth > 0 && !at(T_EOF));
+			return mk(N_INT, t, TOKSTR(t), 0);
 		}
 		u32 ty = parse_type_name(NONE, K(P + 1) == T_LPAREN && type_args_then_call_at(P + 1));
 		if (at(T_LBRACE) && K(P + 1) == T_IDENT && K(P + 2) == T_EQ) {
@@ -759,11 +770,12 @@ static u32 parse_decl(void) {
 	u32 decl_first = P;
 	int fl = 0;
 	u32 link = NONE;
-	int packed = 0, unsafefn = 0;
+	int packed = 0, unsafefn = 0, builtinfn = 0;
 	for (;;) {
 		if (at(T_DIRECTIVE)) {
 			const char *d = str_of(TOKSTR(P));
 			if (!strcmp(d, "#unsafe")) { adv(); unsafefn = 1; continue; }
+			if (!strcmp(d, "#builtin")) { adv(); builtinfn = 1; continue; }
 			if (!strcmp(d, "#packed")) { adv(); packed = 1; continue; }
 			if (!strcmp(d, "#link")) { adv(); expect(T_LPAREN, "("); link = TOKSTR(expect(T_STR, "string")); expect(T_RPAREN, ")"); continue; }
 			if (!strcmp(d, "#library") || !strcmp(d, "#framework") || !strcmp(d, "#c_source")) {
@@ -796,6 +808,7 @@ static u32 parse_decl(void) {
 	if (at(T_OWN) && (K(P + 1) == T_STRUCT || K(P + 1) == T_UNION || K(P + 1) == T_ERROR)) { adv(); fl |= F_OWN; }
 	u32 t = P;
 	if (unsafefn && !at(T_FN)) error_at(P, "#unsafe before a declaration marks a fn: #unsafe fn name(...)");
+	if (builtinfn && !at(T_FN)) error_at(P, "#builtin before a declaration marks a fn: #builtin fn name(...)");
 	switch (cur()) {
 	case T_FN: {
 		adv();
@@ -804,9 +817,9 @@ static u32 parse_decl(void) {
 		u32 np; u32 ps = parse_params(&np, 1, MAX_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
-		u32 body = parse_block();
+		u32 body = builtinfn ? NONE : parse_block();   /* a #builtin fn has no body: the compiler supplies it */
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body);
-		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), 0);
+		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), builtinfn);
 		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
 		return fnode;
 	}

@@ -16,7 +16,7 @@ unions, and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
 comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
 pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
-`Array(u8, len = n)` and letting C fill it.
+`Array(u8).with_len(n)` and letting C fill it.
 
 On native an `extern` is a symbol from a linked library. On wasm it is an
 import from the host, module `env`, same name. `#link("name")` on the
@@ -84,7 +84,7 @@ let u = #unsafe q.next()                // dot-call
 
 It may be `pub`, generic, and in any module. A call without the mark is the
 error `f is unsafe, write #unsafe f(...)`; the mark on a safe function is
-`#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out`. The body is
+`#unsafe marks a call to an extern, an #unsafe fn, forget or an unsafe mem:: function`. The body is
 checked as usual: a call to another unsafe function inside it needs its own
 mark. `for` and `x[i]` call `each` and `index` without a place for the mark,
 so those cannot be `#unsafe fn`.
@@ -109,6 +109,11 @@ strings chapter. `#str` and `#array` are gone; using them is an error that names
 | `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
 | `#unsafe Array(T).from_ptr(p, n)` | an `Array(T)` over C memory         |
 | `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
+| `#unsafe mem::at(p, i)` | the address of element `i` from `p`, in elements |
+| `#unsafe mem::alloc[T](n)`, `mem::alloc_zeroed[T](n)` | room for `n` values of `T` in the current arena, a `*mut T` |
+| `#unsafe mem::write(p, own x)` | `x` moved into the memory at `p`, nothing read or ended |
+| `#unsafe mem::copy(dst, src, n)` | `n` elements from `src` to `dst`, overlap allowed |
+| `mem::is_null(p)` | is `p` the null pointer (safe, no mark) |
 
 Grepping for `#cast`, `#bitcast`, `forget`, `move_out`, and `#unsafe` finds every line
 the checker does not vouch for. There is no inline C and no inline
@@ -121,6 +126,31 @@ and the caller promises never to use it as a value again (write a new one
 over it, or leave it). This is how a container takes an element out of raw
 storage; `std/pool` uses it. Without the mark it is the error `mem::move_out
 moves a value out without checks, write #unsafe mem::move_out(p)`.
+
+## 3c. The `mem::` primitives
+
+Small unsafe operations on raw memory, so a container in std needs no `#cast` arithmetic. They live in the
+`mem::` namespace, which needs no import, and every one but `is_null` takes the `#unsafe` mark (without it:
+`mem::at is unsafe, write #unsafe mem::at(...)`).
+
+```
+mem::at(p, i)               // *T -> *T, *mut T -> *mut T: p + i * #sizeof(T)
+mem::alloc[T](n)            // *mut T: room for n values, aligned, in the current arena
+mem::alloc_zeroed[T](n)     // the same, every byte 0
+mem::write(p, own x)        // p: *mut T. x is moved in; what was at p is neither read nor ended
+mem::copy(dst, src, n)      // dst: *mut T, src: *T or *mut T, n elements, memmove: ranges may overlap
+mem::is_null(p)             // any pointer: p is 0
+```
+
+`alloc` takes its type in brackets, the size is `n` values (a negative `n` panics), and the memory is what
+`Array(T).with_cap(n)` gets: arena memory, so a debug build tracks its depth like any other. The arena hands out
+zeroed memory, so `alloc_zeroed` is a promise `alloc` does not make. `copy` refuses own elements (they would be
+duplicated: move them with `move_out` and `write`) and a negative `n`. `write` is `set *p = x` without the
+read of the old value, so an own `x` needs `own`, and a `*T` that points into the stack cannot be written
+somewhere that outlives the function. `mem::at` of a pointer to a local is a pointer to a local, as for any call.
+
+The language has no `null` literal: `is_null(p)` is how a pointer is compared with 0, and a null pointer is made
+with `#cast(*T, 0)` (std/sdl keeps the C API's own).
 
 ## 4. Exports
 

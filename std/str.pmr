@@ -19,7 +19,7 @@ pub #unsafe fn from_ptr(p: *u8, n: int) -> Str {
     return Str(ptr = p, len = n)
 }
 
-// A Str over all of b, sharing its bytes. Use slice(b, from, to) first for a part.
+// A Str over all of b, sharing its bytes. Use b.slice(from, to) first for a part.
 pub fn from_bytes(b: Array(u8)) -> Str {
     return Str(ptr = array::ptr(b), len = len(b))
 }
@@ -27,11 +27,14 @@ pub fn from_bytes(b: Array(u8)) -> Str {
 // The bytes at p up to the first nul, looking at no more than maxlen of them.
 // A null p gives "".
 pub fn from_cstr(p: *u8, maxlen: int) -> Str {
-    if p == #cast(*u8, 0) then return ""
+    if mem::is_null(p) then return ""
     let mut n = 0
     while n < maxlen {
-        if *#cast(*u8, #cast(int, p) + n) == 0 then break
+        if *(#unsafe mem::at(p, n)) == 0 then break
         set n += 1
     }
     return Str(ptr = p, len = n)
 }
+
+// The bytes from..to as a Str sharing s's bytes. Panics when the range is out of bounds.
+pub #builtin fn slice(s: Str, from: int, to: int) -> Str

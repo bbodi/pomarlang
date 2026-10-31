@@ -5,7 +5,7 @@ import "std/os"
 static CRC_TABLE = make_crc_table()
 
 fn make_crc_table() -> Array(u32) {
-    let mut t = Array(u32, len = 256)
+    let mut t = Array(u32).with_len(256)
     for n in 0..256 {
         let mut c: u32 = #cast(u32, n)
         for k in 0..8 {
@@ -53,10 +53,10 @@ pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
     let row = (w * 3) + 1
     let raw_len = row * h
     let blocks = (raw_len + 65534) / 65535
-    let mut out = Array(u8, cap = raw_len + (blocks * 5) + 100)
+    let mut out = Array(u8).with_cap(raw_len + (blocks * 5) + 100)
     put_str(&mut out, "\x89PNG\r\n\x1a\n")
 
-    let mut ihdr = Array(u8, cap = 13)
+    let mut ihdr = Array(u8).with_cap(13)
     put32(&mut ihdr, #cast(u32, w))
     put32(&mut ihdr, #cast(u32, h))
     push(&mut ihdr, 8)    // bit depth
@@ -67,7 +67,7 @@ pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
     chunk(&mut out, "IHDR", &ihdr)
 
     // the zlib stream: header, stored blocks over the filtered rows, adler32
-    let mut z = Array(u8, cap = raw_len + (blocks * 5) + 6)
+    let mut z = Array(u8).with_cap(raw_len + (blocks * 5) + 6)
     push(&mut z, 0x78)
     push(&mut z, 0x01)
     let mut a: u32 = 1
@@ -94,7 +94,7 @@ pub fn encode(w: int, h: int, rgb: *Array(u8)) -> Array(u8) {
     }
     put32(&mut z, (b << 16) | a)
     chunk(&mut out, "IDAT", &z)
-    let empty = Array(u8, cap = 0)
+    let empty = Array(u8).with_cap(0)
     chunk(&mut out, "IEND", &empty)
     return out
 }

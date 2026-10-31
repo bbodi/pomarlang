@@ -107,7 +107,7 @@ fn sobel(src: *Array(u8), dst: *mut Array(u8)) {
 }
 
 fn histogram(img: *Array(u8)) -> Array(int) {
-    let mut h = Array(int, len = 8)
+    let mut h = Array(int).with_len(8)
     for v in img { set h[#cast(int, v) / 32] += 1 }
     return h
 }
@@ -123,7 +123,7 @@ fn show(label: Str, h: *Array(int)) {
 
 fn write_pgm(path: Str, img: *Array(u8)) {
     let header = fmt("P5 {} {} 255\n", WIDTH, HEIGHT)
-    let mut out = Array(u8, cap = header.len() + img.len())
+    let mut out = Array(u8).with_cap(header.len() + img.len())
     for b in header { push(&mut out, b) }
     for b in img { push(&mut out, b) }
     let mut ok = false
@@ -133,7 +133,7 @@ fn write_pgm(path: Str, img: *Array(u8)) {
 
 // Gray to RGB, for the PNG writer.
 fn write_png(path: Str, img: *Array(u8)) {
-    let mut rgb = Array(u8, cap = img.len() * 3)
+    let mut rgb = Array(u8).with_cap(img.len() * 3)
     for v in img {
         push(&mut rgb, v)
         push(&mut rgb, v)
@@ -144,10 +144,10 @@ fn write_png(path: Str, img: *Array(u8)) {
 }
 
 fn main() {
-    let mut img = Array(u8, cap = WIDTH * HEIGHT)
+    let mut img = Array(u8).with_cap(WIDTH * HEIGHT)
     generate(&mut img)
-    let mut tmp = Array(u8, len = WIDTH * HEIGHT)
-    let mut edges = Array(u8, len = WIDTH * HEIGHT)
+    let mut tmp = Array(u8).with_len(WIDTH * HEIGHT)
+    let mut edges = Array(u8).with_len(WIDTH * HEIGHT)
 
     let t0 = os::now()
     for i in 0..4 {                      // four blur passes, ping-ponging the buffers

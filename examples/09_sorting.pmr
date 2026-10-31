@@ -145,7 +145,7 @@ fn is_sorted(xs: *Array(i32)) -> bool {
 
 fn random_ints(n: int, seed: u64) -> Array(i32) {
     let mut r = Rng(s = seed)
-    let mut xs = Array(i32, cap = n)
+    let mut xs = Array(i32).with_cap(n)
     for i in 0..n { push(&mut xs, #cast(i32, rand_int(&mut r, 1000000))) }
     return xs
 }
@@ -188,14 +188,14 @@ fn show(xs: *Array(i32)) {
 
 fn main() {
     // A small array, by hand.
-    let mut small = Array(i32, cap = 7)
+    let mut small = Array(i32).with_cap(7)
     for v in [5, 2, 9, 1, 5, 6, 3] { push(&mut small, #cast(i32, v)) }
     insertion_sort(&mut small, 0, small.len())
     show(&small)
     println(" {}", is_sorted(&small))
     println("{} {} {}", bsearch(&small, 6), bsearch(&small, 4), bsearch(&small, 1))
     // A sub-range: only the middle five are sorted.
-    let mut part = Array(i32, cap = 9)
+    let mut part = Array(i32).with_cap(9)
     for v in [9, 8, 7, 6, 5, 4, 3, 2, 1] { push(&mut part, #cast(i32, v)) }
     insertion_sort(&mut part, 2, 7)
     show(&part)
@@ -205,7 +205,7 @@ fn main() {
     // recursion, made once.
     let n = 1000000
     let mut a = random_ints(n, 1)
-    let mut scratch = Array(i32, len = n)
+    let mut scratch = Array(i32).with_len(n)
     let mut t = os::now()
     merge_sort(&mut a, &mut scratch, 0, n)
     timed("merge sort", t)
@@ -236,7 +236,7 @@ fn main() {
 
     // Structs sort by a comparator block. The insertion sort is stable, so
     // equal keys keep their order, which matters when sorting by one field.
-    let mut cities = Array(City, cap = 5)
+    let mut cities = Array(City).with_cap(5)
     push(&mut cities, City(name = "oslo", pop = 700))
     push(&mut cities, City(name = "lima", pop = 9700))
     push(&mut cities, City(name = "bern", pop = 130))

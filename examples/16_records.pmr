@@ -23,9 +23,9 @@ fn num(s: Str) -> int {
 
 // "SKU:qty:cents;..." into items.
 fn parse_items(field: Str) -> Array(Item) {
-    let mut items = Array(Item, cap = 8)
+    let mut items = Array(Item).with_cap(8)
     for it in split(field, c';') {
-        let mut parts = Array(Str, cap = 3)
+        let mut parts = Array(Str).with_cap(3)
         for p in split(it, c':') { push(&mut parts, p) }
         assert(parts.len() == 3)
         push(&mut items, Item(sku = parts[0], qty = num(parts[1]), cents = num(parts[2])))
@@ -62,7 +62,7 @@ fn sort_rows(rows: *mut Array(Row)) {
 }
 
 fn pad_left(s: Str, w: int) -> String {
-    let mut out = String(cap = 64)
+    let mut out = String.with_cap(64)
     for k in 0..(w - s.len()) { push(&mut out, c' ') }
     push_str(&mut out, s)
     return out
@@ -70,10 +70,10 @@ fn pad_left(s: Str, w: int) -> String {
 
 fn main() {
     // Parse: one record per line, each pushed onto the book.
-    let mut book = Array(Order, cap = 32)
+    let mut book = Array(Order).with_cap(32)
     for line in split(CSV, c'\n') {
         if line.len() == 0 then continue
-        let mut f = Array(Str, cap = 3)
+        let mut f = Array(Str).with_cap(3)
         for p in split(line, c',') { push(&mut f, p) }
         assert(f.len() == 3)
         push(&mut book, Order(id = num(f[0]), customer = f[1], items = parse_items(f[2])))
@@ -108,7 +108,7 @@ fn main() {
     }
 
     // Per customer. The keys are the customer strings inside the book.
-    let mut per = Map(Str, int, cap = 64)
+    let mut per = Map(Str, int).with_cap(64)
     for o in &book {
         let t = order_total(o)
         if let mut p = get_ptr(&mut per, o.customer) {
@@ -117,7 +117,7 @@ fn main() {
             put(&mut per, o.customer, t)
         }
     }
-    let mut rows = Array(Row, cap = 64)
+    let mut rows = Array(Row).with_cap(64)
     for name, total in per { push(&mut rows, Row(name = name, total = total, orders = 0)) }
     for mut r in rows {
         for o in &book {
@@ -128,7 +128,7 @@ fn main() {
     println("")
     println("customer  orders  total")
     for r in rows {
-        let mut line = String(cap = 64)
+        let mut line = String.with_cap(64)
         push_str(&mut line, r.name)
         while line.len() < 10 { push(&mut line, c' ') }
         push_str(&mut line, pad_left(fmt("{}", r.orders), 6))
@@ -138,7 +138,7 @@ fn main() {
     }
 
     // Per SKU: quantities sold.
-    let mut sold = Map(Str, int, cap = 64)
+    let mut sold = Map(Str, int).with_cap(64)
     for o in &book {
         for item in o.items {
             if let mut p = get_ptr(&mut sold, item.sku) {
@@ -148,7 +148,7 @@ fn main() {
             }
         }
     }
-    let mut skus = Array(Row, cap = 64)
+    let mut skus = Array(Row).with_cap(64)
     for sku, qty in sold { push(&mut skus, Row(name = sku, total = qty, orders = 0)) }
     sort_rows(&mut skus)
     println("")

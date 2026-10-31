@@ -1,0 +1,54 @@
+// What stays allowed next to the stack-view rule: a pointer to a local Array or Str header handed to a call
+// that returns Str or Array (the result points into the header's arena buffer, not the stack), views that are
+// copied, measured or printed before the function ends, and slices of arena arrays.
+struct Pair { name: Str, nums: Array(int) }
+
+fn name_of(p: *Array(u8), at: int) -> Str { return Str.from_bytes(p.slice(at, len(p))) }
+
+fn first_word(text: *Str) -> Str { return text.slice(0, 3) }
+
+fn tail(p: *Array(int)) -> Array(int) { return p.slice(1, len(p)) }
+
+fn pair(names: *Array(u8)) -> Pair {
+    let mut nums = Array(int).with_cap(4)
+    push(&mut nums, 1)
+    push(&mut nums, 2)
+    return Pair(name = name_of(names, 1), nums = tail(&nums))
+}
+
+fn count(v: Array(u8)) -> int { return len(v) }
+
+fn describe() -> String {
+    let local = [8]u8(fill = 66)
+    let view = local.slice(0, 4)
+    return fmt("{} {}", count(view), Str.from_bytes(view))   // fmt builds a fresh String
+}
+
+fn copied() -> Str {
+    let local = [8]u8(fill = 67)
+    let view = Str.from_bytes(local.slice(2, 5))
+    return copy(view)
+}
+
+fn main() {
+    // a local Array header passed by pointer: the Str it returns is arena memory
+    let mut buf = Array(u8).with_cap(8)
+    for c in "hello" { push(&mut buf, c) }
+    let n = name_of(&buf, 2)
+    println("{}", n)
+    let text = "abcdef"
+    println("{}", first_word(&text))
+    let p = pair(&buf)
+    println("{} {}", p.name, p.nums[0])
+
+    // a view of a local array that never leaves the function
+    println("{}", describe())
+    println("{}", copied())
+
+    // the view of one local array in a local of this function
+    let mut word = [5]u8(fill = 0)
+    set word[0] = 104
+    set word[1] = 105
+    let w = Str.from_bytes(word.slice(0, 2))
+    println("{}", w)
+}

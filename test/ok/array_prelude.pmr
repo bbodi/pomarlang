@@ -12,13 +12,13 @@ fn view[T](a: *Array(T)) -> *T { return a.ptr() }
 
 fn main() {
     // constructors, literals and builtins are unchanged
-    let mut xs = Array(int, cap = 8)
+    let mut xs = Array(int).with_cap(8)
     push(&mut xs, 3)
     push(&mut xs, 4)
     let lit = [10, 20, 30]
     println("{} {} {} {}", len(xs), cap(xs), xs[1], lit[2])
     println("{} {}", xs.len(), xs.cap())
-    let mut z = Array(u8, len = 4)
+    let mut z = Array(u8).with_len(4)
     set z[1] = 9
     println("{} {} {}", len(z), cap(z), z[1])
 
@@ -32,7 +32,7 @@ fn main() {
     println("{}", xs[0])
 
     // from_ptr: a view over memory that is already there, len = cap = n
-    let mut ints = Array(int, len = 4)
+    let mut ints = Array(int).with_len(4)
     set ints[2] = 7
     let v = #unsafe Array(int).from_ptr(&ints[0], 3)
     println("{} {} {}", len(v), cap(v), v[2])
@@ -40,7 +40,7 @@ fn main() {
     println("{} {}", len(w), w[1])
     let e = #unsafe Array(int).from_ptr(&ints[0], 0)
     println("{} {}", len(e), cap(e))
-    let s = Str.from_bytes(slice(z, 1, 3))
+    let s = Str.from_bytes(z.slice(1, 3))
     println("{}", len(s))
 
     // an Array of structs and of Str

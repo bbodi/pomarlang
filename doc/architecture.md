@@ -318,12 +318,19 @@ The first implementation follows this plan with these differences:
   being one pointer to the runtime table). Both are generic, so collect only records `array_decl`
   and `map_decl` after checking the shape; `instantiate_type` of either returns the builtin
   `type_array(T)` or `type_map(K, V)`, so inside the prelude `Array(T)` is the builtin type and
-  `Array(ptr = p, len = n, cap = n)` is a struct literal of it (the parser reads `Array(` followed
-  by `name =` as a literal, not as `Array(T, cap = n)`). `type_array` and `type_map` set the type's
+  `Array(ptr = p, len = n, cap = n)` is a struct literal of it. `type_array` and `type_map` set the type's
   `decl` to the prelude struct, which is how dot-calls and field visibility find the module, and
   `type_seed_fields` gives the type its fields on first need. `Array(T).from_ptr` is an ordinary
   `#unsafe fn` in `std/array.pmr`; `check_type_call` sends `Array.f(...)` and `Map.f(...)` there
   like `Str.f(...)`. `#str` and `#array` no longer exist.
+- `String` is `std/string.pmr`, bound to `T_STRING_ID` like Str (`types_init` seeds its three private
+  fields, `fill_type` checks the declaration).
+- `#builtin fn name(...) -> R` (parser: an `N_FN` with aux 1 and body `NONE`) is a declaration whose
+  code is the compiler's. Collect accepts it in the four prelude modules only, for the names in
+  `bind_builtin_fn`, and marks the decl `DF_BUILTIN` with the builtin id in `aux2`. A call reaches
+  `check_builtin` with that id and gen runs the same code as for any builtin (`BI_WITH_CAP`,
+  `BI_WITH_LEN` for the constructors: the type as written before the dot is the result). Such a decl
+  has no body, so it is never checked or generated, and a call by plain name is an error.
 - Struct fields are private unless declared `pub`: `TField.priv`, set by `fill_fields` for the fields
   of a `struct` declaration only (variants, errors and anonymous structs are public). `check_field`
   and `check_constructor` compare the declaring module of the type (`types[t].decl`, which for a

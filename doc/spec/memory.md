@@ -22,8 +22,8 @@ An arena is a bump allocator over a range of the image. Allocation is one
 add and one compare. There is no per-value free.
 
 There is always a **current arena**, an implicit context value. Every
-allocating operation uses it: `Array(T, cap = n)`, `Map(K, V, cap = n)`,
-`String(cap = n)`, string concatenation, `copy`. A function allocates in
+allocating operation uses it: `Array(T).with_cap(n)`, `Map(K, V).with_cap(n)`,
+`String.with_cap(n)`, string concatenation, `copy`. A function allocates in
 the arena of its caller, so returning an allocated value needs nothing
 written.
 
@@ -89,7 +89,7 @@ block ends, whatever arena they live in.
 ## 4. Containers have a fixed capacity
 
 ```
-let mut names = Array(Str, cap = 100)
+let mut names = Array(Str).with_cap(100)
 push(&mut names, "a")                   // panics with "Array(Str) full" at 101
 ```
 
@@ -139,7 +139,7 @@ chapter: an instance of a generic struct takes its own-ness from its
 fields), so a pool of own values must be drained with `free`; `clear` is an
 error for them.
 The elements live in raw storage inside the pool, so `Pool(T)` needs
-nothing from the compiler but `#sizeof` and `#cast`.
+nothing from the compiler but `#sizeof`, `#cast` for constness and the `mem::` primitives (ffi chapter, 3c).
 
 ## 6. Pointers
 
@@ -159,7 +159,29 @@ container: `this points into a local variable, which ends with the function`.
 The check is lexical and runs at compile time. A local that took such a
 pointer, by `let` or `set`, carries it on. A call whose result holds a `*T`
 is assumed to hand back any pointer argument. A result of `Str`, `Array`,
-`String` or `Map` never points into a stack frame, so it is not affected.
+`String` or `Map` never points into a stack frame through that rule, so it is not affected by it.
+The one way to get such a result that does is a view of a fixed array, below.
+
+### Views of local arrays
+
+`x.slice(i, j)` of a fixed array `[N]T` (or of a pointer to one) is an `Array(T)` whose buffer is the array
+itself, bounds-checked against `N`. When the array lives in the frame (a local, a parameter or a pattern
+binding, a field or element of one, a temporary, or behind a pointer the check knows points into the frame),
+the view must not outlive the function. This is a second taint, next to the pointer one, and it follows the
+view in any type that holds memory, because a `Str` made from it with `Str.from_bytes`, or a struct holding
+it, points into the frame as much as the `Array` does:
+
+- the source is `x.slice(i, j)` of a stack `[N]T`, and `&x` or `&x[i]` of a stack fixed array;
+- a local that was `let` or `set` from a view carries it on, so do fields of a local struct;
+- any call that receives a view, as an argument, receiver or inside a struct literal, and returns something
+  that holds memory, returns a view. `copy(v)` and `fmt(...)` make fresh memory and do not;
+- it cannot be returned, stored through a pointer, into a static or pushed into a container:
+  `this is a view of a local array, which ends with the function`.
+
+A pointer to a local `Array` or `Str` header is not a view: `name_of(&names, 3)` returns a `Str` into the
+header's arena buffer, and stays allowed. A fixed array behind a pointer parameter, a static array and the
+elements of an `Array(T)` are not in the frame, so `Str.from_bytes(e.text.slice(0, e.n))` with `e: *Event` is
+fine. The check is lexical and per function: a callee that stores a view it was handed is not seen.
 
 ### The depth check (debug builds)
 
@@ -185,8 +207,8 @@ covers them. So is a store through a pointer to a local, or through a
 pointer to a static, whose address is outside the image.
 
 ```
-static mut cache = Array(int, cap = 4)
-fn remember() { let mut t = Array(int, cap = 4); set cache = t }
+static mut cache = Array(int).with_cap(4)
+fn remember() { let mut t = Array(int).with_cap(4); set cache = t }
 arena { remember() }
 // panic: value from arena depth 1 stored into depth 0 (a static), use copy
 ```
@@ -199,7 +221,7 @@ no check and no cost.
 
 A debug build fills the memory an `arena` block frees with `0xDD`, so a stale
 pointer reads obvious garbage instead of the next tenant's data or zeros.
-Allocation still returns zeroed memory (`Array(T, len = n)`, `Map` and `Pool`
+Allocation still returns zeroed memory (`Array(T).with_len(n)`, `Map` and `Pool`
 rely on it): memory that was poisoned is zeroed when it is handed out.
 Release builds zero at the end of the block as before.
 

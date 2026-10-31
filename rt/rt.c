@@ -579,7 +579,6 @@ i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
 /* ======================================================================
  * The OS, for std/os
  * ====================================================================== */
-void rt_memcpy(u8 *d, const u8 *s, i64 n) { memcpy(d, s, (size_t)n); }
 #ifdef __wasm__
 i64 rt_argc(void) { return host_argc(); }
 const u8 *rt_argv(i64 i) {

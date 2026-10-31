@@ -356,11 +356,12 @@ int main(int argc, char **argv) {
 	types_init();
 	char *root_dir = dir_of(file);
 	load_module(file, NONE, NONE);
-	{	/* the prelude: std/str.pmr, std/array.pmr and std/map.pmr declare Str, Array and Map and are in every program */
+	{	/* the prelude: std/str.pmr, std/array.pmr, std/map.pmr and std/string.pmr declare Str, Array, Map and String and are in every program */
 		static const struct { const char *file, *name; u32 *mod; } prelude[] = {
 			{"str", "std_str", &prelude_mod}, {"array", "std_array", &prelude_array_mod}, {"map", "std_map", &prelude_map_mod},
+			{"string", "std_string", &prelude_string_mod},
 		};
-		for (int i = 0; i < 3; i++) {
+		for (int i = 0; i < 4; i++) {
 			char path[8192]; snprintf(path, sizeof path, "%s/%s.pmr", std_dir, prelude[i].file);
 			*prelude[i].mod = load_module(path, NONE, NONE);
 			/* not named str, array, map: the symbols of a user's own module of that name must not collide */

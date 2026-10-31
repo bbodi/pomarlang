@@ -74,8 +74,8 @@ fn normalize3(a: Float3) -> Float3 {
 // --- the WAD directory and little-endian values ------------------------------
 
 struct Lump { name: Str, start: int, size: int }
-static mut wad = Array(u8, cap = 0)
-static mut lumps = Array(Lump, cap = 0)
+static mut wad = Array(u8).with_cap(0)
+static mut lumps = Array(Lump).with_cap(0)
 
 fn require(cond: bool, message: Str) {
     if not cond then panic("mini doom: {}", message)
@@ -129,7 +129,7 @@ fn load_wad(path: Str) {
     let directory = u32le(wad, 8)
     require(signature.eq("IWAD") or signature.eq("PWAD"), "expected a Doom WAD")
     require((count <= 100000) and range_ok(wad, directory, count * 16), "bad WAD directory")
-    set lumps = Array(Lump, cap = count)
+    set lumps = Array(Lump).with_cap(count)
     for i in 0..count {
         let at = directory + (i * 16)
         let start = u32le(wad, at)
@@ -152,13 +152,13 @@ struct Picture {
     x: int, y: int, w: int, h: int,
     left: int, top: int,            // patch anchor (weapons and sprites)
 }
-static mut pictures = Array(Picture, cap = 4096)
-static mut atlas_pixels = Array(u8, len = 33554432)    // ATLAS_W * ATLAS_H * 4
+static mut pictures = Array(Picture).with_cap(4096)
+static mut atlas_pixels = Array(u8).with_len(33554432)    // ATLAS_W * ATLAS_H * 4
 static mut shelf_x = 0
 static mut shelf_y = 0
 static mut shelf_height = 0
-static mut palette = Array(u8, len = 768)
-static mut font = Array(int, len = 128)
+static mut palette = Array(u8).with_len(768)
+static mut font = Array(int).with_len(128)
 static mut sky_picture = 0
 
 fn find_picture(name: Str, kind: int) -> int {
@@ -302,14 +302,14 @@ struct Seg { a: Float2, b: Float2, sector: int }
 struct Subsector { first: int, count: int, sector: int }
 struct Node { origin: Float2, delta: Float2, front: int, back: int }
 struct FloorTriangle { a: Float2, b: Float2, c: Float2, sector: int }
-static mut vertices = Array(Float2, cap = 32768)
-static mut sides = Array(Side, cap = 16384)
-static mut lines = Array(Line, cap = 16384)
-static mut sectors = Array(Sector, cap = 4096)
-static mut segs = Array(Seg, cap = 32768)
-static mut subsectors = Array(Subsector, cap = 8192)
-static mut nodes = Array(Node, cap = 8192)
-static mut floor_triangles = Array(FloorTriangle, cap = 32768)
+static mut vertices = Array(Float2).with_cap(32768)
+static mut sides = Array(Side).with_cap(16384)
+static mut lines = Array(Line).with_cap(16384)
+static mut sectors = Array(Sector).with_cap(4096)
+static mut segs = Array(Seg).with_cap(32768)
+static mut subsectors = Array(Subsector).with_cap(8192)
+static mut nodes = Array(Node).with_cap(8192)
+static mut floor_triangles = Array(FloorTriangle).with_cap(32768)
 
 fn cross2(a: Float2, b: Float2) -> f32 { return (a.x * b.y) - (a.y * b.x) }
 fn scale2(p: Float2, s: f32) -> Float2 { return Float2(x = p.x * s, y = p.y * s) }
@@ -455,12 +455,12 @@ fn load_map() {
             delta = float2(fl(i16le(nd, at + 4)), fl(i16le(nd, at + 6))),
             front = u16le(nd, at + 24), back = u16le(nd, at + 26)))
     }
-    let mut bounds = Array(Float2, cap = 4)
+    let mut bounds = Array(Float2).with_cap(4)
     push(&mut bounds, float2(-32768.0, -32768.0))
     push(&mut bounds, float2(32768.0, -32768.0))
     push(&mut bounds, float2(32768.0, 32768.0))
     push(&mut bounds, float2(-32768.0, 32768.0))
-    let mut scratch = Array(Float2, cap = 65536)
+    let mut scratch = Array(Float2).with_cap(65536)
     build_floors(nodes.len() - 1, bounds, 0, &mut scratch)
 }
 
@@ -488,8 +488,8 @@ fn new_player() -> Player {
         cooldown = 0.0, flash = 0.0, hurt = 0.0, bonus = 0.0, bob = 0.0)
 }
 static mut player = new_player()
-static mut actors = Array(Actor, cap = 512)
-static mut fireballs = Array(Fireball, len = 64)
+static mut actors = Array(Actor).with_cap(512)
+static mut fireballs = Array(Fireball).with_len(64)
 static mut next_fireball = 0
 static mut game_time: f32 = 0.0
 static mut damage_clock: f32 = 0.0
@@ -1515,7 +1515,7 @@ void main() {
 
 // The matrices are 16 floats, column-major, as a GLSL mat4 is laid out.
 fn mat_mul(a: *Array(f32), b: *Array(f32)) -> Array(f32) {
-    let mut m = Array(f32, len = 16)
+    let mut m = Array(f32).with_len(16)
     for col in 0..4 {
         for row in 0..4 {
             let mut sum: f32 = 0.0
@@ -1528,7 +1528,7 @@ fn mat_mul(a: *Array(f32), b: *Array(f32)) -> Array(f32) {
 // Right-handed, looking down -z, to OpenGL's clip space with depth -1 at `near` and 1 at `far`.
 fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Array(f32) {
     let f = 1.0 / tan(fovy * 0.5)
-    let mut m = Array(f32, len = 16)
+    let mut m = Array(f32).with_len(16)
     set m[0] = f / aspect
     set m[5] = f
     set m[10] = (far + near) / (near - far)
@@ -1540,7 +1540,7 @@ fn look_at(eye: Float3, target: Float3, up: Float3) -> Array(f32) {
     let f = normalize3(sub3(target, eye))
     let s = normalize3(cross3(f, up))
     let u = cross3(s, f)
-    let mut m = Array(f32, len = 16)
+    let mut m = Array(f32).with_len(16)
     set m[0] = s.x
     set m[1] = u.x
     set m[2] = -f.x
@@ -1558,8 +1558,8 @@ fn look_at(eye: Float3, target: Float3, up: Float3) -> Array(f32) {
 }
 
 // The mesh storage: filled and cleared every frame (a fixed capacity, set to a few times E1M1's need).
-static mut mesh = Array(Vertex, cap = 400000)
-static mut hud = Array(HudVertex, cap = 40000)
+static mut mesh = Array(Vertex).with_cap(400000)
+static mut hud = Array(HudVertex).with_cap(40000)
 
 static mut atlas_texture: u32 = 0
 static mut world_program: u32 = 0

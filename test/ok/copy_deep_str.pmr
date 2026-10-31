@@ -8,7 +8,7 @@ struct Mail { msg: Msg, history: Array(Msg), person: ?Person }
 struct Team { lead: Person, members: Array(Person), motto: Str }
 
 fn person(n: int) -> Person {
-    let mut tags = Array(Str, cap = 3)
+    let mut tags = Array(Str).with_cap(3)
     push(&mut tags, fmt("tag{}a", n))
     push(&mut tags, fmt("tag{}b", n))
     return Person(name = Name(first = fmt("first{}", n), last = fmt("last{}", n)), nick = some(fmt("nick{}", n)), tags = tags, id = n)
@@ -17,7 +17,7 @@ fn person(n: int) -> Person {
 // overwrites whatever a finished arena block left in the memory it used
 fn clobber() {
     arena {
-        let mut junk = Array(Str, cap = 40)
+        let mut junk = Array(Str).with_cap(40)
         for i in 0..40 { push(&mut junk, fmt("JUNKJUNKJUNK{}", i)) }
         println("clobbered {}", len(junk))
     }
@@ -80,9 +80,9 @@ fn main() {
     }
 
     // an array of unions, a struct with a union, Maybe(struct) holding Strs
-    let mut mail = Mail(msg = Msg.Ping, history = Array(Msg, cap = 3), person = none)
+    let mut mail = Mail(msg = Msg.Ping, history = Array(Msg).with_cap(3), person = none)
     arena {
-        let mut hist = Array(Msg, cap = 3)
+        let mut hist = Array(Msg).with_cap(3)
         push(&mut hist, Msg.Text(fmt("t{}", 1)))
         push(&mut hist, Msg.Pair(a = fmt("x{}", 1), b = fmt("y{}", 1)))
         push(&mut hist, Msg.Ping)
@@ -101,9 +101,9 @@ fn main() {
     if let pp = mail.person { show(pp) }
 
     // an array of structs, a struct holding an array of structs
-    let mut team = Team(lead = person(0), members = Array(Person, cap = 2), motto = "")
+    let mut team = Team(lead = person(0), members = Array(Person).with_cap(2), motto = "")
     arena {
-        let mut ms = Array(Person, cap = 2)
+        let mut ms = Array(Person).with_cap(2)
         push(&mut ms, person(5))
         push(&mut ms, person(6))
         set team = copy(Team(lead = person(7), members = ms, motto = fmt("go{}", 1)))

@@ -12,7 +12,7 @@ static CAP = 64
 
 // A number is its limbs; the value 0 is an empty array.
 fn from_int(v: u64) -> Array(u32) {
-    let mut n = Array(u32, cap = CAP)
+    let mut n = Array(u32).with_cap(CAP)
     let mut x = v
     while x > 0 {
         push(&mut n, #cast(u32, x & MASK))
@@ -34,7 +34,7 @@ fn mul_add_small(n: *mut Array(u32), m: u32, a: u32) {
 }
 
 fn add(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
-    let mut r = Array(u32, cap = CAP)
+    let mut r = Array(u32).with_cap(CAP)
     let mut carry: u64 = 0
     for i in 0..max(a.len(), b.len()) {
         let mut x: u64 = 0
@@ -51,7 +51,7 @@ fn add(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
 
 // Schoolbook multiplication: r[i + j] accumulates a[i] * b[j].
 fn mul(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
-    let mut r = Array(u32, len = a.len() + b.len())
+    let mut r = Array(u32).with_len(a.len() + b.len())
     for i in 0..a.len() {
         let mut carry: u64 = 0
         let ai: u64 = a[i]
@@ -93,7 +93,7 @@ fn eq(a: *Array(u32), b: *Array(u32)) -> bool {
 
 // A working copy, since division consumes its input.
 fn dup(n: *Array(u32)) -> Array(u32) {
-    let mut r = Array(u32, cap = CAP)
+    let mut r = Array(u32).with_cap(CAP)
     for i in 0..n.len() { push(&mut r, n[i]) }
     return r
 }
@@ -101,13 +101,13 @@ fn dup(n: *Array(u32)) -> Array(u32) {
 // Decimal text: peel off nine digits at a time from a working copy, then
 // write the chunks out most significant first, the rest padded to nine.
 fn format(n: *Array(u32)) -> String {
-    let mut out = String(cap = 1024)
+    let mut out = String.with_cap(1024)
     if n.len() == 0 {
         push(&mut out, c'0')
         return out
     }
     let mut work = dup(n)
-    let mut chunks = Array(u32, cap = 256)
+    let mut chunks = Array(u32).with_cap(256)
     while work.len() > 0 {
         push(&mut chunks, div_small(&mut work, 1000000000))
     }

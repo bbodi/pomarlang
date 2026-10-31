@@ -47,7 +47,7 @@ TypeId type_new(int kind, StrId name) {
 }
 
 TypeId type_ptr(TypeId to, int mut) { return intern_type(TY_PTR, to, mut ? 1 : 0); }
-u32 array_decl = NONE, map_decl = NONE;
+u32 array_decl = NONE, map_decl = NONE, string_decl = NONE;
 /* every Array(T) and Map(K, V) is the type the prelude's generic struct declares: dot-calls and field
    visibility find the prelude module through decl */
 TypeId type_array(TypeId elem) {
@@ -119,6 +119,11 @@ void types_init(void) {
 	st->fields = tfields.n; st->count = 2;
 	TField g1 = {intern_c("ptr"), type_ptr(T_U8_ID, 0), 0, NONE, 1}, g2 = {intern_c("len"), T_INT_ID, 8, NONE, 1};   /* private: only std/str.pmr builds or opens a Str */
 	vpush(tfields, g1); vpush(tfields, g2);
+	/* String { ptr: *mut u8, len: int, cap: int }, private like Str's: std/string.pmr declares it */
+	Type *sg = &types.v[T_STRING_ID];
+	sg->fields = tfields.n; sg->count = 3;
+	TField h1 = {intern_c("ptr"), type_ptr(T_U8_ID, 1), 0, NONE, 1}, h2 = {intern_c("len"), T_INT_ID, 8, NONE, 1}, h3 = {intern_c("cap"), T_INT_ID, 16, NONE, 1};
+	vpush(tfields, h1); vpush(tfields, h2); vpush(tfields, h3);
 }
 
 int type_is_int(TypeId t) { int k = types.v[t].kind; return k >= TY_I8 && k <= TY_U64; }

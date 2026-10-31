@@ -56,7 +56,7 @@ TypeId type_array(TypeId elem);
 TypeId type_fixed(TypeId elem, u32 n, u32 tok);
 TypeId type_map(TypeId k, TypeId v);
 void type_seed_fields(TypeId t);   /* the private fields of an Array or Map type, from the prelude declaration */
-extern u32 array_decl, map_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
+extern u32 array_decl, map_decl, string_decl;   /* the generic prelude structs every Array(T) and Map(K, V) stands for */
 TypeId type_tparam(u32 index);
 TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
@@ -82,6 +82,8 @@ enum {
 	DF_PUB = 1, DF_MUT = 2, DF_RO = 4, DF_INLINE = 8, DF_BORROW = 16, DF_OWNPARAM = 32,
 	DF_CHECKED = 64, DF_BUSY = 128, DF_GENERIC = 256, DF_INSTANCE = 512,
 	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
+	DF_STACKVIEW = 4096,  /* local: may hold a view of stack bytes (a slice of a local fixed array), in any type */
+	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;
@@ -127,6 +129,10 @@ enum {
 	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL,
 	/* iteration */
 	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
+	/* constructors, reached only through a #builtin fn of the prelude: never a name in source */
+	BI_WITH_CAP, BI_WITH_LEN,
+	/* the mem:: namespace (move_out is above): names are "mem::at" and so on, never identifiers */
+	BI_MEM_AT, BI_MEM_ALLOC, BI_MEM_ALLOC_ZEROED, BI_MEM_WRITE, BI_MEM_COPY, BI_MEM_IS_NULL,
 	BI_COUNT
 };
 extern const char *bi_names[];
@@ -159,7 +165,7 @@ void sema_tables_grow(void);
 /* the program */
 extern u32 main_decl;
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
-extern u32 prelude_array_mod, prelude_map_mod;   /* std/array.pmr and std/map.pmr, loaded the same way */
+extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod;   /* std/array.pmr, std/map.pmr and std/string.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

@@ -5,7 +5,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
-u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE;
+u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE;
 VecU32 fn_order;
 VecU32 static_order;
 
@@ -31,9 +31,23 @@ const char *bi_names[] = {
 	"asin", "acos", "atan", "fmod", "sort",
 	"wrapping_add", "wrapping_sub", "wrapping_mul",
 	"each", "each_indexed", "range", "split", "chars",
+	"#with_cap", "#with_len",   /* not identifiers: only a #builtin fn reaches them */
+	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
 };
 static StrId bi_ids[BI_COUNT];
-static StrId bi_mem_ns;   /* the name mem, for mem::move_out */
+static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
+
+/* the builtin a mem:: name stands for, or 0 */
+static int mem_builtin(StrId name) {
+	const char *s = str_of(name);
+	if (!strcmp(s, "move_out")) return BI_MOVE_OUT;
+	for (int b = BI_MEM_AT; b < BI_COUNT; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
+	return 0;
+}
+/* the builtins whose call carries #unsafe */
+static int bi_is_marked(int b) {
+	return b == BI_FORGET || b == BI_MOVE_OUT || b == BI_MEM_AT || b == BI_MEM_ALLOC || b == BI_MEM_ALLOC_ZEROED || b == BI_MEM_WRITE || b == BI_MEM_COPY;
+}
 
 /* ---- module scope: (module, name) -> decl ---- */
 static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
@@ -94,6 +108,7 @@ static const char *mod_shown(u32 m) {
 	if (m == prelude_mod) return "str";
 	if (m == prelude_array_mod) return "array";
 	if (m == prelude_map_mod) return "map";
+	if (m == prelude_string_mod) return "string";
 	return str_of(mods.v[m].name);
 }
 
@@ -372,6 +387,28 @@ static void bind_prelude_generic(u32 d, u32 n, int is_array) {
 	for (u32 t = 0; t < types.n; t++) if (types.v[t].kind == (is_array ? TY_ARRAY : TY_MAP) && types.v[t].decl == NONE) types.v[t].decl = d;
 }
 
+/* #builtin fn: no body, the compiler runs its own code for the call. Only the prelude has them, and only
+   the names below, each for the type its module declares. */
+static void bind_builtin_fn(u32 d, u32 n, u32 mi) {
+	static const struct { u32 *mod; const char *name; int bi; } known[] = {
+		{&prelude_array_mod, "with_cap", BI_WITH_CAP}, {&prelude_array_mod, "with_len", BI_WITH_LEN}, {&prelude_array_mod, "slice", BI_SLICE},
+		{&prelude_map_mod, "with_cap", BI_WITH_CAP},
+		{&prelude_string_mod, "with_cap", BI_WITH_CAP}, {&prelude_string_mod, "slice", BI_SLICE},
+		{&prelude_mod, "slice", BI_SLICE},
+	};
+	StrId name = decls.v[d].name;
+	if (mi != prelude_mod && mi != prelude_array_mod && mi != prelude_map_mod && mi != prelude_string_mod) {
+		error_at(NT(n), "#builtin fn is only for the std prelude");
+		return;
+	}
+	for (u32 i = 0; i < sizeof known / sizeof *known; i++)
+		if (*known[i].mod == mi && name == intern_c(known[i].name)) {
+			decls.v[d].flags |= DF_BUILTIN; decls.v[d].aux2 = (u32)known[i].bi;
+			return;
+		}
+	error_at(NT(n), "the compiler has no builtin %s for this module", str_of(name));
+}
+
 static void collect_module(u32 mi) {
 	cur_mod = mi;
 	u32 root = mods.v[mi].root;
@@ -401,7 +438,8 @@ static void collect_module(u32 mi) {
 		int is_prelude_str = mi == prelude_mod && kind == D_TYPE && name == S_Str;
 		int is_prelude_array = mi == prelude_array_mod && kind == D_TYPE && name == S_Array;
 		int is_prelude_map = mi == prelude_map_mod && kind == D_TYPE && name == S_Map;
-		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str && !is_prelude_array && !is_prelude_map) error_at(NT(n), "%s is a builtin type", str_of(name));
+		int is_prelude_string = mi == prelude_string_mod && kind == D_TYPE && name == S_String;
+		if (kind == D_TYPE && is_builtin_type_name(name) && !is_prelude_str && !is_prelude_array && !is_prelude_map && !is_prelude_string) error_at(NT(n), "%s is a builtin type", str_of(name));
 		u32 d = new_decl(kind, mi, name, n, NT(n));
 		if (NF(n) & F_PUB) decls.v[d].flags |= DF_PUB;
 		if (kind == D_STATIC && (NF(n) & F_MUT)) decls.v[d].flags |= DF_MUT;
@@ -409,13 +447,17 @@ static void collect_module(u32 mi) {
 		mtab_put(mi, name, d);
 		node_ref[n] = d;
 		if (is_prelude_array || is_prelude_map) bind_prelude_generic(d, n, is_prelude_array);
+		if (kind == D_FN && NX(n)) bind_builtin_fn(d, n, mi);
 		u32 grec, gft;
 		if ((kind == D_TYPE || kind == D_FN) && generic_params(n, &grec, &gft)) {
 			/* generic: nothing to resolve until it is instantiated */
 			decls.v[d].flags |= DF_GENERIC;
 			continue;
 		}
-		if (is_prelude_str) {
+		if (is_prelude_string) {
+			if (NK(n) != N_STRUCT) error_at(NT(n), "String in the prelude must be a struct");
+			decls.v[d].type = T_STRING_ID; types.v[T_STRING_ID].decl = d; string_decl = d;
+		} else if (is_prelude_str) {
 			/* the declaration of Str is THE Str: the builtin type id stands for this struct */
 			if (NK(n) != N_STRUCT) error_at(NT(n), "Str in the prelude must be a struct");
 			decls.v[d].type = T_STR_ID; types.v[T_STR_ID].decl = d;
@@ -466,6 +508,18 @@ static void fill_type(u32 d, TypeId t) {
 			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type && !(NF(f) & F_PUB);
 		}
 		if (!same) error_at(decls.v[d].tok, "Str is declared as struct Str { ptr: *u8, len: int }, both fields private");
+		cur_mod = save_mod;
+		return;
+	}
+	if (t == T_STRING_ID) {
+		u32 start = NA(n), count = NB(n);
+		int same = NK(n) == N_STRUCT && count == 3;
+		for (u32 i = 0; same && i < 3; i++) {
+			u32 f = extra.v[start + i];
+			TField want = tfields.v[types.v[T_STRING_ID].fields + i];
+			same = TOKSTR(NT(f)) == want.name && resolve_type(NA(f)) == want.type && !(NF(f) & F_PUB);
+		}
+		if (!same) error_at(decls.v[d].tok, "String is declared as struct String { ptr: *mut u8, len: int, cap: int }, all private");
 		cur_mod = save_mod;
 		return;
 	}
@@ -1011,6 +1065,7 @@ static int value_depth(u32 n) {
 			/* copy allocates in the enclosing arena; some/ok/err only wrap their argument */
 			if (b == BI_COPY) return arena_depth ? (int)arena_depth - 1 : 0;
 			if ((b == BI_SOME || b == BI_OK || b == BI_ERR) && rec != NONE && extra.v[rec] == 1) return value_depth(extra.v[rec + 1]);
+			if (b == BI_MEM_AT && rec != NONE) return value_depth(extra.v[rec + 1]);   /* points where p points */
 		}
 		break;
 	}
@@ -1071,7 +1126,7 @@ static int stack_addr(u32 n) {
 	if (n == NONE) return 0;
 	switch (NK(n)) {
 	case N_ADDR: return place_on_stack(NA(n)) || stack_addr(NA(n));
-	case N_MARK: return stack_addr(NA(n));
+	case N_MARK: case N_UNSAFE: return stack_addr(NA(n));
 	case N_IDENT: case N_FIELDX: case N_INDEX: {
 		u32 r = place_local_root(n);
 		return r != NONE && (decls.v[r].flags & DF_STACKPTR);
@@ -1098,15 +1153,100 @@ static int stack_addr(u32 n) {
 	}
 	return 0;
 }
+/* ---- views of stack bytes: x.slice(i, j) of a local [N]T ----
+   A second taint besides the pointer one. The view is an Array(T) whose buffer is the local array itself, so it
+   is dangerous in any type that holds memory: an Array, a Str made from it with Str.from_bytes, a struct of
+   those. It travels through lets, sets, struct literals and any call that receives it and returns memory.
+   A pointer to a local Array or Str header is not a view: what such a header points to is arena memory. */
+
+/* is this place's memory in the current function's stack frame? Unlike place_on_stack it looks through a
+   pointer that is itself known to point into the frame, and a temporary lives there too. */
+static int place_stack_mem(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: return is_local_decl(node_ref[n]);
+	case N_MARK: return place_stack_mem(NA(n));
+	case N_FIELDX: return (node_cfl[n] & C_AUTODEREF) ? stack_addr(NA(n)) : place_stack_mem(NA(n));
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		if (bt == NONE) return 0;
+		if (types.v[bt].kind == TY_PTR) return stack_addr(NA(n));
+		return types.v[bt].kind == TY_FIXED && place_stack_mem(NA(n));
+	}
+	case N_DEREF: return stack_addr(NA(n));
+	case N_STR: return 0;
+	}
+	return !is_place(n);   /* a temporary */
+}
+/* is this place a fixed array, or an element of one? */
+static int is_fixed_bytes(u32 n) {
+	while (NK(n) == N_MARK) n = NA(n);
+	if (NK(n) == N_INDEX) { TypeId bt = node_type[NA(n)]; return bt != NONE && types.v[bt].kind == TY_FIXED; }
+	TypeId t = node_type[n];
+	return t != NONE && types.v[t].kind == TY_FIXED;
+}
+static int stack_view(u32 n) {
+	if (n == NONE) return 0;
+	switch (NK(n)) {
+	case N_ADDR: {
+		u32 pl = NA(n);
+		if (is_fixed_bytes(pl) && place_stack_mem(pl)) return 1;   /* &buf, &buf[i] of a local array */
+		u32 r = place_local_root(pl);
+		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);     /* a pointer to a local that holds a view */
+	}
+	case N_MARK: case N_UNSAFE: case N_NAMED: return stack_view(NA(n));
+	case N_IDENT: case N_FIELDX: case N_INDEX: {
+		u32 r = place_local_root(n);
+		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);
+	}
+	case N_IF: return NB(n) != NONE && (stack_view(extra.v[NB(n)]) || stack_view(extra.v[NB(n) + 1]));
+	case N_ARRAYLIT: case N_FIXEDLIT: {
+		if (NK(n) == N_ARRAYLIT) { for (u32 i = 0; i < NB(n); i++) if (stack_view(extra.v[NA(n) + i])) return 1; return 0; }
+		u32 rec = NB(n), cnt = extra.v[rec + 1];
+		for (u32 i = 0; i < cnt; i++) if (stack_view(extra.v[rec + 2 + i])) return 1;
+		return 0;
+	}
+	case N_ANONLIT: { for (u32 i = 0; i < NB(n); i++) if (stack_view(extra.v[NA(n) + i])) return 1; return 0; }
+	case N_CALL: case N_DOTCALL: {
+		TypeId t = node_type[n];
+		if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM)) return 0;
+		if (node_cfl[n] & C_BUILTIN) {
+			u32 b = node_ref[n];
+			if (b == BI_COPY || b == BI_FMT) return 0;   /* fresh memory */
+			if (b == BI_SLICE) {
+				/* the source of a view: a slice of a fixed array that lives in this frame */
+				u32 rec = node_aux[n];
+				u32 recv = rec != NONE && extra.v[rec] ? extra.v[rec + 1] : NONE;
+				if (recv != NONE) {
+					TypeId rt = node_type[recv];
+					if (rt != NONE && types.v[rt].kind == TY_FIXED) return place_stack_mem(recv);
+					if (rt != NONE && types.v[rt].kind == TY_PTR && types.v[types.v[rt].a].kind == TY_FIXED) return stack_addr(recv) || stack_view(recv);
+				}
+			}
+		}
+		if (NK(n) == N_DOTCALL && stack_view(NA(n))) return 1;
+		u32 rec = NB(n);
+		if (rec == NONE) return 0;
+		for (u32 i = 0; i < extra.v[rec]; i++) if (stack_view(extra.v[rec + 1 + i])) return 1;
+		return 0;
+	}
+	}
+	return 0;
+}
+
 /* place: where the value goes, or NONE for a return or a container element */
 static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok) {
-	if (t == NONE || !type_has_ptr(t) || !stack_addr(val)) return;
+	if (t == NONE) return;
+	int ptr = type_has_ptr(t) && stack_addr(val);
+	int view = (types.v[t].flags & TF_HOLDS_MEM) && stack_view(val);
+	if (!ptr && !view) return;
 	if (place != NONE && place_on_stack(place)) {
 		u32 r = place_local_root(place);
-		if (r != NONE) decls.v[r].flags |= DF_STACKPTR;
+		if (r != NONE) decls.v[r].flags |= (ptr ? DF_STACKPTR : 0) | (view ? DF_STACKVIEW : 0);
 		return;
 	}
-	error_at(tok, place == NONE ? "this points into a local variable, which ends with the function"
+	if (view) error_at(tok, place == NONE ? "this is a view of a local array, which ends with the function"
+		: "a view of a local array cannot be stored here: it would outlive the function");
+	else error_at(tok, place == NONE ? "this points into a local variable, which ends with the function"
 		: "a pointer into a local variable cannot be stored here: it would outlive the function");
 }
 
@@ -1381,15 +1521,6 @@ static int field_visible(TypeId t, int idx, u32 tok) {
 	return 0;
 }
 
-static TypeId builtin_field(TypeId bt, StrId f, u32 *off) {
-	int k = types.v[bt].kind;
-	if (k == TY_STRING || k == TY_ARRAY) {
-		/* an Array's or String's buffer is writable through a writable header */
-		if (f == S_ptr) { *off = 0; return type_ptr(k == TY_ARRAY ? types.v[bt].a : T_U8_ID, 1); }
-	}
-	return NONE;
-}
-
 static TypeId check_field(u32 n) {
 	/* the base is not read as a whole: the field's own path decides what is checked */
 	int sup = suppress_use;
@@ -1408,11 +1539,11 @@ static TypeId check_field(u32 n) {
 	TypeId ft = NONE;
 	if (types.v[bt].kind == TY_ARRAY || types.v[bt].kind == TY_MAP) type_seed_fields(bt);   /* the prelude's private fields */
 	Type *b = &types.v[bt];
-	if (b->kind == TY_STRUCT || b->kind == TY_STR || b->kind == TY_ARRAY || b->kind == TY_MAP) {
+	if (b->kind == TY_STRUCT || b->kind == TY_STR || b->kind == TY_STRING || b->kind == TY_ARRAY || b->kind == TY_MAP) {
 		int idx = -1;
 		ft = tfield_type(bt, f, &off, &idx);
 		if (ft != NONE && !field_visible(bt, idx, NT(n))) return set_type(n, T_BAD_ID);
-	} else ft = builtin_field(bt, f, &off);
+	}
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
 		if (b->kind == TY_UNION) error_at(NT(n), "%s is a union; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
@@ -1707,6 +1838,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 }
 
 static TypeId check_builtin(u32 n, int bi, TypeId exp);
+static TypeId ctor_written = NONE;   /* the type of the constructor call being checked: with_cap and with_len build it */
 static TypeId check_constructor(u32 n, u32 tyref, TypeId exp);
 
 static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
@@ -2013,7 +2145,7 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_ARRAY || ty->kind == TY_MAP) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
@@ -2038,6 +2170,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (td < 0 && first == S_Str && NA(tyname) == NONE && prelude_mod != NONE) { td = module_lookup(prelude_mod, S_Str); mod = prelude_mod; }
 	if (td < 0 && first == S_Array && NA(tyname) == NONE && array_decl != NONE) { td = (int)array_decl; mod = prelude_array_mod; }
 	if (td < 0 && first == S_Map && NA(tyname) == NONE && map_decl != NONE) { td = (int)map_decl; mod = prelude_map_mod; }
+	if (td < 0 && first == S_String && NA(tyname) == NONE && string_decl != NONE) { td = (int)string_decl; mod = prelude_string_mod; }
 	if (td < 0 || decls.v[td].kind != D_TYPE) {
 		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
 		else error_at(NT(tyname), "unknown type %s", str_of(first));
@@ -2065,6 +2198,21 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (!(decls.v[td].flags & DF_GENERIC)) written = decls.v[td].type;
 	else if (nargs) { written = resolve_type_name(tyname, 1); if (types.v[written].kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); } }
 	set_type(recv, written != NONE ? written : T_BAD_ID);
+	if (decls.v[fd].flags & DF_BUILTIN) {
+		/* Array(T).with_cap(n) and friends: the compiler's own constructor, the type as written is the result */
+		int bi = (int)decls.v[fd].aux2;
+		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN) {
+			error_at(NT(n), "%s is not a constructor, call it on a value: x.%s(...)", str_of(fname), str_of(fname));
+			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+		}
+		if (written == NONE) {
+			error_at(NT(n), "%s.%s needs its type arguments: %s(...).%s(n)", str_of(first), str_of(fname), str_of(first), str_of(fname));
+			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+		}
+		ctor_written = written;
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi; in_unsafe = mark;
+		return check_builtin(n, bi, exp);
+	}
 	if (written != NONE && (decls.v[fd].flags & DF_GENERIC)) {
 		TypeId seed[16]; for (u32 i = 0; i < 16; i++) seed[i] = NONE;
 		unify(base, written, seed);
@@ -2076,6 +2224,19 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (written != NONE && types.v[rt].kind != TY_BAD && ctor_base(rt) != written)
 		error_at(NT(n), "%s.%s returns %s, not %s", str_of(first), str_of(fname), type_str(rt), type_str(written));
 	return rt;
+}
+
+/* a #builtin fn is reached as Type.name(...) or x.name(...), never by its own name */
+static void builtin_fn_misuse(u32 n, u32 d) {
+	StrId name = decls.v[d].name;
+	if (decls.v[d].aux2 == BI_SLICE) error_at(NT(n), "slice(x, i, j) is gone: write x.slice(i, j)");
+	else error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
+	check_args_loose(0, 0);
+}
+/* can x.slice(a, b) take a receiver of this type without a prelude function: a [N]T or a pointer to one */
+static int fixed_slice_recv(TypeId t) {
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	return types.v[t].kind == TY_FIXED;
 }
 
 static TypeId check_call(u32 n, TypeId exp) {
@@ -2090,9 +2251,13 @@ static TypeId check_call(u32 n, TypeId exp) {
 		gather_args(n, recv);
 		if (d != NONE) {
 			in_unsafe = mark;
+			if (decls.v[d].flags & DF_BUILTIN) { int b = (int)decls.v[d].aux2; node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; return check_builtin(n, b, exp); }
 			return finish_user_call(n, d, exp);
 		}
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
+			if (b == BI_SLICE && !fixed_slice_recv(rt)) break;   /* slice belongs to Array, Str and String, and a fixed array */
+			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp);
+		}
 		error_at(NT(n), "no %s for %s in this module or %s's module", str_of(name), type_str(rt), type_str(rt));
 		check_args_loose(1, 0);
 		return set_type(n, T_BAD_ID);
@@ -2125,11 +2290,13 @@ static TypeId check_call(u32 n, TypeId exp) {
 		if (d < 0) d = module_lookup(cur_mod, name);
 		if (d >= 0) {
 			Decl *dd = &decls.v[d];
+			if (dd->kind == D_FN && (dd->flags & DF_BUILTIN)) { builtin_fn_misuse(n, (u32)d); return set_type(n, T_BAD_ID); }
 			if (dd->kind == D_FN || dd->kind == D_EXTERN) { node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
 			error_at(NT(callee), "%s is not a function", str_of(name));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
+		if (name == bi_ids[BI_SLICE]) { error_at(NT(callee), "slice(x, i, j) is gone: write x.slice(i, j)"); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
@@ -2137,13 +2304,14 @@ static TypeId check_call(u32 n, TypeId exp) {
 	}
 	if (NK(callee) == N_QUAL && NA(callee) == bi_mem_ns && module_lookup(cur_mod, NA(callee)) < 0) {
 		/* the builtin namespace mem::, no import needed; an imported module named mem wins */
-		if (NB(callee) != bi_ids[BI_MOVE_OUT]) {
+		int mb = mem_builtin(NB(callee));
+		if (!mb) {
 			error_at(NT(callee), "mem has no function %s", str_of(NB(callee)));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_MOVE_OUT; in_unsafe = mark;
-		return check_builtin(n, BI_MOVE_OUT, exp);
+		node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)mb; in_unsafe = mark;
+		return check_builtin(n, mb, exp);
 	}
 	if (NK(callee) == N_QUAL) {
 		u32 m = lookup_import(cur_mod, NA(callee), NT(callee));
@@ -2154,6 +2322,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		visible((u32)d, NT(callee));
+		if (decls.v[d].flags & DF_BUILTIN) { builtin_fn_misuse(n, (u32)d); return set_type(n, T_BAD_ID); }
 		node_ref[callee] = (u32)d;
 		in_unsafe = mark;
 		return finish_user_call(n, (u32)d, exp);
@@ -2165,10 +2334,23 @@ static TypeId check_call(u32 n, TypeId exp) {
 static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	if (NF(n) & F_TARGS) error_at(NT(n), "a type's arguments go in parentheses, Pair(int, Str), not brackets");
 	u32 gd = generic_type_decl(NA(tyref));
-	TypeId t = gd != NONE ? infer_constructor(NA(tyref), gd, call_args, call_nargs, exp) : resolve_type_name(NA(tyref), 1);
+	TypeId t;
+	if (gd != NONE) {
+		/* inferring peeks at the arguments, and a nested call gathers its own into call_args: keep ours */
+		u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
+		memcpy(keep, call_args, cn0 * sizeof *keep);
+		t = infer_constructor(NA(tyref), gd, keep, cn0, exp);
+		argbuf.n = 0; for (u32 i = 0; i < cn0; i++) vpush(argbuf, keep[i]);
+		call_args = argbuf.v; call_nargs = cn0;
+		free(keep);
+	} else t = resolve_type_name(NA(tyref), 1);
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
+	if (ty->kind == TY_STRING) {
+		error_at(NT(n), call_nargs == 1 && NK(call_args[0]) == N_NAMED && !strcmp(str_of(TOKSTR(NT(call_args[0]))), "cap") ? "String(cap = n) is gone: write String.with_cap(n)" : "a String is made with String.with_cap(n)");
+		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
+	}
 	if (ty->kind != TY_STRUCT && ty->kind != TY_STR && ty->kind != TY_ARRAY && ty->kind != TY_MAP) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
@@ -2316,7 +2498,7 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
-	if (NF(n) & F_TARGS) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
+	if ((NF(n) & F_TARGS) && bi != BI_MEM_ALLOC && bi != BI_MEM_ALLOC_ZEROED) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
 	const char *nm = bi_names[bi];
 	int unsafe_here = in_unsafe;
 	in_unsafe = 0;
@@ -2412,6 +2594,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		int k = types.v[c].kind;
 		if (k == TY_ARRAY) { if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements"); r = c; }
 		else if (k == TY_STR || k == TY_STRING) r = T_STR_ID;
+		else if (k == TY_FIXED) {
+			/* a view of the elements of [N]T: an Array(T) whose buffer is the array itself */
+			if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements");
+			r = type_array(types.v[c].a);
+		}
 		else { if (k != TY_BAD) error_at(NT(n), "slice of %s", type_str(c)); r = T_BAD_ID; }
 		break;
 	}
@@ -2543,6 +2730,76 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
 		r = t; break;
+	}
+	case BI_WITH_CAP: case BI_WITH_LEN: {
+		TypeId cw = ctor_written; ctor_written = NONE;
+		const char *cn_ = nm + 1;   /* the table says #with_cap */
+		if (cw == NONE) {
+			error_at(NT(n), "%s is a constructor: write Array(T).%s(n)", cn_, cn_);
+			for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+			r = T_BAD_ID; break;
+		}
+		if (!argc_is(n, 1, cn_)) return set_type(n, T_BAD_ID);
+		if (bi == BI_WITH_LEN && types.v[cw].kind == TY_ARRAY && type_is_own(types.v[cw].a)) error_at(NT(n), "with_len fills with zero values; own elements must be pushed");
+		check_value(A[0], T_INT_ID, MV_BORROW);
+		r = cw; break;
+	}
+	case BI_MEM_AT: case BI_MEM_ALLOC: case BI_MEM_ALLOC_ZEROED: case BI_MEM_WRITE: case BI_MEM_COPY: {
+		if (!unsafe_here) { error_at(NT(n), "%s is unsafe, write #unsafe %s(...)", nm, nm); }
+		if (bi == BI_MEM_AT) {
+			/* the address of element i from p, in elements: *T gives *T, *mut T gives *mut T */
+			if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+			TypeId pt = check_value(A[0], NONE, MV_BORROW);
+			check_value(A[1], T_INT_ID, MV_BORROW);
+			if (types.v[pt].kind == TY_PTR) { type_layout(types.v[pt].a, NT(n)); r = pt; }
+			else { if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::at takes a pointer, not %s", type_str(pt)); r = T_BAD_ID; }
+		} else if (bi == BI_MEM_ALLOC || bi == BI_MEM_ALLOC_ZEROED) {
+			/* room for n values of T in the current arena: mem::alloc[T](n) */
+			u32 rec = NB(n), na = extra.v[rec];
+			if (!(NF(n) & F_TARGS) || extra.v[rec + 1 + na] != 1) {
+				error_at(NT(n), "%s needs the type it makes room for: %s[T](n)", nm, nm);
+				for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
+				r = T_BAD_ID; break;
+			}
+			TypeId et = resolve_type(extra.v[rec + 2 + na]);
+			if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+			check_value(A[0], T_INT_ID, MV_BORROW);
+			if (types.v[et].kind == TY_BAD) { r = T_BAD_ID; break; }
+			type_layout(et, NT(n));
+			r = type_ptr(et, 1);
+		} else if (bi == BI_MEM_WRITE) {
+			/* x moves into the memory at p; what was there is neither read nor ended */
+			if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
+			TypeId pt = check_value(A[0], NONE, MV_BORROW);
+			if (types.v[pt].kind != TY_PTR || !types.v[pt].b) {
+				if (types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::write takes a *mut T, not %s", type_str(pt));
+				check_expr(A[1], NONE);
+				break;
+			}
+			TypeId et = types.v[pt].a;
+			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
+			check_launder(A[1], vt, NT(A[1]));
+			check_escape(A[1], vt, 0, NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
+		} else {
+			/* n elements from src to dst, overlapping or not */
+			if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
+			TypeId dt = check_value(A[0], NONE, MV_BORROW), st = check_value(A[1], NONE, MV_BORROW);
+			check_value(A[2], T_INT_ID, MV_BORROW);
+			if (types.v[dt].kind != TY_PTR || !types.v[dt].b) { if (types.v[dt].kind != TY_BAD) error_at(NT(A[0]), "mem::copy writes to a *mut T, not %s", type_str(dt)); break; }
+			if (types.v[st].kind != TY_PTR) { if (types.v[st].kind != TY_BAD) error_at(NT(A[1]), "mem::copy reads from a *T, not %s", type_str(st)); break; }
+			if (types.v[dt].a != types.v[st].a) { error_at(NT(n), "mem::copy between %s and %s: both sides must point to the same type", type_str(dt), type_str(st)); break; }
+			if (type_is_own(types.v[dt].a)) error_at(NT(n), "mem::copy of own %s would duplicate them, move each with mem::move_out and mem::write", type_str(types.v[dt].a));
+			type_layout(types.v[dt].a, NT(n));
+		}
+		break;
+	}
+	case BI_MEM_IS_NULL: {
+		/* p is the null pointer: no mark, nothing is read */
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind != TY_PTR && types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::is_null takes a pointer, not %s", type_str(pt));
+		r = T_BOOL_ID;
+		break;
 	}
 	case BI_MOVE_OUT: {
 		/* the T at p, moved out bit for bit: a fresh owned value. p is left as it was. */
@@ -2933,6 +3190,7 @@ static void check_iflet(u32 n) {
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
+	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	check_block(then);
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");
@@ -2979,31 +3237,6 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 	acc_add(&acc, limit, NT(rhs), "the orelse branch");
 	acc_finish(&acc);
 	return set_type(n, T);
-}
-
-static TypeId check_newcont(u32 n) {
-	u32 rec = NA(n);
-	u32 nty = extra.v[rec];
-	TypeId tys[2] = {T_BAD_ID, T_BAD_ID};
-	for (u32 i = 0; i < nty && i < 2; i++) tys[i] = resolve_type(extra.v[rec + 1 + i]);
-	u32 na = extra.v[rec + 1 + nty];
-	const char *nm = str_of(TOKSTR(NT(n)));
-	TypeId t;
-	if (nm[0] == 'A') t = type_array(tys[0]);
-	else if (nm[0] == 'M') { t = type_map(tys[0], tys[1]); if (type_is_own(tys[0])) error_at(NT(n), "Map keys must be plain"); }
-	else t = T_STRING_ID;
-	int got = 0;
-	for (u32 i = 0; i < na; i++) {
-		u32 a = extra.v[rec + 2 + nty + i];
-		if (NK(a) != N_NAMED) { error_at(NT(a), "write %s(..., cap = n)", nm); check_expr(a, NONE); continue; }
-		const char *an = str_of(TOKSTR(NT(a)));
-		if (strcmp(an, "cap") && !(strcmp(an, "len") == 0 && nm[0] != 'M' && nm[0] != 'P')) error_at(NT(a), "%s takes cap = n%s", nm, nm[0] != 'M' && nm[0] != 'P' ? " or len = n" : "");
-		if (!strcmp(an, "len") && nm[0] == 'A' && type_is_own(tys[0])) error_at(NT(a), "len = n fills with zero values; own elements must be pushed");
-		check_value(NA(a), T_INT_ID, MV_BORROW);
-		got++;
-	}
-	if (!got) error_at(NT(n), "%s needs a capacity: %s(..., cap = n)", nm, nm);
-	return set_type(n, t);
 }
 
 /* [N]T(fill = x) and [N]T[a, b, c], and a plain [a, b, c] where a [N]T is expected */
@@ -3161,7 +3394,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	sema_tables_grow();
 	int k = NK(n);
 	if (k != N_FIELDX && k != N_INDEX && k != N_DEREF) write_ctx = 0;
-	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_NEWCONT || k == N_ARRAYLIT || k == N_FIXEDLIT || k == N_ANONLIT ||
+	if ((node_cfl[n] & 4096) && (k == N_CALL || k == N_DOTCALL || k == N_ARRAYLIT || k == N_FIXEDLIT || k == N_ANONLIT ||
 		k == N_IF || k == N_MATCH || k == N_ORELSE || k == N_CAST || k == N_UNSAFE || k == N_BIN))
 		return node_type[n];
 	int sup = suppress_use;
@@ -3278,7 +3511,6 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	case N_IF: t = check_if(n, exp, 1); break;
 	case N_MATCH: t = check_match(n, exp, 1); break;
 	case N_ORELSE: t = check_orelse(n, exp); break;
-	case N_NEWCONT: t = check_newcont(n); break;
 	case N_ARRAYLIT: t = check_arraylit(n, exp); break;
 	case N_FIXEDLIT: t = check_fixedlit(n); break;
 	case N_ANONLIT: t = check_anonlit(n, exp); break;
@@ -3291,9 +3523,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		in_unsafe = 1;
 		t = check_expr(in, exp);
 		if (in_unsafe) { in_unsafe = 0; }
-		int is_forget = (node_cfl[in] & C_BUILTIN) && (node_ref[in] == BI_FORGET || node_ref[in] == BI_MOVE_OUT);
+		int is_forget = (node_cfl[in] & C_BUILTIN) && bi_is_marked((int)node_ref[in]);
 		int user = node_ref[in] != NONE && !(node_cfl[in] & C_BUILTIN) && (decls.v[node_ref[in]].kind == D_EXTERN || (decls.v[node_ref[in]].kind == D_FN && sigs.v[decls.v[node_ref[in]].aux].is_unsafe));
-		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or mem::move_out");
+		if (!is_forget && !user) error_at(NT(n), "#unsafe marks a call to an extern, an #unsafe fn, forget or an unsafe mem:: function");
 		t = set_type(n, t);
 		break;
 	}
@@ -3376,6 +3608,7 @@ static void check_let(u32 n) {
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKPTR;
+	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM) && stack_view(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	node_type[n] = dt;
 }
 
@@ -3923,7 +4156,7 @@ void check_program(void) {
 		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
 			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
 	}
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & DF_GENERIC)) {
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN))) {
 		check_fn(d);
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
 	}

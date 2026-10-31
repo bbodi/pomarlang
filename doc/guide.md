@@ -182,10 +182,10 @@ let old = replace(&mut p.name, own new)     // take an own field out through a p
 Everything allocates from the current arena; nothing is freed one by one.
 
 ```
-let a = Array(int, cap = 100)    // fixed capacity, push past it panics
-let g = Array(u8, len = 1000)    // len = n: n zeroed elements
-let m = Map(Str, int, cap = 64)
-let s = String(cap = 256)
+let a = Array(int).with_cap(100)    // fixed capacity, push past it panics
+let g = Array(u8).with_len(1000)    // len = n: n zeroed elements
+let m = Map(Str, int).with_cap(64)
+let s = String.with_cap(256)
 let ships: pool::Pool(Ship) = pool::make(100)   // std/pool: slots with handles, see below
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
@@ -205,7 +205,7 @@ a compile error.
 
 ## Builtins
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize slice`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
@@ -213,7 +213,7 @@ a compile error.
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
-| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe Array(T).from_ptr(p, n)` |
+| Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
 
 ## Pools and index overloading
@@ -262,7 +262,7 @@ from bytes you already have with the constructors in that file:
 ```
 let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must stay valid
 let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
-let c = Str.from_bytes(slice(buf, 2, 6))   // a part of it
+let c = Str.from_bytes(buf.slice(2, 6))   // a part of it
 let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
                                       // Str(ptr = p, len = n) is an error outside std/str: private fields
 ```
@@ -274,9 +274,13 @@ let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 byt
 Like `Str`, `Array` and `Map` are declared in the prelude, in `std/array.pmr` and
 `std/map.pmr`, and every `Array(X)` and `Map(K, V)` is the compiler's builtin type that
 declaration stands for. Their fields are private: `pub struct Array[T] { ptr: *mut T,
-len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int, cap = 8)`,
-`Array(u8, len = n)`, `Map(Str, int, cap = 32)`, literals, indexing and every builtin work as ever.
-Read the buffer with the accessors in `std/array.pmr`:
+len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int).with_cap(8)`,
+`Array(u8).with_len(n)`, `Map(Str, int).with_cap(32)` and `String.with_cap(64)` are the constructors:
+`#builtin` functions of the prelude (`pub #builtin fn with_cap[T](cap: int) -> Array(T)` and so on), which
+have no body, because the compiler supplies the code, and are allowed in the prelude only. The older
+`Array(int, cap = 8)`, `Array(u8, len = n)`, `Map(K, V, cap = n)` and `String(cap = n)` are gone and say what
+to write instead. `String` is in the prelude too, `std/string.pmr`, with private fields; `s.ptr()` is its
+read-only buffer address. Literals, indexing and every builtin work as ever. Read the buffer with the accessors in `std/array.pmr`:
 
 ```
 let p = a.ptr()              // *T, read-only: any Array, also an empty one

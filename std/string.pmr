@@ -1,0 +1,18 @@
+// String, the growable text buffer. This module is part of the prelude, like std/str.pmr: it is in every
+// program with no import. Every String is the compiler's builtin string type, whose layout this struct
+// states; push, push_str, len, cap, fmt and the like are builtins. The fields are private, so only this
+// module can open a String.
+
+pub struct String { ptr: *mut u8, len: int, cap: int }
+
+// An empty String with room for cap bytes, allocated in the current arena. It never grows: pushing
+// past cap panics.
+pub #builtin fn with_cap(cap: int) -> String
+
+// The bytes from..to as a Str sharing the String's buffer. Panics when the range is out of bounds.
+pub #builtin fn slice(s: *String, from: int, to: int) -> Str
+
+// The address of the first byte, read-only; it works on an empty String too.
+pub fn ptr(s: *String) -> *u8 {
+    return s.ptr
+}

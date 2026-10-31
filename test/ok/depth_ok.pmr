@@ -1,13 +1,13 @@
 // No false alarms: storing into statics and outer places is fine when the value is as old as the place.
 struct Holder { items: Array(int), label: Str }
 
-static mut cache = Array(int, cap = 4)
-static mut holder = Holder(items = Array(int, cap = 0), label = "")
-static mut names = Array(Str, cap = 4)
+static mut cache = Array(int).with_cap(4)
+static mut holder = Holder(items = Array(int).with_cap(0), label = "")
+static mut names = Array(Str).with_cap(4)
 
 // allocates in the caller's arena, which is depth 0 here
 fn remember() {
-    let mut tmp = Array(int, cap = 4)
+    let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 7)
     set cache = tmp
     set holder = Holder(items = tmp, label = fmt("l{}", 1))
@@ -16,7 +16,7 @@ fn remember() {
 
 // copy() goes to the enclosing arena, so the static may keep it
 fn remember_copy() {
-    let mut tmp = Array(int, cap = 4)
+    let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 9)
     set cache = copy(tmp)
     push(&mut names, copy(fmt("c{}", 2)))
@@ -28,15 +28,15 @@ fn main() {
     arena {
         remember_copy()
         // an inner place takes inner values
-        let mut inner = Array(Str, cap = 2)
+        let mut inner = Array(Str).with_cap(2)
         push(&mut inner, fmt("x{}", 3))
-        let mut m = Map(Str, Array(int), cap = 4)
-        let mut a = Array(int, cap = 1)
+        let mut m = Map(Str, Array(int)).with_cap(4)
+        let mut a = Array(int).with_cap(1)
         push(&mut a, 5)
         put(&mut m, "k", a)
         println("{} {}", inner[0], len(m))
         arena {
-            let mut deep = Array(Str, cap = 1)
+            let mut deep = Array(Str).with_cap(1)
             push(&mut deep, copy(fmt("d{}", 4)))
             push(&mut inner, copy(deep[0]))
         }
