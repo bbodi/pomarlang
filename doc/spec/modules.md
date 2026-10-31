@@ -34,8 +34,9 @@ the command line.
 A module may be several files: `name.pmr` for every OS, and `name_<os>.pmr`
 for one. The suffixes are `linux`, `macos`, `windows`, `wasm` and `unix`
 (linux and macos). A build reads the shared file, then the `_unix` file on
-linux and macos, then the file for its own OS, and nothing else. `--target wasm`
-and `--target web` are the `wasm` OS.
+linux and macos, then the file for its own OS, and nothing else. The OS is the
+`--target`'s (`--target macos-arm64` reads the `_macos` files), else the host's;
+`--target wasm` and `--target web` are the `wasm` OS.
 
 ```
 lib/
@@ -78,7 +79,8 @@ because no other build reads the file. Their `only` and per-OS keys stay for
 a library name that differs by OS, where a whole file would be too much.
 
 `pomar check file.pmr --os windows` checks the files of another OS on any
-host. It only checks: a build is for the host's OS or for `--target wasm`.
+host, Windows included, which has no `--target` yet. It only checks: a build
+reads the files of its `--target`.
 
 Any file name ending in one of the suffixes is a file for that OS:
 `net_unix.pmr` is the unix file of module `net`, never a module of its own.

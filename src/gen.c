@@ -7,6 +7,7 @@
 
 static __thread tyg_module *M;
 int gen_release;               /* --release: unchecked casts */
+int gen_arch = -1, gen_os = -1, gen_dwarf;  /* --target: a tyg_arch and tyg_os, -1 for the host; DWARF debug info on Windows */
 static __thread tyg_proc *P;
 static __thread tyg_file *mod_file;
 
@@ -2855,7 +2856,8 @@ static void sym_name(u32 d, char *out, size_t cap) {
 static void *gen_worker(void *arg) {
 	Worker *w = arg;
 	tyg_target tg = tyg_host_target();
-	tg.debug_info = TYG_DEBUG_DEFAULT;
+	if (gen_arch >= 0) { tg.arch = (tyg_arch)gen_arch; tg.os = (tyg_os)gen_os; }
+	tg.debug_info = gen_dwarf ? TYG_DEBUG_DWARF : TYG_DEBUG_DEFAULT;
 	if (w->emit_c) tg.output = TYG_OUTPUT_C;
 	M = tyg_module_new(tg, mods.v[0].path);
 	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); w->failed = 1; return NULL; }

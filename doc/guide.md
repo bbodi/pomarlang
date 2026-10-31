@@ -23,7 +23,19 @@ make wasm                             # also builds the wasm32 runtime
 ./build/pomar build file.pmr --target web -o out/   # a page: out/index.html, out/pomar.js, out/file.wasm
 ./build/pomar build file.pmr --target web --preload data/   # also fetch data/ for std/os before main
 ./build/pomar run file.pmr --target web    # builds file-web/ and says how to serve it
+./build/pomar build file.pmr --target macos-arm64   # another machine: zig cc compiles the runtime and links
+./build/pomar run file.pmr --target linux-arm64     # runs under qemu-aarch64 (windows-x64 under wine)
 ```
+
+`--target` takes linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 too.
+tinygen writes the objects for that machine, and `zig cc` (on PATH) compiles the
+runtime and the `#c_source` files and links, so no SDK is needed for programs that
+only use libc. The runtime is compiled once per target and cached in `~/.cache/pomar`.
+`#library` names and `only =` follow the target. A library other than libc has to
+exist for the target, and `--cc=name` replaces zig with your own cross compiler.
+The target that is this machine builds as if `--target` were not given.
+Windows is not ready: the runtime has no Windows port yet. A glibc arm64 program
+needs an aarch64 sysroot under qemu (`QEMU_LD_PREFIX`).
 
 ## Names and lines
 
@@ -342,7 +354,7 @@ needs are declared in it with `#library`.
 
 Code for one OS goes in its own file, as in Go: module `sys` is `sys.pmr` plus
 `sys_linux.pmr`, `sys_macos.pmr`, `sys_windows.pmr`, `sys_wasm.pmr` (`--target wasm`/`web`)
-or `sys_unix.pmr` (linux and macos), whichever exist for the build. The files share private
+or `sys_unix.pmr` (linux and macos), whichever exist for the build's `--target` (else the host). The files share private
 names and imports, so `sys.pmr` calls a private `fn family()` that each OS file declares.
 `import "lib/sys_windows"` is an error; `pomar check file.pmr --os windows` checks another OS's files. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
@@ -439,7 +451,8 @@ Own C files are compiled for you, cached, and linked:
 ```
 
 The values are library names, never flags; the compiler spells them for the
-linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). Under `--target wasm`
+linker in use (`-lSDL2` for cc, `SDL2.lib` for MSVC). The OS is the `--target`'s,
+else this machine's. Under `--target wasm`
 they are skipped: the host provides the calls.
 
 Numbers, `bool`, pointers and plain structs cross. A struct goes by value, as an argument or a result,
