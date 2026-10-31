@@ -23,7 +23,7 @@ fn cstr(s: Str) -> Array(u8) {
     return b
 }
 
-fn check(w: int, h: int, comp: int, pixels: *Array(u8)) -> Nothing or BadPixels {
+fn check(w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or BadPixels {
     let need = w * h * comp
     if pixels.len() < need then return err(BadPixels(need = need, have = pixels.len()))
     return ok()
@@ -36,33 +36,33 @@ fn done(rc: i32, path: Str) -> Nothing or SaveError {
     return ok()
 }
 
-pub fn write_png(path: Str, w: int, h: int, comp: int, pixels: *Array(u8)) -> Nothing or SaveError {
+pub fn write_png(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
     return done(#unsafe png_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, w * comp)), path)
 }
 
-pub fn write_bmp(path: Str, w: int, h: int, comp: int, pixels: *Array(u8)) -> Nothing or SaveError {
+pub fn write_bmp(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
     return done(#unsafe bmp_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr()), path)
 }
 
-pub fn write_tga(path: Str, w: int, h: int, comp: int, pixels: *Array(u8)) -> Nothing or SaveError {
+pub fn write_tga(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
     return done(#unsafe tga_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr()), path)
 }
 
 // quality 1..100
-pub fn write_jpg(path: Str, w: int, h: int, comp: int, pixels: *Array(u8), quality: int) -> Nothing or SaveError {
+pub fn write_jpg(path: Str, w: int, h: int, comp: int, pixels: *[u8], quality: int) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
     return done(#unsafe jpg_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, quality)), path)
 }
 
 // The PNG file's bytes, without touching the disk.
-pub fn encode_png(w: int, h: int, comp: int, pixels: *Array(u8)) -> Array(u8) or EncodeError {
+pub fn encode_png(w: int, h: int, comp: int, pixels: *[u8]) -> Array(u8) or EncodeError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let mut n: i32 = 0
     let src = #unsafe png_to_mem(pixels.ptr(), #cast(i32, w * comp), #cast(i32, w), #cast(i32, h), #cast(i32, comp), &mut n)

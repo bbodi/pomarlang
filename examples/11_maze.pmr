@@ -31,7 +31,7 @@ fn find_char(c: u8) -> int {
 
 // Breadth-first: every edge costs one, so the first visit is the shortest.
 // `parent` records how each cell was reached, for drawing the path.
-fn bfs(start: int, goal: int, parent: *mut Array(i32)) -> int {
+fn bfs(start: int, goal: int, parent: *mut [i32]) -> int {
     let mut queue = Array(i32).with_cap(grid.len())
     push(&mut queue, #cast(i32, start))
     set parent[start] = #cast(i32, start)
@@ -113,7 +113,7 @@ fn heap_pop(h: *mut Array(Entry)) -> Entry {
 
 // Dijkstra: pop the cheapest frontier cell, relax its neighbours. Stale
 // heap entries (a cell reached again more cheaply) are skipped when popped.
-fn dijkstra(start: int, goal: int, parent: *mut Array(i32)) -> i32 {
+fn dijkstra(start: int, goal: int, parent: *mut [i32]) -> i32 {
     let mut dist = Array(i32).with_len(grid.len())
     for k in 0..dist.len() { set dist[k] = 1000000 }
     let mut heap = Array(Entry).with_cap(4096)
@@ -140,7 +140,7 @@ fn dijkstra(start: int, goal: int, parent: *mut Array(i32)) -> i32 {
 }
 
 // The cost of a found path, summed back along the parent links.
-fn path_cost(parent: *Array(i32), start: int, goal: int) -> i32 {
+fn path_cost(parent: *[i32], start: int, goal: int) -> i32 {
     let mut cost: i32 = 0
     let mut i = goal
     while i != start {
@@ -151,7 +151,7 @@ fn path_cost(parent: *Array(i32), start: int, goal: int) -> i32 {
 }
 
 // The maze with the found path drawn onto a copy of the grid.
-fn show(parent: *Array(i32), start: int, goal: int) {
+fn show(parent: *[i32], start: int, goal: int) {
     let mut pic = Array(u8).with_cap(grid.len())
     for g in grid { push(&mut pic, g) }
     let mut i = goal

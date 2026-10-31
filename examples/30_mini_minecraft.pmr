@@ -626,7 +626,7 @@ fn craft_batches(recipe: int, all: bool) -> int {
 
 // Checks a header and the grid of block IDs, which starts `off` bytes into
 // `cells` and is `count` long, without touching the game.
-fn valid_save(g: *Game, cells: *Array(u8), off: int, count: int) -> bool {
+fn valid_save(g: *Game, cells: *[u8], off: int, count: int) -> bool {
     if count != VOLUME then return false
     if (g.version != 1) or (g.tool < 0) or (g.tool > 2) or (g.selected < 0) or (g.selected >= #cast(i32, SLOTS)) {
         return false
@@ -660,13 +660,13 @@ fn put32(out: *mut Array(u8), v: u32) {
     for i in 0..4 { push(mut out, #cast(u8, (v >> #cast(u32, i * 8)) & 0xff)) }
 }
 fn putf(out: *mut Array(u8), f: f32) { put32(mut out, #bitcast(u32, f)) }
-fn get32(img: *Array(u8), at: int) -> u32 {
+fn get32(img: *[u8], at: int) -> u32 {
     let mut v: u32 = 0
     for i in 0..4 { set v = v | (#cast(u32, img[at + i]) << #cast(u32, i * 8)) }
     return v
 }
-fn getf(img: *Array(u8), at: int) -> f32 { return #bitcast(f32, get32(img, at)) }
-fn geti(img: *Array(u8), at: int) -> i32 { return #bitcast(i32, get32(img, at)) }
+fn getf(img: *[u8], at: int) -> f32 { return #bitcast(f32, get32(img, at)) }
+fn geti(img: *[u8], at: int) -> i32 { return #bitcast(i32, get32(img, at)) }
 
 // Goose frames its header with to_bytes; here it is a fixed little-endian
 // record: version, seed, feet xyz, velocity, yaw, pitch, grounded, bag, tool, selected.
@@ -693,11 +693,11 @@ fn save_image() -> Array(u8) {
     putf(&mut image, day_time)
     return image
 }
-fn magic(img: *Array(u8), version: u8) -> bool {
+fn magic(img: *[u8], version: u8) -> bool {
     return (img[0] == c'G') and (img[1] == c'S') and (img[2] == c'M') and (img[3] == version)
 }
 // Loads the first `n` bytes of the image, or changes nothing and says false.
-fn restore(image: *Array(u8), n: int) -> bool {
+fn restore(image: *[u8], n: int) -> bool {
     // Validate both header and grid before changing anything in the game.
     let grid_end = 4 + HEADER + VOLUME
     if n < 4 then return false
@@ -1382,7 +1382,7 @@ fn bag_copy() -> Array(i32) {
     for i in 0..SLOTS { set c[i] = game.bag[i] }
     return c
 }
-fn same_bag(saved: *Array(i32)) -> bool {
+fn same_bag(saved: *[i32]) -> bool {
     for i in 0..SLOTS { if game.bag[i] != saved[i] then return false }
     return true
 }

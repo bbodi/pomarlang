@@ -226,7 +226,7 @@ chapter, section 5).
 | `Body.name: Str can't cross to C`              | 1a      |
 | `Wire can't cross to C, #packed does not match C's layout` | 1a |
 | `[4]f32 can't cross to C by value, put it in a struct` | 1a |
-| `Slice holds a pointer, so it can't cross to C by value under --target wasm ...` | 1a |
+| `Span holds a pointer, so it can't cross to C by value under --target wasm ...` | 1a |
 | `web::run takes the name of a fn(dt: f64) -> bool` | 4 |
 
 ## 6. The wasm host and JS libraries

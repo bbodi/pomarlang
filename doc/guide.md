@@ -47,7 +47,7 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   or module. A name with no lowercase letter and at least two capital letters is a value, for constants (`MAX`, `KEY_F1`, `GL_TRIANGLES`). Digits and underscores do not count as letters, so `T`, `F1`, `V2`, `A4` are type names (type parameters, variants).
 - Numeric types are lowercase: `int` (64-bit), `uint`, `i8 i16 i32 i64`,
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
-  `Array(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
+  `Array(T)`, `Slice(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
   (written `T or E` for short), `Nothing`, `Never`.
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
@@ -111,7 +111,11 @@ Pool(Ship).make(8)   // constructor call: fn make in the type's module, result T
                      // pool::Pool(Ship).make(8) binds T = Ship. Camel after the dot is a variant
 ```
 
-Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)`.
+Fields and indexes auto-dereference: `p.x`, `arr[i]` through `*Array(T)` or `*[T]`.
+
+A function that only reads the elements of an array takes `*[T]`, one that writes elements but keeps the length takes
+`*mut [T]`, and one that changes the length or capacity (`push`, `pop`, `clear`, `resize`) takes `*mut Array(T)`.
+`*[T]` is short for `*Slice(T)`, see Slices below.
 
 ## Structs, unions, errors
 
@@ -156,6 +160,7 @@ let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
 set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mut
 for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
+fn g(p: *[u8]) -> int { return len(p) }          // no number: a slice, which a [N]u8 passes to too (see Slices)
 static SIZE = 16              // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
 struct Board { cells: [SIZE]int }
 ```
@@ -223,7 +228,8 @@ copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
 A pointer into a local, like `&x` or `&x.field`, can be passed to calls and
 kept in other locals, but returning it or storing it anywhere longer-lived is
-a compile error.
+a compile error. So is a `Slice` cut from a local `[N]T` (`this is a view of a local array`); one cut from a local
+`Array` is fine, its buffer is in the arena.
 
 ## Builtins
 
@@ -234,7 +240,7 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)`, `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` or `sort(&mut a, { x, y => x < y })` (heapsort, not stable) |
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
@@ -324,7 +330,7 @@ from bytes you already have with the constructors in that file:
 
 ```
 let a = #unsafe Str.from_ptr(p, n)    // n bytes at p, no copy, no check: p must stay valid
-let b = Str.from_bytes(buf)           // all of an Array(u8), sharing its bytes
+let b = Str.from_bytes(buf)           // all of buf (an Array(u8), a [N]u8 or a slice), sharing its bytes
 let c = Str.from_bytes(buf.slice(2, 6))   // a part of it
 let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 bytes at most; a null p is ""
                                       // Str(ptr = p, len = n) is an error: the fields are private
@@ -354,7 +360,7 @@ Array(T)` and so on) with no body, because the compiler supplies the code. `#bui
 Literals, indexing and every builtin work as ever, and read the buffer with the accessors:
 
 ```
-let p = a.ptr()              // *T, read-only: any Array, also an empty one; s.ptr() on a Str or String
+let p = a.ptr()              // *T, read-only: any Array, [N]T or slice, also an empty one; s.ptr() on a Str or String
 f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not empty
 len(a)  a.len()  cap(a)      // a.ptr, a.len, a.cap as fields are private
 a.size()                     // len times the element's size, in bytes
@@ -368,11 +374,48 @@ checked against that signature, so `p` takes a `*T` (write `&x`, not `&mut x`; a
 Two notations exist only in these declarations: `values: ...` for the arguments of `println` and its kin, and
 `#any` for a parameter that no single type describes (the comparator block of `sort`, the result of `ok`).
 
+The builtins and `std/` follow one convention: a read-only parameter is never a `*Array(T)`. A function that reads
+elements takes `*[T]`, one that writes elements takes `*mut [T]`, only `push pop clear resize insert_at remove_at` and
+the like take `*mut Array(T)`, and `cap` stays on `*Array(T)`. A `String` is passed by value where it is only read.
+`*Map(K, V)` stays, and so does `*Array(T)` in a generic function that must also work for own elements: a by-value
+`Array(File)` or `Map(Str, File)` would be consumed by the call, and a slice of own elements does not exist.
+
+## Slices
+
+`Slice(T)` is a view of n elements that something else owns: `{ ptr, len }`, no capacity, no allocation. It is declared in
+`std/array.pmr` and written `Slice(T)`, or `*[T]` and `*mut [T]` for a pointer to one (`*[N]T`, with a number or an
+`ALL_CAPS` constant in the brackets, is still a pointer to a fixed array).
+
+```
+let mut a = [1, 2, 3, 4, 5]
+let s = a.slice(1, 3)               // Slice(int) [2, 3], shares a's buffer, bounds-checked
+println("{}", sum(s))               // fn sum(xs: *[int]) -> int
+let mut w = (&mut a).slice(1, 3)    // marked: a writable view
+set w[0] = 7                        // a is now [1, 7, 3, 4, 5]
+s.len  s.ptr  len(s)  s[i]  for x in s  for i, x in s  for p in &s  for mut p in &mut w
+copy(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.size()
+s.push(9)                           // error: Slice has no push
+```
+
+- **Mutability** is the usual one. `*[T]` and a `let` slice are read-only, `*mut [T]` and `let mut` are writable, and `ptr`
+  is a `*T` through a read-only path. `a.slice(i, j)` is read-only; `(&mut a).slice(i, j)` or `(mut p).slice(i, j)` writes.
+  A read-only view cannot be put in a `let mut`, a `set`, a container or a `return`.
+- **`ptr` and `len` are public fields**: read and `set` them like a struct's. Writing `len` can break the bounds checks
+  of that slice, which is the only thing it can break. No `#unsafe`.
+- **Conversions** at a `*[T]` parameter: an `Array(T)`, a `[N]T` or a slice; also a `Str` or a `String` when `T` is `u8`.
+  At `*mut [T]`: a writable source with the mark `&mut a` or `mut p`, a writable `String`, never a `Str`. The callee gets
+  its own header, so writing `len` there leaves the source alone; element writes reach the shared buffer.
+  By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
+- **A slice is a pointer.** One cut from a local `[N]T` cannot be returned or stored longer than the function, a slice of
+  inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a static or
+  an outer place like any pointer. `Slice(T)` has no `{}` format, like `Array`.
+- Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `copy` gives an `Array`.
+
 ## Loops and blocks
 
 ```
 for i in 0..n { }            // range
-for x in arr { }             // copies; for i, x in arr gives the index too
+for x in arr { }             // copies; for i, x in arr gives the index too; also over a [N]T and a Slice
 for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p in mut a` when a is a *mut Array
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
@@ -470,20 +513,21 @@ if let c = strings::cut(s, "=") { c.before; c.after }                 // ?Cut, b
 trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset) trim_space   // slices
 fields(s)  split(s, sep)  lines(s)  -> Array(Str) of slices (an empty sep panics)
 for part in strings::split_each(s, ",") { }                           // no Array
-join(&parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
+join(parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
 to_upper to_lower equal_fold                                          // ASCII
 is_space is_digit is_alpha is_alnum is_upper is_lower                 // on a u8
 parse_int_base(s, base) parse_uint_base format_int(n, base) format_uint parse_bool  // base 0: 0x 0b 0o 0
 ```
 
-`std/bin` (`import "std/bin"`, Go's encoding/binary) reads and writes numbers in an `Array(u8)`, no allocation.
+`std/bin` (`import "std/bin"`, Go's encoding/binary) reads and writes numbers in bytes, no allocation. Reads take `*[u8]`
+and puts `*mut [u8]`, so an `Array(u8)`, a `[N]u8` and a slice all work; appends grow an `Array(u8)`.
 Out-of-range offsets panic: `bin::u32le: offset 10 + 4 past length 12`.
 
 ```
-bin::u32le(&b, at)  u16 u64 i16 i32 i64 f32 f64, and the be forms     // read at a byte offset
+bin::u32le(b, at)  u16 u64 i16 i32 i64 f32 f64, and the be forms     // read at a byte offset
 bin::put_u32le(&mut b, at, x)                                          // overwrite, same set
 bin::append_u32le(&mut b, x)                                           // push 4 bytes: Array(u8).with_cap(n) never grows, past cap panics
-let u = bin::uvarint(&b, at)  // u.value, u.n: bytes used, 0 = cut short, negative = overflow (as Go)
+let u = bin::uvarint(b, at)  // u.value, u.n: bytes used, 0 = cut short, negative = overflow (as Go)
 bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   // LEB128, zigzag for varint
 ```
 
@@ -501,12 +545,13 @@ input events, see The browser.
 let mut r = rand::make(42)          // seeded xoshiro256**, no global state; same seed, same numbers everywhere
 rand::intn(&mut r, 10)  rand::range(&mut r, lo, hi)   // 0..n and lo..hi, no modulo bias; n <= 0 panics
 rand::float(&mut r)  rand::float_range(&mut r, a, b)  rand::chance(&mut r, 0.25)  rand::normal(&mut r)
-rand::shuffle(&mut r, &mut xs)  rand::pick(&mut r, &xs)  rand::next_u64(&mut r)
+rand::shuffle(&mut r, &mut xs)  rand::pick(&mut r, xs)  rand::next_u64(&mut r)
 math::PI TAU EULER SQRT2 LN2 LN10 INF NEG_INF NAN MAX_INT MIN_INT MAX_I32 MIN_I32 MAX_U32 MAX_U64 MAX_F64 EPSILON_F64 ...
 math::is_nan is_inf is_finite trunc sign lerp inv_lerp remap log10 cbrt deg_to_rad rad_to_deg approx_eq(a, b, eps)
 math::wrap wrap_angle smoothstep gcd lcm ipow(overflow panics) is_pow2 next_pow2 div_floor mod_floor div_euclid mod_euclid
 slices::index contains reverse equal fill extend(dst, src) compact min_of max_of binary_search is_sorted sum   // use == and <
-slices::index_where(&a, { x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
+                                         // read: *[T] (pass a); reverse fill stable_sort: *mut [T] (&mut a); extend compact: *mut Array(T)
+slices::index_where(a, { x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
 slices::search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
 slices::stable_sort(&mut a, { x, y => x.k < y.k })   // merge sort; the prelude's sort is not stable
 maps::keys(&m)  maps::values(&m)    // new Arrays, in the map's (unsorted) order
@@ -525,8 +570,8 @@ os::make_dir_all(p) -> Nothing or DirFailed     os::append_file(p, s)  os::copy_
 os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> bool
 let own f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
 os::create(p)  os::open_append(p)                    // write (truncate), write at the end
-os::read(&mut f, &mut buf) -> int or FsError   // up to buf.len() bytes (not cap) into buf; 0 is the end; buf's len stays
-os::read_all(&mut f)   os::write(&mut f, "text")   os::write_bytes(&mut f, bytes)
+os::read(&mut f, &mut buf) -> int or FsError   // buf: *mut [u8], an Array, a [N]u8 or a slice; up to len(buf) bytes, nothing grows; 0 is the end
+os::read_all(&mut f)   os::write(&mut f, data)       // data: *[u8], a Str, a String, an Array(u8), a [N]u8 or a slice
 os::seek(&mut f, off, os::Whence.Start | Current | End) -> int   os::tell(&f)  os::size(&f)   // -1 when it cannot tell
 os::close(own f) -> bool                             // false when closing failed (a write that did not land)
 for line in os::lines(&mut f) { }                    // no \n or \r\n; valid inside the block only; a read error ends it
@@ -537,7 +582,7 @@ In a browser, files are the in-memory map: a folder must exist before a file goe
 writes reach the file when it is closed.
 
 `std/path` (Go's `path`, text only, '/' only; a '\' is an ordinary character, "C:/x" is not absolute):
-`clean(p)`, `join(a, b)`, `join_all(parts: Array(Str))`, `base(p)`, `dir(p)`, `ext(p)` (".gz", with the dot),
+`clean(p)`, `join(a, b)`, `join_all(parts: *[Str])`, `base(p)`, `dir(p)`, `ext(p)` (".gz", with the dot),
 `stem(p)` (base without ext), `is_abs(p)`, `split(p) -> Split { dir, file }`. Results are in the current arena or parts of the argument.
 
 ## The browser

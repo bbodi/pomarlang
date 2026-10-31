@@ -47,12 +47,17 @@ TypeId type_new(int kind, StrId name) {
 }
 
 TypeId type_ptr(TypeId to, int mut) { return intern_type(TY_PTR, to, mut ? 1 : 0); }
-u32 array_decl = NONE, map_decl = NONE, string_decl = NONE, pool_decl = NONE, handle_decl = NONE, thread_decl = NONE, channel_decl = NONE;
+u32 array_decl = NONE, slice_decl = NONE, map_decl = NONE, string_decl = NONE, pool_decl = NONE, handle_decl = NONE, thread_decl = NONE, channel_decl = NONE;
 /* every Array(T) and Map(K, V) is the type the prelude's generic struct declares: dot-calls and field
    visibility find the prelude module through decl */
 TypeId type_array(TypeId elem) {
 	TypeId t = intern_type(TY_ARRAY, elem, 0);
 	if (types.v[t].decl == NONE) types.v[t].decl = array_decl;
+	return t;
+}
+TypeId type_slice(TypeId elem) {
+	TypeId t = intern_type(TY_SLICE, elem, 0);
+	if (types.v[t].decl == NONE) types.v[t].decl = slice_decl;
 	return t;
 }
 TypeId type_pool(TypeId elem) {
@@ -89,7 +94,18 @@ TypeId type_map(TypeId k, TypeId v) {
 /* Array(T) is { ptr: *mut T, len: int, cap: int } and a Map is { handle: *mut u8 }, all private (the layouts
    the runtime and gen use). Seeded on first need, with the type arguments recorded like an instance's. */
 void type_seed_fields(TypeId t) {
-	if (types.v[t].count || (types.v[t].kind != TY_ARRAY && types.v[t].kind != TY_MAP)) return;
+	if (types.v[t].count || (types.v[t].kind != TY_ARRAY && types.v[t].kind != TY_MAP && types.v[t].kind != TY_SLICE)) return;
+	if (types.v[t].kind == TY_SLICE) {
+		/* Slice(T) is { ptr: *mut T, len: int }, both public: they read and write like any struct's fields */
+		TypeId a = types.v[t].a;
+		u32 first = tfields.n;
+		TField f0 = {intern_c("ptr"), type_ptr(a, 1), 0, NONE, 0}, f1 = {intern_c("len"), T_INT_ID, 8, NONE, 0};
+		vpush(tfields, f0); vpush(tfields, f1);
+		types.v[t].fields = first; types.v[t].count = 2;
+		types.v[t].targs = extra.n;
+		vpush(extra, 1); vpush(extra, a);
+		return;
+	}
 	int arr = types.v[t].kind == TY_ARRAY;
 	TypeId a = types.v[t].a, b = types.v[t].b;
 	TypeId pt = type_ptr(arr ? a : T_U8_ID, 1);
@@ -236,6 +252,10 @@ void type_layout(TypeId id, u32 tok) {
 		fl = TF_HOLDS_MEM | (ef & (TF_OWN | TF_HAS_MUT));
 		break;
 	}
+	case TY_SLICE:
+		/* a view: not own whatever the elements are, and it always holds a *mut (its ptr), so a read-only source cannot be laundered into it */
+		size = 16; align = 8; fl = TF_HOLDS_MEM | TF_HAS_MUT;
+		break;
 	case TY_FIXED: {
 		/* N elements inline, like a struct of N equal fields */
 		u32 ftok = t->fields, n = t->b;
@@ -330,8 +350,11 @@ const char *type_str(TypeId id) {
 	char *b = bufs[bi++ & 7];
 	Type *t = &types.v[id];
 	switch (t->kind) {
-	case TY_PTR: snprintf(b, 256, "*%s%s", t->b ? "mut " : "", type_str(t->a)); return b;
+	case TY_PTR:
+		if (types.v[t->a].kind == TY_SLICE) { snprintf(b, 256, "*%s[%s]", t->b ? "mut " : "", type_str(types.v[t->a].a)); return b; }   /* the sugar: *[T] */
+		snprintf(b, 256, "*%s%s", t->b ? "mut " : "", type_str(t->a)); return b;
 	case TY_ARRAY: snprintf(b, 256, "Array(%s)", type_str(t->a)); return b;
+	case TY_SLICE: snprintf(b, 256, "Slice(%s)", type_str(t->a)); return b;
 	case TY_FIXED: snprintf(b, 256, "[%u]%s", t->b, type_str(t->a)); return b;
 	case TY_POOL: snprintf(b, 256, "Pool(%s)", type_str(t->a)); return b;
 	case TY_HANDLE: snprintf(b, 256, "Handle(%s)", type_str(t->a)); return b;

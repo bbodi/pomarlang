@@ -33,7 +33,7 @@ fn mul_add_small(n: *mut Array(u32), m: u32, a: u32) {
     if carry > 0 then push(mut n, #cast(u32, carry))
 }
 
-fn add(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
+fn add(a: *[u32], b: *[u32]) -> Array(u32) {
     let mut r = Array(u32).with_cap(CAP)
     let mut carry: u64 = 0
     for i in 0..max(a.len(), b.len()) {
@@ -50,7 +50,7 @@ fn add(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
 }
 
 // Schoolbook multiplication: r[i + j] accumulates a[i] * b[j].
-fn mul(a: *Array(u32), b: *Array(u32)) -> Array(u32) {
+fn mul(a: *[u32], b: *[u32]) -> Array(u32) {
     let mut r = Array(u32).with_len(a.len() + b.len())
     for i in 0..a.len() {
         let mut carry: u64 = 0
@@ -83,7 +83,7 @@ fn div_small(n: *mut Array(u32), d: u32) -> u32 {
     return #cast(u32, rem)
 }
 
-fn eq(a: *Array(u32), b: *Array(u32)) -> bool {
+fn eq(a: *[u32], b: *[u32]) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() {
         if a[i] != b[i] then return false
@@ -92,7 +92,7 @@ fn eq(a: *Array(u32), b: *Array(u32)) -> bool {
 }
 
 // A working copy, since division consumes its input.
-fn dup(n: *Array(u32)) -> Array(u32) {
+fn dup(n: *[u32]) -> Array(u32) {
     let mut r = Array(u32).with_cap(CAP)
     for i in 0..n.len() { push(&mut r, n[i]) }
     return r
@@ -100,7 +100,7 @@ fn dup(n: *Array(u32)) -> Array(u32) {
 
 // Decimal text: peel off nine digits at a time from a working copy, then
 // write the chunks out most significant first, the rest padded to nine.
-fn format(n: *Array(u32)) -> String {
+fn format(n: *[u32]) -> String {
     let mut out = String.with_cap(1024)
     if n.len() == 0 {
         push(&mut out, c'0')
@@ -151,7 +151,7 @@ fn pow2(k: int) -> Array(u32) {
     return n
 }
 
-fn digits(n: *Array(u32)) -> int { return format(n).len() }
+fn digits(n: *[u32]) -> int { return format(n).len() }
 
 fn main() {
     let f100 = factorial(100)

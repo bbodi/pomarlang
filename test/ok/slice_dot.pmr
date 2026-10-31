@@ -1,12 +1,12 @@
 // slice is a dot-call on Array, Str and String, bounds-checked, sharing the buffer.
-fn tail(a: *Array(int)) -> Array(int) { return a.slice(1, len(a)) }
+fn tail(a: *mut [int]) -> Slice(int) { return (mut a).slice(1, len(a)) }
 
 fn main() {
     let mut a = Array(int).with_cap(8)
     for i in 0..6 { push(&mut a, i * i) }
-    let mut mid = a.slice(2, 4)
+    let mut mid = (&mut a).slice(2, 4)
     println("{} {} {}", len(mid), mid[0], mid[1])
-    let t = tail(&a)
+    let t = tail(&mut a)
     println("{} {}", len(t), t[0])
     let pa = &a
     println("{}", len(pa.slice(0, 3)))

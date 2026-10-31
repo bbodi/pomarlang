@@ -37,13 +37,13 @@ static HK2: u64 = 15485907386658061715
 
 // --- bytes -------------------------------------------------------------------
 
-fn get_le(b: *Array(u8), at: int, n: int) -> u64 {
+fn get_le(b: *[u8], at: int, n: int) -> u64 {
     let mut v: u64 = 0
     for i in 0..n { set v = v | (#cast(u64, b[at + i]) << #cast(u64, i * 8)) }
     return v
 }
 
-fn put_le(b: *mut Array(u8), at: int, n: int, v: u64) {
+fn put_le(b: *mut [u8], at: int, n: int, v: u64) {
     for i in 0..n { set b[at + i] = #cast(u8, (v >> #cast(u64, i * 8)) & 0xff) }
 }
 
@@ -72,7 +72,7 @@ fn unzigzag(u: int) -> int {
 
 // Reads a LEB128 value at pos[0] and moves pos on. Returns -1 when the bytes
 // run out, are not canonical (a padded value) or are too long.
-fn read_uleb(b: *Array(u8), pos: *mut Array(int), end: int) -> int {
+fn read_uleb(b: *[u8], pos: *mut [int], end: int) -> int {
     let mut at = pos[0]
     let mut v = 0
     let mut shift = 0
@@ -95,7 +95,7 @@ fn read_uleb(b: *Array(u8), pos: *mut Array(int), end: int) -> int {
 // A binary search tree in one grow-only byte array. Nothing in a node is an
 // address: the links are 4-byte offsets from their own field to the child.
 
-fn compare_at(a: *Array(u8), ai: int, al: int, b: *Array(u8), bi: int, bl: int) -> int {
+fn compare_at(a: *[u8], ai: int, al: int, b: *[u8], bi: int, bl: int) -> int {
     let n = min(al, bl)
     for i in 0..n {
         if a[ai + i] < b[bi + i] then return -1
@@ -106,11 +106,11 @@ fn compare_at(a: *Array(u8), ai: int, al: int, b: *Array(u8), bi: int, bl: int) 
     return 0
 }
 
-fn node_len(pool: *Array(u8), n: int) -> int { return #cast(int, pool[n]) }
-fn node_count(pool: *Array(u8), n: int) -> int { return #cast(int, get_le(pool, n + COUNT_AT, 4)) }
+fn node_len(pool: *[u8], n: int) -> int { return #cast(int, pool[n]) }
+fn node_count(pool: *[u8], n: int) -> int { return #cast(int, get_le(pool, n + COUNT_AT, 4)) }
 
 // The child a link at `field` points to, or -1.
-fn link(pool: *Array(u8), n: int, field: int) -> int {
+fn link(pool: *[u8], n: int, field: int) -> int {
     let off = get_le(pool, n + field, 4)
     if off == 0 then return -1
     return n + field + #cast(int, off)
@@ -152,7 +152,7 @@ fn insert(pool: *mut Array(u8), text: *Array(u8), start: int, wlen: int, count: 
     }
 }
 
-fn lookup(pool: *Array(u8), text: *Array(u8), start: int, wlen: int) -> int {
+fn lookup(pool: *[u8], text: *[u8], start: int, wlen: int) -> int {
     if pool.len() == 0 then return 0
     let mut cur = 0
     loop {
@@ -166,7 +166,7 @@ fn lookup(pool: *Array(u8), text: *Array(u8), start: int, wlen: int) -> int {
 
 // The deepest path, which is what says the loaded tree really is the tree
 // and not merely the same bytes.
-fn depth(pool: *Array(u8), n: int) -> int {
+fn depth(pool: *[u8], n: int) -> int {
     let l = link(pool, n, LEFT_AT)
     let r = link(pool, n, RIGHT_AT)
     let mut d = 0
@@ -205,7 +205,7 @@ fn compact(pool: *Array(u8), n: int, out: *mut Array(u8)) -> int {
 
 // Walks the elements of a compact image, checking the framing and that every
 // link lands on an element start. Returns the sum of the counts, or -1.
-fn walk_compact(b: *Array(u8), from: int, end: int) -> int {
+fn walk_compact(b: *[u8], from: int, end: int) -> int {
     let mut starts = Array(u8).with_len((end - from) + 1)
     let mut links_at = Array(int).with_cap(end - from)
     let mut links_to = Array(int).with_cap(end - from)
@@ -248,7 +248,7 @@ fn walk_compact(b: *Array(u8), from: int, end: int) -> int {
 // The framed image b[from..]: a ULEB byte count, then exactly that many bytes
 // of 37-byte nodes. Returns the node region, or none. Every link must be
 // zero or land on the first byte of a node.
-fn verify_nodes(b: *Array(u8), from: int) -> ?Array(u8) {
+fn verify_nodes(b: *[u8], from: int) -> ?Array(u8) {
     let mut pos = Array(int).with_len(1)
     set pos[0] = from
     let n = read_uleb(b, &mut pos, b.len())
@@ -289,7 +289,7 @@ fn accepted(x: ?Array(u8)) -> bool { return nodes_of(x) >= 0 }
 fn is_letter(c: u8) -> bool { return ((c >= c'a') and (c <= c'z')) or (c == c'\'') }
 
 // The Goose string hash for a key of up to 24 bytes.
-fn hash(s: *Array(u8), at: int, n: int) -> u64 {
+fn hash(s: *[u8], at: int, n: int) -> u64 {
     let mut h: u64 = wrapping_mul(#cast(u64, n), HK)
     let mut w: u64 = 0
     if n > 8 {
@@ -352,7 +352,7 @@ fn dict_grow(d: *mut Dict, cap: int) {
 }
 
 // Counts one more of the word text[at..at + n].
-fn dict_bump(d: *mut Dict, text: *Array(u8), at: int, n: int) {
+fn dict_bump(d: *mut Dict, text: *[u8], at: int, n: int) {
     if d.size == 0 {
         dict_grow(mut d, 8)
     } else {
@@ -382,7 +382,7 @@ fn dict_bump(d: *mut Dict, text: *Array(u8), at: int, n: int) {
     }
 }
 
-fn word_str(text: *Array(u8), at: int, n: int) -> String {
+fn word_str(text: *[u8], at: int, n: int) -> String {
     let mut s = String.with_cap(n + 1)
     for i in 0..n { push(&mut s, text[at + i]) }
     return s

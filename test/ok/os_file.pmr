@@ -1,7 +1,7 @@
 // std/os File: open, create, open_append, read, read_all, write, seek, tell, size, close, lines
 import "std/os"
 
-fn s(b: Array(u8)) -> Str { return Str.from_bytes(b) }
+fn s(b: *[u8]) -> Str { return Str.from_bytes(b) }
 
 fn main() {
     let dir = fmt("{}/pomar_test_file", os::temp_dir())
@@ -13,7 +13,7 @@ fn main() {
     let own w = os::create(path) orelse e { panic("create failed") }
     os::write(&mut w, "hello") orelse e { panic("write failed") }
     os::write(&mut w, ", ") orelse e { panic("write failed") }
-    os::write_bytes(&mut w, "world\n".bytes()) orelse e { panic("write failed") }
+    os::write(&mut w, "world\n".bytes()) orelse e { panic("write failed") }
     os::write(&mut w, "") orelse e { panic("write failed") }
     println("tell {}, size {}", os::tell(&w), os::size(&w))
     println("closed {}", os::close(own w))

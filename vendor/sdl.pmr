@@ -141,10 +141,10 @@ fn sdl_error() -> Str {
     return copy(#unsafe Str.from_ptr(p, #unsafe c_strlen(p)))
 }
 
-fn u32_at(b: *Array(u8), at: int) -> u32 {
+fn u32_at(b: *[u8], at: int) -> u32 {
     return #cast(u32, b[at]) | (#cast(u32, b[at + 1]) << 8) | (#cast(u32, b[at + 2]) << 16) | (#cast(u32, b[at + 3]) << 24)
 }
-fn i32_at(b: *Array(u8), at: int) -> int {
+fn i32_at(b: *[u8], at: int) -> int {
     return #cast(int, #cast(i32, u32_at(b, at)))
 }
 
@@ -266,7 +266,7 @@ pub fn focused(w: *Window) -> bool {
 pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }
 
 // Shows a frame: w x h RGB pixels, rows top to bottom, stretched to the window.
-pub fn present(w: *mut Window, rgb: *Array(u8)) {
+pub fn present(w: *mut Window, rgb: *[u8]) {
     let null: *u8 = #cast(*u8, 0)
     #unsafe sdl_update_texture(w.tex, null, rgb.ptr(), #cast(i32, w.w * 3))
     #unsafe sdl_render_clear(w.ren)

@@ -51,7 +51,7 @@ fn generate(img: *mut Array(u8)) {
 }
 
 // A 3x3 box blur of the interior; the border is copied.
-fn blur(src: *Array(u8), dst: *mut Array(u8)) {
+fn blur(src: *[u8], dst: *mut [u8]) {
     for x in 0..WIDTH {
         set dst[x] = src[x]
         set dst[(((HEIGHT - 1) * WIDTH) + x)] = src[(((HEIGHT - 1) * WIDTH) + x)]
@@ -78,7 +78,7 @@ fn blur(src: *Array(u8), dst: *mut Array(u8)) {
 }
 
 // Sobel edge magnitude, same shape: two 3x3 kernels, one per axis.
-fn sobel(src: *Array(u8), dst: *mut Array(u8)) {
+fn sobel(src: *[u8], dst: *mut [u8]) {
     for x in 0..WIDTH {
         set dst[x] = 0
         set dst[(((HEIGHT - 1) * WIDTH) + x)] = 0
@@ -106,13 +106,13 @@ fn sobel(src: *Array(u8), dst: *mut Array(u8)) {
     }
 }
 
-fn histogram(img: *Array(u8)) -> Array(int) {
+fn histogram(img: *[u8]) -> Array(int) {
     let mut h = Array(int).with_len(8)
     for v in img { set h[#cast(int, v) / 32] += 1 }
     return h
 }
 
-fn show(label: Str, h: *Array(int)) {
+fn show(label: Str, h: *[int]) {
     print("{}[", label)
     for i, x in h {
         if i > 0 then print(", ")
@@ -121,7 +121,7 @@ fn show(label: Str, h: *Array(int)) {
     println("]")
 }
 
-fn write_pgm(path: Str, img: *Array(u8)) {
+fn write_pgm(path: Str, img: *[u8]) {
     let header = fmt("P5 {} {} 255\n", WIDTH, HEIGHT)
     let mut out = Array(u8).with_cap(header.len() + img.len())
     for b in header { push(&mut out, b) }
@@ -132,7 +132,7 @@ fn write_pgm(path: Str, img: *Array(u8)) {
 }
 
 // Gray to RGB, for the PNG writer.
-fn write_png(path: Str, img: *Array(u8)) {
+fn write_png(path: Str, img: *[u8]) {
     let mut rgb = Array(u8).with_cap(img.len() * 3)
     for v in img {
         push(&mut rgb, v)

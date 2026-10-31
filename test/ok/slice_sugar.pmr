@@ -1,0 +1,47 @@
+// *[T] is *Slice(T) and *mut [T] is *mut Slice(T); *[N]T is still a pointer to a fixed array, by what is inside the brackets
+import "std/bin"
+
+static SIZE = 4
+static GRID = 3
+
+struct View { cells: Slice(int), name: Str }
+
+fn by_sugar(xs: *[int]) -> int { return xs.len }
+fn by_name(xs: *Slice(int)) -> int { return xs.len }
+fn by_sugar_mut(xs: *mut [int]) { set xs[0] = 1 }
+fn by_name_mut(xs: *mut Slice(int)) { set xs[0] = 2 }
+fn fixed_lit(p: *[4]int) -> int { return len(p) }            // a number: a pointer to [4]int
+fn fixed_const(p: *[SIZE]int) -> int { return len(p) }          // a constant: the same
+fn fixed_qual(p: *[bin::MAX_VARINT_LEN]u8) -> int { return len(p) }   // mod::CONST
+fn fixed_mut(p: *mut [SIZE]int) { set p[3] = 9 }
+fn nested(p: *[GRID]*[int]) -> int { return len(p) }          // a fixed array of slice pointers
+fn of_type(xs: *[View]) -> int { return xs.len }              // a type inside: a slice of View
+fn of_array(xs: *[Array(int)]) -> int { return xs[0].len() }  // a slice of Arrays: [Array(int)]
+fn of_slices(xs: *[*[int]]) -> int { return xs.len }          // and of pointers
+
+fn main() {
+    let mut a = [1, 2, 3, 4]
+    println("{} {}", by_sugar(a), by_name(a))
+    by_sugar_mut(&mut a)
+    println("{}", a[0])
+    by_name_mut(&mut a)
+    println("{}", a[0])
+
+    let mut f = [4]int(fill = 7)
+    let ten = [10]u8(fill = 0)
+    println("{} {} {}", fixed_lit(&f), fixed_const(&f), fixed_qual(&ten))
+    fixed_mut(&mut f)
+    println("{}", f[3])
+    println("{} {}", by_sugar(f), by_sugar(f.slice(1, 3)))
+
+    // a struct field and a local of the spelled-out type
+    let mut v = View(cells = (&mut a).slice(1, 4), name = "v")
+    println("{} {}", v.cells.len, v.name)
+    set v.cells[0] = 50
+    println("{}", a[1])
+    let s: Slice(int) = a
+    println("{}", s.len)
+
+    let rows = [2]Array(int)[Array(int).with_len(3), Array(int).with_len(1)]
+    println("{}", of_array(rows))
+}

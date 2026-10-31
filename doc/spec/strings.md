@@ -17,7 +17,9 @@ build a `Str` by field. Other modules read the pointer with `s.ptr()` and the le
 `s.len()`, and build one with the constructors of 3a.
 
 `Str` is 16 bytes and copies freely. `String` is plain too, and converts to
-`Str` by itself; pushing past `cap` panics like every container.
+`Str` by itself; pushing past `cap` panics like every container. Both are bytes, so both also convert to
+`*[u8]` where a function reads bytes (`Str` never to `*mut [u8]`, memory chapter, section 4a); an
+`Array(u8)` is the bytes that can be written, and a `Slice(u8)` a view of part of one.
 
 ## 2. Literals
 
@@ -76,7 +78,7 @@ The functions in `std/str.pmr`, called as `Str.fn(args)` (functions chapter, 3b)
 
 ```
 #unsafe Str.from_ptr(p, n)    // n bytes at p; nothing copied or checked, p must outlive the Str
-Str.from_bytes(b)             // all of an Array(u8), sharing its bytes; b.slice(i, j) first for a part
+Str.from_bytes(b)             // all of b: an Array(u8), a [N]u8 or a slice of bytes, sharing them; b.slice(i, j) for a part
 Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen bytes; a null p gives ""
 ```
 

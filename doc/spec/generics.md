@@ -34,7 +34,7 @@ them.
 The type arguments are inferred from the arguments: each parameter's type is
 matched against its argument's, through pointers, arrays, maps, optionals,
 results and generic types. `*T` also matches a `T` passed by address, and
-`?T` a plain `T`. A literal is `int` or `f64`. A type parameter that no
+`?T` a plain `T`. `*[T]` matches an `Array(T)`, a `[N]T` and a `Slice(T)`, and for `*[u8]` a `Str` or `String`. A literal is `int` or `f64`. A type parameter that no
 argument determines is taken from the type the context expects, matched
 against the return type: with `fn make[T](cap: int) -> Pool(T)`, `let p:
 pool::Pool(Ship) = pool::make(8)` makes `make[Ship]`. The expected type
@@ -66,7 +66,7 @@ Nothing is ever called through an index, so this is never ambiguous.
 A constructor call writes the type's arguments instead: `pool::Pool(Ship).make(1000)`
 is `make[Ship]` for `fn make[T](cap: int) -> Pool(T)` (functions chapter, 3b).
 
-Inline functions can be generic: `fn each_pair[T](xs: *Array(T), body:
+Inline functions can be generic: `fn each_pair[T](xs: *[T], body:
 #block(a: T, b: T))` works with `for a, b in each_pair(&xs)`.
 
 ## 4. Checking

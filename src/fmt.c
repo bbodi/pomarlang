@@ -437,6 +437,8 @@ static u32 f_type_one(void) {
 	if (at(T_STAR)) {
 		put(eat());
 		if (at(T_MUT)) { put(eat()); put(sp()); }
+		/* *[T] and *mut [T], the slice sugar; *[N]T falls through to the fixed array below */
+		if (at(T_LBRACK) && !fixed_count_at(P + 1)) { put(eat()); put(f_type()); put(eatk(T_RBRACK)); return endc(m); }
 		put(f_type_one());
 		return endc(m);
 	}

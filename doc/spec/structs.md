@@ -30,7 +30,7 @@ own struct File { fd: int }
   A function that works on the shared part takes `*Animal` and is called
   with `&dog.animal`.
 - No tuples. A function that returns two things returns a struct, named or
-  anonymous: `fn bounds(a: *Array(int)) -> struct { lo: int, hi: int }`,
+  anonymous: `fn bounds(a: *[int]) -> struct { lo: int, hi: int }`,
   built with `struct(lo = 1, hi = 2)`.
 - A struct with an own field is declared `own struct`, see the ownership
   chapter. A struct with a `*mut` field has the mutation chapter's

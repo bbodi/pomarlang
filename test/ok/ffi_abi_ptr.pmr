@@ -1,16 +1,16 @@
 // Structs holding pointers cross by value too (native only: under --target wasm they are refused).
 #c_source("c/abi_ptr.c")
 
-struct Slice { p: *u8, n: i64 }
+struct Span { p: *u8, n: i64 }
 struct OnlyPtr { p: *i32 }
 struct TagPtr { tag: i32, p: *f64 }
 struct Mid { w: f64, p: *u8, f: f32 }
-struct Nested { s: Slice, o: OnlyPtr, k: i64 }
+struct Nested { s: Span, o: OnlyPtr, k: i64 }
 struct Two { a: *u8, b: *u8 }
 
-#link("c_slice_make") extern fn slice_make(p: *u8, n: i64) -> Slice
-#link("c_slice_sum") extern fn slice_sum(s: Slice) -> i64
-#link("c_slice_tail") extern fn slice_tail(s: Slice, k: i64) -> Slice
+#link("c_slice_make") extern fn slice_make(p: *u8, n: i64) -> Span
+#link("c_slice_sum") extern fn slice_sum(s: Span) -> i64
+#link("c_slice_tail") extern fn slice_tail(s: Span, k: i64) -> Span
 #link("c_only_make") extern fn only_make(p: *i32) -> OnlyPtr
 #link("c_only_get") extern fn only_get(o: OnlyPtr, i: i64) -> i32
 #link("c_only_next") extern fn only_next(o: OnlyPtr) -> OnlyPtr
@@ -20,7 +20,7 @@ struct Two { a: *u8, b: *u8 }
 #link("c_nested_make") extern fn nested_make(p: *u8, n: i64, q: *i32, k: i64) -> Nested
 #link("c_nested_sum") extern fn nested_sum(r: Nested) -> i64
 #link("c_two_swap") extern fn two_swap(t: Two) -> Two
-#link("c_ptr_pressure") extern fn ptr_pressure(a: i64, s1: Slice, b: i64, s2: Slice, t: Two, c: i64, d: i64, e: i64, s3: Slice, f: f64, m: Mid, o: OnlyPtr) -> i64
+#link("c_ptr_pressure") extern fn ptr_pressure(a: i64, s1: Span, b: i64, s2: Span, t: Two, c: i64, d: i64, e: i64, s3: Span, f: f64, m: Mid, o: OnlyPtr) -> i64
 #link("c_ret_ptr_pressure") extern fn ret_ptr_pressure(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, t: Two) -> Two
 
 fn main() {
@@ -43,12 +43,12 @@ fn main() {
     let g = #unsafe tag_make(-7, &dv[1])
     println("{} {}", g.tag, #unsafe tag_get(g))
     let m = #unsafe mid_bump(Mid(w = 2.5, p = &buf[0], f = -4.0))
-    println("{} {} {}", m.w, m.f, #unsafe slice_sum(Slice(p = m.p, n = 2)))
+    println("{} {} {}", m.w, m.f, #unsafe slice_sum(Span(p = m.p, n = 2)))
     let r = #unsafe nested_make(&buf[0], 4, &iv[0], 1000)
     println("{} {}", r.s.n, #unsafe nested_sum(r))
     let sw = #unsafe two_swap(Two(a = &buf[0], b = &buf[5]))
     println("{}", (#cast(i64, sw.a) - #cast(i64, sw.b)) == 5)
-    println("{}", #unsafe ptr_pressure(1, s, 2, t, Two(a = &buf[0], b = &buf[0]), 3, 4, 5, Slice(p = &buf[2], n = 3), 6.5, m, o))
+    println("{}", #unsafe ptr_pressure(1, s, 2, t, Two(a = &buf[0], b = &buf[0]), 3, 4, 5, Span(p = &buf[2], n = 3), 6.5, m, o))
     let rp = #unsafe ret_ptr_pressure(1, 2, 3, 4, 5, 6, Two(a = &buf[0], b = &buf[0]))
     println("{} {}", #cast(i64, rp.a) - #cast(i64, rp.b), #cast(i64, rp.b) == #cast(i64, &buf[0]))
 }

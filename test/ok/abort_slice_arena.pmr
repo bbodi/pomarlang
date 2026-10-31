@@ -1,0 +1,16 @@
+// a slice is a pointer, so the debug arena check covers it: a view of inner-arena memory cannot be stored in a static
+static mut kept: Slice(int) = Array(int).with_len(0)
+
+fn remember() {
+    let mut a = Array(int).with_len(4)
+    set kept = (&mut a).slice(0, 2)
+}
+
+fn main() {
+    remember()
+    println("stored in the outer arena")
+    arena {
+        remember()
+    }
+    println("not reached")
+}

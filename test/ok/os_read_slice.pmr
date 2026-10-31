@@ -1,0 +1,32 @@
+// os::read fills up to len(buf) bytes of any *mut [u8]: an Array, a [N]u8 or a part of one; nothing grows
+import "std/os"
+
+fn main() {
+    let path = fmt("{}/pomar_read_slice.txt", os::temp_dir())
+    let own w = os::create(path) orelse e { panic("create failed") }
+    os::write(&mut w, "0123456789") orelse e { panic("write failed") }
+    os::write(&mut w, [3]u8[65, 66, 67]) orelse e { panic("write failed") }   // a [N]u8 writes too
+    os::close(own w)
+
+    let own f = os::open(path) orelse e { panic("open failed") }
+    let mut buf = Array(u8).with_len(8)
+    // read into the middle of the buffer: bytes 2..6 only
+    let mut part = (&mut buf).slice(2, 6)
+    let n = os::read(&mut f, &mut part) orelse e { panic("read failed") }
+    println("{} {} {} {} {}", n, buf[0], buf[1], buf[2], buf[5])
+    println("{}", Str.from_bytes(part))
+
+    // into a fixed array, then the rest of the file into a slice of it
+    let mut fixed = [16]u8(fill = 46)
+    let m = os::read(&mut f, &mut fixed) orelse e { panic("read failed") }
+    println("{} {}", m, Str.from_bytes(fixed.slice(0, m)))
+    let k = os::read(&mut f, &mut fixed) orelse e { panic("read failed") }
+    println("{}", k)
+
+    // an empty slice reads nothing
+    let mut none = (&mut buf).slice(3, 3)
+    let z = os::read(&mut f, &mut none) orelse e { panic("read failed") }
+    println("{}", z)
+    os::close(own f)
+    os::remove_file(path)
+}

@@ -172,6 +172,11 @@ to free`: its memory belongs to the arena.
 
 `Map(K, V)` follows the same pattern. Keys must be plain.
 
+Reading the elements of an `Array(T)`, a `[N]T` or a `Slice(T)` of plain elements is `*[T]` (memory chapter,
+section 4a), which a plain container converts to by itself. Own elements have no slices, so the functions
+that must see them, and every function of a `Map`, take `*Array(T)` or `*Map(K, V)`: passing an `Array(File)` or
+a `Map(Str, File)` by value would consume it, and there is no way to borrow it read-only except by pointer.
+
 ## 6. Unions and `?T`
 
 An own union or `?T` is consumed by matching it with `own`. Every branch then
