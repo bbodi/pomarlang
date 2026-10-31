@@ -97,7 +97,7 @@ the memory at `p`. Nothing is copied or checked, so `p` must stay valid and hold
 mark is required (`from_ptr is unsafe, write #unsafe from_ptr(...)`). The other way, a buffer for C to
 fill: `a.ptr()` is the read-only `*T`, and it works on an empty Array too; `&mut a[0]` is the `*mut T`
 C writes through, bounds-checked, so the Array must not be empty. The fields of `Array` are private. The `Str` equivalents are in the
-strings chapter. `#str` and `#array` are gone; using them is an error that names the replacement.
+strings chapter.
 
 ## 3. The other unchecked operations
 
@@ -170,5 +170,4 @@ signature. On wasm it is an export; on native an exported symbol.
 | `write is extern, write #unsafe write(…)`      | 2       |
 | `from_ptr is unsafe, write #unsafe from_ptr(…)` | 3a     |
 | `ptr is private to module array` | 3b |
-| `#array is gone: use #unsafe Array(T).from_ptr(p, n)` | 3b |
 | `#bitcast between sizes 8 and 4`               | 3       |

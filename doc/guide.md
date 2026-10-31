@@ -267,8 +267,6 @@ let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 byt
                                       // Str(ptr = p, len = n) is an error outside std/str: private fields
 ```
 
-`#str(p, n)` is gone.
-
 ## Array and Map
 
 Like `Str`, `Array` and `Map` are declared in the prelude, in `std/array.pmr` and
@@ -277,9 +275,7 @@ declaration stands for. Their fields are private: `pub struct Array[T] { ptr: *m
 len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int).with_cap(8)`,
 `Array(u8).with_len(n)`, `Map(Str, int).with_cap(32)` and `String.with_cap(64)` are the constructors:
 `#builtin` functions of the prelude (`pub #builtin fn with_cap[T](cap: int) -> Array(T)` and so on), which
-have no body, because the compiler supplies the code, and are allowed in the prelude only. The older
-`Array(int, cap = 8)`, `Array(u8, len = n)`, `Map(K, V, cap = n)` and `String(cap = n)` are gone and say what
-to write instead. `String` is in the prelude too, `std/string.pmr`, with private fields; `s.ptr()` is its
+have no body, because the compiler supplies the code, and are allowed in the prelude only. `String` is in the prelude too, `std/string.pmr`, with private fields; `s.ptr()` is its
 read-only buffer address. Literals, indexing and every builtin work as ever. Read the buffer with the accessors in `std/array.pmr`:
 
 ```
@@ -290,7 +286,7 @@ let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = 
 ```
 
 `from_ptr` is a function in `std/array.pmr` (`pub #unsafe fn from_ptr[T](p: *T, n: int) -> Array(T)`),
-so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine). `#array(p, n)` is gone.
+so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine).
 
 ## Loops and blocks
 

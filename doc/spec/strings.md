@@ -63,8 +63,7 @@ Str.from_cstr(p, maxlen)      // up to the first nul, reading at most maxlen byt
 ```
 
 `from_cstr` is safe in the sense that it never reads past `maxlen`; it still trusts
-that `maxlen` bytes at `p` are readable. `#str(p, n)` no longer exists; using it is
-the error `#str is gone: use #unsafe Str.from_ptr(p, n), Str.from_bytes(b) or Str.from_cstr(p, maxlen)`.
+that `maxlen` bytes at `p` are readable.
 
 ## 4. Iteration
 
@@ -85,6 +84,5 @@ function in its module, found with the dot-call rule.
 | `not a single byte`                    | 2       |
 | `Str has no ==, use eq`                | 3       |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
-| `#str is gone: use #unsafe Str.from_ptr(p, n), ...` | 3a |
 | `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

@@ -92,12 +92,10 @@ pub #builtin fn slice(s: Str, from: int, to: int) -> Str                 // s.sl
 pub #builtin fn slice(s: *String, from: int, to: int) -> Str             // in std/string.pmr
 ```
 
-`slice` is a dot-call only: `a.slice(i, j)`, bounds-checked, sharing the buffer. A fixed array `[N]T` (or a pointer to one) takes it too and gives an `Array(T)` view of its elements; one in a stack frame is a view that cannot outlive the function (memory chapter, section 6). The free form `slice(a, i, j)` is gone
-and says so. A fixed array `[N]T` has no module, so it takes `x.slice(i, j)` from the compiler directly (memory chapter, section 6: one in a stack frame is a view that cannot outlive the function).
+`slice` is a dot-call only: `a.slice(i, j)`, bounds-checked, sharing the buffer. A fixed array `[N]T` (or a pointer to one) takes it too and gives an `Array(T)` view of its elements; one in a stack frame is a view that cannot outlive the function (memory chapter, section 6). A fixed array `[N]T` has no module, so it takes `x.slice(i, j)` from the compiler directly (memory chapter, section 6: one in a stack frame is a view that cannot outlive the function).
 
 The type arguments are written before the dot; `Array.with_cap(8)` is an error. The constructors allocate in the
-current arena, never grow, and panic on a negative size. `Array(T, cap = n)`, `Array(T, len = n)`,
-`Map(K, V, cap = n)` and `String(cap = n)` are gone: each is an error that names the replacement.
+current arena, never grow, and panic on a negative size.
 
 ## 3a. Index and loop overloading
 

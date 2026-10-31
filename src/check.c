@@ -2229,7 +2229,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 /* a #builtin fn is reached as Type.name(...) or x.name(...), never by its own name */
 static void builtin_fn_misuse(u32 n, u32 d) {
 	StrId name = decls.v[d].name;
-	if (decls.v[d].aux2 == BI_SLICE) error_at(NT(n), "slice(x, i, j) is gone: write x.slice(i, j)");
+	if (decls.v[d].aux2 == BI_SLICE) error_at(NT(n), "slice is called on a value: x.slice(i, j)");
 	else error_at(NT(n), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
 	check_args_loose(0, 0);
 }
@@ -2296,8 +2296,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
 		}
-		if (name == bi_ids[BI_SLICE]) { error_at(NT(callee), "slice(x, i, j) is gone: write x.slice(i, j)"); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		error_at(NT(callee), "unknown function %s", str_of(name));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
@@ -2348,7 +2347,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 	if (ty->kind == TY_STRING) {
-		error_at(NT(n), call_nargs == 1 && NK(call_args[0]) == N_NAMED && !strcmp(str_of(TOKSTR(NT(call_args[0]))), "cap") ? "String(cap = n) is gone: write String.with_cap(n)" : "a String is made with String.with_cap(n)");
+		error_at(NT(n), "a String is made with String.with_cap(n)");
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	if (ty->kind != TY_STRUCT && ty->kind != TY_STR && ty->kind != TY_ARRAY && ty->kind != TY_MAP) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }

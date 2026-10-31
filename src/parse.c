@@ -300,26 +300,6 @@ static int type_args_then_call_at(u32 lp) {
 	return q > lp + 1 && K(q) == T_RPAREN && K(q + 1) == T_DOT && K(q + 2) == T_IDENT && K(q + 3) == T_LPAREN;
 }
 
-/* At `(` after a type name: type arguments, then a named argument, Array(int, cap = 8)? */
-static int type_args_then_named_at(u32 lp) {
-	u32 q = lp + 1;
-	int depth = 1, start = 1;
-	for (; K(q) != T_EOF; q++) {
-		int k = K(q);
-		if (start) {
-			start = 0;
-			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK ||
-				(k == T_IDENT && K(q + 1) == T_COLONCOLON);
-			if (!tyk) return 0;
-		}
-		if (k == T_LPAREN || k == T_LBRACK || k == T_LBRACE) depth++;
-		else if (k == T_RPAREN || k == T_RBRACK || k == T_RBRACE) { if (--depth == 0) return 0; }
-		else if (k == T_COMMA && depth == 1) { start = 1; if (K(q + 1) == T_IDENT && K(q + 2) == T_EQ) return 1; }
-		else if (k == T_EQ && depth == 1) return 0;
-	}
-	return 0;
-}
-
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -342,24 +322,6 @@ static u32 parse_primary(void) {
 		}
 		return mk(N_IDENT, t, TOKSTR(t), 0);
 	case T_TIDENT: {
-		const char *nm = str_of(TOKSTR(t));
-		if (K(P + 1) == T_LPAREN && type_args_then_named_at(P + 1)) {
-			/* Array(T, cap = n): the container constructors were calls of the type, now they are functions of it */
-			u32 key = P + 2;
-			int depth = 0;
-			while (K(key) != T_EOF && !(depth == 0 && K(key) == T_COMMA && K(key + 1) == T_IDENT && K(key + 2) == T_EQ)) {
-				if (K(key) == T_LPAREN || K(key) == T_LBRACK) depth++;
-				else if (K(key) == T_RPAREN || K(key) == T_RBRACK) depth--;
-				key++;
-			}
-			const char *kn = str_of(TOKSTR(key + 1));
-			const char *targs = !strcmp(nm, "Map") ? "K, V" : "T";
-			error_at(t, "%s(%s, %s = n) is gone: write %s(%s).with_%s(n)", nm, targs, kn, nm, targs, kn);
-			depth = 0;
-			adv();
-			do { if (at(T_LPAREN)) depth++; else if (at(T_RPAREN)) depth--; adv(); } while (depth > 0 && !at(T_EOF));
-			return mk(N_INT, t, TOKSTR(t), 0);
-		}
 		u32 ty = parse_type_name(NONE, K(P + 1) == T_LPAREN && type_args_then_call_at(P + 1));
 		if (at(T_LBRACE) && K(P + 1) == T_IDENT && K(P + 2) == T_EQ) {
 			/* Point { x = 1 }: a literal written the C way */
@@ -434,14 +396,6 @@ static u32 parse_primary(void) {
 			u32 e = parse_expr();
 			expect(T_RPAREN, ")");
 			return mkf(N_CAST, t, ty, e, 0, d[1] == 'b');
-		}
-		if (!strcmp(d, "#str")) {
-			error_at(t, "#str is gone: use #unsafe Str.from_ptr(p, n), Str.from_bytes(b) or Str.from_cstr(p, maxlen)");
-			return mk(N_BOOL, t, 0, 0);
-		}
-		if (!strcmp(d, "#array")) {
-			error_at(t, "#array is gone: use #unsafe Array(T).from_ptr(p, n)");
-			return mk(N_BOOL, t, 0, 0);
 		}
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
