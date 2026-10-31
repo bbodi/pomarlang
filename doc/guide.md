@@ -414,6 +414,32 @@ against a fake context under node.
 
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
+`std/strings` (`import "std/strings"`, Go's strings): ASCII, byte based, UTF-8 passes through. A part of the input is a
+slice sharing its bytes (no allocation); new text allocates in the current arena. The prelude's `starts_with ends_with find trim` are not repeated.
+
+```
+strings::contains(s, sub)  contains_byte(s, b)  find_byte(s, b)  find_last(s, sub)  count(s, sub)
+if let c = strings::cut(s, "=") { c.before; c.after }                 // ?Cut, both slices of s
+trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset) trim_space   // slices
+fields(s)  split(s, sep)  lines(s)  -> Array(Str) of slices (an empty sep panics)
+for part in strings::split_each(s, ",") { }                           // no Array
+join(&parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
+to_upper to_lower equal_fold                                          // ASCII
+is_space is_digit is_alpha is_alnum is_upper is_lower                 // on a u8
+parse_int_base(s, base) parse_uint_base format_int(n, base) format_uint parse_bool  // base 0: 0x 0b 0o 0
+```
+
+`std/bin` (`import "std/bin"`, Go's encoding/binary) reads and writes numbers in an `Array(u8)`, no allocation.
+Out-of-range offsets panic: `bin::u32le: offset 10 + 4 past length 12`.
+
+```
+bin::u32le(&b, at)  u16 u64 i16 i32 i64 f32 f64, and the be forms     // read at a byte offset
+bin::put_u32le(&mut b, at, x)                                          // overwrite, same set
+bin::append_u32le(&mut b, x)                                           // push 4 bytes: Array(u8).with_cap(n) never grows, past cap panics
+let u = bin::uvarint(&b, at)  // u.value, u.n: bytes used, 0 = cut short, negative = overflow (as Go)
+bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   // LEB128, zigzag for varint
+```
+
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`

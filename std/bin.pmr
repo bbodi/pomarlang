@@ -1,0 +1,443 @@
+// bin: numbers in byte buffers, after Go's encoding/binary. `import "std/bin"`, then
+// `bin::u32le(data, at)`. A buffer is an Array(u8); `at` is a byte offset. Reads take the array
+// (`*Array(u8)`, no mark at the call), puts take `&mut data`. le is little endian, be is big endian.
+//
+// Nothing allocates. An access past the buffer panics before anything is read or written, with a
+// message like "bin::u32le: offset 10 + 4 past length 12" (a negative offset too).
+//
+//   get   u16le u32le u64le i16le i32le i64le f32le f64le   (and be): the number at an offset
+//   put   put_u16le ... put_f64le   (and be): overwrite bytes already in the array, at an offset
+//   push  append_u16le ... append_f64le   (and be): add bytes at the end. The array must have room:
+//         Array(u8).with_cap(n) never grows, so an append past cap panics with the sizes. Use
+//         with_len(n) plus put_* when the size is known, or with_cap(n) plus append_*.
+//   varint  uvarint varint put_uvarint put_varint append_uvarint append_varint uvarint_len:
+//         Go's LEB128 style numbers (7 bits per byte, low group first; varint is zigzag)
+
+// The most bytes a 64-bit varint takes.
+pub static MAX_VARINT_LEN = 10
+
+// A varint read: the value and the bytes it took. n is 0 when the buffer ended inside the varint
+// (or there is nothing at the offset), and -k when the number does not fit 64 bits (k bytes seen),
+// as in Go.
+pub struct Uvarint { pub value: u64, pub n: int }
+
+// The same for a signed (zigzag) varint.
+pub struct Varint { pub value: i64, pub n: int }
+
+fn check_get(name: Str, b: *Array(u8), at: int, n: int) {
+    if (at < 0) or (at > (b.len() - n)) then panic("bin::{}: offset {} + {} past length {}", name, at, n, b.len())
+}
+
+fn check_put(name: Str, b: *Array(u8), at: int, n: int) {
+    if (at < 0) or (at > (b.len() - n)) then panic("bin::{}: offset {} + {} past length {}", name, at, n, b.len())
+}
+
+fn check_room(name: Str, b: *Array(u8), n: int) {
+    if (b.len() + n) > b.cap() then panic("bin::{}: {} bytes do not fit, length {} of capacity {}", name, n, b.len(), b.cap())
+}
+
+fn load_le(b: *Array(u8), at: int, n: int) -> u64 {
+    let mut v: u64 = 0
+    for i in 0..n { set v = v | (#cast(u64, b[at + i]) << (8 * i)) }
+    return v
+}
+
+fn load_be(b: *Array(u8), at: int, n: int) -> u64 {
+    let mut v: u64 = 0
+    for i in 0..n { set v = (v << 8) | #cast(u64, b[at + i]) }
+    return v
+}
+
+fn store_le(b: *mut Array(u8), at: int, n: int, v: u64) {
+    for i in 0..n { set b[at + i] = #cast(u8, v >> (8 * i)) }
+}
+
+fn store_be(b: *mut Array(u8), at: int, n: int, v: u64) {
+    for i in 0..n { set b[at + i] = #cast(u8, v >> (8 * ((n - 1) - i))) }
+}
+
+fn push_le(b: *mut Array(u8), n: int, v: u64) {
+    for i in 0..n { push(mut b, #cast(u8, v >> (8 * i))) }
+}
+
+fn push_be(b: *mut Array(u8), n: int, v: u64) {
+    for i in 0..n { push(mut b, #cast(u8, v >> (8 * ((n - 1) - i)))) }
+}
+
+// The u16 at offset at, little endian. Panics when it does not fit in b.
+pub fn u16le(b: *Array(u8), at: int) -> u16 {
+    check_get("u16le", b, at, 2)
+    return #cast(u16, load_le(b, at, 2))
+}
+
+// The u32 at offset at, little endian. Panics when it does not fit in b.
+pub fn u32le(b: *Array(u8), at: int) -> u32 {
+    check_get("u32le", b, at, 4)
+    return #cast(u32, load_le(b, at, 4))
+}
+
+// The u64 at offset at, little endian. Panics when it does not fit in b.
+pub fn u64le(b: *Array(u8), at: int) -> u64 {
+    check_get("u64le", b, at, 8)
+    return #cast(u64, load_le(b, at, 8))
+}
+
+// The i16 at offset at, little endian. Panics when it does not fit in b.
+pub fn i16le(b: *Array(u8), at: int) -> i16 {
+    check_get("i16le", b, at, 2)
+    return #cast(i16, load_le(b, at, 2))
+}
+
+// The i32 at offset at, little endian. Panics when it does not fit in b.
+pub fn i32le(b: *Array(u8), at: int) -> i32 {
+    check_get("i32le", b, at, 4)
+    return #cast(i32, load_le(b, at, 4))
+}
+
+// The i64 at offset at, little endian. Panics when it does not fit in b.
+pub fn i64le(b: *Array(u8), at: int) -> i64 {
+    check_get("i64le", b, at, 8)
+    return #cast(i64, load_le(b, at, 8))
+}
+
+// The f32 at offset at, little endian. Panics when it does not fit in b.
+pub fn f32le(b: *Array(u8), at: int) -> f32 {
+    check_get("f32le", b, at, 4)
+    return #bitcast(f32, #cast(u32, load_le(b, at, 4)))
+}
+
+// The f64 at offset at, little endian. Panics when it does not fit in b.
+pub fn f64le(b: *Array(u8), at: int) -> f64 {
+    check_get("f64le", b, at, 8)
+    return #bitcast(f64, load_le(b, at, 8))
+}
+
+// The u16 at offset at, big endian. Panics when it does not fit in b.
+pub fn u16be(b: *Array(u8), at: int) -> u16 {
+    check_get("u16be", b, at, 2)
+    return #cast(u16, load_be(b, at, 2))
+}
+
+// The u32 at offset at, big endian. Panics when it does not fit in b.
+pub fn u32be(b: *Array(u8), at: int) -> u32 {
+    check_get("u32be", b, at, 4)
+    return #cast(u32, load_be(b, at, 4))
+}
+
+// The u64 at offset at, big endian. Panics when it does not fit in b.
+pub fn u64be(b: *Array(u8), at: int) -> u64 {
+    check_get("u64be", b, at, 8)
+    return #cast(u64, load_be(b, at, 8))
+}
+
+// The i16 at offset at, big endian. Panics when it does not fit in b.
+pub fn i16be(b: *Array(u8), at: int) -> i16 {
+    check_get("i16be", b, at, 2)
+    return #cast(i16, load_be(b, at, 2))
+}
+
+// The i32 at offset at, big endian. Panics when it does not fit in b.
+pub fn i32be(b: *Array(u8), at: int) -> i32 {
+    check_get("i32be", b, at, 4)
+    return #cast(i32, load_be(b, at, 4))
+}
+
+// The i64 at offset at, big endian. Panics when it does not fit in b.
+pub fn i64be(b: *Array(u8), at: int) -> i64 {
+    check_get("i64be", b, at, 8)
+    return #cast(i64, load_be(b, at, 8))
+}
+
+// The f32 at offset at, big endian. Panics when it does not fit in b.
+pub fn f32be(b: *Array(u8), at: int) -> f32 {
+    check_get("f32be", b, at, 4)
+    return #bitcast(f32, #cast(u32, load_be(b, at, 4)))
+}
+
+// The f64 at offset at, big endian. Panics when it does not fit in b.
+pub fn f64be(b: *Array(u8), at: int) -> f64 {
+    check_get("f64be", b, at, 8)
+    return #bitcast(f64, load_be(b, at, 8))
+}
+
+// Writes x as 2 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u16le(b: *mut Array(u8), at: int, x: u16) {
+    check_put("put_u16le", b, at, 2)
+    store_le(mut b, at, 2, #cast(u64, x))
+}
+
+// Writes x as 4 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u32le(b: *mut Array(u8), at: int, x: u32) {
+    check_put("put_u32le", b, at, 4)
+    store_le(mut b, at, 4, #cast(u64, x))
+}
+
+// Writes x as 8 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u64le(b: *mut Array(u8), at: int, x: u64) {
+    check_put("put_u64le", b, at, 8)
+    store_le(mut b, at, 8, #cast(u64, x))
+}
+
+// Writes x as 2 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i16le(b: *mut Array(u8), at: int, x: i16) {
+    check_put("put_i16le", b, at, 2)
+    store_le(mut b, at, 2, #cast(u64, x))
+}
+
+// Writes x as 4 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i32le(b: *mut Array(u8), at: int, x: i32) {
+    check_put("put_i32le", b, at, 4)
+    store_le(mut b, at, 4, #cast(u64, x))
+}
+
+// Writes x as 8 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i64le(b: *mut Array(u8), at: int, x: i64) {
+    check_put("put_i64le", b, at, 8)
+    store_le(mut b, at, 8, #cast(u64, x))
+}
+
+// Writes x as 4 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_f32le(b: *mut Array(u8), at: int, x: f32) {
+    check_put("put_f32le", b, at, 4)
+    store_le(mut b, at, 4, #cast(u64, #bitcast(u32, x)))
+}
+
+// Writes x as 8 little endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_f64le(b: *mut Array(u8), at: int, x: f64) {
+    check_put("put_f64le", b, at, 8)
+    store_le(mut b, at, 8, #bitcast(u64, x))
+}
+
+// Writes x as 2 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u16be(b: *mut Array(u8), at: int, x: u16) {
+    check_put("put_u16be", b, at, 2)
+    store_be(mut b, at, 2, #cast(u64, x))
+}
+
+// Writes x as 4 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u32be(b: *mut Array(u8), at: int, x: u32) {
+    check_put("put_u32be", b, at, 4)
+    store_be(mut b, at, 4, #cast(u64, x))
+}
+
+// Writes x as 8 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_u64be(b: *mut Array(u8), at: int, x: u64) {
+    check_put("put_u64be", b, at, 8)
+    store_be(mut b, at, 8, #cast(u64, x))
+}
+
+// Writes x as 2 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i16be(b: *mut Array(u8), at: int, x: i16) {
+    check_put("put_i16be", b, at, 2)
+    store_be(mut b, at, 2, #cast(u64, x))
+}
+
+// Writes x as 4 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i32be(b: *mut Array(u8), at: int, x: i32) {
+    check_put("put_i32be", b, at, 4)
+    store_be(mut b, at, 4, #cast(u64, x))
+}
+
+// Writes x as 8 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_i64be(b: *mut Array(u8), at: int, x: i64) {
+    check_put("put_i64be", b, at, 8)
+    store_be(mut b, at, 8, #cast(u64, x))
+}
+
+// Writes x as 4 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_f32be(b: *mut Array(u8), at: int, x: f32) {
+    check_put("put_f32be", b, at, 4)
+    store_be(mut b, at, 4, #cast(u64, #bitcast(u32, x)))
+}
+
+// Writes x as 8 big endian bytes at offset at. Panics when they do not fit in b.
+pub fn put_f64be(b: *mut Array(u8), at: int, x: f64) {
+    check_put("put_f64be", b, at, 8)
+    store_be(mut b, at, 8, #bitcast(u64, x))
+}
+
+// Adds x as 2 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u16le(b: *mut Array(u8), x: u16) {
+    check_room("append_u16le", b, 2)
+    push_le(mut b, 2, #cast(u64, x))
+}
+
+// Adds x as 4 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u32le(b: *mut Array(u8), x: u32) {
+    check_room("append_u32le", b, 4)
+    push_le(mut b, 4, #cast(u64, x))
+}
+
+// Adds x as 8 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u64le(b: *mut Array(u8), x: u64) {
+    check_room("append_u64le", b, 8)
+    push_le(mut b, 8, #cast(u64, x))
+}
+
+// Adds x as 2 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i16le(b: *mut Array(u8), x: i16) {
+    check_room("append_i16le", b, 2)
+    push_le(mut b, 2, #cast(u64, x))
+}
+
+// Adds x as 4 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i32le(b: *mut Array(u8), x: i32) {
+    check_room("append_i32le", b, 4)
+    push_le(mut b, 4, #cast(u64, x))
+}
+
+// Adds x as 8 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i64le(b: *mut Array(u8), x: i64) {
+    check_room("append_i64le", b, 8)
+    push_le(mut b, 8, #cast(u64, x))
+}
+
+// Adds x as 4 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_f32le(b: *mut Array(u8), x: f32) {
+    check_room("append_f32le", b, 4)
+    push_le(mut b, 4, #cast(u64, #bitcast(u32, x)))
+}
+
+// Adds x as 8 little endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_f64le(b: *mut Array(u8), x: f64) {
+    check_room("append_f64le", b, 8)
+    push_le(mut b, 8, #bitcast(u64, x))
+}
+
+// Adds x as 2 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u16be(b: *mut Array(u8), x: u16) {
+    check_room("append_u16be", b, 2)
+    push_be(mut b, 2, #cast(u64, x))
+}
+
+// Adds x as 4 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u32be(b: *mut Array(u8), x: u32) {
+    check_room("append_u32be", b, 4)
+    push_be(mut b, 4, #cast(u64, x))
+}
+
+// Adds x as 8 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_u64be(b: *mut Array(u8), x: u64) {
+    check_room("append_u64be", b, 8)
+    push_be(mut b, 8, #cast(u64, x))
+}
+
+// Adds x as 2 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i16be(b: *mut Array(u8), x: i16) {
+    check_room("append_i16be", b, 2)
+    push_be(mut b, 2, #cast(u64, x))
+}
+
+// Adds x as 4 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i32be(b: *mut Array(u8), x: i32) {
+    check_room("append_i32be", b, 4)
+    push_be(mut b, 4, #cast(u64, x))
+}
+
+// Adds x as 8 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_i64be(b: *mut Array(u8), x: i64) {
+    check_room("append_i64be", b, 8)
+    push_be(mut b, 8, #cast(u64, x))
+}
+
+// Adds x as 4 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_f32be(b: *mut Array(u8), x: f32) {
+    check_room("append_f32be", b, 4)
+    push_be(mut b, 4, #cast(u64, #bitcast(u32, x)))
+}
+
+// Adds x as 8 big endian bytes at the end of b. Panics when b has no room (see the top of this file).
+pub fn append_f64be(b: *mut Array(u8), x: f64) {
+    check_room("append_f64be", b, 8)
+    push_be(mut b, 8, #bitcast(u64, x))
+}
+
+// ---- varints ----
+
+// The bytes v takes as a varint, 1 to 10.
+pub fn uvarint_len(v: u64) -> int {
+    let mut n = 1
+    let mut rest = v
+    while rest >= 128 {
+        set rest = rest >> 7
+        set n += 1
+    }
+    return n
+}
+
+// Reads an unsigned varint at offset at (0 to len(b); at len there is nothing to read, so n is 0).
+// Panics when at is outside that. See Uvarint for n.
+pub fn uvarint(b: *Array(u8), at: int) -> Uvarint {
+    if (at < 0) or (at > b.len()) then panic("bin::uvarint: offset {} past length {}", at, b.len())
+    let mut v: u64 = 0
+    let mut shift = 0
+    let mut i = at
+    while i < b.len() {
+        let c = b[i]
+        let k = (i - at) + 1
+        if k > MAX_VARINT_LEN then return Uvarint(value = 0, n = -k)
+        if c < 128 {
+            if (k == MAX_VARINT_LEN) and (c > 1) then return Uvarint(value = 0, n = -k)
+            return Uvarint(value = v | (#cast(u64, c) << shift), n = k)
+        }
+        set v = v | (#cast(u64, c & 127) << shift)
+        set shift += 7
+        set i += 1
+    }
+    return Uvarint(value = 0, n = 0)
+}
+
+// Reads a signed (zigzag) varint at offset at, as uvarint does.
+pub fn varint(b: *Array(u8), at: int) -> Varint {
+    let u = uvarint(b, at)
+    return Varint(value = unzigzag(u.value), n = u.n)
+}
+
+fn zigzag(x: i64) -> u64 {
+    return #cast(u64, (x << 1) ^ (x >> 63))
+}
+
+fn unzigzag(u: u64) -> i64 {
+    let x = #cast(i64, u >> 1)
+    if (u & 1) != 0 then return ~x
+    return x
+}
+
+// Writes v as a varint at offset at and returns the bytes written. Panics when they do not fit in b.
+pub fn put_uvarint(b: *mut Array(u8), at: int, v: u64) -> int {
+    let n = uvarint_len(v)
+    check_put("put_uvarint", b, at, n)
+    let mut rest = v
+    for i in 0..n {
+        if i < (n - 1) {
+            set b[at + i] = #cast(u8, rest) | 128
+        } else {
+            set b[at + i] = #cast(u8, rest)
+        }
+        set rest = rest >> 7
+    }
+    return n
+}
+
+// Writes x as a signed (zigzag) varint at offset at and returns the bytes written. Panics when they do not fit.
+pub fn put_varint(b: *mut Array(u8), at: int, x: i64) -> int {
+    return put_uvarint(mut b, at, zigzag(x))
+}
+
+// Adds v as a varint at the end of b and returns the bytes added. Panics when b has no room.
+pub fn append_uvarint(b: *mut Array(u8), v: u64) -> int {
+    let n = uvarint_len(v)
+    check_room("append_uvarint", b, n)
+    let mut rest = v
+    while rest >= 128 {
+        push(mut b, #cast(u8, rest) | 128)
+        set rest = rest >> 7
+    }
+    push(mut b, #cast(u8, rest))
+    return n
+}
+
+// Adds x as a signed (zigzag) varint at the end of b and returns the bytes added. Panics when b has no room.
+pub fn append_varint(b: *mut Array(u8), x: i64) -> int {
+    return append_uvarint(mut b, zigzag(x))
+}

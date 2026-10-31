@@ -1,0 +1,117 @@
+import "std/bin"
+
+fn hex(b: *Array(u8)) {
+    for x in b { print("{x} ", x) }
+    println("")
+}
+
+fn main() {
+    // little and big endian layout
+    let mut b = Array(u8).with_len(8)
+    bin::put_u32le(&mut b, 0, 0x01020304)
+    bin::put_u32be(&mut b, 4, 0x01020304)
+    hex(&b)
+    println("{} {} {}", bin::u32le(&b, 0), bin::u32be(&b, 0), bin::u16le(&b, 1))
+    println("{} {}", bin::u16be(&b, 2), bin::u16le(&b, 6))
+
+    // round trips at an offset, with sign and extremes
+    let mut r = Array(u8).with_len(40)
+    bin::put_u16le(&mut r, 1, 65535)
+    bin::put_i16le(&mut r, 3, -2)
+    bin::put_i32le(&mut r, 5, -123456)
+    bin::put_i64le(&mut r, 9, -9223372036854775807 - 1)
+    bin::put_u64le(&mut r, 17, 18446744073709551615)
+    println("{} {} {} {} {}", bin::u16le(&r, 1), bin::i16le(&r, 3), bin::i32le(&r, 5), bin::i64le(&r, 9), bin::u64le(&r, 17))
+    println("{} {} {}", bin::u16le(&r, 3), bin::u32le(&r, 5), bin::u64le(&r, 9))
+    bin::put_u16be(&mut r, 0, 513)
+    bin::put_i16be(&mut r, 2, -2)
+    bin::put_i32be(&mut r, 4, -123456)
+    bin::put_i64be(&mut r, 8, 1)
+    bin::put_u64be(&mut r, 16, 0x0102030405060708)
+    println("{} {} {} {} {}", bin::u16be(&r, 0), bin::i16be(&r, 2), bin::i32be(&r, 4), bin::i64be(&r, 8), bin::u64be(&r, 16))
+    println("{} {}", bin::u16le(&r, 0), bin::u64le(&r, 16))
+    println("{} {}", bin::u32be(&r, 4), bin::u32le(&r, 4))
+
+    // float bit patterns
+    let mut f = Array(u8).with_len(24)
+    bin::put_f32le(&mut f, 0, 1.0)
+    bin::put_f32be(&mut f, 4, 1.0)
+    bin::put_f64le(&mut f, 8, -2.5)
+    bin::put_f64be(&mut f, 16, 1.0)
+    hex(&f)
+    println("{x} {x} {x}", bin::u32le(&f, 0), bin::u32be(&f, 4), bin::u64le(&f, 8))
+    println("{x}", bin::u64be(&f, 16))
+    println("{} {} {} {}", bin::f32le(&f, 0), bin::f32be(&f, 4), bin::f64le(&f, 8), bin::f64be(&f, 16))
+    bin::put_f32le(&mut f, 0, 3.14159)
+    bin::put_f64be(&mut f, 8, 2.718281828459045)
+    println("{.5} {.15}", bin::f32le(&f, 0), bin::f64be(&f, 8))
+    println("{x}", bin::u32le(&f, 0))
+
+    // appends: fixed capacity, exact fit
+    let mut a = Array(u8).with_cap(38)
+    bin::append_u16le(&mut a, 0x0102)
+    bin::append_u16be(&mut a, 0x0102)
+    bin::append_u32le(&mut a, 0xAABBCCDD)
+    bin::append_u32be(&mut a, 0xAABBCCDD)
+    bin::append_i64be(&mut a, -2)
+    bin::append_f32le(&mut a, 1.0)
+    bin::append_i16le(&mut a, -1)
+    bin::append_i32be(&mut a, 1)
+    bin::append_u64le(&mut a, 1)
+    println("{} of {}", a.len(), a.cap())
+    hex(&a)
+    println("{} {} {} {}", bin::u16le(&a, 0), bin::u16le(&a, 2), bin::u32le(&a, 4), bin::u32be(&a, 8))
+    println("{} {} {}", bin::i64be(&a, 12), bin::f32le(&a, 20), bin::i16le(&a, 24))
+
+    // varints
+    let mut v = Array(u8).with_cap(64)
+    let vals: [8]u64 = [0, 1, 127, 128, 300, 16384, 4294967296, 18446744073709551615]
+    for x in vals { print("{} ", bin::append_uvarint(&mut v, x)) }
+    println("")
+    hex(&v)
+    let mut at = 0
+    for x in vals {
+        let u = bin::uvarint(&v, at)
+        print("{}/{} ", u.value, u.n)
+        assert(u.value == x)
+        set at += u.n
+    }
+    println("")
+    println("{} {} {}", at, v.len(), bin::uvarint_len(18446744073709551615))
+    let mut s = Array(u8).with_cap(64)
+    let svals: [7]i64 = [0, -1, 1, -64, 63, 9223372036854775807, -9223372036854775807 - 1]
+    for x in svals { print("{} ", bin::append_varint(&mut s, x)) }
+    println("")
+    hex(&s)
+    set at = 0
+    for x in svals {
+        let u = bin::varint(&s, at)
+        print("{}/{} ", u.value, u.n)
+        assert(u.value == x)
+        set at += u.n
+    }
+    println("")
+    // put at an offset
+    let mut p = Array(u8).with_len(12)
+    println("{} {}", bin::put_uvarint(&mut p, 2, 128), bin::put_varint(&mut p, 4, -3))
+    hex(&p)
+    let pu = bin::uvarint(&p, 2)
+    println("{} {} {}", pu.value, pu.n, bin::varint(&p, 4).value)
+    // truncated, empty, and too long varints
+    let mut t = Array(u8).with_cap(12)
+    bin::append_u16le(&mut t, 0x0180)
+    println("{} {}", bin::uvarint(&t, 0).n, bin::uvarint(&t, 2).n)
+    let mut cut = Array(u8).with_cap(2)
+    push(&mut cut, 128)
+    println("{}", bin::uvarint(&cut, 0).n)
+    let mut big = Array(u8).with_len(11)
+    for i in 0..11 { set big[i] = 255 }
+    println("{}", bin::uvarint(&big, 0).n)
+    set big[9] = 2
+    println("{}", bin::uvarint(&big, 0).n)
+    set big[9] = 1
+    println("{} {}", bin::uvarint(&big, 0).n, bin::uvarint(&big, 0).value)
+    // offsets at the very end
+    let e = Array(u8).with_len(4)
+    println("{} {}", bin::u32le(&e, 0), bin::u16be(&e, 2))
+}
