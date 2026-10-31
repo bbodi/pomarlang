@@ -10,6 +10,8 @@
 #link("lseek") extern fn c_lseek(fd: i32, offset: int, whence: i32) -> int
 #link("close") extern fn c_close(fd: i32) -> i32
 #link("unlink") extern fn c_unlink(path: *u8) -> i32
+#link("rt_file_mtime") extern fn rt_file_mtime(path: *u8, out: *mut f64) -> int
+#link("rt_make_dir") extern fn rt_make_dir(path: *u8) -> int
 #link("nanosleep") extern fn c_nanosleep(req: *Timespec, rem: *mut Timespec) -> i32
 
 struct Timespec { sec: int, nsec: int }
@@ -54,6 +56,51 @@ fn file_bytes(path: Str) -> ?Array(u8) {
     }
     #unsafe c_close(fd)
     return some(buf)
+}
+
+fn file_len(path: Str) -> int {
+    let p = c_path(path)
+    let fd = #unsafe c_open(p.ptr(), O_RDONLY)
+    if fd < 0 then return -1
+    let n = #unsafe c_lseek(fd, 0, SEEK_END)
+    #unsafe c_close(fd)
+    return n
+}
+
+fn file_time(path: Str) -> ?f64 {
+    let p = c_path(path)
+    let mut t = 0.0
+    if (#unsafe rt_file_mtime(p.ptr(), &mut t)) == 0 then return none
+    return some(t)
+}
+
+fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
+    let p = c_path(path)
+    let fd = #unsafe c_open(p.ptr(), O_RDONLY)
+    if fd < 0 then return none
+    if (#unsafe c_lseek(fd, offset, SEEK_SET)) < 0 {
+        #unsafe c_close(fd)
+        return none
+    }
+    // one byte more, so n = 0 has a byte to point at
+    let mut buf = Array(u8).with_len(n + 1)
+    let mut got = 0
+    while got < n {
+        let r = #unsafe c_read(fd, &mut buf[got], n - got)
+        if r < 0 {
+            #unsafe c_close(fd)
+            return none
+        }
+        if r == 0 then break   // the end of the file
+        set got += r
+    }
+    #unsafe c_close(fd)
+    return some(buf.slice(0, got))
+}
+
+fn new_dir(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_make_dir(p.ptr())) != 0
 }
 
 fn put_file(path: Str, data: Str) -> bool {

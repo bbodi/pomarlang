@@ -62,7 +62,9 @@ To hand several threads pointers, put the shared state in arena memory (`Array(T
 then `&mut a[i]`) rather than in locals, so the threads can sit in an `Array(Thread(R))`.
 
 A by-value parameter is read-only through every depth (mutation chapter, section 2), so a thread
-that writes through its argument takes it as `*mut T`: `thread::spawn(fill, &mut slots[i])`.
+that writes through its argument declares it `own` and is spawned with `own`:
+`fn render(own b: Band)`, `thread::spawn(render, own Band(y0 = y, px = &mut img))`. Taking it as
+`*mut T` works too: `thread::spawn(fill, &mut slots[i])`.
 
 Two threads writing the same memory at the same time is a race the checker does not see, as are
 `static mut` globals shared between threads. `thread::atomic_add`, `atomic_load` and

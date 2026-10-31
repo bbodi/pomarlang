@@ -60,10 +60,13 @@ A value is consumed by exactly these actions:
 6. By being handed to a `#block(own x: T)` parameter, which runs the block
    once per value (section 7).
 
-The marker `own` is required at the call site whenever the argument's type is
-own. For a plain type the marker is optional and means "this binding is dead
-after the call", which prevents accidental reuse. A missing marker on an own
-argument is an error that names the fix: `File is own, write close(own f)`.
+The marker `own` is required at the call site whenever the parameter is
+declared `own`, whatever the argument: a binding, a field, a temporary. A
+parameter of an own type must be declared `own`; a plain one may be, and is
+then writable in the callee (mutation chapter, section 2). A missing marker is
+an error that names the fix: `File is own, write own f`, or `close takes f by
+own, write close(own ...)` for a temporary. Builtins such as `push` take their
+element `own x: T` and need the marker only when `T` is own.
 
 Returned values of an own type belong to the caller. There is no `own` in
 return types.
@@ -110,9 +113,9 @@ Each path is in state **live** or **consumed**.
 6. **Loops.** The state at the end of the loop body must equal the state at
    loop entry, for every path declared outside the loop. A body may consume
    an outer path only if it assigns it again before the body ends.
-7. **Parameters.** A by-value parameter of an own type belongs to the callee:
-   it is writable, and it is a path rooted in the
-   function body: the callee must consume it. A `*T` or `*mut T` parameter
+7. **Parameters.** A parameter declared `own` belongs to the callee and is
+   writable. When its type is own it is also a path rooted in the function
+   body: the callee must consume it. A `*T` or `*mut T` parameter
    is not a path: nothing behind it can be consumed. To take an own value out
    through `*mut`, use `replace(&mut r.field, own new) -> old` or
    `take(&mut r.maybe) -> ?T`.

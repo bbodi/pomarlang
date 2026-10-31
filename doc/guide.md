@@ -83,7 +83,8 @@ static mut counter = 0    // module variable
 ```
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
-it; an `own` parameter belongs to the function and is writable.
+it; an `own` parameter belongs to the function and is writable, whatever its type,
+and the caller always writes `own`: `fn render(own b: Band)`, `render(own b)`.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,
@@ -151,7 +152,7 @@ let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
 set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mut
 for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
-static SIZE = 16              // N: an integer literal or an ALL_CAPS constant
+static SIZE = 16              // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
 struct Board { cells: [SIZE]int }
 ```
 
@@ -234,7 +235,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces |
 | Values | `some none ok err copy forget replace take` |
-| Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 floor ceil round pow exp log fmod` |
+| Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
@@ -411,9 +412,11 @@ against a fake context under node.
 `std/pool`: `Pool(T)` and `Handle(T)`, see above.
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
-`write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
+`write_file(path, data: Str)`, `remove_file(path) -> bool`, `file_size(path) -> int`, `file_mtime(path) -> f64`
+(seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
+(one folder; one already there is fine), `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`, and `NAME`, the OS of the build (`"linux"`, `"macos"`, `"windows"`, `"wasm"`). Everything in `std/os` works under
-wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there). `std/web`: the frame loop and
+wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there; in a browser a file's time is when the page loaded or wrote it, and `make_dir` always succeeds). `std/web`: the frame loop and
 input events, see The browser.
 
 ## The browser

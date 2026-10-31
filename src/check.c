@@ -28,8 +28,8 @@ const char *bi_names[] = {
 	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
-	"asin", "acos", "atan", "fmod", "sort",
-	"wrapping_add", "wrapping_sub", "wrapping_mul",
+	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort",
+	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
 	"each", "each_indexed", "range", "split", "chars",
 	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
@@ -292,18 +292,24 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 	return t;
 }
 
-/* the value of a fixed array's length: an integer literal, or an ALL_CAPS constant
-   (a non-mut static whose initializer is itself one); -1 after an error */
-static i64 fixed_len(u32 n, int depth) {
+/* the value of a fixed array's length: an integer literal, or an ALL_CAPS constant (a non-mut
+   static whose initializer is itself one), here or in module m's imports; -1 after an error */
+static i64 fixed_len(u32 m, u32 n, int depth) {
 	if (NK(n) == N_INT) {
 		u64 v = nums.v[NA(n)];
 		if (v > 0x7fffffffull) { error_at(NT(n), "the length %llu is too large", (unsigned long long)v); return -1; }
 		return (i64)v;
 	}
-	if (NK(n) == N_IDENT && depth < 8) {
-		int d = module_lookup(cur_mod, NA(n));
-		if (d >= 0 && decls.v[d].kind == D_STATIC && !(NF(decls.v[d].node) & F_MUT)) return fixed_len(NA(decls.v[d].node), depth + 1);
-		error_at(NT(n), "%s is not an integer constant", str_of(NA(n)));
+	if ((NK(n) == N_IDENT || NK(n) == N_QUAL) && depth < 8) {
+		u32 dm = m;
+		if (NK(n) == N_QUAL && (dm = lookup_import(m, NA(n), NT(n))) == NONE) return -1;
+		StrId name = NK(n) == N_QUAL ? NB(n) : NA(n);
+		int d = module_lookup(dm, name);
+		if (d >= 0 && decls.v[d].kind == D_STATIC && !(NF(decls.v[d].node) & F_MUT)) {
+			if (depth == 0) visible((u32)d, NT(n));
+			return fixed_len(decls.v[d].mod, NA(decls.v[d].node), depth + 1);
+		}
+		error_at(NT(n), "%s is not an integer constant", str_of(name));
 		return -1;
 	}
 	error_at(NT(n), "the length of a fixed array is an integer literal or an ALL_CAPS constant");
@@ -314,7 +320,7 @@ static TypeId resolve_type(u32 n) {
 	switch (NK(n)) {
 	case N_TY_NUM: return num_type_of_kw(NX(n));
 	case N_TY_FIXED: {
-		i64 len = fixed_len(NB(n), 0);
+		i64 len = fixed_len(cur_mod, NB(n), 0);
 		TypeId e = resolve_type(NA(n));
 		if (len < 0) return T_BAD_ID;
 		if (len == 0) { error_at(NT(NB(n)), "a fixed array needs a length greater than 0"); return T_BAD_ID; }
@@ -632,7 +638,8 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 			s.is_inline = 1;
 			if (is_extern) error_at(sparams.v[s.pstart + i].tok, "an extern cannot take a #block");
 		}
-		if (sparams.v[s.pstart + i].own && !type_is_own(pt) && types.v[pt].kind != TY_BLOCK) { /* `own` on a plain parameter is allowed and means nothing */ }
+		if (sparams.v[s.pstart + i].own && (types.v[pt].kind == TY_PTR || types.v[pt].kind == TY_BLOCK))
+			error_at(sparams.v[s.pstart + i].tok, "%s cannot be own: a %s parameter only borrows", str_of(sparams.v[s.pstart + i].name), types.v[pt].kind == TY_PTR ? "pointer" : "#block");
 		if (type_is_own(pt) && !sparams.v[s.pstart + i].own && types.v[pt].kind != TY_PTR)
 			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
 	}
@@ -1917,8 +1924,14 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
 		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value", fname, type_str(pt)); check_expr(a, NONE); continue; }
 		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
+		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
+		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
+		if (sp->own && !marked && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
+			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
 		if (type_is_own(pt)) check_escape(a, t, 0, NT(a));
+		if (sp->own && marked && (node_cfl[NA(a)] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(NA(a)))
+			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut that %s could write through", type_str(t), fname);
 	}
 	u32 rec = extra.n;
 	for (u32 j = 0; j < np; j++) vpush(extra, res[j]);
@@ -3070,6 +3083,14 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!type_is_int(r) && types.v[r].kind != TY_BAD) error_at(NT(n), "%s needs integers, not %s", nm, type_str(r));
 		break;
 	}
+	case BI_POPCOUNT: case BI_CTZ: case BI_CLZ: {
+		/* bit counts of an integer, as an int; ctz and clz of 0 are its width */
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId t = check_value(A[0], NONE, MV_BORROW);
+		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(n), "%s needs an integer, not %s", nm, type_str(t));
+		r = T_INT_ID;
+		break;
+	}
 	case BI_MIN: case BI_MAX: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
 		r = check_pair(A[0], A[1], exp, NT(n));
@@ -3091,11 +3112,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		break;
 	}
 	case BI_SQRT: case BI_SIN: case BI_COS: case BI_TAN: case BI_FLOOR: case BI_CEIL: case BI_ROUND: case BI_EXP: case BI_LOG:
-	case BI_ASIN: case BI_ACOS: case BI_ATAN:
+	case BI_ASIN: case BI_ACOS: case BI_ATAN: case BI_LOG2:
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		r = float_arg(A[0], exp);
 		break;
-	case BI_ATAN2: case BI_POW: case BI_FMOD: {
+	case BI_ATAN2: case BI_POW: case BI_HYPOT: case BI_FMOD: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
 		TypeId a = float_arg(A[0], exp), b = float_arg(A[1], exp);
 		r = arith_unify(A[0], a, A[1], b, NT(n));
@@ -4402,6 +4423,7 @@ static void check_fn(u32 d) {
 		if (types.v[pt].kind == TY_BLOCK) fl = 0;
 		else if (type_is_own(pt)) fl = DF_MUT | DF_OWNPARAM;
 		else if (types.v[pt].kind == TY_PTR) fl = 0;
+		else if (sp->own) fl = DF_MUT;   /* the caller wrote own: it handed the value over */
 		else fl = DF_RO;
 		u32 pd = declare_local(D_PARAM, sp->name, pt, sp->tok, fl);
 		sparams.v[fsig->pstart + i].decl = pd;

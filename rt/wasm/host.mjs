@@ -20,6 +20,18 @@ const io = {
 		read(p) { try { return fs.readFileSync(p); } catch { return null; } },
 		write(p, b) { try { fs.writeFileSync(p, b); return true; } catch { return false; } },
 		remove(p) { try { fs.unlinkSync(p); return true; } catch { return false; } },
+		mtime(p) { try { return fs.statSync(p).mtimeMs / 1000; } catch { return null; } },
+		readAt(p, off, n) {
+			let fd;
+			try {
+				fd = fs.openSync(p, 'r');
+				const b = Buffer.alloc(n);
+				let got = 0, r;
+				while (got < n && (r = fs.readSync(fd, b, got, n - got, off + got)) > 0) got += r;
+				return b.subarray(0, got);
+			} catch { return null; } finally { if (fd !== undefined) fs.closeSync(fd); }
+		},
+		mkdir(p) { try { fs.mkdirSync(p); return true; } catch { try { return fs.statSync(p).isDirectory(); } catch { return false; } } },
 	},
 	stdin() { try { return fs.readFileSync(0); } catch { return new Uint8Array(0); } },
 	now: () => performance.now() / 1000,
