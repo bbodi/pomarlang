@@ -2,7 +2,7 @@
 TINYGEN ?= $(HOME)/dev/misc/tinygen
 CC ?= cc
 CFLAGS ?= -std=c99 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -D_DEFAULT_SOURCE
-SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/gen.c src/main.c
+SRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/gen.c src/fmt.c src/main.c
 
 all: build/pomar build/rt.o
 

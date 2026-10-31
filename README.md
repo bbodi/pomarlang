@@ -40,6 +40,7 @@ build/pomar run file.pmr --target wasm          # runs under node
 build/pomar build file.pmr --target web -o out/ # a page: out/index.html, pomar.js, file.wasm
 build/pomar build file.pmr --target macos-arm64 # cross build with zig cc: linux-x64, linux-arm64, macos-x64, macos-arm64
 build/pomar build file.pmr --quiet              # without the phase timings
+build/pomar fmt .                               # format every .pmr under the folder in place; --check only lists them
 ```
 
 ## Read
