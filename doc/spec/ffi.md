@@ -25,7 +25,9 @@ declaration overrides the symbol name.
 ## 1a. Structs by value
 
 A `struct` crosses as an argument and as a result, using the platform's C ABI: small ones in
-registers, big ones through the hidden return pointer, as the C compiler would.
+registers, big ones through the hidden return pointer, as the C compiler would. `test/abi.sh` checks
+this against the C compiler's own ABI for 138 struct shapes and 36 register-pressure cases, on x86-64
+SysV, linux arm64 (qemu), Windows x64 (wine) and wasm32.
 
 ```
 struct Vec2 { x: f32, y: f32 }
@@ -53,7 +55,8 @@ Two rules follow:
 - A struct holding a pointer (at any depth) cannot cross by value. Pass a pointer to it.
 - A struct crosses by value only to C compiled from a `#c_source` of the same module. An `extern`
   in a module without `#c_source` is a host import, and wasm32 C passes a struct there by
-  address, so the host would not get its fields: that is an error. (The check is per module, not
+  address (and returns one through a hidden first argument), so the host would not get its fields:
+  that is an error. (The check is per module, not
   per symbol: with a `#c_source` in the module, an `extern` the C does not define stays a host
   import and receives the address.)
 
