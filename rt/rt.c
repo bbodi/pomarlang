@@ -2,6 +2,9 @@
  * maps, printing and formatting, panics, and the few OS calls the std library wraps.
  * It builds for Linux and macOS with libc, and freestanding for wasm32, where a small
  * host (rt/wasm/host.mjs) provides output, files, time and math. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE   /* ucontext register names, for the stack overflow handler */
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -94,6 +97,15 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <elf.h>
+#endif
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 
 #define MAX_DEPTH 32
 #define REGION_SHIFT 34              /* 16 GB of address space per depth */
@@ -261,25 +273,40 @@ void rt_put_hex(u64 v) {
 static void err_write(const char *s, size_t n) { plat_write(2, s, n); }
 static void err_str(const char *s) { err_write(s, strlen(s)); }
 
-/* ---- the shadow call stack ----
- * A program built with stack traces (debug by default, --stack-trace in release) pushes
- * a frame {function id, line} on a fixed array at every function entry and pops it at every
- * return; the caller stores its current line into its own frame before each call. A panic
- * prints the frames, so the chain costs a few instructions per call and no allocation.
- * The generated code reads and writes rt_ss_top directly (an 8-byte slot holding an
- * address, like every pointer in memory), and rt_trace_init hands over the name table.
- * The runtime is single-threaded; threads would need rt_ss_top and the array in thread-local storage. */
+/* ---- the call chain a panic prints ----
+ * Native: nothing is recorded while the program runs. A panic walks the frame-pointer chain
+ * (every tinygen function keeps [fp] = the caller's fp and [fp+8] = the return address; C code
+ * built for a trace gets -fno-omit-frame-pointer, and so does this file), then names each
+ * return address from the program's own ELF .symtab and DWARF .debug_line, read from
+ * /proc/self/exe. gen hands over a table that turns a symbol into the source file and name
+ * (rt_trace_init); without the call there is no chain. Everything on the panic path uses static
+ * buffers and a read-only mapping of the executable: no arena memory.
+ * wasm has no stack to walk, so there the generated code keeps a shadow stack instead.
+ * Both print the same format. */
 #if !defined(PMR_RELEASE) || defined(PMR_TRACE)
 #define PMR_HAS_TRACE 1
 #endif
 #ifdef PMR_HAS_TRACE
-#ifdef __wasm__
-#define SS_MAX 65536                  /* slots; slot 0 is a sentinel. V8's stack is about 8 MB: a deeper chain overflows it first */
-#else
-#define SS_MAX 262144                 /* slots; slot 0 is a sentinel, so 262143 frames */
-#endif
 #define SS_HEAD 20                    /* a deeper chain shows this many innermost frames ... */
 #define SS_TAIL 10                    /* ... and this many outermost */
+static void ss_put_int(i64 v) { char b[32]; err_write(b, (size_t)fmt_i64(v, b)); }
+static void ss_line(const char *file, i64 line, const char *name, const char *pre) {
+	err_str("  at "); err_str(file);
+	if (line > 0) { err_write(":", 1); ss_put_int(line); }
+	if (pre) err_str(pre);
+	if (name) { err_str(" in "); err_str(name); }
+	err_write("\n", 1);
+}
+static void ss_more(i64 n) { err_str("  ... "); ss_put_int(n); err_str(" more\n"); }
+#endif
+
+#if defined(PMR_HAS_TRACE) && defined(__wasm__)
+/* ---- wasm: the shadow call stack ----
+ * Each function pushes a frame {function id, line} on a fixed array at entry and pops it at
+ * every return; the caller stores its current line into its own frame before each call. The
+ * generated code reads and writes rt_ss_top directly (an 8-byte slot holding an address, like
+ * every pointer in memory), and rt_trace_init hands over the name table. */
+#define SS_MAX 65536                  /* slots; slot 0 is a sentinel. V8's stack is about 8 MB: a deeper chain overflows it first */
 typedef struct { u32 fn, line; } SsFrame;
 /* aligned to its own size: the generated code finds the end by testing the address's low bits */
 static SsFrame ss_frames[SS_MAX] __attribute__((aligned(SS_MAX * sizeof(SsFrame))));
@@ -289,34 +316,9 @@ static const u8 *ss_tab;
 static i64 ss_nfn;
 static const char *ss_file(u32 fn) { return fn < (u64)ss_nfn ? (const char *)ss_tab + ((const u32 *)ss_tab)[2 * fn] : ""; }
 static const char *ss_name(u32 fn) { return fn < (u64)ss_nfn ? (const char *)ss_tab + ((const u32 *)ss_tab)[2 * fn + 1] : "?"; }
-#ifndef __wasm__
-static void ss_grow_stack(void);
-#endif
 void rt_trace_init(const u8 *table, i64 nfn) {
 	ss_tab = table; ss_nfn = nfn;
 	rt_ss_top = (u64)(uintptr_t)&ss_frames[0];
-#ifndef __wasm__
-	ss_grow_stack();
-#endif
-}
-#ifndef __wasm__
-/* 262143 frames of machine stack: the 8 MB default is short of that for frames over 32 bytes,
- * and the main thread's stack grows up to the limit when touched, so raise the soft limit */
-static void ss_grow_stack(void) {
-	struct rlimit rl;
-	rlim_t want = (rlim_t)256 << 20;
-	if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= want) return;
-	rl.rlim_cur = rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= want ? want : rl.rlim_max;
-	setrlimit(RLIMIT_STACK, &rl);
-}
-#endif
-static void ss_put_int(i64 v) { char b[32]; err_write(b, (size_t)fmt_i64(v, b)); }
-static void ss_line(const char *file, i64 line, const char *name, const char *pre) {
-	err_str("  at "); err_str(file);
-	if (line > 0) { err_write(":", 1); ss_put_int(line); }
-	if (pre) err_str(pre);
-	if (name) { err_str(" in "); err_str(name); }
-	err_write("\n", 1);
 }
 /* the chain below the panic's first line, innermost first. (file, line) is where the panic
  * is: the innermost frame's own line is not recorded, only the lines of its calls. */
@@ -326,7 +328,7 @@ static void ss_print(const char *file, i64 line) {
 	if (n <= 0 || n >= SS_MAX) return;
 	for (i64 k = n; k >= 1; k--) {
 		if (n > SS_HEAD + SS_TAIL && k == n - SS_HEAD) {
-			err_str("  ... "); ss_put_int(n - SS_HEAD - SS_TAIL); err_str(" more\n");
+			ss_more(n - SS_HEAD - SS_TAIL);
 			k = SS_TAIL + 1; continue;
 		}
 		SsFrame *f = &ss_frames[k];
@@ -339,21 +341,6 @@ static void ss_print(const char *file, i64 line) {
 		else ss_line(ff, f->line, ss_name(f->fn), 0);
 	}
 }
-#else
-static void ss_print(const char *file, i64 line) { (void)file; (void)line; }
-#endif
-
-void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
-	oflush();
-	if (file && *file) {
-		char b[32];
-		err_str(file); err_write(":", 1); err_write(b, (size_t)fmt_i64(line, b)); err_str(": ");
-	}
-	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
-	ss_print(file, line);
-	plat_exit(101);
-}
-#ifdef PMR_HAS_TRACE
 /* a function is about to push past the last slot: its caller is the innermost frame */
 void rt_ss_overflow(i64 fn) {
 	char b[260]; size_t k = strlen(ss_name((u32)fn)); if (k > 200) k = 200;
@@ -361,7 +348,392 @@ void rt_ss_overflow(i64 fn) {
 	SsFrame *top = (SsFrame *)(uintptr_t)rt_ss_top;
 	rt_panic(b, (i64)(18 + k), ss_file(top->fn), top->line);
 }
+#elif defined(PMR_HAS_TRACE) && (defined(__linux__) || defined(__APPLE__))
+/* ---- native: the frame-pointer walk ---- */
+extern int main(int argc, char **argv);
+/* the table gen writes: nfn records "symbol\0file\0name\0", one per function with a body */
+static const char *ss_tab;
+static i64 ss_nfn;
+static uintptr_t uw_main_fp;          /* main's frame: the walk stops below it, at pmr_entry */
+
+typedef struct {
+#ifdef __linux__
+	const u8 *base; size_t size;
+	const Elf64_Sym *sym; size_t nsym; const char *str; size_t strsz;
+	const u8 *line; size_t linesz;
+	uintptr_t bias;                   /* where the program is loaded, against the addresses in its file */
+#else
+	int unused;
 #endif
+} UwImg;
+
+static int uw_table(const char *sym, size_t n, const char **file, const char **name) {
+	const char *r = ss_tab;
+	for (i64 i = 0; i < ss_nfn; i++) {
+		size_t sl = strlen(r); const char *f = r + sl + 1; const char *nm = f + strlen(f) + 1;
+		if (sl == n && memcmp(r, sym, n) == 0) { *file = f; *name = nm; return 1; }
+		r = nm + strlen(nm) + 1;
+	}
+	return 0;
+}
+/* a path the line table spelled, against the one the program was built with: the table drops
+ * the directory when it is the build's own */
+static int uw_same_path(const char *a, const char *b) {
+	size_t na = strlen(a), nb = strlen(b);
+	if (na < nb) { const char *t = a; a = b; b = t; size_t s = na; na = nb; nb = s; }
+	if (memcmp(a + na - nb, b, nb) != 0) return 0;
+	return na == nb || a[na - nb - 1] == '/';
+}
+
+#ifdef __linux__
+static int uw_in(const UwImg *im, u64 off, u64 len) { return off <= im->size && len <= im->size - off; }
+/* maps the running executable and finds its symbols and line table */
+static int uw_img(UwImg *im) {
+	memset(im, 0, sizeof *im);
+	int fd = open("/proc/self/exe", O_RDONLY);
+	if (fd < 0) return 0;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(Elf64_Ehdr)) { close(fd); return 0; }
+	void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (m == MAP_FAILED) return 0;
+	im->base = m; im->size = (size_t)st.st_size;
+	const Elf64_Ehdr *eh = m;
+	if (memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0 || eh->e_ident[EI_CLASS] != ELFCLASS64 || eh->e_shentsize != sizeof(Elf64_Shdr)
+	    || eh->e_shstrndx >= eh->e_shnum || !uw_in(im, eh->e_shoff, (u64)eh->e_shnum * sizeof(Elf64_Shdr))) return 0;
+	const Elf64_Shdr *sh = (const Elf64_Shdr *)(im->base + eh->e_shoff);
+	const Elf64_Shdr *ss = &sh[eh->e_shstrndx];
+	if (!uw_in(im, ss->sh_offset, ss->sh_size)) return 0;
+	const char *names = (const char *)im->base + ss->sh_offset;
+	for (unsigned i = 0; i < eh->e_shnum; i++) {
+		if (!uw_in(im, sh[i].sh_offset, sh[i].sh_size) || sh[i].sh_name >= ss->sh_size) continue;
+		if (sh[i].sh_type == SHT_SYMTAB && sh[i].sh_link < eh->e_shnum) {
+			const Elf64_Shdr *st2 = &sh[sh[i].sh_link];
+			if (!uw_in(im, st2->sh_offset, st2->sh_size)) continue;
+			im->sym = (const Elf64_Sym *)(im->base + sh[i].sh_offset); im->nsym = sh[i].sh_size / sizeof(Elf64_Sym);
+			im->str = (const char *)im->base + st2->sh_offset; im->strsz = st2->sh_size;
+		} else if (strcmp(names + sh[i].sh_name, ".debug_line") == 0) {
+			im->line = im->base + sh[i].sh_offset; im->linesz = sh[i].sh_size;
+		}
+	}
+	if (!im->sym) return 0;
+	/* PIE: main's address now against its address in the file */
+	for (size_t i = 0; i < im->nsym; i++) {
+		const Elf64_Sym *s = &im->sym[i];
+		if (ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_name < im->strsz && strcmp(im->str + s->st_name, "main") == 0) {
+			im->bias = (uintptr_t)&main - (uintptr_t)s->st_value; return 1;
+		}
+	}
+	return 0;
+}
+/* the function symbol holding runtime address la: its name up to a C compiler's ".part.0" or
+ * ".constprop.0" suffix, and its start */
+static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *start) {
+	u64 a = la - im->bias;
+	for (size_t i = 0; i < im->nsym; i++) {
+		const Elf64_Sym *s = &im->sym[i];
+		if (ELF64_ST_TYPE(s->st_info) != STT_FUNC || s->st_shndx == SHN_UNDEF || s->st_name >= im->strsz) continue;
+		if (a < s->st_value || a >= s->st_value + (s->st_size ? s->st_size : 1)) continue;
+		*nm = im->str + s->st_name;
+		size_t l = 0; while ((*nm)[l] && (*nm)[l] != '.') l++;
+		*len = l; *start = s->st_value + im->bias;
+		return 1;
+	}
+	return 0;
+}
+
+/* ---- DWARF .debug_line, versions 2 to 4 (tinygen's, and the C compiler's with -gdwarf-4) ---- */
+typedef struct { const u8 *p, *e; } UwCur;
+static u64 uw_u(UwCur *c, int n) { u64 v = 0; for (int i = 0; i < n && c->p < c->e; i++) v |= (u64)*c->p++ << (8 * i); return v; }
+static u64 uw_uleb(UwCur *c) {
+	u64 v = 0; int sh = 0;
+	while (c->p < c->e) { u8 b = *c->p++; if (sh < 64) v |= (u64)(b & 0x7f) << sh; sh += 7; if (!(b & 0x80)) break; }
+	return v;
+}
+static i64 uw_sleb(UwCur *c) {
+	i64 v = 0; int sh = 0; u8 b = 0;
+	while (c->p < c->e) { b = *c->p++; if (sh < 64) v |= (i64)(b & 0x7f) << sh; sh += 7; if (!(b & 0x80)) break; }
+	if (sh < 64 && (b & 0x40)) v |= -((i64)1 << sh);
+	return v;
+}
+static const char *uw_str(UwCur *c) { const char *s = (const char *)c->p; while (c->p < c->e && *c->p) c->p++; if (c->p < c->e) c->p++; return s; }
+
+#define UW_DIRS 512
+#define UW_FILES 8192
+static const char *uw_dirs[UW_DIRS]; static u32 uw_ndirs;
+static struct { const char *name; u32 dir; } uw_files[UW_FILES]; static u32 uw_nfiles;
+static u8 uw_own[UW_FILES];           /* per file of the unit: 0 not asked, 1 the function's file, 2 another */
+static char uw_rowbuf[2048];          /* the spelling of the file of the row found */
+
+static void uw_join(u32 f) {
+	uw_rowbuf[0] = 0;
+	if (f < 1 || f > uw_nfiles) { memcpy(uw_rowbuf, "?", 2); return; }
+	const char *name = uw_files[f - 1].name; u32 d = uw_files[f - 1].dir;
+	size_t n = 0;
+	if (d >= 1 && d <= uw_ndirs && name[0] != '/') {
+		size_t dl = strlen(uw_dirs[d - 1]); if (dl > sizeof uw_rowbuf - 2) dl = sizeof uw_rowbuf - 2;
+		memcpy(uw_rowbuf, uw_dirs[d - 1], dl); n = dl; uw_rowbuf[n++] = '/';
+	}
+	size_t nl = strlen(name); if (nl > sizeof uw_rowbuf - 1 - n) nl = sizeof uw_rowbuf - 1 - n;
+	memcpy(uw_rowbuf + n, name, nl); uw_rowbuf[n + nl] = 0;
+}
+
+/* One unit's program: the last row at or before `target`. rows[].file is joined into uw_rowbuf.
+ * `own` is the line of the last row before it in the function's own file: where a call sits
+ * when the row itself comes from code inlined from another module. */
+static int uw_unit(UwCur c, int ver, u64 target, const char *fnfile, i64 *line, i64 *own) {
+	u32 hlen = (u32)uw_u(&c, 4);
+	const u8 *prog = c.p + hlen;
+	if (prog > c.e) return 0;
+	u32 minins = (u32)uw_u(&c, 1);
+	if (ver >= 4) uw_u(&c, 1);
+	uw_u(&c, 1);
+	int lbase = (int8_t)uw_u(&c, 1);
+	u32 lrange = (u32)uw_u(&c, 1), opbase = (u32)uw_u(&c, 1);
+	u8 lens[256]; memset(lens, 0, sizeof lens);
+	for (u32 i = 1; i < opbase; i++) { u8 v = (u8)uw_u(&c, 1); if (i < 256) lens[i] = v; }
+	if (lrange == 0) return 0;
+	uw_ndirs = 0; uw_nfiles = 0;
+	while (c.p < prog && *c.p) { const char *s = uw_str(&c); if (uw_ndirs < UW_DIRS) uw_dirs[uw_ndirs++] = s; }
+	c.p++;
+	while (c.p < prog && *c.p) {
+		const char *s = uw_str(&c); u32 d = (u32)uw_uleb(&c); uw_uleb(&c); uw_uleb(&c);
+		if (uw_nfiles < UW_FILES) { uw_files[uw_nfiles].name = s; uw_files[uw_nfiles].dir = d; uw_nfiles++; }
+	}
+	memset(uw_own, 0, uw_nfiles);
+	UwCur p = { prog, c.e };
+	u64 addr = 0; u32 file = 1; i64 ln = 1;
+	int have = 0; u64 pfile = 0; i64 pline = 0, pown = 0, curown = 0;
+	while (p.p < p.e) {
+		u8 op = *p.p++;
+		int emit = 0, end = 0;
+		if (op >= opbase) {
+			u32 adj = op - opbase;
+			addr += (u64)(adj / lrange) * minins; ln += lbase + (i64)(adj % lrange); emit = 1;
+		} else if (op == 0) {
+			u64 len = uw_uleb(&p);
+			const u8 *next = p.p + len;
+			if (len == 0 || next > p.e) return 0;
+			u8 sub = *p.p++;
+			if (sub == 1) end = 1;
+			else if (sub == 2) addr = uw_u(&p, (int)(len - 1 > 8 ? 8 : len - 1));
+			p.p = next;
+		} else switch (op) {
+		case 1: emit = 1; break;
+		case 2: addr += uw_uleb(&p) * minins; break;
+		case 3: ln += uw_sleb(&p); break;
+		case 4: file = (u32)uw_uleb(&p); break;
+		case 8: addr += (u64)((255 - opbase) / lrange) * minins; break;
+		case 9: addr += uw_u(&p, 2); break;
+		case 5: case 12: uw_uleb(&p); break;
+		default: for (u8 i = 0; i < lens[op]; i++) uw_uleb(&p); break;   /* 6, 7, 10, 11 take none */
+		}
+		if (emit || end) {
+			if (addr > target) {
+				if (have) { *line = pline; *own = pown; uw_join((u32)pfile); return 1; }
+				if (end) { addr = 0; file = 1; ln = 1; }
+				continue;             /* the sequence starts after the target */
+			}
+			if (end) { have = 0; curown = 0; addr = 0; file = 1; ln = 1; continue; }
+			/* a row at or before the target; the last one wins */
+			if (file >= 1 && file <= uw_nfiles) {
+				if (!uw_own[file - 1]) { uw_join(file); uw_own[file - 1] = uw_same_path(uw_rowbuf, fnfile) ? 1 : 2; }
+				if (uw_own[file - 1] == 1) curown = ln;
+			}
+			have = 1; pfile = file; pline = ln; pown = curown;
+		}
+	}
+	return 0;
+}
+static int uw_line(const UwImg *im, u64 la, const char *fnfile, const char **rowfile, i64 *line, i64 *own) {
+	u64 target = la - im->bias;
+	const u8 *p = im->line, *end = p + im->linesz;
+	while (p && end - p > 16) {
+		u32 ulen = (u32)((u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24);
+		if (ulen == 0 || ulen >= 0xfffffff0u || (u64)ulen > (u64)(end - p - 4)) break;
+		UwCur c = { p + 4, p + 4 + ulen };
+		int ver = (int)uw_u(&c, 2);
+		if (ver >= 2 && ver <= 4 && uw_unit(c, ver, target, fnfile, line, own)) { *rowfile = uw_rowbuf; return 1; }
+		p = c.e;
+	}
+	return 0;
+}
+#else /* __APPLE__ */
+/* macOS: the linker leaves DWARF in the object files (a .dSYM holds it), so no lines; the
+ * function names come from dladdr and the same table */
+static int uw_img(UwImg *im) { (void)im; return 1; }
+static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *start) {
+	(void)im;
+	Dl_info di;
+	if (!dladdr((void *)(uintptr_t)la, &di) || !di.dli_sname) return 0;
+	*nm = di.dli_sname;
+	if ((*nm)[0] == '_') (*nm)++;        /* Mach-O prefixes C names */
+	size_t l = 0; while ((*nm)[l] && (*nm)[l] != '.') l++;
+	*len = l; *start = (u64)(uintptr_t)di.dli_saddr;
+	return 1;
+}
+static int uw_line(const UwImg *im, u64 la, const char *fnfile, const char **rowfile, i64 *line, i64 *own) {
+	(void)im; (void)la; (void)fnfile; (void)rowfile; (void)line; (void)own; return 0;
+}
+#endif
+
+/* the module's file and the source name of the function at la, when it is one of the program's */
+static int uw_name(const UwImg *im, u64 la, const char **file, const char **name, u64 *start) {
+	const char *nm; size_t len;
+	if (!uw_sym(im, la, &nm, &len, start)) return 0;
+	return uw_table(nm, len, file, name);
+}
+
+/* ---- collecting the frames: the first SS_HEAD and last SS_TAIL, and how many there are ---- */
+static u64 uw_head[SS_HEAD], uw_tail[SS_TAIL];
+static i64 uw_n;
+static u64 uw_pend; static int uw_havep, uw_started;
+/* A frame is held back until the next arrives: the last one found is pmr_entry's caller side
+ * and never shown. Runtime frames before the first generated function are left out. */
+static void uw_add(const UwImg *im, u64 la) {
+	if (!uw_started) {
+		const char *f, *n; u64 s;
+		if (!uw_name(im, la, &f, &n, &s)) return;
+		uw_started = 1;
+	}
+	if (uw_havep) {
+		if (uw_n < SS_HEAD) uw_head[uw_n] = uw_pend;
+		uw_tail[uw_n % SS_TAIL] = uw_pend;
+		uw_n++;
+	}
+	uw_pend = la; uw_havep = 1;
+}
+/* fp: a frame record, [fp] the caller's fp and [fp+8] the return address, up to main's */
+static void uw_walk(const UwImg *im, uintptr_t fp, uintptr_t lo) {
+	while (fp >= lo && (fp & 7) == 0 && fp < uw_main_fp) {
+		uintptr_t next = ((uintptr_t *)fp)[0], ret = ((uintptr_t *)fp)[1];
+		if (next == uw_main_fp || next <= fp || next > uw_main_fp || ret == 0) break;
+		uw_add(im, ret - 1);          /* inside the call instruction, not after it */
+		fp = next;
+	}
+}
+
+static void uw_print_frame(const UwImg *im, u64 la, const char *file, i64 line) {
+	const char *fnfile, *name; u64 start;
+	if (!uw_name(im, la, &fnfile, &name, &start)) return;
+	const char *rowfile = 0; i64 rl = 0, own = 0;
+	int have = uw_line(im, la, fnfile, &rowfile, &rl, &own);
+	if (file && *file) {              /* the innermost frame: the panic's own place */
+		if (uw_same_path(file, fnfile)) ss_line(file, line, name, 0);
+		else { ss_line(file, line, 0, " (inlined)"); ss_line(fnfile, own, name, 0); }
+	} else if (!have) ss_line(fnfile, 0, name, 0);
+	else if (uw_same_path(rowfile, fnfile)) ss_line(fnfile, rl, name, 0);
+	else { ss_line(rowfile, rl, 0, " (inlined)"); ss_line(fnfile, own, name, 0); }
+}
+static void uw_report(const UwImg *im, const char *file, i64 line) {
+	i64 n = uw_n;
+	for (i64 k = 0; k < n; k++) {
+		if (n > SS_HEAD + SS_TAIL && k == SS_HEAD) { ss_more(n - SS_HEAD - SS_TAIL); k = n - SS_TAIL; }
+		uw_print_frame(im, k < SS_HEAD ? uw_head[k] : uw_tail[k % SS_TAIL], k == 0 ? file : 0, line);
+	}
+}
+static void ss_print(const char *file, i64 line) {
+	if (!ss_tab) return;
+	UwImg im;
+	if (!uw_img(&im)) return;
+	uw_n = 0; uw_havep = 0; uw_started = 0;
+	uw_walk(&im, (uintptr_t)__builtin_frame_address(0), 0);
+	uw_report(&im, file, line);
+}
+
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+/* ---- runaway recursion: the stack's end is a SIGSEGV, caught on a stack of its own ---- */
+static u8 uw_alt[65536] __attribute__((aligned(16)));
+static void ss_header(const char *msg, i64 len, const char *file, i64 line);
+static void uw_segv(int sig, siginfo_t *si, void *ucv) {
+	ucontext_t *uc = ucv;
+	uintptr_t pc, sp, fp, lr = 0;
+#if defined(__x86_64__)
+	pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP]; fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+#else
+	pc = (uintptr_t)uc->uc_mcontext.pc; sp = (uintptr_t)uc->uc_mcontext.sp; fp = (uintptr_t)uc->uc_mcontext.regs[29]; lr = (uintptr_t)uc->uc_mcontext.regs[30];
+#endif
+	uintptr_t a = (uintptr_t)si->si_addr;
+	/* a fault just below the stack pointer is the stack running out; anything else is a real crash */
+	if (a + 65536 < sp || a >= uw_main_fp) { signal(sig, SIG_DFL); return; }
+	oflush();
+	char msg[260]; size_t ml = 14; memcpy(msg, "stack overflow", ml);
+	const char *hfile = "", *callee = 0; i64 hline = 0;
+	UwImg im;
+	uw_n = 0; uw_havep = 0; uw_started = 0;
+	if (uw_img(&im)) {
+		const char *ff, *nm, *sn; size_t sl; u64 start = 0;
+		int insym = uw_sym(&im, pc, &sn, &sl, &start);
+		if (uw_name(&im, pc, &ff, &nm, &start)) callee = nm;
+		if (insym && pc == start) {
+			/* the push of the new frame failed: the caller is the innermost frame, its return address is on top */
+#if defined(__x86_64__)
+			lr = *(uintptr_t *)sp;
+#endif
+			if (lr) uw_add(&im, lr - 1);
+		} else uw_add(&im, pc);
+		uw_walk(&im, fp, sp);
+		if (uw_n > 0) {
+			const char *rf = 0; i64 rl = 0, own = 0;
+			if (uw_name(&im, uw_head[0], &ff, &nm, &start)) {
+				if (!callee) callee = nm;
+				hfile = ff;
+				if (uw_line(&im, uw_head[0], ff, &rf, &rl, &own)) { hline = rl; if (!uw_same_path(rf, ff)) hfile = rf; }
+			}
+		}
+	}
+	if (callee) { size_t k = strlen(callee); if (k > 200) k = 200; memcpy(msg + ml, " in ", 4); memcpy(msg + ml + 4, callee, k); ml += 4 + k; }
+	ss_header(msg, (i64)ml, hfile, hline);
+	if (uw_n > 0) uw_report(&im, 0, 0);
+	plat_exit(101);
+}
+#define UW_HAVE_SEGV 1
+#endif
+#endif /* native */
+
+#ifdef PMR_HAS_TRACE
+#ifndef __wasm__
+/* the chain needs the machine stack to hold what it counts: the 8 MB default is short for
+ * runaway or just deep recursion, and the main thread's stack grows up to the limit when
+ * touched, so raise the soft limit */
+static void ss_grow_stack(void) {
+	struct rlimit rl;
+	rlim_t want = (rlim_t)256 << 20;
+	if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= want) return;
+	rl.rlim_cur = rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= want ? want : rl.rlim_max;
+	setrlimit(RLIMIT_STACK, &rl);
+}
+void rt_trace_init(const u8 *table, i64 nfn) {
+	ss_tab = (const char *)table; ss_nfn = nfn;
+	ss_grow_stack();
+#ifdef UW_HAVE_SEGV
+	stack_t st; memset(&st, 0, sizeof st);
+	st.ss_sp = uw_alt; st.ss_size = sizeof uw_alt;
+	sigaltstack(&st, NULL);
+	struct sigaction sa; memset(&sa, 0, sizeof sa);
+	sa.sa_sigaction = uw_segv; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+	sigemptyset(&sa.sa_mask);
+	sigaction(SIGSEGV, &sa, NULL);
+#endif
+}
+#endif
+#else
+static void ss_print(const char *file, i64 line) { (void)file; (void)line; }
+#endif
+
+static void ss_header(const char *msg, i64 len, const char *file, i64 line) {
+	if (file && *file) {
+		char b[32];
+		err_str(file); err_write(":", 1); err_write(b, (size_t)fmt_i64(line, b)); err_str(": ");
+	}
+	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
+}
+void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
+	oflush();
+	ss_header(msg, len, file, line);
+	ss_print(file, line);
+	plat_exit(101);
+}
 /* Debug builds: a value of arena depth dv stored into depth dd outlives its place. A value
  * outside the image (C pointers, string literals, the stack) has no depth and passes. */
 static void depth_panic(int dv, int dd, int is_static, const char *file, i64 line) {
@@ -686,6 +1058,9 @@ __attribute__((export_name("pmr_start"))) void pmr_start(void) {
 #else
 int main(int argc, char **argv) {
 	g_argc = argc; g_argv = argv;
+#if defined(PMR_HAS_TRACE) && !defined(__wasm__)
+	uw_main_fp = (uintptr_t)__builtin_frame_address(0);   /* the frame chain ends here */
+#endif
 	rt_init();
 	pmr_entry();
 	oflush();

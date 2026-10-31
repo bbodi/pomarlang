@@ -14,7 +14,7 @@ VecU32 module_init_order;
 
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
-extern int gen_trace, gen_trace_slots;
+extern int gen_trace, gen_shadow, gen_trace_slots;
 
 static char exe_dir[4096];
 static char std_dir[4096];
@@ -95,6 +95,36 @@ static u32 total_lines(void) {
 	u32 n = 0;
 	for (u32 m = 0; m < mods.n; m++) for (u32 i = 0; i < mods.v[m].src_len; i++) n += mods.v[m].src[i] == '\n';
 	return n;
+}
+
+/* tinygen's C gives a statement one #line and lets the lines after it count up, so a call
+   several C lines into a statement would read as a later source line. The panic-time unwinder
+   wants the statement's own line for every instruction: repeat the directive on each line. */
+static void repeat_line_directives(const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) return;
+	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+	char *in = xcalloc((size_t)n + 1);
+	if (fread(in, 1, (size_t)n, f) != (size_t)n) { fclose(f); return; }
+	fclose(f);
+	char tmp[4200]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	FILE *o = fopen(tmp, "wb");
+	if (!o) return;
+	const char *dir = NULL; size_t dlen = 0; int since = 0;
+	for (const char *p = in, *end = in + n; p < end;) {
+		const char *nl = memchr(p, '\n', (size_t)(end - p));
+		size_t len = nl ? (size_t)(nl - p) + 1 : (size_t)(end - p);
+		if (p[0] == '#') {
+			if (!strncmp(p, "#line ", 6)) { dir = p; dlen = len; since = 0; }
+		} else {
+			if (dir && since > 0 && len > 1) fwrite(dir, 1, dlen, o);
+			since++;
+		}
+		fwrite(p, 1, len, o);
+		p += len;
+	}
+	fclose(o);
+	rename(tmp, path);
 }
 
 /* The C compiler and linker, and how it spells things. */
@@ -301,7 +331,7 @@ static void usage(void) {
 	fprintf(stderr,
 		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
-		"         --stack-trace  panics print the call chain (the default in debug builds; costs a few instructions per call)\n"
+		"         --stack-trace  panics print the call chain (the default in debug builds; free until a panic on native, a few instructions per call on wasm)\n"
 		"         --no-stack-trace  no call chain (the default with --release)\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
@@ -397,12 +427,16 @@ int main(int argc, char **argv) {
 	int via_c = use_cc || release || emit_c || wasm;
 	char gen_out[16384];
 	gen_release = release;
-	gen_trace_slots = wasm ? 65536 : 262144;   /* the size of the runtime's frame array */
 	gen_trace = trace >= 0 ? trace : !release;   /* panics print the call chain: on in debug, off in release */
+	gen_shadow = gen_trace && wasm;              /* wasm keeps a shadow stack; native walks the frame pointers at panic time */
+	gen_trace_slots = 65536;                     /* the size of the runtime's frame array under wasm */
 	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;
 	double t3 = now_ms();
 
 	Toolchain tc = toolchain(cc_name);
+	/* the panic-time walk needs frame pointers, no tail calls, and a DWARF 4 line table (the C
+	   compiler's, from tinygen's #line); inlining by -O2 still merges frames */
+	const char *tflags = gen_trace && !wasm && !tc.msvc ? " -g -gdwarf-4 -fno-omit-frame-pointer -fno-optimize-sibling-calls" : "";
 	char libs[8192] = "";
 	if (collect_libraries(&tc, wasm, libs, sizeof libs)) return 1;
 	char cobjs[8192] = "";
@@ -423,9 +457,12 @@ int main(int argc, char **argv) {
 		for (int k = 0; k < ngf; k++) {
 			char cmd[16384];
 			if (tc.msvc) snprintf(cmd, sizeof cmd, "%s /nologo /c /w %s '%s' /Fo'%s.o'", tc.cc, release ? "/O2" : "/Od /Zi", gfiles[k], gfiles[k]);
-			else snprintf(cmd, sizeof cmd, "%s -c -w %s '%s' -o '%s.o'", tc.cc, release ? "-O2" : "-O0 -g", gfiles[k], gfiles[k]);
+			else snprintf(cmd, sizeof cmd, "%s -c -w %s%s '%s' -o '%s.o'", tc.cc, release ? "-O2" : "-O0 -g", tflags, gfiles[k], gfiles[k]);
 			pids[k] = fork();
-			if (pids[k] == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127); }
+			if (pids[k] == 0) {
+				if (gen_trace) repeat_line_directives(gfiles[k]);
+				execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127);
+			}
 			size_t l = strlen(objs);
 			snprintf(objs + l, sizeof objs - l, " '%s.o'", gfiles[k]);
 		}
@@ -444,7 +481,7 @@ int main(int argc, char **argv) {
 	} else {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
-		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", objs, exe_dir, libs, exe);
+		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
 		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
 		rc = system(cmdline);
 	}
