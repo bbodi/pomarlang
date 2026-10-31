@@ -5,7 +5,7 @@
 //     set ships[h].hp -= 1                  // index_mut
 //     let s = pool::remove(&mut ships, h)   // the value comes back, the slot is reused
 //     for h, s in ships { }                 // each: live slots, s is a *Ship
-//     for h, mut s in ships { }             // each_mut: s is a *mut Ship
+//     for h, mut s in &mut ships { }        // each_mut: s is a *mut Ship
 //     for c in pool::free(own conns) { }    // a pool of own values is drained
 //
 // A slot never moves, so a pointer to an element stays valid until the element is removed. A handle
@@ -63,7 +63,7 @@ pub #builtin fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T
 // by the body are seen. Only a for loop calls it.
 pub #builtin fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T))
 
-// `for h, mut x in p`: the same with writable pointers. Only a for loop calls it.
+// `for h, mut x in &mut p`: the same with writable pointers. Only a for loop calls it.
 pub #builtin fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
 
 // `for x in pool::free(own p)`: consumes the pool, handing every live element to the body in slot order.

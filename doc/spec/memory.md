@@ -127,7 +127,7 @@ let h = pool::insert(&mut ships, Ship(...))          // h: pool::Handle(Ship)
 set ships[h].hp -= 10                                // index_mut by handle
 let s = pool::remove(&mut ships, h)                  // the value comes back, the slot is reused
 ships.has(h)                                         // false once removed
-for h, mut s in ships { }                            // live slots in order, h and s
+for h, mut s in &mut ships { }                       // live slots in order, h and s
 for c in pool::free(own conns) { close(own c) }      // a pool of own values is drained like an Array
 ```
 

@@ -70,7 +70,7 @@ Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
-`if let mut p = get_ptr(&mut m, k)`, `for mut p in arr`, `{ mut a => ... }`,
+`if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 `if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
@@ -133,7 +133,7 @@ let z = [64]int(fill = 0)     // every element set to the value
 let g: [3]int = [4, 5, 6]     // an untyped list fits when [3]int is expected
 let mut grid = [8][8]Cell(fill = Cell.Empty)     // 8 rows of 8 cells
 set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mut
-for x in a { }                // for i, x in a; for mut p in a: *mut T
+for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
 static SIZE = 16              // N: an integer literal or an ALL_CAPS constant
 struct Board { cells: [SIZE]int }
@@ -241,13 +241,13 @@ ships.has(h)                                          // false once removed; shi
 ships.len(); ships.cap(); pool::clear(&mut ships)     // clear is for plain elements
 a.eq(b)                                               // handles have no ==
 for h, s in ships { }                                 // live slots in order, s is a *Ship
-for h, mut s in ships { set s.hp += 1 }               // s is a *mut Ship
+for h, mut s in &mut ships { set s.hp += 1 }          // s is a *mut Ship
 ships[h]  pool::index(&ships, h)                      // the same thing; p[h] is the builtin index
 for c in pool::free(own conns) { close(own c) }       // a pool of own values is drained like an Array
 ```
 
 `x[i]` on a user struct or union is `*index(x, i)`, or `*index_mut(&mut x, i)` when the place is
-written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in x`
+written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in &mut x`
 is `each_mut(&mut x)`. You write these functions yourself (the builtin `Pool` declares the same four, with
 code the compiler supplies):
 
@@ -307,11 +307,12 @@ Two notations exist only in these declarations: `values: ...` for the arguments 
 ```
 for i in 0..n { }            // range
 for x in arr { }             // copies; for i, x in arr gives the index too
-for mut p in arr { }         // p: *mut T into arr; arr is let mut, or a *mut Array
+for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p in mut a` when a is a *mut Array
 for p in &arr { }            // p: *T, read-only pointers
-for k, v in map { }          // for k, mut v in map gives v: *mut V
-for h, s in pool { }         // a user type: its each (each_mut for mut), see Pools and index overloading
+for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
+for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
 for b in s { }               // bytes; for c in chars(s) gives code points; for w in split(s, c',')
+// the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
 

@@ -3894,9 +3894,9 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
    the iterator becomes the dot-call v.each() and the loop goes on as one over an inline function */
 static u32 overload_iter(u32 iter, u32 iter_slot, int want_mut) {
 	u32 inner = iter;
-	int marked = 0;
-	if (NK(inner) == N_MARK && NX(inner) == MARK_MUT) { inner = NA(inner); marked = 1; }
-	else if (NK(inner) == N_ADDR) { inner = NA(inner); marked = 1; }
+	int mark = 0;   /* 1 mut x, 2 &mut x, 3 &x */
+	if (NK(inner) == N_MARK && NX(inner) == MARK_MUT) { inner = NA(inner); mark = 1; }
+	else if (NK(inner) == N_ADDR) { inner = NA(inner); mark = (NF(iter) & F_MUT) ? 2 : 3; }
 	TypeId bt = recv_type_peek_w(inner, want_mut);
 	if (!is_user_type(bt)) return iter;
 	TypeId ub = types.v[bt].kind == TY_PTR ? types.v[bt].a : bt;
@@ -3905,8 +3905,13 @@ static u32 overload_iter(u32 iter, u32 iter_slot, int want_mut) {
 		error_at(NT(iter), "cannot iterate over %s: it has no %s function, in this module or in its own", type_str(ub), fn);
 		return NONE;
 	}
-	if (marked && (NK(iter) == N_MARK || (NF(iter) & F_MUT))) error_at(NT(iter), "write for mut p in x: the mut on the variable is the mark");
-	else if (marked && want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
+	int isptr = types.v[bt].kind == TY_PTR;
+	if (want_mut) {
+		if (mark == 3) error_at(NT(iter), "&a is read-only: write &mut a");
+		else if (mark == 0) error_at(NT(iter), isptr ? "for mut needs mut a" : "for mut needs &mut a");
+		else if (mark == 1 && !isptr) error_at(NT(iter), "mut a needs a *mut pointer: write &mut a");
+		else if (mark == 2 && isptr) error_at(NT(iter), "a is a pointer: write for mut p in mut a");
+	} else if (mark == 1 || mark == 2) error_at(NT(iter), "write for mut p in &mut a");
 	u32 call = mk_dotcall(NT(iter), fn, want_mut ? mk_mut_recv(NT(iter), inner, bt) : iter, NULL, 0);
 	extra.v[iter_slot] = call;
 	return call;
@@ -4037,16 +4042,15 @@ static void check_for(u32 n) {
 	} else {
 	plain_iter:;
 		TypeId c;
-		/* `for mut p in a` is the one way to get writable element pointers: the mut on the
-		   variable is the mark, so the container takes no second one */
+		/* `for mut p in &mut a` is the one way to get writable element pointers (`mut a` for a *mut a): the
+		   variable says it is written, the iterator says what is written. mark: 1 mut a, 2 &mut a, 3 &a */
 		int want_mut = nv >= 1 && (vtoks[nv - 1] & MUT_BIT);
-		if (NK(iter) == N_MARK && NX(iter) == MARK_MUT) {
-			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "a");
-			iter = NA(iter);
-		} else if (NK(iter) == N_ADDR && (NF(iter) & F_MUT)) {
-			error_at(NT(iter), "write for mut p in %s: the mut on the variable is the mark", NK(NA(iter)) == N_IDENT ? str_of(NA(NA(iter))) : "arr");
-			iter = NA(iter);
-		}
+		int mark = 0;
+		if (NK(iter) == N_MARK && NX(iter) == MARK_MUT) mark = 1;
+		else if (NK(iter) == N_ADDR) mark = (NF(iter) & F_MUT) ? 2 : 3;
+		if (mark == 1 || mark == 2) iter = NA(iter);   /* the mark is syntax: the container is typed without it */
+		if (mark == 3 && want_mut) error_at(NT(iter), "&a is read-only: write &mut a");
+		else if (!want_mut && (mark == 1 || mark == 2)) error_at(NT(iter), "write for mut p in &mut a");
 		if (NK(iter) == N_ADDR) {
 			/* read-only element pointers */
 			TypeId pt = check_expr(iter, NONE);
@@ -4056,14 +4060,17 @@ static void check_for(u32 n) {
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
 			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 			else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
-			if (want_mut) error_at(NT(iter), "&x gives read-only pointers; write for mut p in x");
 		} else {
 			write_ctx = want_mut;   /* for mut writes into a place reached through a user index */
 			c = check_container_arg(iter, 0, "for");
 			write_ctx = 0;
 			TypeId it = node_type[iter];
 			if (want_mut) {
-				int ok = types.v[it].kind == TY_PTR ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
+				int isptr = types.v[it].kind == TY_PTR;
+				int ok = isptr ? types.v[it].b != 0 : (is_place(iter) && writable(iter));
+				if (mark == 0 && types.v[c].kind != TY_BAD) { error_at(NT(iter), isptr ? "for mut needs mut a" : "for mut needs &mut a"); ok = 1; }
+				else if (mark == 1 && !isptr && types.v[c].kind != TY_BAD) { error_at(NT(iter), "mut a needs a *mut pointer: write &mut a"); ok = 1; }
+				else if (mark == 2 && isptr && types.v[c].kind != TY_BAD) { error_at(NT(iter), "a is a pointer: write for mut p in mut a"); ok = 1; }
 				if (!ok && types.v[c].kind != TY_BAD) {
 					u32 r = place_root(iter);
 					if (types.v[it].kind == TY_PTR) error_at(NT(iter), "for mut needs a *mut, this is %s", type_str(it));
@@ -4073,7 +4080,7 @@ static void check_for(u32 n) {
 				mutp = 1;
 				if (types.v[c].kind == TY_ARRAY) kind = FK_ARRAY_PTR;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
-				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in map: keys cannot be written"); }
+				else if (types.v[c].kind == TY_MAP) { kind = FK_MAP_PTR; if (nv != 2) error_at(NT(n), "for k, mut v in &mut map: keys cannot be written"); }
 				else if (types.v[c].kind == TY_POOL) kind = FK_POOL_PTR;
 				else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "for mut cannot write into %s", type_str(c));
 			} else {
@@ -4093,12 +4100,12 @@ static void check_for(u32 n) {
 			mutp = kind == FK_POOL_PTR;
 		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
-			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in arr, or free");
+			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in &mut arr, or free");
 			TypeId vt = (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }
 		} else {
-			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use for k, v in &map or for k, mut v in map");
+			if (kind == FK_MAP && nv == 2 && type_is_own(ct->b)) error_at(NT(iter), "values are own, use for k, v in &map or for k, mut v in &mut map");
 			vtypes[0] = ct->a;
 			vtypes[1] = kind == FK_MAP_PTR ? type_ptr(ct->b, mutp) : ct->b;
 			if (nv < 1 || nv > 2) error_at(NT(n), "for over a Map gives k or k, v");

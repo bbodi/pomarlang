@@ -120,8 +120,8 @@ pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
   must be `let mut` or a `*mut`. A write to a type with `index` and no
   `index_mut` is the error `T has index but no index_mut, so it cannot be
   written through [ ]`; a type with neither is `T cannot be indexed`.
-- `for a, b in x` is `for a, b in each(x)`; `for a, mut b in x` (a `mut` on
-  the last variable) is `each_mut(&mut x)`. Both functions are inline
+- `for a, b in x` is `for a, b in each(x)`; `for a, mut b in &mut x` (a `mut` on
+  the last variable, `&mut` on the container) is `each_mut(&mut x)`. Both functions are inline
   functions (blocks chapter), so the loop is expanded in place. The number
   of variables is the block's. A type without them is `cannot iterate over
   T: it has no each function`.

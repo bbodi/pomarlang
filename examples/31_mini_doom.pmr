@@ -578,7 +578,7 @@ fn sound(id: int, pos: Float2) { }
 
 fn reset_game() {
     clear(&mut actors)
-    for mut f in fireballs { set f.life = 0.0 }
+    for mut f in &mut fireballs { set f.life = 0.0 }
     set next_fireball = 0
     set kills = 0
     set secrets = 0
@@ -588,8 +588,8 @@ fn reset_game() {
     set damage_clock = 0.0
     set random_state = 12345
     set won = false
-    for mut line in lines { set line.activated = false }
-    for mut s in sectors {
+    for mut line in &mut lines { set line.activated = false }
+    for mut s in &mut sectors {
         set s.floor = s.start_floor
         set s.ceiling = s.start_ceiling
         set s.motion = 0
@@ -879,7 +879,7 @@ fn move_sectors() {
                 }
             }
             if (sector_at(player.pos) == i) and (abs(player.z - old_floor) < 0.1) then set player.z = s.floor
-            for mut a in actors {
+            for mut a in &mut actors {
                 if a.alive and (sector_at(a.pos) == i) and (abs(a.z - old_floor) < 0.1) then set a.z = s.floor
             }
         }
@@ -1011,7 +1011,7 @@ fn shoot() {
         }
     }
     // Noise wakes nearby monsters only through open sight lines.
-    for mut a in actors {
+    for mut a in &mut actors {
         if monster(a.kind) and (distance2(a.pos, player.pos) < 1000.0) and
             visible(a.pos, a.z + 32.0, player.pos, player.z + 32.0) then set a.awake = true
     }
@@ -1090,7 +1090,7 @@ fn update_actors() {
         set a.pos = slide(a.pos, a.z, movement, a.radius, i, true)
         set a.z = max(a.z, sectors[sector_at(a.pos)].floor)
     }
-    for mut f in fireballs {
+    for mut f in &mut fireballs {
         if f.life <= 0.0 then continue
         set f.life -= STEP
         let next = add2(f.pos, scale2(f.velocity, STEP))

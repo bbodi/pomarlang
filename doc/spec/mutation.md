@@ -61,7 +61,7 @@ To write through it, write `mut` at the binding, exactly as with `let mut`:
 
 ```
 if let mut p = get_ptr(&mut counts, word) { set *p += 1 }
-for mut p in points { set p.x = 0 }     // points is let mut, or a *mut Array
+for mut p in &mut points { set p.x = 0 }     // points is let mut; `mut points` for a *mut Array
 sort_by(&mut xs, { mut a, b => ... })
 ```
 

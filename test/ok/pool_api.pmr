@@ -9,7 +9,7 @@ own struct Conn { id: int }
 fn close(own c: Conn) { #unsafe forget(own c) }
 
 fn heal(p: *mut pool::Pool(Ship), h: pool::Handle(Ship)) { set p[h].hp += 10 }
-fn bump(p: *mut pool::Pool(Ship)) { for h, mut s in p { set s.hp += 100 } }
+fn bump(p: *mut pool::Pool(Ship)) { for h, mut s in mut p { set s.hp += 100 } }
 fn hp_of(p: *pool::Pool(Ship), h: pool::Handle(Ship)) -> int { return p[h].hp }
 
 fn main() {
@@ -41,7 +41,7 @@ fn main() {
 
     // loops: read-only pointers, writable pointers, in slot order, with mutation by the body
     for h, s in a { println("{} {} {}", h.slot(), s.name, s.hp) }
-    for h, mut s in a { set s.hp -= 1 }
+    for h, mut s in &mut a { set s.hp -= 1 }
     for h, s in &a { println("{} {}", s.name, s.hp) }
     let mut sum = 0
     for h, s in a { set sum += s.hp }
