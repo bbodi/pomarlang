@@ -1,4 +1,4 @@
-// web::run takes the name of a fn(dt: f64) -> bool, and nothing else.
+// web::run takes a *fn(f64) -> bool, a function's name or a value, and nothing else.
 import "std/web"
 fn wrong(dt: f32) -> bool { return true }
 fn nothing(dt: f64) {}
@@ -6,13 +6,14 @@ fn twice(dt: f64, n: int) -> bool { return true }
 fn pick[T](dt: f64) -> bool { return true }
 fn frame(dt: f64) -> bool { return false }
 fn main() {
-    web::run(wrong)          // error: web::run takes the name of a fn(dt: f64) -> bool
-    web::run(nothing)
-    web::run(twice)
-    web::run(pick)
-    web::run(1.5)
-    web::run(missing)
-    web::run(frame, frame)   // error: run takes 1 argument
+    web::run(wrong)          // error: expected *fn(f64) -> bool, found *fn(f32) -> bool
+    web::run(nothing)        // error: expected *fn(f64) -> bool, found *fn(f64)
+    web::run(twice)          // error: expected *fn(f64) -> bool, found *fn(f64, int) -> bool
+    web::run(pick)           // error: pick is generic: write a function that calls one instance
+    web::run(1.5)            // error: expected *fn(f64) -> bool, found f64
+    web::run(missing)        // error: unknown name missing
+    web::run(frame, frame)   // error: too many arguments to run
     let f: int = frame       // error: expected int, found *fn(f64) -> bool
-    web::run(frame)
+    let g: *fn(f64) -> bool = frame
+    web::run(g)
 }

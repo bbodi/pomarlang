@@ -206,13 +206,12 @@ An export in the other direction: a function with that marking is
 callable from the host, by name, with the same type restrictions on its
 signature. On wasm it is an export; on native an exported symbol.
 
-The thread entry gen writes for a function `thread::spawn` names (threads chapter, section 8) is
+The thread entry gen writes for each `*fn` type `thread::spawn` is called with (threads chapter, section 8) is
 the mechanism an export would reuse: a C-callable procedure that calls a pomarlang function with
 its normal calling convention.
 
 The one function the host calls today is the frame of `web::run(frame)` (`std/web`): the
-argument is the name of a `fn(dt: f64) -> bool`, which the compiler hands to the runtime as an
-address. It is not a value: nothing else can take a function's address, store it or call it.
+argument is a `*fn(f64) -> bool`, a code address the compiler hands to the runtime.
 The runtime exports `pmr_web_frame(dt)`, which calls it in an arena block of its own (memory
 chapter, section 5).
 
@@ -229,7 +228,7 @@ chapter, section 5).
 | `Wire can't cross to C, #packed does not match C's layout` | 1a |
 | `[4]f32 can't cross to C by value, put it in a struct` | 1a |
 | `Span holds a pointer, so it can't cross to C by value under --target wasm ...` | 1a |
-| `web::run takes the name of a fn(dt: f64) -> bool` | 4 |
+| `expected *fn(f64) -> bool, found *fn(f32) -> bool` | 4 |
 
 ## 6. The wasm host and JS libraries
 

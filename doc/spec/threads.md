@@ -34,10 +34,11 @@ fn main() {
 ## 1. Spawn and join
 
 `thread::spawn(f, arg)` runs `f(arg)` on a new thread and gives a `Thread(R)`, where `R` is what
-`f` returns. `f` is the name of a function, not a value. It must be a plain function: not an
-`extern`, not inline (no `#block` parameter), not generic, not `#unsafe`, with exactly one
-parameter and no default. `arg` is checked as the argument of a call of `f`, with the same marks
-and messages: `own x` for an own parameter, `&mut x` for a `*mut` one.
+`f` returns. `f` is a `*fn` with one parameter (functions chapter, section 9): a function's name,
+or any value of such a type, a local or a field. So it is a plain function: not an `extern`, not
+inline (no `#block` parameter), not generic, not `#unsafe`. `arg` is checked as the argument of a
+call through `f`, with the same marks and messages: `own x` for an own parameter, `&mut x` for a
+`*mut` one.
 
 `thread::join(own t)` waits for the thread and gives `f`'s result.
 
@@ -140,12 +141,12 @@ runs the same on both targets: `examples/23_mandelbrot_threads.pmr` is one.
 
 | Message                                                                 | Section |
 |-------------------------------------------------------------------------|---------|
-| `spawn takes the name of a function: thread::spawn(f, arg)`             | 1 |
-| `spawn runs a pomarlang function, c_abs is an extern`                   | 1 |
-| `each_twice is an inline function and has no address: spawn needs a plain function` | 1 |
-| `ident is generic: spawn needs a function whose parameter has a known type` | 1 |
-| `two takes the argument spawn passes: exactly one parameter, without a default` | 1 |
-| `raw is unsafe: spawn cannot vouch for it`                              | 1 |
+| `spawn runs a *fn with one parameter, not int`                          | 1 |
+| `spawn passes one argument, the function takes 2`                       | 1 |
+| `c_abs is an extern: a C function has no address here`                  | 1 |
+| `each_twice is an inline function and has no address`                   | 1 |
+| `ident is generic: write a function that calls one instance`            | 1 |
+| `raw is unsafe: a call through a pointer could not carry the mark`      | 1 |
 | `too many threads: 63 are running, join one first` (runtime)            | 1 |
 | `this points into a local variable, which ends with the function`       | 2 |
 | `the thread's result points into the thread's own arena, which ends at join` (runtime) | 3 |
@@ -167,11 +168,12 @@ runs the same on both targets: `examples/23_mandelbrot_threads.pmr` is one.
 - **Per-thread state.** The arena stack, the print sink and the unwinder's stop frame are
   thread-local. While any thread runs, a print call collects its text in a thread-local buffer
   and appends it to stdout under a lock when it ends.
-- **Spawn.** gen allocates a record in the current arena: 64 bytes for the runtime, the argument,
-  room for the result. It stores the argument and calls `rt_spawn` with the address of the
-  function's thread entry. That entry (`pt_<module>_<f>`, written next to `f` for every
-  function the checker saw spawned) reads the argument from the record, calls `f` with the normal
-  calling convention, and stores the result back. Threads get 64 MB stacks.
+- **Spawn.** gen allocates a record in the current arena: 64 bytes for the runtime, the `*fn`,
+  the argument, room for the result. It stores the pointer and the argument and calls `rt_spawn`
+  with the address of the thread entry for the `*fn` type. That entry (`pt_fn<type>`, one per
+  `*fn` type the checker saw spawned, written by the first gen worker) reads both from the record,
+  calls through the pointer with the normal calling convention, and stores the result back.
+  Threads get 64 MB stacks.
 - **Moving values.** `copy`'s type tables drive the moves, with one more node kind for a raw
   pointer so it can be checked. A move copies only buffers inside a given address range: the
   thread's slot for `join` and `send`, the channel's ring for `recv`. A sizing pass first counts

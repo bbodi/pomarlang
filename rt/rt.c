@@ -1681,8 +1681,8 @@ void rt_web_run(void *f) { web_loop((WebFrame)f); }
 /* ======================================================================
  * Threads and channels, for std/thread
  * ====================================================================== */
-/* A Thread(R) is the address of this record, in the spawner's arena. The argument follows at
- * byte 64 and the result at roff: the generated thunk reads the one and writes the other. A thread
+/* A Thread(R) is the address of this record, in the spawner's arena. The function follows at
+ * byte 64, its argument at 80 and the result at roff: the generated thunk reads and writes them. A thread
  * allocates in a slot of its own, which lives until join moves the result out of it. Under wasm a
  * thread runs to its end inside spawn, in an arena block, and join only hands over the result. */
 typedef struct RtThread {

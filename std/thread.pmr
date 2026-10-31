@@ -33,10 +33,10 @@ pub #builtin struct Thread[R]
 // copies of it are the same channel. It lives in the arena it was made in.
 pub #builtin struct Channel[T]
 
-// Runs f(arg) on a new thread. f is the name of a function with one parameter, not a value:
-// thread::spawn(work, job). arg is passed as in a call of f, with its marks: own x, &mut x.
-// Panics when 63 threads are running already.
-pub #builtin fn spawn(f: #any, arg: #any) -> #any
+// Runs f(arg) on a new thread: thread::spawn(work, job), with a function's name or any *fn of one
+// parameter. arg is passed as in a call of f, with its marks: own x when f takes own A, &mut x for a
+// *mut A. Panics when 63 threads are running already.
+pub #builtin fn spawn[A, R](f: *fn(A) -> R, arg: A) -> Thread(R)
 
 // Waits for the thread to end and gives its function's result, moved into the current arena.
 pub #builtin fn join[R](own t: Thread(R)) -> R

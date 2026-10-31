@@ -11,14 +11,14 @@
 #link("rt_web_frame_allocs") extern fn rt_web_frame_allocs() -> int
 
 // Calls frame(dt) once per frame, dt the seconds since the previous one (0 the first time), until
-// it returns false. frame is the name of a fn(dt: f64) -> bool, written web::run(frame): a function,
-// not a value. Each call runs in an arena block of its own, so what a frame allocates is gone
+// it returns false: web::run(frame), with a function's name or any *fn(f64) -> bool.
+// Each call runs in an arena block of its own, so what a frame allocates is gone
 // before the next one; state that lasts goes in statics, and an allocation kept there needs copy
 // into an outer arena first (the depth check says so in a debug build).
 // Natively and under node it loops here and returns when frame returns false. In a browser it
 // never returns: the page calls frame on every animation frame, and the program ends when frame
 // returns false. So write nothing after it.
-pub #builtin fn run(frame: #any)
+pub #builtin fn run(frame: *fn(f64) -> bool)
 
 pub union TouchPhase { Start, Move, End }
 

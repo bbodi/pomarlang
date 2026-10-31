@@ -83,7 +83,7 @@ A declaration with no body whose code the compiler supplies. It is allowed only 
 the compiler knows. Every builtin function has one, with a doc comment (`std/core.pmr` for the free ones, the type's
 module for the rest), and the compiler never instantiates it. A `#builtin struct` declares a builtin type the same way,
 with no fields (`pub #builtin struct Array[T]`). Two notations exist only in these declarations: `values: ...`, any
-number of printable values, and the type `#any`, a parameter the builtin checks itself. A few, as examples:
+number of printable values, and the type `#any`, a type the builtin decides itself: the result of `ok` and `err`. A few, as examples:
 
 ```
 pub #builtin fn with_cap[T](cap: int) -> Array(T)      // Array(int).with_cap(8): empty, room for 8
@@ -309,6 +309,7 @@ for op in TABLE { println("{} -> {}", op.name, op.run(5)) }
   takes `obj`. An element is called through a binding or parentheses,
   `(fs[i])(x)`, because `xs[T](x)` is a call with type arguments.
 - A `*fn` does not cross an `extern` boundary (FFI chapter): callbacks stay
-  unsupported. `thread::spawn` and `web::run` still take a name.
+  unsupported. `thread::spawn(f, arg)` and `web::run(frame)` take a `*fn`: a
+  function's name or any value of the type.
 - It is a code address, never a closure: nothing is captured, and `#block`
   stays the way to pass a piece of code with its surroundings.

@@ -9,6 +9,7 @@ int test_build;
 VecU32 test_decls;   /* the test_ fns of the _test files, in source order */
 u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE, prelude_core_mod = NONE;
 VecU32 fn_order;
+VecU32 spawn_types;
 VecU32 static_order;
 
 void sema_tables_grow(void) {
@@ -2103,7 +2104,6 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 }
 
 /* match call_args to sig params; returns the extra index of the resolved list */
-static int args_for_spawn;   /* spawn's argument goes to the thread and never comes back as the call's result */
 static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) {
 	Sig s = sigs.v[sig_id];
 	u32 res[64]; u32 np = s.np > 64 ? 64 : s.np;
@@ -2176,7 +2176,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
 		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
 		/* a temporary given to own x: T of a function returning T comes back, so nothing is given up: x.a().b() */
-		int returns = j == 0 && !args_for_spawn && pt == s.ret && !is_place(a);
+		int returns = j == 0 && pt == s.ret && !is_place(a);
 		if (sp->own && !marked && !returns && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
 			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
@@ -2499,7 +2499,7 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 }
 
 /* the builtins whose declaration carries a real signature, and whose calls are checked against it */
-static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE) || (b >= BI_THREAD_JOIN && b <= BI_CHAN_EACH); }
+static int bi_has_sig(int b) { return b == BI_PTR || b == BI_WEB_RUN || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE) || (b >= BI_THREAD_JOIN && b <= BI_CHAN_EACH); }
 
 static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok);
 static void check_launder(u32 n, TypeId t, u32 tok);
@@ -2754,6 +2754,22 @@ static int fixed_slice_recv(TypeId t) {
 
 /* f(args) where f is a value of type *fn: the arguments are positional, each checked against its
    parameter as for a call of a function with that signature */
+/* argument a for the parameter f of a *fn type, checked as for a call of a function with that parameter:
+   &mut and mut marks, own (f.offset) included */
+static void check_fnptr_arg(u32 a, TField f) {
+	TypeId pt = f.type;
+	if (types.v[pt].kind == TY_PTR) { check_ptr_arg(a, pt, "the function"); return; }
+	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); return; }
+	if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value", type_str(pt)); check_expr(a, NONE); return; }
+	int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
+	if (f.offset && !marked && !(type_is_own(pt) && is_place(a)))
+		error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
+	TypeId vt = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
+	if (type_is_own(pt)) check_escape(a, vt, 0, NT(a));
+	if (f.offset && marked && (node_cfl[NA(a)] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(NA(a)))
+		error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut the function could write through", type_str(vt));
+}
+
 static TypeId check_fnptr_call(u32 n, u32 callee, TypeId exp) {
 	/* the callee may be a call itself and gather its own arguments: keep ours first */
 	u32 na = call_nargs, args_small[64], *args = na <= 64 ? args_small : xrealloc(NULL, na * sizeof *args);
@@ -2774,21 +2790,10 @@ static TypeId check_fnptr_call(u32 n, u32 callee, TypeId exp) {
 	for (u32 i = np; i < na; i++) check_expr(NK(args[i]) == N_NAMED ? NA(args[i]) : args[i], NONE);
 	if (args != args_small) free(args);
 	for (u32 i = 0; i < np && i < 64; i++) {
-		TField f = tfields.v[t->fields + i];
-		TypeId pt = f.type;
 		u32 a = res[i];
 		if (a == NONE) continue;
 		if (NK(a) == N_NAMED) { error_at(NT(a), "a call through a pointer takes positional arguments only"); check_expr(NA(a), NONE); continue; }
-		if (types.v[pt].kind == TY_PTR) { check_ptr_arg(a, pt, "the function"); continue; }
-		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
-		if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value", type_str(pt)); check_expr(a, NONE); continue; }
-		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
-		if (f.offset && !marked && !(type_is_own(pt) && is_place(a)))
-			error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
-		TypeId vt = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
-		if (type_is_own(pt)) check_escape(a, vt, 0, NT(a));
-		if (f.offset && marked && (node_cfl[NA(a)] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(NA(a)))
-			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut the function could write through", type_str(vt));
+		check_fnptr_arg(a, tfields.v[t->fields + i]);
 	}
 	u32 rec = extra.n;
 	for (u32 i = 0; i < np && i < 64; i++) vpush(extra, res[i]);
@@ -3102,19 +3107,6 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 }
 
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
-/* the declaration a function name written as an argument stands for (web::run, thread::spawn): -1 for none,
-   -2 when the module of a qualified name is unknown (already reported) */
-static int decl_named(u32 a) {
-	int d = -1;
-	if (NK(a) == N_IDENT && lookup_local(NA(a)) < 0) d = module_lookup(cur_mod, NA(a));
-	else if (NK(a) == N_QUAL) {
-		u32 m = lookup_import(cur_mod, NA(a), NT(a));
-		if (m == NONE) { set_type(a, T_BAD_ID); return -2; }
-		d = module_lookup(m, NB(a));
-		if (d >= 0 && !visible((u32)d, NT(a))) d = -1;
-	}
-	return d;
-}
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	if ((NF(n) & F_TARGS) && bi != BI_MEM_ALLOC && bi != BI_MEM_ALLOC_ZEROED) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
 	const char *nm = bi_names[bi];
@@ -3487,6 +3479,10 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_SORT: case BI_SORT_BY: {
 		/* sort(&mut a) orders numbers and Str; sort_by(&mut a, { a, b => a < b }) orders by the block */
 		int by = bi == BI_SORT_BY;
+		if (!by && cn == 2 && NK(A[1]) == N_BLOCKEXPR) {
+			error_at(NT(n), "sort takes one argument: a comparator goes to sort_by(&mut arr, { a, b => ... })");
+			check_expr(A[0], NONE); return set_type(n, T_BAD_ID);
+		}
 		if (!argc_is(n, by ? 2 : 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 1, nm);
 		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "%s needs an Array or a Slice", nm); r = T_BAD_ID; break; }
@@ -3513,49 +3509,21 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		set_type(blk, bt);
 		break;
 	}
-	case BI_WEB_RUN: {
-		/* web::run(frame): frame names a function the runtime calls; it is not a value */
-		if (!argc_is(n, 1, "run")) return set_type(n, T_BAD_ID);
-		u32 a = A[0];
-		int d = decl_named(a);
-		if (d == -2) break;
-		Decl *dd = d >= 0 ? &decls.v[d] : NULL;
-		Sig *s = dd && dd->kind == D_FN && !(dd->flags & (DF_GENERIC | DF_INLINE | DF_BUILTIN)) ? &sigs.v[dd->aux] : NULL;
-		if (!s || s->is_unsafe || s->np != 1 || sparams.v[s->pstart].type != T_F64_ID || sparams.v[s->pstart].own || s->ret != T_BOOL_ID)
-			error_at(NT(a), "web::run takes the name of a fn(dt: f64) -> bool");
-		else node_ref[a] = (u32)d;
-		set_type(a, T_NOTHING_ID);
-		break;
-	}
 	case BI_THREAD_SPAWN: {
-		/* thread::spawn(f, arg): f names the function the thread runs, it is not a value; arg is
-		   checked as the argument of a call of f, with its marks */
+		/* thread::spawn(f, arg): f is a *fn of one parameter, a name or any value; arg is checked as
+		   the argument of a call through it, with its marks */
 		if (!argc_is(n, 2, "spawn")) return set_type(n, T_BAD_ID);
-		u32 a = A[0];
-		int d = decl_named(a);
-		if (d == -2) { check_expr(A[1], NONE); r = T_BAD_ID; break; }
-		Decl *dd = d >= 0 ? &decls.v[d] : NULL;
-		const char *fnm = dd ? str_of(dd->name) : "";
-		const char *why = NULL;
-		if (!dd || (dd->kind != D_FN && dd->kind != D_EXTERN)) why = "spawn takes the name of a function: thread::spawn(f, arg)";
-		else if (dd->kind == D_EXTERN) why = "spawn runs a pomarlang function, %s is an extern";
-		else if (dd->flags & DF_INLINE) why = "%s is an inline function and has no address: spawn needs a plain function";
-		else if (dd->flags & DF_GENERIC) why = "%s is generic: spawn needs a function whose parameter has a known type";
-		else if (dd->flags & DF_BUILTIN) why = "%s is the compiler's own code and has no address";
-		else if (sigs.v[dd->aux].is_unsafe) why = "%s is unsafe: spawn cannot vouch for it";
-		else if (sigs.v[dd->aux].np != 1 || sparams.v[sigs.v[dd->aux].pstart].def != NONE)
-			why = "%s takes the argument spawn passes: exactly one parameter, without a default";
-		if (why) { error_at(NT(a), why, fnm); set_type(a, T_BAD_ID); check_expr(A[1], NONE); r = T_BAD_ID; break; }
-		node_ref[a] = (u32)d;
-		set_type(a, T_NOTHING_ID);
-		u32 *sv = call_args, sn = call_nargs;
-		call_args = &A[1]; call_nargs = 1;
-		args_for_spawn = 1;
-		check_args(n, dd->aux, fnm, 0);
-		args_for_spawn = 0;
-		call_args = sv; call_nargs = sn;
-		decls.v[d].flags |= DF_SPAWNED;
-		r = type_thread(sigs.v[dd->aux].ret);
+		TypeId ft = check_value(A[0], NONE, MV_BORROW);
+		Type *t = &types.v[ft];
+		if (t->kind != TY_FNPTR || t->count != 1) {
+			if (t->kind == TY_FNPTR) error_at(NT(A[0]), "spawn passes one argument, the function takes %u", t->count);
+			else if (t->kind != TY_BAD) error_at(NT(A[0]), "spawn runs a *fn with one parameter, not %s", type_str(ft));
+			check_expr(A[1], NONE); r = T_BAD_ID; break;
+		}
+		check_fnptr_arg(A[1], tfields.v[t->fields]);
+		u32 k; for (k = 0; k < spawn_types.n && spawn_types.v[k] != ft; k++) {}
+		if (k == spawn_types.n) vpush(spawn_types, ft);
+		r = type_thread(t->b);
 		break;
 	}
 	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:

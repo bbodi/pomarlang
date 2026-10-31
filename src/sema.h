@@ -99,7 +99,6 @@ enum {
 	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
 	DF_STACKVIEW = 4096,  /* local: may hold a view of stack bytes (a slice of a local fixed array), in any type */
 	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
-	DF_SPAWNED = 8192,    /* fn: named by thread::spawn, so gen writes its thread entry (the thunk) too */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;
@@ -195,6 +194,7 @@ extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_
 extern VecU32 fn_order;      /* fn decls to generate */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */
+extern VecU32 spawn_types;   /* the *fn types thread::spawn is called with: gen writes a thread entry per type */
 void check_program(void);
 int ffi_holds_ptr(TypeId t);   /* a type that crosses to C holds a pointer somewhere */
 u32 builtin_decl_of_call(u32 call);   /* the std declaration a call of a builtin stands for, or NONE: for documentation and jump to definition */

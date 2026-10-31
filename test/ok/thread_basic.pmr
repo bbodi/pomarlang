@@ -1,4 +1,5 @@
-// thread::spawn and join: arguments by value, by pointer and by own; results plain, holding memory, own, Nothing.
+// thread::spawn and join: arguments by value, by pointer and by own; results plain, holding memory, own, Nothing;
+// the function by name and as a *fn value.
 import "std/thread"
 
 struct Job { id: int, n: int }
@@ -37,6 +38,8 @@ fn close(own t: Ticket) -> int {
 }
 
 fn nothing(x: int) {}
+fn square(x: int) -> int { return x * x }
+struct Task { run: *fn(int) -> int, arg: int }
 
 fn main() {
     let own t = thread::spawn(sum_to, Job(id = 3, n = 5))
@@ -75,6 +78,12 @@ fn main() {
     // own values move into the thread and back out
     let own back = thread::join(own thread::spawn(stamp, own Ticket(id = 7)))
     println("ticket {}", close(own back))
+
+    // any *fn of one parameter: a local, a field
+    let g: *fn(int) -> int = square
+    let task = Task(run = g, arg = 12)
+    let own ft = thread::spawn(task.run, task.arg)
+    println("square {}", thread::join(own ft))
 
     thread::join(own thread::spawn(nothing, 1))
     println("cpus at least one: {}", thread::cpu_count() >= 1)

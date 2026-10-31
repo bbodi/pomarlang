@@ -277,7 +277,7 @@ full rules are in `doc/spec/threads.md`.
 
 ```
 import "std/thread"
-let own t = thread::spawn(work, Job(id = 1))        // work is a name, not a value: no closures
+let own t = thread::spawn(work, Job(id = 1))        // work is a *fn: a name or a value, no closures
 let r = thread::join(own t)                         // waits; r is work's result, moved into this arena
 thread::spawn(fill, &mut slots[i])                  // a *mut argument, for a thread that writes back
 let ch = thread::Channel(Row).make(64, bytes = 8192)  // bytes: room for what queued messages hold
@@ -390,7 +390,7 @@ let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = 
 `from_ptr` is declared `pub #unsafe #builtin fn from_ptr[T](p: *T, n: int) -> Array(T)`, and a call is
 checked against that signature, so `p` takes a `*T` (write `&x`, not `&mut x`; a `*mut T` value is fine).
 Two notations exist only in these declarations: `values: ...` for the arguments of `println` and its kin, and
-`#any` for a type that no single type describes (the result of `ok`, which the context decides; the function `thread::spawn` runs).
+`#any` for a type that no single type describes (the result of `ok`, which the context decides).
 
 The builtins and `std/` follow one convention: a read-only parameter is never a `*Array(T)`. A function that reads
 elements takes `*[T]`, one that writes elements takes `*mut [T]`, only `push pop clear resize insert_at remove_at` and
@@ -474,7 +474,7 @@ let fs: Array(*fn(int) -> int) = [double]
 ```
 
 No closures: nothing is captured, so `#block` stays the way to hand code its surroundings. A `*fn`
-does not cross to C. `thread::spawn` and `web::run` still take a name.
+does not cross to C. `thread::spawn` and `web::run` take one: a name or any `*fn` value.
 
 ## Modules
 
@@ -684,7 +684,7 @@ fn frame(dt: f64) -> bool {                // dt: seconds since the last frame, 
 fn main() { web::run(frame) }              // nothing after it: in a browser it never returns
 ```
 
-- `web::run(frame)` takes the name of a `fn(dt: f64) -> bool`, not a value. In a browser it
+- `web::run(frame)` takes a `*fn(f64) -> bool`, a name or any value of the type. In a browser it
   returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
   false. Natively and under `--target wasm` it loops right there, back to back, and returns.
 - Every call of `frame` is its own `arena { }` block: what it allocates is gone before the next

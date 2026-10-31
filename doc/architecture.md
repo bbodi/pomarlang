@@ -216,14 +216,14 @@ calls: memory, output, the unwinder, threads and channels.
 running thread, and the arena stack, the print sink and the unwinder's stop frame are
 thread-local. Programs link with `-lpthread`.
 
-- **Check.** `spawn`'s first argument is resolved as a declaration (`decl_named`, shared with
-  `web::run`), and its second is checked by `check_args` against that function's own Sig. The
-  function gets `DF_SPAWNED`. `Thread(R)` is own and holds memory, and `type_has_ptr` counts it,
+- **Check.** `spawn`'s first argument is any value of a `*fn` type with one parameter, and its
+  second is checked by `check_fnptr_arg` as the argument of a call through it. The type goes into
+  `spawn_types`. `Thread(R)` is own and holds memory, and `type_has_ptr` counts it,
   so the escape rule, the stack taint and the ownership rules keep it inside its arena and
   function. The other functions of `std/thread` carry real signatures (`bi_has_sig`);
   `thread_rules` adds what a signature cannot say about channels.
-- **Gen.** A `DF_SPAWNED` function gets a thread entry next to it, `gen_thunk`, in the same
-  worker. `spawn` allocates the record and calls `rt_spawn`; `join` loads the result from the
+- **Gen.** Each `*fn` type in `spawn_types` gets a thread entry, `gen_thunk`, written by worker 0
+  and foreign in the others. `spawn` allocates the record and calls `rt_spawn`; `join` loads the result from the
   address `rt_join` returns. Values that cross between threads use relocation tables, `copy`'s
   tables with a node for raw pointers (`reloc_table`).
 - **Runtime.** `rt_spawn`, `rt_join`, `rt_chan_*` and the relocation (`dc_fix` under a `DcCtx`).
@@ -427,7 +427,7 @@ The first implementation follows this plan with these differences:
   - a #builtin fn is also callable through its module (`pool::insert(...)`, `array::len(a)`), except the constructors
     and `slice`, which are called on a type or a value. `each`, `each_mut` and `free` exist only as a for loop's source.
 - `...` and `#any` are types (`N_TY_ANY`) that only a `#builtin fn` declaration may use (the parser refuses them
-  elsewhere): `values: ...` is any number of printable values, `#any` a parameter the builtin checks itself.
+  elsewhere): `values: ...` is any number of printable values, `#any` a type the builtin decides itself (the result of `ok` and `err`).
 - A call of a builtin maps to its declaration for documentation and jump to definition: `builtin_decl_of_call`
   picks, among the declarations of the call's builtin id, the one whose first parameter is the type of the first
   argument, worked out on demand (`POMAR_DECL_MAP=1 pomar check f.pmr` prints every such pair). `POMAR_RESOLVE_DECLS=1`
@@ -462,6 +462,6 @@ The first implementation follows this plan with these differences:
   freestanding branch, and `rt/wasm/core.mjs` provides output, files, time
   and math: `rt/wasm/host.mjs` runs it under node, and `--target web` writes it with
   `rt/wasm/web.mjs` as the page's `pomar.js`, plus `index.html`, `libs.js` and the `--preload` files.
-- `web::run(frame)` is the one `#builtin` of `std/web.pmr` (`BI_WEB_RUN`). The checker only accepts
-  the name of a `fn(dt: f64) -> bool` there, and gen passes the function's address to `rt_web_run`;
-  functions are still not values anywhere else. Programs that do not import `std/web` never reach it.
+- `web::run(frame)` is the one `#builtin` of `std/web.pmr` (`BI_WEB_RUN`). It carries a real signature,
+  `run(frame: *fn(f64) -> bool)`, checked like `join`'s, and gen passes the pointer's value to
+  `rt_web_run`. Programs that do not import `std/web` never reach it.
