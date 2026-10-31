@@ -14,6 +14,7 @@ VecU32 module_init_order;
 
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
+extern int gen_trace, gen_trace_slots;
 
 static char exe_dir[4096];
 static char std_dir[4096];
@@ -298,8 +299,10 @@ static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return 
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr|dir [-o out] [--release] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target wasm] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
+		"         --stack-trace  panics print the call chain (the default in debug builds; costs a few instructions per call)\n"
+		"         --no-stack-trace  no call chain (the default with --release)\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
 		"         --emit-c       also keep the generated C file next to the output\n"
 		"         -j n           code generator threads (default: by program size)\n"
@@ -329,7 +332,7 @@ int main(int argc, char **argv) {
 		file = find_main(file);
 	}
 	const char *out = NULL;
-	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0, jobs = 0;
+	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
 	const char *cc_name = getenv("CC");
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -337,6 +340,8 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--time")) timing = 1;
 		else if (!strcmp(argv[i], "--quiet")) timing = 0;
 		else if (!strcmp(argv[i], "--release")) release = 1;
+		else if (!strcmp(argv[i], "--stack-trace")) trace = 1;
+		else if (!strcmp(argv[i], "--no-stack-trace")) trace = 0;
 		else if (!strcmp(argv[i], "-j") && i + 1 < argc) jobs = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "--cc")) use_cc = 1;
 		else if (!strncmp(argv[i], "--cc=", 5)) { use_cc = 1; cc_name = argv[i] + 5; }
@@ -391,6 +396,8 @@ int main(int argc, char **argv) {
 	int via_c = use_cc || release || emit_c || wasm;
 	char gen_out[16384];
 	gen_release = release;
+	gen_trace_slots = wasm ? 65536 : 262144;   /* the size of the runtime's frame array */
+	gen_trace = trace >= 0 ? trace : !release;   /* panics print the call chain: on in debug, off in release */
 	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;
 	double t3 = now_ms();
 
@@ -436,7 +443,7 @@ int main(int argc, char **argv) {
 	} else {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
-		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
+		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s %s %s/../rt/rt.c -lm%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", objs, exe_dir, libs, exe);
 		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s/rt.o -lm%s -o %s", tc.cc, tc.ld, objs, exe_dir, libs, exe);
 		rc = system(cmdline);
 	}

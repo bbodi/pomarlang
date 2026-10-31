@@ -46,6 +46,7 @@ int memcmp(const void *x, const void *y, size_t n) {
 	return 0;
 }
 size_t strlen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+int strcmp(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return (u8)*a - (u8)*b; }
 
 /* clang lowers 64-bit overflow checks to a 128-bit multiply, normally from compiler-rt */
 typedef union { __int128 v; struct { u64 lo, hi; } p; } U128;
@@ -90,6 +91,7 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <stdlib.h>
 #include <math.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -258,6 +260,89 @@ void rt_put_hex(u64 v) {
 
 static void err_write(const char *s, size_t n) { plat_write(2, s, n); }
 static void err_str(const char *s) { err_write(s, strlen(s)); }
+
+/* ---- the shadow call stack ----
+ * A program built with stack traces (debug by default, --stack-trace in release) pushes
+ * a frame {function id, line} on a fixed array at every function entry and pops it at every
+ * return; the caller stores its current line into its own frame before each call. A panic
+ * prints the frames, so the chain costs a few instructions per call and no allocation.
+ * The generated code reads and writes rt_ss_top directly (an 8-byte slot holding an
+ * address, like every pointer in memory), and rt_trace_init hands over the name table.
+ * The runtime is single-threaded; threads would need rt_ss_top and the array in thread-local storage. */
+#if !defined(PMR_RELEASE) || defined(PMR_TRACE)
+#define PMR_HAS_TRACE 1
+#endif
+#ifdef PMR_HAS_TRACE
+#ifdef __wasm__
+#define SS_MAX 65536                  /* slots; slot 0 is a sentinel. V8's stack is about 8 MB: a deeper chain overflows it first */
+#else
+#define SS_MAX 262144                 /* slots; slot 0 is a sentinel, so 262143 frames */
+#endif
+#define SS_HEAD 20                    /* a deeper chain shows this many innermost frames ... */
+#define SS_TAIL 10                    /* ... and this many outermost */
+typedef struct { u32 fn, line; } SsFrame;
+/* aligned to its own size: the generated code finds the end by testing the address's low bits */
+static SsFrame ss_frames[SS_MAX] __attribute__((aligned(SS_MAX * sizeof(SsFrame))));
+u64 rt_ss_top;
+/* table: u32 offsets {file, name} per function, then their NUL-terminated strings */
+static const u8 *ss_tab;
+static i64 ss_nfn;
+static const char *ss_file(u32 fn) { return fn < (u64)ss_nfn ? (const char *)ss_tab + ((const u32 *)ss_tab)[2 * fn] : ""; }
+static const char *ss_name(u32 fn) { return fn < (u64)ss_nfn ? (const char *)ss_tab + ((const u32 *)ss_tab)[2 * fn + 1] : "?"; }
+#ifndef __wasm__
+static void ss_grow_stack(void);
+#endif
+void rt_trace_init(const u8 *table, i64 nfn) {
+	ss_tab = table; ss_nfn = nfn;
+	rt_ss_top = (u64)(uintptr_t)&ss_frames[0];
+#ifndef __wasm__
+	ss_grow_stack();
+#endif
+}
+#ifndef __wasm__
+/* 262143 frames of machine stack: the 8 MB default is short of that for frames over 32 bytes,
+ * and the main thread's stack grows up to the limit when touched, so raise the soft limit */
+static void ss_grow_stack(void) {
+	struct rlimit rl;
+	rlim_t want = (rlim_t)256 << 20;
+	if (getrlimit(RLIMIT_STACK, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= want) return;
+	rl.rlim_cur = rl.rlim_max == RLIM_INFINITY || rl.rlim_max >= want ? want : rl.rlim_max;
+	setrlimit(RLIMIT_STACK, &rl);
+}
+#endif
+static void ss_put_int(i64 v) { char b[32]; err_write(b, (size_t)fmt_i64(v, b)); }
+static void ss_line(const char *file, i64 line, const char *name, const char *pre) {
+	err_str("  at "); err_str(file);
+	if (line > 0) { err_write(":", 1); ss_put_int(line); }
+	if (pre) err_str(pre);
+	if (name) { err_str(" in "); err_str(name); }
+	err_write("\n", 1);
+}
+/* the chain below the panic's first line, innermost first. (file, line) is where the panic
+ * is: the innermost frame's own line is not recorded, only the lines of its calls. */
+static void ss_print(const char *file, i64 line) {
+	if (!ss_tab) return;
+	i64 n = (i64)(((SsFrame *)(uintptr_t)rt_ss_top) - ss_frames);
+	if (n <= 0 || n >= SS_MAX) return;
+	for (i64 k = n; k >= 1; k--) {
+		if (n > SS_HEAD + SS_TAIL && k == n - SS_HEAD) {
+			err_str("  ... "); ss_put_int(n - SS_HEAD - SS_TAIL); err_str(" more\n");
+			k = SS_TAIL + 1; continue;
+		}
+		SsFrame *f = &ss_frames[k];
+		const char *ff = ss_file(f->fn);
+		if (k == n && file && *file) {
+			/* a panic in code inlined from another module: show it, then the frame it runs in */
+			if (strcmp(file, ff) != 0) { ss_line(file, line, 0, " (inlined)"); ss_line(ff, f->line, ss_name(f->fn), 0); }
+			else ss_line(file, line, ss_name(f->fn), 0);
+		} else if (k == n) ss_line(ff, 0, ss_name(f->fn), 0);
+		else ss_line(ff, f->line, ss_name(f->fn), 0);
+	}
+}
+#else
+static void ss_print(const char *file, i64 line) { (void)file; (void)line; }
+#endif
+
 void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
 	oflush();
 	if (file && *file) {
@@ -265,8 +350,18 @@ void rt_panic(const char *msg, i64 len, const char *file, i64 line) {
 		err_str(file); err_write(":", 1); err_write(b, (size_t)fmt_i64(line, b)); err_str(": ");
 	}
 	err_str("panic: "); err_write(msg, (size_t)len); err_write("\n", 1);
+	ss_print(file, line);
 	plat_exit(101);
 }
+#ifdef PMR_HAS_TRACE
+/* a function is about to push past the last slot: its caller is the innermost frame */
+void rt_ss_overflow(i64 fn) {
+	char b[260]; size_t k = strlen(ss_name((u32)fn)); if (k > 200) k = 200;
+	memcpy(b, "stack overflow in ", 18); memcpy(b + 18, ss_name((u32)fn), k);
+	SsFrame *top = (SsFrame *)(uintptr_t)rt_ss_top;
+	rt_panic(b, (i64)(18 + k), ss_file(top->fn), top->line);
+}
+#endif
 /* Debug builds: a value of arena depth dv stored into depth dd outlives its place. A value
  * outside the image (C pointers, string literals, the stack) has no depth and passes. */
 static void depth_panic(int dv, int dd, int is_static, const char *file, i64 line) {

@@ -210,6 +210,30 @@ static tyg_val rtcall(const char *name, char ret, const char *kinds, ...) {
 	return tyg_call(P, s, tyg_direct(rt_sym(name)), args, n, NULL, NULL);
 }
 
+/* ---- the shadow call stack (see rt/rt.c) ----
+ * Every function pushes {id, line} at entry and pops at each return; before a call the
+ * caller stores its line into its own frame slot. The slot's address (me) is computed once at
+ * entry, so a call costs one store, an entry a load, an add, a compare, two stores, a return one
+ * store. Inline functions run in the caller's frame; one from another module stores its call
+ * line too, so a panic in its body can name the frame it runs in. */
+int gen_trace;                       /* build with stack traces */
+int gen_trace_slots = 262144;        /* rt.c's SS_MAX: 65536 on wasm */
+static u32 *fn_tid;                  /* per decl: function id + 1, 0 for none */
+static u32 trace_nfn;
+static u8 *trace_blob; static u32 trace_blob_len;
+static __thread tyg_sym ss_syms[1] = {TYG_NO_SYM};
+static __thread tyg_val trace_me;    /* the current function's frame slot; 0 outside a function */
+static __thread int trace_in_fn;
+static __thread u32 trace_mod;       /* the module of the function being generated */
+static __thread int inline_depth;
+static tyg_sym ss_sym(int i) {
+	if (ss_syms[i] == TYG_NO_SYM) ss_syms[i] = tyg_symbol(M, "rt_ss_top", TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
+	return ss_syms[i];
+}
+static void trace_enter(u32 d);
+static void trace_pop(void);
+static void trace_line(u32 tok);
+
 /* string literals, NUL terminated so they double as C strings */
 static __thread tyg_sym *strsyms; static __thread u32 strsyms_cap;
 static tyg_sym str_sym(StrId s) {
@@ -255,6 +279,33 @@ static void bounds(tyg_val i, tyg_val len, u32 tok) {
 	rtcall("rt_panic_bounds", 'n', "llpl", i, len, str_ptr(file_str(tok)), ic(line_of(tok)));
 	tyg_unreachable(P);
 	tyg_block_set(P, good);
+}
+
+static void trace_enter(u32 d) {
+	if (!gen_trace || !fn_tid[d]) return;
+	tyg_val top = tyg_load(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), 0);
+	tyg_val me = tyg_bin(P, TYG_ADD, top, ic(8));
+	/* rt.c's array is gen_trace_slots * 8 bytes, aligned to its size: stepping past its end clears the low bits */
+	tyg_val wrapped = tyg_bin(P, TYG_AND, me, ic((i64)gen_trace_slots * 8 - 1));
+	tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, wrapped, ic(0)), bad, good);
+	tyg_block_set(P, bad);
+	rtcall("rt_ss_overflow", 'n', "l", ic(fn_tid[d] - 1));
+	tyg_unreachable(P);
+	tyg_block_set(P, good);
+	tyg_store(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), me, 0);
+	tyg_store(P, TYG_I32, tyg_at_val(me, 0), tyg_iconst(P, TYG_I32, fn_tid[d] - 1), 0);
+	trace_me = me; trace_in_fn = 1; trace_mod = decls.v[d].mod; inline_depth = 0;
+}
+/* before every return: the caller's frame is the top again */
+static void trace_pop(void) {
+	if (!trace_in_fn) return;
+	tyg_store(P, TYG_I64, tyg_at_sym(ss_sym(0), 0), tyg_bin(P, TYG_SUB, trace_me, ic(8)), 0);
+}
+/* before a call: this frame's current line */
+static void trace_line(u32 tok) {
+	if (!trace_in_fn) return;
+	tyg_store(P, TYG_I32, tyg_at_val(trace_me, 4), tyg_iconst(P, TYG_I32, line_of(tok)), 0);
 }
 
 /* ---- debug builds: the arena depth check ----
@@ -1129,6 +1180,7 @@ static GV gen_call(u32 n) {
 		if (types.v[pt].kind == TY_PTR) { memset(&args[na], 0, sizeof args[na]); args[na++].val = vals[i].v; }
 		else push_arg(args, &na, vals[i], pt);
 	}
+	if (fn_tid[d]) trace_line(NT(n));
 	TypeId rt = s->ret;
 	tyg_sig *sg = sig_of(decls.v[d].aux);
 	if (is_scalar(rt)) return gv_val(tyg_call(P, sg, tyg_direct(dsym[d]), args, na, NULL, NULL));
@@ -1197,6 +1249,7 @@ static GV gen_inline(u32 call, u32 for_node) {
 		vpush(binds, b);
 		dbind[pd] = binds.n - 1;
 	}
+	if (inline_depth == 0 && decls.v[d].mod != trace_mod) trace_line(NT(call));
 	TypeId rt = s->ret;
 	Frame f; memset(&f, 0, sizeof f);
 	f.is_inline = 1; f.exit = tyg_block_new(P); f.ret = rt; f.arena = cur_arena;
@@ -1204,7 +1257,9 @@ static GV gen_inline(u32 call, u32 for_node) {
 	vpush(frames, f);
 	u32 old = cur_frame; cur_frame = frames.n - 1;
 	u32 body = extra.v[NA(decls.v[d].node) + 3];
+	inline_depth++;
 	gen_block(body);
+	inline_depth--;
 	Frame fr = frames.v[cur_frame];
 	if (!terminated()) tyg_jump(P, fr.exit);
 	tyg_block_set(P, fr.exit);
@@ -1471,6 +1526,7 @@ static void gen_return(u32 n) {
 		tyg_jump(P, f->exit);
 		return;
 	}
+	trace_pop();
 	if (!has || f->ret == T_NOTHING_ID) { tyg_ret(P, 0); return; }
 	if (is_scalar(f->ret)) tyg_ret(P, g.v);
 	else tyg_ret_mem(P, g.a);
@@ -2517,12 +2573,13 @@ static GV gen_builtin(u32 n, int bi) {
 static void gen_fn(u32 d) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	P = tyg_proc_begin(M, dsym[d], sig_of(decls.v[d].aux));
-	frames.n = 0; gloops.n = 0; cur_arena = 0;
+	frames.n = 0; gloops.n = 0; cur_arena = 0; trace_in_fn = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = s->ret;
 	vpush(frames, f); cur_frame = 0;
 	u32 tok = decls.v[d].tok;
 	u32 line, col; tok_pos(tok, &line, &col);
 	tyg_loc(P, mod_file[decls.v[d].mod], (int)line, (int)col);
+	trace_enter(d);
 	int pi = 0;
 	for (u32 i = 0; i < s->np; i++) {
 		SigParam *sp = &sparams.v[s->pstart + i];
@@ -2542,9 +2599,10 @@ static void gen_fn(u32 d) {
 	u32 body = extra.v[NA(decls.v[d].node) + 3];
 	gen_block(body);
 	if (!terminated()) {
-		if (s->ret == T_NOTHING_ID) tyg_ret(P, 0);
+		if (s->ret == T_NOTHING_ID) { trace_pop(); tyg_ret(P, 0); }
 		else tyg_unreachable(P);
 	}
+	trace_in_fn = 0;
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }
 }
 
@@ -2556,6 +2614,12 @@ static void gen_entry(void) {
 	Frame f; memset(&f, 0, sizeof f); f.ret = T_NOTHING_ID;
 	vpush(frames, f); cur_frame = 0;
 	if (!gen_release) rtcall("rt_debug_on", 'v', "");   /* poison freed arenas */
+	trace_in_fn = 0; ss_syms[0] = TYG_NO_SYM;
+	if (gen_trace) {
+		tyg_sym ts = tyg_symbol(M, ".Lfntable", 0);
+		tyg_data(M, ts, TYG_SECTION_RODATA, trace_blob, trace_blob_len, 4);
+		rtcall("rt_trace_init", 'v', "pl", tyg_addr_of(P, tyg_at_sym(ts, 0)), ic(trace_nfn));
+	}
 	/* imports first, so an initializer that calls into another module finds its statics set;
 	   within a module, the order the checker settled them in. Import cycles are an error,
 	   so every module has a well-defined place. */
@@ -2591,6 +2655,7 @@ static void *gen_worker(void *arg) {
 	if (w->emit_c) tg.output = TYG_OUTPUT_C;
 	M = tyg_module_new(tg, mods.v[0].path);
 	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); w->failed = 1; return NULL; }
+	ss_syms[0] = TYG_NO_SYM;
 	dcap = decls.n + 1;
 	dstore = xcalloc(dcap * sizeof *dstore);
 	dsym = xcalloc(dcap * sizeof *dsym);
@@ -2628,6 +2693,29 @@ static void *gen_worker(void *arg) {
 	return NULL;
 }
 
+/* The function table the runtime prints frames from: u32 {file, name} offsets per function,
+   then the strings. A function's id is its place in fn_order. */
+static void build_fn_table(void) {
+	u32 n = fn_order.n;
+	size_t cap = 8 * (size_t)n + 16;
+	for (u32 i = 0; i < n; i++) {
+		Decl *dd = &decls.v[fn_order.v[i]];
+		cap += strlen(mods.v[dd->mod].path) + str_len(dd->name) + 2;
+	}
+	trace_blob = xcalloc(cap);
+	u32 *offs = (u32 *)trace_blob;
+	size_t at = 8 * (size_t)n;
+	for (u32 i = 0; i < n; i++) {
+		u32 d = fn_order.v[i];
+		Decl *dd = &decls.v[d];
+		const char *path = mods.v[dd->mod].path;
+		offs[2 * i] = (u32)at; memcpy(trace_blob + at, path, strlen(path)); at += strlen(path) + 1;
+		offs[2 * i + 1] = (u32)at; memcpy(trace_blob + at, str_of(dd->name), str_len(dd->name)); at += str_len(dd->name) + 1;
+		fn_tid[d] = i + 1;
+	}
+	trace_nfn = n; trace_blob_len = (u32)at;
+}
+
 /* Writes the program as `count` objects (or C files) base.0.o, base.1.o, ...; their
    paths go into `objs`. One worker for a small program, more as it grows. */
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap) {
@@ -2643,6 +2731,9 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	if (count > 16) count = 16;
 	if ((u32)count > fn_order.n) count = fn_order.n ? (int)fn_order.n : 1;
 	fn_worker = xcalloc(decls.n + 1);
+	fn_tid = xcalloc((decls.n + 1) * sizeof *fn_tid);
+	trace_nfn = 0;
+	if (gen_trace) build_fn_table();
 	Worker *ws = xcalloc(sizeof(Worker) * (size_t)count);
 	for (int k = 0; k < count; k++) {
 		ws[k].index = k; ws[k].count = count; ws[k].emit_c = emit_c;
