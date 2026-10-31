@@ -3,6 +3,7 @@
 # test/err/*.pmr must fail to compile with every "// error: text" they list.
 # If test/ok/<name>.aborts exists, the program must exit nonzero, its stdout must
 # match <name>.out, and every nonblank line of <name>.stderr must be in its stderr.
+# FLAGS adds build flags, RUN runs the programs: FLAGS="--target windows-x64" RUN=wine test/run.sh
 cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"
 pass=0; fail=0
@@ -10,11 +11,11 @@ tmp=$(mktemp -d)
 for f in test/ok/*.pmr; do
 	name=$(basename "$f" .pmr)
 	exp="test/ok/$name.out"
-	if ! $POMAR build "$f" --quiet -o "$tmp/$name" 2> "$tmp/$name.err"; then
+	if ! $POMAR build "$f" --quiet $FLAGS -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
 	fi
 	if [ -f "test/ok/$name.aborts" ]; then
-		"$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
+		$RUN "$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
 		code=$?
 		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; fail=$((fail+1)); continue; fi
 		if [ -f "$exp" ] && ! cmp -s "$exp" "$tmp/$name.got"; then
@@ -33,7 +34,7 @@ for f in test/ok/*.pmr; do
 		pass=$((pass+1))
 		continue
 	fi
-	"$tmp/$name" > "$tmp/$name.got" 2>&1
+	$RUN "$tmp/$name" > "$tmp/$name.got" 2>&1
 	if [ -f "$exp" ] && ! cmp -s "$exp" "$tmp/$name.got"; then
 		echo "FAIL $f: output differs"; diff "$exp" "$tmp/$name.got" | head -20; fail=$((fail+1)); continue
 	fi
@@ -51,7 +52,7 @@ done
 # project directories (test/project, test/project_*): pomar build dir finds the one file with fn main
 for dir in test/project test/project_*; do
 	[ -f "$dir/expected.out" ] || continue
-	if $POMAR build "$dir" --quiet -o "$tmp/project" 2> "$tmp/project.err" && "$tmp/project" | cmp -s - "$dir/expected.out"; then
+	if $POMAR build "$dir" --quiet $FLAGS -o "$tmp/project" 2> "$tmp/project.err" && $RUN "$tmp/project" | cmp -s - "$dir/expected.out"; then
 		pass=$((pass+1))
 	else
 		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))

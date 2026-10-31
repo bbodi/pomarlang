@@ -35,6 +35,7 @@ build/pomar build file.pmr --cc=clang           # debug objects from a C compile
 build/pomar build file.pmr --stack-trace        # panics print the call chain (default in debug, off in --release); free until a panic on native
 build/pomar run file.pmr --target wasm          # runs under node
 build/pomar build file.pmr --target web -o out/ # a page: out/index.html, pomar.js, file.wasm
+build/pomar build file.pmr --target macos-arm64 # cross build with zig cc: linux-x64, linux-arm64, macos-x64, macos-arm64
 build/pomar build file.pmr --quiet              # without the phase timings
 ```
 
