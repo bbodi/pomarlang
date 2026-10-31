@@ -2699,6 +2699,10 @@ static GV gen_builtin(u32 n, int bi) {
 		if (es) tyg_move_dyn(P, tyg_load(P, TYG_I64, tyg_at_local(dl, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), es == 1 ? n : tyg_bin(P, TYG_MUL, n, ic(es)));
 		return gv_val(0);
 	}
+	case BI_WEB_RUN:
+		trace_line(tok);   /* the frames run inside this call */
+		rtcall("rt_web_run", 'v', "p", tyg_addr_of(P, tyg_at_sym(dsym[node_ref[A[0]]], 0)));
+		return gv_val(0);
 	case BI_MEM_IS_NULL: {
 		tyg_val p = gen_value(A[0]).v;
 		return gv_val(tyg_cmp(P, TYG_EQ, p, ic(0)));

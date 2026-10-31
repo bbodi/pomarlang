@@ -202,6 +202,12 @@ An export in the other direction: a function with that marking is
 callable from the host, by name, with the same type restrictions on its
 signature. On wasm it is an export; on native an exported symbol.
 
+The one function the host calls today is the frame of `web::run(frame)` (`std/web`): the
+argument is the name of a `fn(dt: f64) -> bool`, which the compiler hands to the runtime as an
+address. It is not a value: nothing else can take a function's address, store it or call it.
+The runtime exports `pmr_web_frame(dt)`, which calls it in an arena block of its own (memory
+chapter, section 5).
+
 ## 5. Errors
 
 | Message                                        | Section |
@@ -215,3 +221,34 @@ signature. On wasm it is an export; on native an exported symbol.
 | `Wire can't cross to C, #packed does not match C's layout` | 1a |
 | `[4]f32 can't cross to C by value, put it in a struct` | 1a |
 | `Slice holds a pointer, so it can't cross to C by value under --target wasm ...` | 1a |
+| `web::run takes the name of a fn(dt: f64) -> bool` | 4 |
+
+## 6. The wasm host and JS libraries
+
+Under `--target wasm` and `--target web` an `extern` without C behind it is an import of module
+`env`. `rt/wasm/core.mjs` supplies the runtime's (output, files, time, math, the event ring);
+`rt/wasm/host.mjs` runs a program under node with it, and `--target web` writes it, followed by
+`rt/wasm/web.mjs`, as `pomar.js`. An import nobody supplies fails when called, not at load.
+
+More imports come from JS libraries. `rt/wasm/libs.js` default-exports an array; each entry is
+a function from a handle to an object of imports, merged into `env`:
+
+```
+// rt/wasm/libs.js
+import gl from './gl.js';
+export default [gl];
+
+// rt/wasm/gl.js
+export default (h) => ({
+    gl_clear(mask) { ctx(h.canvas).clear(mask); },
+    gl_shader_source(id, p, n) { ... h.str(p, n) ... },
+});
+```
+
+`h` is `{ memory, u8, dv, str, canvas }`: `memory()` the `WebAssembly.Memory`, `u8()` and
+`dv()` a fresh `Uint8Array` and `DataView` over it (memory can grow, so never keep one), `str(p,
+n)` the UTF-8 text of `n` bytes at `p`, and `canvas` the page's canvas, `null` under node.
+`pomar.js` and `host.mjs` both import `./libs.js`; the web build copies it, and every module it
+imports by a `'./...'` path, next to `pomar.js`. Pointers arrive as numbers (wasm32), `int` and
+other 64-bit integers as `BigInt`, `f64` and `f32` as numbers.
+

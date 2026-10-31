@@ -20,6 +20,9 @@ make                                  # builds build/pomar and build/rt.o
 make wasm                             # also builds the wasm32 runtime
 ./build/pomar run file.pmr --target wasm   # wasm32, run under node
 ./build/pomar build file.pmr --target wasm -o prog.wasm
+./build/pomar build file.pmr --target web -o out/   # a page: out/index.html, out/pomar.js, out/file.wasm
+./build/pomar build file.pmr --target web --preload data/   # also fetch data/ for std/os before main
+./build/pomar run file.pmr --target web    # builds file-web/ and says how to serve it
 ```
 
 ## Names and lines
@@ -354,7 +357,51 @@ library is in `examples/vendor/`.
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> bool`, `read_stdin() -> Str`,
 `now() -> f64`, `sleep(s)`, `exit(code)`. Everything in `std/os` works under
-wasm too, through the host in `rt/wasm/host.mjs`.
+wasm too, through the host in `rt/wasm/core.mjs` (`sleep` does nothing there). `std/web`: the frame loop and
+input events, see The browser.
+
+## The browser
+
+`--target web` compiles as `--target wasm` and writes a folder: `name.wasm`, `pomar.js` (the
+runtime), `libs.js`, and `index.html`, a full-window canvas. Serve the folder over http (a
+`file://` page cannot fetch the wasm). `println` goes to the console a line at a time, a panic or
+a nonzero exit also shows its message on the page, and `os::args()` is the URL's query split at
+`&` (`?level=2&fast` is `["level=2", "fast"]`). `std/os` files are an in-memory map: `--preload
+p` (a file or a folder, repeatable, a path inside the current folder) is copied into the output
+and fetched before `main`, so `os::read_file("data/map.txt")` stays synchronous; `write_file`
+writes into the map.
+
+A browser must not block, so a program that animates hands its frame function to `std/web`:
+
+```
+import "std/web"
+static mut x = 0.0
+fn frame(dt: f64) -> bool {                // dt: seconds since the last frame, 0 the first time
+    loop {
+        let e = web::poll_event() orelse break
+        if e as web::Event.Key { if e.code == web::KEY_ESCAPE then return false }   // false: stop
+    }
+    set x += dt * 10.0
+    return true
+}
+fn main() { web::run(frame) }              // nothing after it: in a browser it never returns
+```
+
+- `web::run(frame)` takes the name of a `fn(dt: f64) -> bool`, not a value. In a browser it
+  returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
+  false. Natively and under `--target wasm` it loops right there, back to back, and returns.
+- Every call of `frame` is its own `arena { }` block: what it allocates is gone before the next
+  frame. Lasting state lives in statics; `copy` a frame's allocation to keep it there (a debug
+  build panics with `use copy` otherwise).
+- `web::poll_event() -> ?web::Event`, a union: `Key { code, down, mods }` (the browser's keyCode,
+  `web::KEY_LEFT` and friends, `web::MOD_SHIFT` bits), `MouseMove { x, y }`, `MouseButton { button,
+  down, x, y }`, `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`.
+  Positions are canvas pixels. The page writes them into a ring of 256 in wasm memory and never
+  calls in per event. Natively and under node there are none.
+- `web::canvas_size() -> web::Size` (`w`, `h` in device pixels; 0 natively), `web::now() -> f64`.
+- JS libraries: `rt/wasm/libs.js` exports a list of `(h) => ({ ...env imports })`, merged into
+  the imports an `extern` sees (FFI chapter, section 6); the build copies it and the modules it
+  imports next to `pomar.js`.
 
 ## FFI
 

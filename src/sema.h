@@ -140,6 +140,8 @@ enum {
 	BI_POOL_EQ, BI_POOL_INDEX, BI_POOL_INDEX_MUT, BI_POOL_EACH, BI_POOL_EACH_MUT, BI_POOL_FREE,
 	/* the mem:: namespace (move_out is above): names are "mem::at" and so on, never identifiers */
 	BI_MEM_AT, BI_MEM_ALLOC, BI_MEM_ALLOC_ZEROED, BI_MEM_WRITE, BI_MEM_COPY, BI_MEM_IS_NULL,
+	/* std/web.pmr */
+	BI_WEB_RUN,
 	BI_COUNT
 };
 extern const char *bi_names[];

@@ -76,6 +76,13 @@ wr=$(tail -n 1 "$tmp/wasm.out")
 wp=${wr%% passed*}
 wf=${wr#*, }; wf=${wf%% failed*}
 case "$wp$wf" in *[!0-9]*|"") echo "FAIL test/wasm.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
+# --target web: the event ring and preload under a node stand-in, and Firefox when there is one
+sh test/web.sh > "$tmp/web.out" 2>&1
+sed '$d' "$tmp/web.out" | grep -v '^$'
+wr=$(tail -n 1 "$tmp/web.out")
+wp=${wr%% passed*}
+wf=${wr#*, }; wf=${wf%% failed*}
+case "$wp$wf" in *[!0-9]*|"") echo "FAIL test/web.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
 # the C ABI matrix: structs by value to C, in every native build mode
 sh test/abi.sh > "$tmp/abi.out" 2>&1
 sed '$d' "$tmp/abi.out" | grep -v '^$'

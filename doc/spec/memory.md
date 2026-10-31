@@ -113,6 +113,14 @@ outside an `arena` block: each iteration bumps the global arena and nothing
 moves it back. Two fixes, both local: wrap the loop body in `arena { }`, or
 create the container once outside the loop and `clear` it each round.
 
+A frame loop is the same loop written for you: `web::run(frame)` (`std/web`) runs every call
+of `frame` in an `arena` block of its own, natively, under node and in a browser, where the
+page calls it once per animation frame after `main` has handed over. A frame's allocations are
+gone before the next frame, and what lasts lives in statics, so the escape rule's runtime half,
+the depth check, catches a frame that keeps its own memory without `copy`. In a browser `main`
+never resumes: its frames and its arena depth stay as they were at the call, so a frame sees the
+same depth as natively.
+
 Objects that come and go for the life of the program need slot reuse: a
 `Pool(T)`. `Pool` and `Handle` are builtin types of `std/pool`, declared there
 with `#builtin` (no fields, no bodies: the compiler supplies the code, so a

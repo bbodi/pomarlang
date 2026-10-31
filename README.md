@@ -34,6 +34,7 @@ build/pomar build file.pmr --release            # optimised, through the C compi
 build/pomar build file.pmr --cc=clang           # debug objects from a C compiler instead of tinygen
 build/pomar build file.pmr --stack-trace        # panics print the call chain (default in debug, off in --release); free until a panic on native
 build/pomar run file.pmr --target wasm          # runs under node
+build/pomar build file.pmr --target web -o out/ # a page: out/index.html, pomar.js, file.wasm
 build/pomar build file.pmr --quiet              # without the phase timings
 ```
 
