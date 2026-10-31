@@ -1,0 +1,63 @@
+// raylib: a ring of bobbing cubes seen by an orbiting 3D camera, with a 2D overlay.
+// Left/right arrows (or A/D) change the orbit speed, space pauses, Escape or closing the window quits.
+//
+//   ./build/pomar run examples/vendor/raylib.pmr
+import "vendor/raylib"
+import "vendor/raylib/raymath"
+
+static CUBES = 12
+static TAU: f32 = 6.2831853
+
+fn v3(x: f32, y: f32, z: f32) -> raylib::Vector3 {
+    return raylib::Vector3(x = x, y = y, z = z)
+}
+
+fn main() {
+    #unsafe raylib::set_config_flags(raylib::FLAG_MSAA_4X_HINT | raylib::FLAG_VSYNC_HINT)
+    raylib::init_window(960, 600, "pomarlang + raylib")
+    #unsafe raylib::set_target_fps(60)
+
+    let mut cam = raylib::Camera3D(position = v3(10.0, 6.0, 10.0), target = v3(0.0, 1.0, 0.0),
+                                   up = v3(0.0, 1.0, 0.0), fovy = 45.0, projection = raylib::CAMERA_PERSPECTIVE)
+    let mut angle: f32 = 0.0
+    let mut speed: f32 = 0.4
+    let mut paused = false
+    let mut t: f32 = 0.0
+
+    while not #unsafe raylib::window_should_close() {
+        let dt = #unsafe raylib::get_frame_time()
+        if #unsafe raylib::is_key_pressed(raylib::KEY_SPACE) { set paused = not paused }
+        if #unsafe raylib::is_key_down(raylib::KEY_RIGHT) or #unsafe raylib::is_key_down(raylib::KEY_D) { set speed = speed + dt }
+        if #unsafe raylib::is_key_down(raylib::KEY_LEFT) or #unsafe raylib::is_key_down(raylib::KEY_A) { set speed = speed - dt }
+        if not paused {
+            set angle = angle + (speed * dt)
+            set t = t + dt
+        }
+        set cam.position = v3(12.0 * cos(angle), 5.0 + (2.0 * sin(angle * 0.5)), 12.0 * sin(angle))
+
+        #unsafe raylib::begin_drawing()
+        #unsafe raylib::clear_background(raylib::RAYWHITE)
+
+        #unsafe raylib::begin_mode3d(cam)
+        #unsafe raylib::draw_grid(24, 1.0)
+        for i in 0..CUBES {
+            let a = (TAU * f32(i)) / f32(CUBES)
+            let h = 1.5 + sin((t * 2.0) + a)
+            let hue = (360.0 * f32(i)) / f32(CUBES)
+            let col = #unsafe raylib::color_from_hsv(hue, 0.7, 0.9)
+            let pos = v3(6.0 * cos(a), h / 2.0, 6.0 * sin(a))
+            #unsafe raylib::draw_cube(pos, 1.2, h, 1.2, col)
+            #unsafe raylib::draw_cube_wires(pos, 1.2, h, 1.2, raylib::DARKGRAY)
+        }
+        #unsafe raylib::draw_sphere(v3(0.0, 1.0, 0.0), 1.0, raylib::MAROON)
+        #unsafe raylib::end_mode3d()
+
+        // the camera's distance from the origin, through raymath
+        let dist = #unsafe raymath::vector3_length(cam.position)
+        raylib::draw_text(fmt("FPS {}", #unsafe raylib::get_fps()), 12, 10, 24, raylib::DARKGREEN)
+        raylib::draw_text(fmt("orbit speed {}  distance {}", speed, dist), 12, 40, 18, raylib::DARKGRAY)
+        raylib::draw_text(if paused then "paused (space)" else "space pauses, arrows steer", 12, 66, 18, raylib::GRAY)
+        #unsafe raylib::end_drawing()
+    }
+    #unsafe raylib::close_window()
+}
