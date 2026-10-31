@@ -1385,12 +1385,15 @@ static u32 add_module(const char *path, char *src, u32 len) {
 	return mi;
 }
 
-/* formats src; 0 and the result in *res, or 1 after printing why not */
-static int fmt_source(const char *path, char *src, u32 len, char **res, u32 *res_len) {
+/* formats src; 0 and the result in *res, or 1 after printing why not. quiet: 2 for a file that
+   does not parse, without its errors */
+static int fmt_source(const char *path, char *src, u32 len, char **res, u32 *res_len, int quiet) {
 	n_errors = 0;
 	int errs = 0;
+	errors_quiet = quiet;
 	u32 mi = add_module(path, src, len);
-	if (n_errors > errs) return 1;
+	errors_quiet = 0;
+	if (n_errors > errs) { if (!quiet) return 1; n_errors = 0; return 2; }
 	Module *md = &mods.v[mi];
 	S = md->src; SN = md->src_len;
 	scan_comments(S, SN, md->tok_first, md->tok_end);
@@ -1468,14 +1471,17 @@ static char *slurp(FILE *f, u32 *len) {
 
 static int check_only, n_changed, n_failed;
 
-static void fmt_path(const char *path) {
+/* in_dir: found walking a folder, where a file that does not parse is skipped without a word */
+static void fmt_path(const char *path, int in_dir) {
 	FILE *f = fopen(path, "rb");
 	if (!f) { fprintf(stderr, "pomar fmt: cannot read %s\n", path); n_failed++; return; }
 	u32 len;
 	char *src = slurp(f, &len);
 	fclose(f);
 	char *res; u32 rn;
-	if (fmt_source(path, src, len, &res, &rn)) { n_failed++; return; }
+	int r = fmt_source(path, src, len, &res, &rn, in_dir);
+	if (r == 2) return;
+	if (r) { n_failed++; return; }
 	if (rn == len && !memcmp(res, src, len)) return;
 	n_changed++;
 	printf("%s\n", path);
@@ -1507,7 +1513,7 @@ static void fmt_dir(const char *dir) {
 		snprintf(p, sizeof p, "%s/%s", dir, names.v[i]);
 		struct stat st;
 		if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) fmt_dir(p);
-		else if (ends_pmr(names.v[i])) fmt_path(p);
+		else if (ends_pmr(names.v[i])) fmt_path(p, 1);
 		free(names.v[i]);
 	}
 	free(names.v);
@@ -1528,7 +1534,7 @@ int fmt_main(int argc, char **argv) {
 		u32 len;
 		char *src = slurp(stdin, &len);
 		char *res; u32 rn;
-		if (fmt_source("<stdin>", src, len, &res, &rn)) return 1;
+		if (fmt_source("<stdin>", src, len, &res, &rn, 0)) return 1;
 		fwrite(res, 1, rn, stdout);
 		return 0;
 	}
@@ -1537,7 +1543,7 @@ int fmt_main(int argc, char **argv) {
 		if (argv[i][0] == '-') continue;
 		struct stat st;
 		if (stat(argv[i], &st) == 0 && S_ISDIR(st.st_mode)) fmt_dir(argv[i]);
-		else fmt_path(argv[i]);
+		else fmt_path(argv[i], 0);
 	}
 	return n_failed || (check_only && n_changed) ? 1 : 0;
 }

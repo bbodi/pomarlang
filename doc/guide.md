@@ -718,7 +718,7 @@ stripped executable or one without `/proc` prints no chain.
 `pomar fmt` has one style and no options, like `gofmt`. `pomar fmt dir|file.pmr ...` rewrites the files in place
 (the default is `.`, folders starting with `.` are skipped) and prints the ones it changed; `--check` only prints
 them and exits 1 when there are any; `--stdin` formats standard input to standard output. A file that does not
-parse is left alone. Before a file is written the result is parsed again and must hold the same tokens and
+parse is left alone; found in a folder it is skipped without its errors. Before a file is written the result is parsed again and must hold the same tokens and
 comments, so a formatting bug can only refuse a file, never change a program.
 
 - 4 spaces, no tabs, no trailing spaces, one newline at the end. At most one blank line in a row, none after `{` or before `}`.

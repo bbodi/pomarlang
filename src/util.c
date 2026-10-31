@@ -84,6 +84,7 @@ StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
 /* ---- diagnostics ---- */
 int n_errors;
 void (*error_hook)(void);
+int errors_quiet;
 
 static void line_starts(Module *m) {
 	if (!m->line_start) {
@@ -113,8 +114,10 @@ static void vreport(const char *kind, u32 tok, const char *fmt, va_list ap) {
 	fputc('\n', stderr);
 }
 void error_at(u32 tok, const char *fmt, ...) {
-	va_list ap; va_start(ap, fmt); vreport("error", tok, fmt, ap); va_end(ap);
-	if (error_hook) error_hook();
+	if (!errors_quiet) {
+		va_list ap; va_start(ap, fmt); vreport("error", tok, fmt, ap); va_end(ap);
+		if (error_hook) error_hook();
+	}
 	if (++n_errors > 50) { fprintf(stderr, "too many errors\n"); exit(1); }
 }
 void note_at(u32 tok, const char *fmt, ...) { va_list ap; va_start(ap, fmt); vreport("note", tok, fmt, ap); va_end(ap); }

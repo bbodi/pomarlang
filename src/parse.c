@@ -29,6 +29,11 @@ static u32 expect_value_name(void) {
 	}
 	return expect(T_IDENT, "name");
 }
+/* a type's own name; a lowercase one is reported and taken anyway, so the errors do not cascade */
+static u32 expect_type_name(const char *what) {
+	if (at(T_IDENT)) { error_at(P, "expected %s, found name", what); return adv(); }
+	return expect(T_TIDENT, what);
+}
 
 static void skip_nl(void) { while (at(T_NL) || at(T_SEMI)) adv(); }
 /* `else` may start the next line. */
@@ -621,7 +626,7 @@ static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
 		u32 at_tok = P;
 		int is_else = 0;
 		if (accept(T_ELSE)) is_else = 1;
-		else expect(T_TIDENT, "variant name");
+		else expect_type_name("variant name");
 		u32 body;
 		if (accept(T_THEN)) body = parse_then_body();
 		else if (at(T_LBRACE)) body = parse_block();
@@ -846,7 +851,7 @@ static u32 parse_decl(void) {
 	}
 	case T_STRUCT: {
 		adv();
-		u32 name = expect(T_TIDENT, "struct name");
+		u32 name = expect_type_name("struct name");
 		u32 tp = parse_tparams();
 		u32 s = 0, c = 0;
 		if (builtinfn) { if (at(T_LBRACE)) { error_at(P, "a #builtin struct has no fields: the compiler supplies the layout"); u32 fs, fc; parse_fields(&fs, &fc, 1); } }
@@ -857,13 +862,13 @@ static u32 parse_decl(void) {
 	}
 	case T_UNION: {
 		adv();
-		u32 name = expect(T_TIDENT, "union name");
+		u32 name = expect_type_name("union name");
 		u32 utp = parse_tparams();
 		expect(T_LBRACE, "{");
 		u32 mark = list_begin();
 		skip_nl();
 		while (!at(T_RBRACE) && !at(T_EOF)) {
-			u32 vn = expect(T_TIDENT, "variant name");
+			u32 vn = expect_type_name("variant name");
 			u32 v;
 			if (accept(T_COLON)) v = mk(N_VARIANT, vn, parse_type(), NONE);
 			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c, 0); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
@@ -880,7 +885,7 @@ static u32 parse_decl(void) {
 	}
 	case T_ERROR: {
 		adv();
-		u32 name = expect(T_TIDENT, "error name");
+		u32 name = expect_type_name("error name");
 		if (accept(T_EQ)) {
 			u32 mark = list_begin();
 			do {
