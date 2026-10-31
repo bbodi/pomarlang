@@ -1,3 +1,4 @@
+import "std/thread"
 own struct File { fd: int }
 struct Band { y0: int, px: *mut Array(int) }
 
@@ -12,6 +13,28 @@ fn pass_on(b: Band) {
 }
 fn by_ptr(own p: *mut Band) {} // error: p cannot be own: a pointer parameter only borrows
 fn by_block(own body: #block(x: int)) {} // error: body cannot be own: a #block parameter only borrows
+
+struct Div { pad: int }
+fn div() -> Div { return Div(pad = 0) }
+fn column(own d: Div) -> Div { return d }
+fn merge(own a: Div, own b: Div) -> Div { return a }
+fn width(own d: Div) -> int { return d.pad }
+fn maybe(own d: Div) -> ?Div { return d }
+fn render(own b: Band) -> Band { return b }
+
+fn chains() {
+    let x = div().column()
+    let base = div()
+    let y = base.column() // error: column takes d by own, write column(own base)
+    let z = merge(div(), div()) // error: merge takes b by own, write merge(own ...)
+    let w = div().width() // error: width takes d by own, write width(own ...)
+    let m = div().maybe() // error: maybe takes d by own, write maybe(own ...)
+}
+fn spawned() {
+    let mut fb = Array(int).with_len(2)
+    let t = thread::spawn(render, Band(y0 = 0, px = &mut fb)) // error: render takes b by own, write render(own ...)
+    let b = thread::join(own t)
+}
 
 fn main() {
     let mut fb = Array(int).with_len(2)

@@ -84,7 +84,8 @@ static mut counter = 0    // module variable
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable, whatever its type,
-and the caller always writes `own`: `fn render(own b: Band)`, `render(own b)`.
+and the caller always writes `own`: `fn render(own b: Band)`, `render(own b)`. A builder step
+that takes `own d: Div` and returns `Div` chains without marks: `div::div(mut c).column().p(16.0)`.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`,

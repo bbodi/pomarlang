@@ -102,7 +102,19 @@ render(own Band(y0 = 0, y1 = 8, px = &mut img))
 ```
 
 The caller writes `own` at every call, even for a temporary: `render(b)` is
-the error `render takes b by own, write render(own b)`. The argument must be
+the error `render takes b by own, write render(own b)`. One exception: a
+temporary given to the first parameter `own x: T` of a function that returns
+`T` comes back as the result, so nothing is given up and no mark is needed.
+That is what makes a builder chain read plainly, in either call form:
+
+```
+let d = div::div(mut c).column().p(16.0)           // column and p take own Div, return Div
+let d = div::p(div::column(div::div(mut c)), 16.0) // the same
+make_band().render()     // error: render returns int, the Band is gone; write render(own make_band())
+base.column()            // error: base is a binding, write div::column(own base)
+```
+
+A spawned function's argument always needs the mark: it goes to the thread. The argument must be
 writable when its type holds a `*mut`, exactly like `mut p` (section 4): a
 plain `let` or a read-only parameter cannot be handed on with `own`, or the
 callee would write through a pointer its caller only lent read-only.

@@ -1855,6 +1855,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 }
 
 /* match call_args to sig params; returns the extra index of the resolved list */
+static int args_for_spawn;   /* spawn's argument goes to the thread and never comes back as the call's result */
 static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) {
 	Sig s = sigs.v[sig_id];
 	u32 res[64]; u32 np = s.np > 64 ? 64 : s.np;
@@ -1926,7 +1927,9 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
 		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
 		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
-		if (sp->own && !marked && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
+		/* a temporary given to own x: T of a function returning T comes back, so nothing is given up: x.a().b() */
+		int returns = j == 0 && !args_for_spawn && pt == s.ret && !is_place(a);
+		if (sp->own && !marked && !returns && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
 			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
 		if (type_is_own(pt)) check_escape(a, t, 0, NT(a));
@@ -3186,7 +3189,9 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		set_type(a, T_NOTHING_ID);
 		u32 *sv = call_args, sn = call_nargs;
 		call_args = &A[1]; call_nargs = 1;
+		args_for_spawn = 1;
 		check_args(n, dd->aux, fnm, 0);
+		args_for_spawn = 0;
 		call_args = sv; call_nargs = sn;
 		decls.v[d].flags |= DF_SPAWNED;
 		r = type_thread(sigs.v[dd->aux].ret);
