@@ -2197,19 +2197,20 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val h = container_ptr(A[0]);
 		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
 		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		int fixed = types.v[ct].kind == TY_FIXED;   /* [N]T: h is the address of the elements, the length is N */
 		tyg_local fl = tyg_local_new(P, 8, 8), tl = tyg_local_new(P, 8, 8);
 		tyg_store(P, TYG_I64, tyg_at_local(fl, 0), gen_value(A[1]).v, 0);
 		tyg_store(P, TYG_I64, tyg_at_local(tl, 0), gen_value(A[2]).v, 0);
 		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
 		tyg_val from = tyg_load(P, TYG_I64, tyg_at_local(fl, 0), 0), to = tyg_load(P, TYG_I64, tyg_at_local(tl, 0), 0);
 		tyg_val ok1 = tyg_cmp(P, TYG_ULE, from, to);
-		tyg_val ok2 = tyg_cmp(P, TYG_ULE, to, hdr_field(h, 8));
+		tyg_val ok2 = tyg_cmp(P, TYG_ULE, to, fixed ? ic(types.v[ct].b) : hdr_field(h, 8));
 		check_or_panic(tyg_bin(P, TYG_AND, ok1, ok2), tok, "slice out of range");
 		h = tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0);
 		from = tyg_load(P, TYG_I64, tyg_at_local(fl, 0), 0); to = tyg_load(P, TYG_I64, tyg_at_local(tl, 0), 0);
-		u32 es = types.v[ct].kind == TY_ARRAY ? tsize(types.v[ct].a) : 1;
+		u32 es = types.v[ct].kind == TY_ARRAY || fixed ? tsize(types.v[ct].a) : 1;
 		tyg_addr r = temp(rt);
-		tyg_store(P, TYG_I64, r, tyg_bin(P, TYG_ADD, hdr_field(h, 0), tyg_bin(P, TYG_MUL, from, ic(es))), 0);
+		tyg_store(P, TYG_I64, r, tyg_bin(P, TYG_ADD, fixed ? h : hdr_field(h, 0), tyg_bin(P, TYG_MUL, from, ic(es))), 0);
 		tyg_val nlen = tyg_bin(P, TYG_SUB, to, from);
 		tyg_store(P, TYG_I64, addr_off(r, 8), nlen, 0);
 		if (types.v[rt].kind == TY_ARRAY) tyg_store(P, TYG_I64, addr_off(r, 16), nlen, 0);

@@ -82,6 +82,7 @@ enum {
 	DF_PUB = 1, DF_MUT = 2, DF_RO = 4, DF_INLINE = 8, DF_BORROW = 16, DF_OWNPARAM = 32,
 	DF_CHECKED = 64, DF_BUSY = 128, DF_GENERIC = 256, DF_INSTANCE = 512,
 	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
+	DF_STACKVIEW = 4096,  /* local: may hold a view of stack bytes (a slice of a local fixed array), in any type */
 	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
 };
 typedef struct {

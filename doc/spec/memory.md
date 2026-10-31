@@ -159,7 +159,29 @@ container: `this points into a local variable, which ends with the function`.
 The check is lexical and runs at compile time. A local that took such a
 pointer, by `let` or `set`, carries it on. A call whose result holds a `*T`
 is assumed to hand back any pointer argument. A result of `Str`, `Array`,
-`String` or `Map` never points into a stack frame, so it is not affected.
+`String` or `Map` never points into a stack frame through that rule, so it is not affected by it.
+The one way to get such a result that does is a view of a fixed array, below.
+
+### Views of local arrays
+
+`x.slice(i, j)` of a fixed array `[N]T` (or of a pointer to one) is an `Array(T)` whose buffer is the array
+itself, bounds-checked against `N`. When the array lives in the frame (a local, a parameter or a pattern
+binding, a field or element of one, a temporary, or behind a pointer the check knows points into the frame),
+the view must not outlive the function. This is a second taint, next to the pointer one, and it follows the
+view in any type that holds memory, because a `Str` made from it with `Str.from_bytes`, or a struct holding
+it, points into the frame as much as the `Array` does:
+
+- the source is `x.slice(i, j)` of a stack `[N]T`, and `&x` or `&x[i]` of a stack fixed array;
+- a local that was `let` or `set` from a view carries it on, so do fields of a local struct;
+- any call that receives a view, as an argument, receiver or inside a struct literal, and returns something
+  that holds memory, returns a view. `copy(v)` and `fmt(...)` make fresh memory and do not;
+- it cannot be returned, stored through a pointer, into a static or pushed into a container:
+  `this is a view of a local array, which ends with the function`.
+
+A pointer to a local `Array` or `Str` header is not a view: `name_of(&names, 3)` returns a `Str` into the
+header's arena buffer, and stays allowed. A fixed array behind a pointer parameter, a static array and the
+elements of an `Array(T)` are not in the frame, so `Str.from_bytes(e.text.slice(0, e.n))` with `e: *Event` is
+fine. The check is lexical and per function: a callee that stores a view it was handed is not seen.
 
 ### The depth check (debug builds)
 

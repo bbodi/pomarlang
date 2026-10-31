@@ -1126,7 +1126,7 @@ static int stack_addr(u32 n) {
 	if (n == NONE) return 0;
 	switch (NK(n)) {
 	case N_ADDR: return place_on_stack(NA(n)) || stack_addr(NA(n));
-	case N_MARK: return stack_addr(NA(n));
+	case N_MARK: case N_UNSAFE: return stack_addr(NA(n));
 	case N_IDENT: case N_FIELDX: case N_INDEX: {
 		u32 r = place_local_root(n);
 		return r != NONE && (decls.v[r].flags & DF_STACKPTR);
@@ -1153,15 +1153,100 @@ static int stack_addr(u32 n) {
 	}
 	return 0;
 }
+/* ---- views of stack bytes: x.slice(i, j) of a local [N]T ----
+   A second taint besides the pointer one. The view is an Array(T) whose buffer is the local array itself, so it
+   is dangerous in any type that holds memory: an Array, a Str made from it with Str.from_bytes, a struct of
+   those. It travels through lets, sets, struct literals and any call that receives it and returns memory.
+   A pointer to a local Array or Str header is not a view: what such a header points to is arena memory. */
+
+/* is this place's memory in the current function's stack frame? Unlike place_on_stack it looks through a
+   pointer that is itself known to point into the frame, and a temporary lives there too. */
+static int place_stack_mem(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: return is_local_decl(node_ref[n]);
+	case N_MARK: return place_stack_mem(NA(n));
+	case N_FIELDX: return (node_cfl[n] & C_AUTODEREF) ? stack_addr(NA(n)) : place_stack_mem(NA(n));
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		if (bt == NONE) return 0;
+		if (types.v[bt].kind == TY_PTR) return stack_addr(NA(n));
+		return types.v[bt].kind == TY_FIXED && place_stack_mem(NA(n));
+	}
+	case N_DEREF: return stack_addr(NA(n));
+	case N_STR: return 0;
+	}
+	return !is_place(n);   /* a temporary */
+}
+/* is this place a fixed array, or an element of one? */
+static int is_fixed_bytes(u32 n) {
+	while (NK(n) == N_MARK) n = NA(n);
+	if (NK(n) == N_INDEX) { TypeId bt = node_type[NA(n)]; return bt != NONE && types.v[bt].kind == TY_FIXED; }
+	TypeId t = node_type[n];
+	return t != NONE && types.v[t].kind == TY_FIXED;
+}
+static int stack_view(u32 n) {
+	if (n == NONE) return 0;
+	switch (NK(n)) {
+	case N_ADDR: {
+		u32 pl = NA(n);
+		if (is_fixed_bytes(pl) && place_stack_mem(pl)) return 1;   /* &buf, &buf[i] of a local array */
+		u32 r = place_local_root(pl);
+		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);     /* a pointer to a local that holds a view */
+	}
+	case N_MARK: case N_UNSAFE: case N_NAMED: return stack_view(NA(n));
+	case N_IDENT: case N_FIELDX: case N_INDEX: {
+		u32 r = place_local_root(n);
+		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);
+	}
+	case N_IF: return NB(n) != NONE && (stack_view(extra.v[NB(n)]) || stack_view(extra.v[NB(n) + 1]));
+	case N_ARRAYLIT: case N_FIXEDLIT: {
+		if (NK(n) == N_ARRAYLIT) { for (u32 i = 0; i < NB(n); i++) if (stack_view(extra.v[NA(n) + i])) return 1; return 0; }
+		u32 rec = NB(n), cnt = extra.v[rec + 1];
+		for (u32 i = 0; i < cnt; i++) if (stack_view(extra.v[rec + 2 + i])) return 1;
+		return 0;
+	}
+	case N_ANONLIT: { for (u32 i = 0; i < NB(n); i++) if (stack_view(extra.v[NA(n) + i])) return 1; return 0; }
+	case N_CALL: case N_DOTCALL: {
+		TypeId t = node_type[n];
+		if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM)) return 0;
+		if (node_cfl[n] & C_BUILTIN) {
+			u32 b = node_ref[n];
+			if (b == BI_COPY || b == BI_FMT) return 0;   /* fresh memory */
+			if (b == BI_SLICE) {
+				/* the source of a view: a slice of a fixed array that lives in this frame */
+				u32 rec = node_aux[n];
+				u32 recv = rec != NONE && extra.v[rec] ? extra.v[rec + 1] : NONE;
+				if (recv != NONE) {
+					TypeId rt = node_type[recv];
+					if (rt != NONE && types.v[rt].kind == TY_FIXED) return place_stack_mem(recv);
+					if (rt != NONE && types.v[rt].kind == TY_PTR && types.v[types.v[rt].a].kind == TY_FIXED) return stack_addr(recv) || stack_view(recv);
+				}
+			}
+		}
+		if (NK(n) == N_DOTCALL && stack_view(NA(n))) return 1;
+		u32 rec = NB(n);
+		if (rec == NONE) return 0;
+		for (u32 i = 0; i < extra.v[rec]; i++) if (stack_view(extra.v[rec + 1 + i])) return 1;
+		return 0;
+	}
+	}
+	return 0;
+}
+
 /* place: where the value goes, or NONE for a return or a container element */
 static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok) {
-	if (t == NONE || !type_has_ptr(t) || !stack_addr(val)) return;
+	if (t == NONE) return;
+	int ptr = type_has_ptr(t) && stack_addr(val);
+	int view = (types.v[t].flags & TF_HOLDS_MEM) && stack_view(val);
+	if (!ptr && !view) return;
 	if (place != NONE && place_on_stack(place)) {
 		u32 r = place_local_root(place);
-		if (r != NONE) decls.v[r].flags |= DF_STACKPTR;
+		if (r != NONE) decls.v[r].flags |= (ptr ? DF_STACKPTR : 0) | (view ? DF_STACKVIEW : 0);
 		return;
 	}
-	error_at(tok, place == NONE ? "this points into a local variable, which ends with the function"
+	if (view) error_at(tok, place == NONE ? "this is a view of a local array, which ends with the function"
+		: "a view of a local array cannot be stored here: it would outlive the function");
+	else error_at(tok, place == NONE ? "this points into a local variable, which ends with the function"
 		: "a pointer into a local variable cannot be stored here: it would outlive the function");
 }
 
@@ -2509,6 +2594,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		int k = types.v[c].kind;
 		if (k == TY_ARRAY) { if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements"); r = c; }
 		else if (k == TY_STR || k == TY_STRING) r = T_STR_ID;
+		else if (k == TY_FIXED) {
+			/* a view of the elements of [N]T: an Array(T) whose buffer is the array itself */
+			if (type_is_own(types.v[c].a)) error_at(NT(n), "no slice of own elements");
+			r = type_array(types.v[c].a);
+		}
 		else { if (k != TY_BAD) error_at(NT(n), "slice of %s", type_str(c)); r = T_BAD_ID; }
 		break;
 	}
@@ -3100,6 +3190,7 @@ static void check_iflet(u32 n) {
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
+	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	check_block(then);
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");
@@ -3517,6 +3608,7 @@ static void check_let(u32 n) {
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKPTR;
+	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM) && stack_view(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	node_type[n] = dt;
 }
 
