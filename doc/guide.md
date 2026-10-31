@@ -12,6 +12,8 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar check file.pmr          # only check
                                       # every command prints phase timings on stderr; --quiet hides them
 ./build/pomar build file.pmr --release      # optimised: tinygen's C through the C compiler at -O2
+./build/pomar build file.pmr --stack-trace  # panics print the call chain (on in debug already; see Panics and the call chain)
+./build/pomar build file.pmr --no-stack-trace   # debug without the chain: no per-call cost
 ./build/pomar build file.pmr --cc           # debug, but objects from the C compiler instead of tinygen
 ./build/pomar build file.pmr --cc=clang     # pick the C compiler (default: $CC, else cc)
 ./build/pomar build file.pmr --emit-c       # also keep the generated C file
@@ -357,6 +359,41 @@ they are skipped: the host provides the calls.
 
 Only numbers, `bool` and pointers cross. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills). C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
+
+## Panics and the call chain
+
+A panic prints its message at `file:line`, then the chain of calls that led to it,
+innermost first, one line per frame with the line of the call:
+
+```
+std/pool.pmr:81: panic: Pool full
+  at std/pool.pmr:81 in insert
+  at game/world.pmr:40 in spawn
+  at main.pmr:9 in main
+```
+
+Every runtime panic does this: `panic`, `assert`, bounds checks, overflow, division by zero,
+conversion checks, the arena depth check, a full `Array`, `Map` or `Pool`, a stale handle,
+`orelse panic`. A chain longer than 30 frames shows the first 20, `... N more`, and the last 10.
+The exit code is the same, 101.
+
+Debug builds keep the chain by default. It costs a few instructions per call (about a third on
+a recursive `fib`, a few percent on most programs); `--no-stack-trace` turns it off.
+`--release` builds without it and pay nothing; `--stack-trace` turns it on there too (a call
+is then compared against the C compiler's inlining, so recursive code slows down more).
+
+Frames live in a fixed array in the runtime, not in arena memory: 262143 deep natively, 65535
+under `--target wasm`. A deeper call panics with `stack overflow in f` and the chain, so runaway
+recursion ends cleanly instead of in a segfault. The machine stack must hold that many frames:
+natively the runtime raises the soft stack limit to 256 MB (1 KB per frame), so only a function
+with more than 1 KB of locals can overflow it first. Under wasm the host's stack is about 8 MB,
+enough for 65535 frames of up to about 120 bytes, which covers ordinary code; a function with
+big locals can still hit node's `RangeError: Maximum call stack size exceeded`.
+
+Inline functions (those with `#block` parameters) have no frame: a panic in one is reported in
+the function that called it. Code inlined from another module shows its own location marked
+`(inlined)`, then the calling frame. A panic in the runtime itself (`arena region exhausted`, an
+allocation) has no line, so its innermost frame shows none.
 
 ## Limits
 

@@ -201,6 +201,35 @@ the arena stack, `rt_alloc`, `rt_arena_mark`, `rt_arena_reset`, `rt_panic`
 with file and line, and `memcpy`/`memset` wrappers. Under a hundred lines.
 On wasm the same file compiles with the image being the linear memory.
 
+### Shadow call stack
+
+With stack traces on (debug by default, `--stack-trace`; see the guide) gen wraps every
+function that has a body, and the runtime keeps the chain for panics.
+
+- **Runtime.** `rt.c` has a fixed array of `{u32 fn, u32 line}` slots (262144 natively, 65536 on
+  wasm) aligned to its own size, and one global, `rt_ss_top`, the address of the innermost
+  slot. Slot 0 is a sentinel. `rt_panic` walks from `rt_ss_top` down and prints a line per frame
+  after the panic's own first line; the innermost frame uses the panic's file and line, since
+  its own line is not recorded. A long chain is elided in the middle.
+- **Table.** gen writes one read-only blob in worker 0: a `u32 {file, name}` offset pair per function
+  (the function's id is its place in `fn_order`), then the NUL-terminated strings. `pmr_entry`
+  hands it to `rt_trace_init` before anything else runs. Without the call the runtime prints no
+  chain.
+- **Entry.** Each function loads `rt_ss_top`, adds 8 to get its slot `me`, steps out to
+  `rt_ss_overflow` if `me` has wrapped past the array (the low bits of the address are
+  zero: no second load, no compare with a limit), stores `me` back and its id into the slot.
+  `me` stays a tinygen value for the whole function.
+- **Calls.** Before a call, the caller stores the line of the call into `me+4`: the callee
+  never needs to know it. Arguments are evaluated first, so a call nested in an argument stores
+  its own line before the outer one stores its.
+- **Return.** Before every `ret`, `rt_ss_top = me - 8`. A panic never returns, so nothing needs
+  unwinding.
+- **Inline functions** expand into the caller's code and share its frame. One from another
+  module also stores its call line first, so the chain can say where the foreign location sits.
+
+Release builds without the switch emit none of this, and `rt.c` is compiled with
+`PMR_RELEASE` and without `PMR_TRACE`, which leaves out the array and the printing too.
+
 ## 11. Driver
 
 ```
