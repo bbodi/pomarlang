@@ -50,8 +50,8 @@ build/pomar build file.pmr --quiet              # without the phase timings
 
 `examples/` holds 21 ports of the [Goose](https://github.com/aardappel/goose)
 samples. Each prints exactly what the Goose version prints, on both targets.
-Among them are a software-rendered block world (`30_mini_minecraft.pmr`) and a
-Doom renderer that plays E1M1 from the Freedoom WAD (`31_mini_doom.pmr`). Both
+Among them are a Mandelbrot renderer on a pool of threads (`23_mandelbrot_threads.pmr`), a
+software-rendered block world (`30_mini_minecraft.pmr`) and a Doom renderer that plays E1M1 from the Freedoom WAD (`31_mini_doom.pmr`). The last two
 play in an SDL2 window when run with no arguments; build them with
 `--release` for a smooth frame rate.
 

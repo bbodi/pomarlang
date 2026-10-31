@@ -201,6 +201,25 @@ the arena stack, `rt_alloc`, `rt_arena_mark`, `rt_arena_reset`, `rt_panic`
 with file and line, and `memcpy`/`memset` wrappers. Under a hundred lines.
 On wasm the same file compiles with the image being the linear memory.
 
+### Threads
+
+`std/thread` (spec chapter `threads.md`). The native image is 64 slots of arena regions, one per
+running thread, and the arena stack, the print sink and the unwinder's stop frame are
+thread-local. Programs link with `-lpthread`.
+
+- **Check.** `spawn`'s first argument is resolved as a declaration (`decl_named`, shared with
+  `web::run`), and its second is checked by `check_args` against that function's own Sig. The
+  function gets `DF_SPAWNED`. `Thread(R)` is own and holds memory, and `type_has_ptr` counts it,
+  so the escape rule, the stack taint and the ownership rules keep it inside its arena and
+  function. The other functions of `std/thread` carry real signatures (`bi_has_sig`);
+  `thread_rules` adds what a signature cannot say about channels.
+- **Gen.** A `DF_SPAWNED` function gets a thread entry next to it, `gen_thunk`, in the same
+  worker. `spawn` allocates the record and calls `rt_spawn`; `join` loads the result from the
+  address `rt_join` returns. Values that cross between threads use relocation tables, `copy`'s
+  tables with a node for raw pointers (`reloc_table`).
+- **Runtime.** `rt_spawn`, `rt_join`, `rt_chan_*` and the relocation (`dc_fix` under a `DcCtx`).
+  Under wasm `rt_spawn` runs the thread at once in an arena block.
+
 ### The call chain of a panic
 
 With stack traces on (debug by default, `--stack-trace`; see the guide) a panic prints the

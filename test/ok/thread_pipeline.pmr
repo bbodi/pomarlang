@@ -1,0 +1,39 @@
+// A pool of workers takes jobs from one channel and sends text back on another. Every job is queued
+// before the workers start and the result channel has room for all of them, so it also runs under
+// wasm, where spawn runs a thread to its end.
+import "std/thread"
+
+struct Job { id: int, word: Str }
+struct Pool { jobs: thread::Channel(Job), done: thread::Channel(Str) }
+
+fn shout(p: Pool) -> int {
+    let mut n = 0
+    for j in p.jobs {
+        let mut s = String.with_cap(j.word.len() + 8)
+        for b in j.word { push(&mut s, if (b >= 97) and (b <= 122) then b - 32 else b) }
+        p.done.send(fmt("{}:{}", j.id, s).as_str())
+        set n += 1
+    }
+    return n
+}
+
+fn main() {
+    let words = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"]
+    let jobs = thread::Channel(Job).make(8, bytes = 256)
+    let done = thread::Channel(Str).make(8, bytes = 256)
+    for i, w in words { jobs.send(Job(id = i, word = w)) }
+    jobs.close()
+    let mut ts = Array(thread::Thread(int)).with_cap(3)
+    for i in 0..3 { push(&mut ts, own thread::spawn(shout, Pool(jobs = jobs, done = done))) }
+    let mut got = Array(Str).with_len(8)
+    for k in 0..8 {
+        let s = done.recv() orelse panic("short")
+        let colon = s.find(":") orelse panic("no colon")
+        let i = s.slice(0, colon).parse_int() orelse panic("no id")
+        set got[i] = s.slice(colon + 1, s.len())
+    }
+    let mut total = 0
+    for t in free(own ts) { set total += thread::join(own t) }
+    for g in got { println("{}", g) }
+    println("jobs done: {}", total)
+}

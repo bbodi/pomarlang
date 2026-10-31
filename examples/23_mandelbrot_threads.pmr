@@ -1,14 +1,12 @@
-// The Mandelbrot set as ASCII art. The Goose sample renders it with a pool of
-// worker threads that take one row each and send the rows back in whatever
-// order they finish. pomarlang has no threads, so this port is single-threaded
-// and computes the same image and the same numbers: it renders every row once
-// in order, then renders them again in a scrambled order, as an arriving pool
-// would deliver them, files each row by its index, prints the rows in order
-// and checks that both renders agree. The timings go to stderr.
+// The Mandelbrot set as ASCII art, rendered by a pool of worker threads as the Goose sample does:
+// each worker takes row numbers from a job channel and sends the finished rows back on a result
+// channel, in whatever order they finish. main files each row by its index, prints the rows in
+// order and checks them against a serial render. The timings go to stderr.
 //
 // Build and run (from this directory):
-//   ../build/pomar run 23_mandelbrot_threads.pmr
+//   ../build/pomar run 23_mandelbrot_threads.pmr --release
 import "std/os"
+import "std/thread"
 
 static WIDTH = 78
 static HEIGHT = 36
@@ -39,36 +37,68 @@ fn render_row(y: int, out: *mut Array(u8), at: int) {
     }
 }
 
+// A finished row and the index it belongs at.
+struct Row { y: int, pixels: Array(u8) }
+
+// What a worker shares with main: the rows left to render, and where the finished ones go.
+struct Work { jobs: thread::Channel(int), rows: thread::Channel(Row) }
+
+// Renders rows until the job channel is closed and empty, and says how many it did.
+fn worker(w: Work) -> int {
+    let mut n = 0
+    for y in w.jobs {
+        arena {
+            let mut px = Array(u8).with_len(WIDTH)
+            render_row(y, &mut px, 0)
+            w.rows.send(Row(y = y, pixels = px))   // the channel takes a copy, so px may end here
+        }
+        set n += 1
+    }
+    return n
+}
+
 fn main() {
-    // In order first.
+    // The serial render first, to compare with.
     let t0 = os::now()
     let mut serial = Array(u8).with_len(WIDTH * HEIGHT)
     for y in 0..HEIGHT { render_row(y, &mut serial, y * WIDTH) }
     let t1 = os::now()
 
-    // Then rows in a scrambled order (stepping by 7, which shares no factor
-    // with 36), each landing in a buffer in arrival order; `order` maps a row
-    // index to where its bytes went.
-    let mut rows = Array(u8).with_len(WIDTH * HEIGHT)
+    // Every job is queued and the channel closed before a worker starts, and the result channel has
+    // room for every row (a row's pixels and a little for alignment), so no thread waits on a full
+    // channel. Under wasm, with one thread, the first worker renders everything inside spawn.
+    let jobs = thread::Channel(int).make(HEIGHT)
+    let rows = thread::Channel(Row).make(HEIGHT, bytes = HEIGHT * (WIDTH + 16))
+    for y in 0..HEIGHT { jobs.send(y) }
+    jobs.close()
+    let nw = min(thread::cpu_count(), 16)
+    let mut workers = Array(thread::Thread(int)).with_cap(nw)
+    for i in 0..nw { push(&mut workers, own thread::spawn(worker, Work(jobs = jobs, rows = rows))) }
+
+    // Rows arrive in whatever order the workers finish them, each landing in a buffer in arrival
+    // order; `order` maps a row index to where its bytes went.
+    let mut arrived = Array(u8).with_len(WIDTH * HEIGHT)
     let mut order = Array(int).with_len(HEIGHT)
     for done in 0..HEIGHT {
-        let y = (done * 7) % HEIGHT
-        set order[y] = done * WIDTH
-        render_row(y, &mut rows, done * WIDTH)
+        let r = rows.recv() orelse panic("the workers stopped early")
+        set order[r.y] = done * WIDTH
+        for x in 0..WIDTH { set arrived[(done * WIDTH) + x] = r.pixels[x] }
     }
+    let mut rendered = 0
+    for t in free(own workers) { set rendered += thread::join(own t) }
     let t2 = os::now()
 
-    // Rows arrived in a scrambled order; print them in order.
-    let mut same = true
+    // Print them in order.
+    let mut same = rendered == HEIGHT
     for y in 0..HEIGHT {
         let k = order[y]
         let mut line = String.with_cap(WIDTH + 1)
         for x in 0..WIDTH {
-            push(&mut line, rows[k + x])
-            if rows[k + x] != serial[(y * WIDTH) + x] then set same = false
+            push(&mut line, arrived[k + x])
+            if arrived[k + x] != serial[(y * WIDTH) + x] then set same = false
         }
         println("{}", line)
     }
     println("rows match the serial render: {}", same)
-    eprintln("serial {.1} ms, scrambled {.1} ms", (t1 - t0) * 1000.0, (t2 - t1) * 1000.0)
+    eprintln("serial {.1} ms, threaded {.1} ms, workers: {}", (t1 - t0) * 1000.0, (t2 - t1) * 1000.0, nw)
 }

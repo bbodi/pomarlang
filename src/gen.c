@@ -16,6 +16,11 @@ enum { ST_NONE, ST_LOCAL, ST_VAL, ST_SYM };
 typedef struct { u8 kind; i32 base; } Store;
 static __thread Store *dstore;      /* per decl */
 static __thread tyg_sym *dsym;      /* per decl: functions, statics, externs */
+static __thread tyg_sym *tsym;      /* per decl: the thread entry of a function thread::spawn names */
+/* a thread's record (rt/rt.c's RtThread): the runtime's 64 bytes, the argument, then the result */
+#define THR_ARG 64
+static u32 tsize(TypeId t);
+static u32 thr_roff(TypeId arg) { return THR_ARG + ((tsize(arg) + 15) & ~15u); }
 static __thread tyg_sig **sigcache; /* per sig */
 static __thread u32 dcap;
 
@@ -49,7 +54,7 @@ static tyg_scalar sc(TypeId t) {
 	case TY_BOOL: case TY_I8: case TY_U8: return TYG_I8;
 	case TY_I16: case TY_U16: return TYG_I16;
 	case TY_I32: case TY_U32: return TYG_I32;
-	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: case TY_HANDLE: return TYG_I64;
+	case TY_I64: case TY_U64: case TY_PTR: case TY_MAP: case TY_HANDLE: case TY_THREAD: case TY_CHANNEL: return TYG_I64;
 	case TY_F32: return TYG_F32;
 	case TY_F64: return TYG_F64;
 	}
@@ -78,7 +83,7 @@ static const tyg_type *tgtype(TypeId t) {
 	case TY_U64: r = tyg_type_int(M, TYG_I64, 0); break;
 	case TY_F32: r = tyg_type_scalar(M, TYG_F32); break;
 	case TY_F64: r = tyg_type_scalar(M, TYG_F64); break;
-	case TY_PTR: case TY_MAP: r = tyg_type_ptr(M); break;
+	case TY_PTR: case TY_MAP: case TY_THREAD: case TY_CHANNEL: r = tyg_type_ptr(M); break;
 	case TY_HANDLE: r = tyg_type_int(M, TYG_I64, 0); break;
 	case TY_NOTHING: case TY_NEVER: r = tyg_type_scalar(M, TYG_VOID); break;
 	default: r = tgrecord(t); break;
@@ -90,7 +95,8 @@ static const tyg_type *tgtype(TypeId t) {
 /* inside a record a pointer is an 8-byte integer: every layout reserves 8 bytes for
    it, also on wasm32, where a C pointer has 4 */
 static const tyg_type *tgfield(TypeId t) {
-	if (types.v[t].kind == TY_PTR || types.v[t].kind == TY_MAP) return tyg_type_scalar(M, TYG_I64);
+	int k = types.v[t].kind;
+	if (k == TY_PTR || k == TY_MAP || k == TY_THREAD || k == TY_CHANNEL) return tyg_type_scalar(M, TYG_I64);
 	return tgtype(t);
 }
 
@@ -339,7 +345,7 @@ static void depth_walk(tyg_addr a, TypeId t, int dest_kind, tyg_val dest, u32 to
 	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
 	int k = types.v[t].kind;
 	switch (k) {
-	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: case TY_POOL: {
+	case TY_PTR: case TY_MAP: case TY_STR: case TY_STRING: case TY_ARRAY: case TY_POOL: case TY_THREAD: case TY_CHANNEL: {
 		/* a pointer, or a header whose first word is the buffer's address */
 		tyg_val v = tyg_load(P, TYG_I64, a, 0);
 		if (dest_kind == DEST_STATIC) rtcall("rt_depth_check_static", 'v', "ppl", v, str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -1020,13 +1026,18 @@ static GV gen_expr(u32 n) {
 
 /* ---- calls ---- */
 /* ---- copy(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
-enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED, DC_POOL };
+enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED, DC_POOL, DC_PTR };
+
+/* building a relocation table (a value moving between threads): pointers are kept but get a node,
+   so the runtime can check they do not point into the memory that is going away */
+static __thread int dt_reloc;
 
 /* does a copy of this type have to allocate anything? pointers are shared, not copied */
 static int deep_needed(TypeId t) {
 	Type *ty = &types.v[t];
 	switch (ty->kind) {
 	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: case TY_POOL: return 1;
+	case TY_PTR: case TY_THREAD: case TY_CHANNEL: return dt_reloc;
 	case TY_OPT: case TY_FIXED: return deep_needed(ty->a);
 	case TY_STRUCT:
 		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
@@ -1052,6 +1063,7 @@ static u32 dt_node(DeepTab *d, TypeId t) {
 	switch (ty->kind) {
 	case TY_STR: dt_put(d, DC_STR); break;
 	case TY_STRING: dt_put(d, DC_STRING); break;
+	case TY_PTR: case TY_THREAD: case TY_CHANNEL: dt_put(d, DC_PTR); break;
 	case TY_ARRAY: {
 		TypeId et = ty->a;
 		dt_put(d, DC_ARRAY); dt_put(d, tsize(et)); dt_put(d, 0); dt_put(d, talign(et) ? talign(et) : 1);
@@ -1139,6 +1151,30 @@ static tyg_val deep_table(TypeId t) {
 	return tyg_addr_of(P, tyg_at_sym(deep_syms[t], 0));
 }
 static i64 deep_root(TypeId t) { (void)t; return 0; }
+
+/* the relocation table of t, or 0 when a value of t moves between threads as plain bytes */
+static __thread tyg_sym *reloc_syms; static __thread u32 reloc_syms_cap;
+static tyg_val reloc_table(TypeId t) {
+	dt_reloc = 1;
+	int need = deep_needed(t);
+	if (need && t >= reloc_syms_cap) {
+		u32 nc = t + 256;
+		reloc_syms = xrealloc(reloc_syms, nc * sizeof *reloc_syms);
+		for (u32 i = reloc_syms_cap; i < nc; i++) reloc_syms[i] = TYG_NO_SYM;
+		reloc_syms_cap = nc;
+	}
+	if (need && reloc_syms[t] == TYG_NO_SYM) {
+		DeepTab d = {0};
+		dt_node(&d, t);
+		char name[32]; snprintf(name, sizeof name, ".Lreloc%u", t);
+		tyg_sym sym = tyg_symbol(M, name, 0);
+		tyg_data(M, sym, TYG_SECTION_RODATA, d.w, d.n * 4, 4);
+		free(d.ty); free(d.at);
+		reloc_syms[t] = sym;
+	}
+	dt_reloc = 0;
+	return need ? tyg_addr_of(P, tyg_at_sym(reloc_syms[t], 0)) : ic(0);
+}
 
 static GV gen_builtin(u32 n, int bi);
 static GV gen_inline(u32 call, u32 for_node);
@@ -1570,6 +1606,7 @@ static void set_decl_local(u32 d, TypeId t) {
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointers to the live slots; the last consumes it */
+enum { FK_CHAN = 105 };   /* for over a Channel: received into the variable until closed and empty */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
 static tyg_val container_ptr(u32 a) {
@@ -1731,6 +1768,17 @@ static void gen_for(u32 n) {
 		if (nv == 2) tyg_store(P, TYG_I64, store_addr(dstore[vd[0]]), tyg_bin(P, TYG_OR, iv, tyg_bin(P, TYG_SHL, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(32))), 0);
 		if (kind == FK_POOL_FREE) store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
 		else tyg_store(P, TYG_I64, store_addr(dstore[ev]), ep, 0);
+		break;
+	}
+	case FK_CHAN: {
+		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), tyg_load(P, TYG_I64, tyg_at_val(container_ptr(cont_node), 0), 0), 0);
+		tyg_jump(P, head);
+		tyg_block_set(P, head);
+		u32 ctok = NT(n);
+		tyg_val ok = rtcall("rt_chan_recv", 'l', "pplpl", tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0), tyg_addr_of(P, store_addr(dstore[vd[0]])), ic(1),
+			str_ptr(file_str(ctok)), ic(line_of(ctok)));
+		tyg_branch(P, tyg_cmp(P, TYG_NE, ok, ic(0)), bodyb, done);
+		tyg_block_set(P, bodyb);
 		break;
 	}
 	case FK_SPLIT: {
@@ -2700,6 +2748,61 @@ static GV gen_builtin(u32 n, int bi) {
 		if (es) tyg_move_dyn(P, tyg_load(P, TYG_I64, tyg_at_local(dl, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), es == 1 ? n : tyg_bin(P, TYG_MUL, n, ic(es)));
 		return gv_val(0);
 	}
+	case BI_THREAD_SPAWN: {
+		/* the record: the runtime's 64 bytes, the argument, room for the result; the thunk moves them */
+		u32 f = node_ref[A[0]];
+		Sig *s = &sigs.v[decls.v[f].aux];
+		TypeId pt = sparams.v[s->pstart].type, R = s->ret;
+		u32 roff = thr_roff(pt);
+		tyg_local rl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(rl, 0), rtcall("rt_alloc", 'p', "ll", ic(roff + tsize(R)), ic(16)), 0);
+		GV v = types.v[pt].kind == TY_PTR ? gv_val(gen_ptr_arg(A[1])) : gen_value(A[1]);
+		if (terminated()) return gv_val(0);
+		store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), THR_ARG), v, pt);
+		trace_line(tok);   /* under wasm the thread runs inside this call */
+		rtcall("rt_spawn", 'v', "pplppl", tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), tyg_addr_of(P, tyg_at_sym(tsym[f], 0)),
+			ic(roff), reloc_table(R), str_ptr(file_str(tok)), ic(line_of(tok)));
+		return gv_val(tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0));
+	}
+	case BI_THREAD_JOIN: {
+		tyg_val h = gen_value(A[0]).v;
+		tyg_val rp = rtcall("rt_join", 'p', "ppl", h, str_ptr(file_str(tok)), ic(line_of(tok)));
+		if (rt == T_NEVER_ID) { tyg_unreachable(P); return gv_val(0); }
+		if (rt == T_NOTHING_ID || !tsize(rt)) return gv_val(0);
+		if (is_scalar(rt)) return gv_val(tyg_load(P, sc(rt), tyg_at_val(rp, 0), 0));
+		tyg_addr r = temp(rt);
+		tyg_copy(P, r, tyg_at_val(rp, 0), tsize(rt));
+		return gv_mem(r);
+	}
+	case BI_CHAN_MAKE: {
+		TypeId mt = types.v[rt].a;
+		tyg_local cl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), gen_value(A[0]).v, 0);
+		tyg_val bytes = gen_value(A[1]).v;
+		return gv_val(rtcall("rt_chan_make", 'p', "lllppl", tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), ic(tsize(mt)), bytes, reloc_table(mt),
+			str_ptr(file_str(tok)), ic(line_of(tok))));
+	}
+	case BI_CHAN_SEND: {
+		TypeId mt = types.v[vtype(A[0])].a;
+		tyg_local cl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), gen_value(A[0]).v, 0);
+		GV v = gen_value(A[1]);
+		if (terminated()) return gv_val(0);
+		tyg_addr m = tsize(mt) ? to_mem(v, mt) : temp(mt);
+		rtcall("rt_chan_send", 'v', "pppl", tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), tyg_addr_of(P, m), str_ptr(file_str(tok)), ic(line_of(tok)));
+		return gv_val(0);
+	}
+	case BI_CHAN_RECV: case BI_CHAN_TRY_RECV: {
+		/* ?T: the tag says whether the runtime wrote a message into the payload */
+		tyg_val ch = gen_value(A[0]).v;
+		tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
+		tyg_val ok = rtcall("rt_chan_recv", 'l', "pplpl", ch, tyg_addr_of(P, addr_off(r, types.v[rt].payload_off)), ic(bi == BI_CHAN_RECV),
+			str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_store(P, TYG_I32, r, tyg_convert(P, TYG_TRUNC, TYG_I32, ok), 0);
+		return gv_mem(r);
+	}
+	case BI_CHAN_CLOSE: rtcall("rt_chan_close", 'v', "ppl", gen_value(A[0]).v, str_ptr(file_str(tok)), ic(line_of(tok))); return gv_val(0);
+	case BI_CHAN_LEN: return gv_val(rtcall("rt_chan_len", 'l', "p", gen_value(A[0]).v));
 	case BI_WEB_RUN:
 		trace_line(tok);   /* the frames run inside this call */
 		rtcall("rt_web_run", 'v', "p", tyg_addr_of(P, tyg_at_sym(dsym[node_ref[A[0]]], 0)));
@@ -2801,6 +2904,34 @@ static void gen_fn(u32 d) {
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }
 }
 
+/* A spawned function's thread entry, f__thread(rec): the runtime calls it on the new thread with the
+   record spawn filled. It reads the argument at THR_ARG, calls f, and leaves the result at thr_roff. */
+static void gen_thunk(u32 d) {
+	Sig *s = &sigs.v[decls.v[d].aux];
+	TypeId pt = sparams.v[s->pstart].type, R = s->ret;
+	const tyg_type *ps[1] = { tyg_type_ptr(M) };
+	P = tyg_proc_begin(M, tsym[d], tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 1, 0));
+	u32 line, col; tok_pos(decls.v[d].tok, &line, &col);
+	tyg_loc(P, mod_file[decls.v[d].mod], (int)line, (int)col);
+	tyg_local rl = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(rl, 0), tyg_param(P, 0), 0);
+	tyg_arg args[1]; memset(args, 0, sizeof args);
+	tyg_addr ap = tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), THR_ARG);
+	if (is_scalar(pt)) args[0].val = tyg_load(P, sc(pt), ap, 0); else args[0].mem = ap;
+	tyg_sig *fs = sig_of(decls.v[d].aux);
+	if (is_scalar(R)) {
+		tyg_val v = tyg_call(P, fs, tyg_direct(dsym[d]), args, 1, NULL, NULL);
+		tyg_store(P, sc(R), tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), thr_roff(pt)), v, 0);
+	} else if (R == T_NOTHING_ID || R == T_NEVER_ID) tyg_call(P, fs, tyg_direct(dsym[d]), args, 1, NULL, NULL);
+	else {
+		tyg_addr r = temp(R);
+		tyg_call(P, fs, tyg_direct(dsym[d]), args, 1, NULL, &r);
+		tyg_copy(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), thr_roff(pt)), r, tsize(R));
+	}
+	if (R == T_NEVER_ID) tyg_unreachable(P); else tyg_ret(P, 0);
+	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in the thread entry of %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }
+}
+
 static void gen_entry(void) {
 	const tyg_type *ps[1];
 	tyg_sig *sg = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 0, 0);
@@ -2865,6 +2996,7 @@ static void *gen_worker(void *arg) {
 	dcap = decls.n + 1;
 	dstore = xcalloc(dcap * sizeof *dstore);
 	dsym = xcalloc(dcap * sizeof *dsym);
+	tsym = xcalloc(dcap * sizeof *tsym);
 	dbind = xcalloc(dcap * sizeof *dbind);
 	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
 	tgc = xcalloc((types.n + 1) * sizeof *tgc);
@@ -2878,6 +3010,10 @@ static void *gen_worker(void *arg) {
 			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
+			if (dd->flags & DF_SPAWNED) {   /* its thread entry sits next to it: pt_<module>_<name>, which no p_ symbol can be */
+				char tname[540]; snprintf(tname, sizeof tname, "pt%s", name + 1);
+				tsym[d] = tyg_symbol(M, tname, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
+			}
 		} else if (dd->kind == D_EXTERN) {
 			Sig *s = &sigs.v[dd->aux];
 			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
@@ -2888,7 +3024,10 @@ static void *gen_worker(void *arg) {
 			if (w->index == 0) tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
 		}
 	}
-	for (u32 i = 0; i < w->nfns; i++) gen_fn(w->fns[i]);
+	for (u32 i = 0; i < w->nfns; i++) {
+		gen_fn(w->fns[i]);
+		if (decls.v[w->fns[i]].flags & DF_SPAWNED) gen_thunk(w->fns[i]);
+	}
 	if (w->index == 0) gen_entry();
 	if (tyg_module_write(M, w->path)) { fprintf(stderr, "tinygen: %s\n", tyg_error(M)); w->failed = 1; }
 	tyg_module_free(M);

@@ -1,0 +1,80 @@
+// Threads and channels.
+//
+//     struct Job { jobs: Channel(int), rows: Channel(Row) }
+//     fn work(j: Job) -> int { ... }                       // a plain function of one parameter
+//
+//     let t = thread::spawn(work, Job(jobs = jobs, rows = rows))   // work runs on a thread of its own
+//     let n = thread::join(own t)                          // waits, and hands over work's result
+//
+// A thread runs a named function with one argument: there are no closures, so what it shares is what
+// the argument says. A pointer to the caller's memory is fine, since a Thread is own and must be joined
+// before that memory can end: it cannot leave the arena block or the function it was spawned in.
+// The thread allocates in an arena of its own. join moves the result out of it into the caller's arena
+// and frees the rest, so the result may hold memory: an Array, a String, a struct of them.
+//
+// A Channel(T) carries copies: send copies the message, with what it holds memory for, into the
+// channel, and recv copies it into the receiver's arena. Messages are plain values; a *T in one is
+// kept as it is, and must not point into the sending thread's arena.
+//
+// Under --target wasm there is one thread: spawn runs the function to its end before it returns, and
+// join hands over the result. A channel that would make a thread wait there panics with "deadlock".
+//
+// Thread, Channel and every function marked #builtin here are the compiler's own code: these
+// declarations are the reference.
+
+#link("rt_cpu_count") extern fn rt_cpu_count() -> int
+#link("rt_atomic_add") extern fn rt_atomic_add(p: *mut int, n: int) -> int
+#link("rt_atomic_load") extern fn rt_atomic_load(p: *int) -> int
+#link("rt_atomic_store") extern fn rt_atomic_store(p: *mut int, v: int)
+
+// A running thread whose function returns R. Own: it ends with join.
+pub #builtin struct Thread[R]
+
+// A queue of messages between threads, with room for a fixed number of them. A Channel is a handle:
+// copies of it are the same channel. It lives in the arena it was made in.
+pub #builtin struct Channel[T]
+
+// Runs f(arg) on a new thread. f is the name of a function with one parameter, not a value:
+// thread::spawn(work, job). arg is passed as in a call of f, with its marks: own x, &mut x.
+// Panics when 63 threads are running already.
+pub #builtin fn spawn(f: #any, arg: #any) -> #any
+
+// Waits for the thread to end and gives its function's result, moved into the current arena.
+pub #builtin fn join[R](own t: Thread(R)) -> R
+
+// A channel with room for cap messages, in the current arena: Channel(Row).make(64). When T holds
+// memory (a Str, an Array, a struct with one), bytes is the room for what the queued messages hold,
+// their capacity included. A send waits while either is full. Panics when cap is below 1.
+pub #builtin fn make[T](cap: int, bytes: int = 0) -> Channel(T)
+
+// Puts a copy of x on the channel, waiting while it is full. Panics on a closed channel, and when x
+// alone holds more memory than the channel has bytes.
+pub #builtin fn send[T](ch: Channel(T), x: T)
+
+// The oldest message, waiting while the channel is empty; none once it is closed and empty.
+pub #builtin fn recv[T](ch: Channel(T)) -> ?T
+
+// The oldest message, or none when there is none right now.
+pub #builtin fn try_recv[T](ch: Channel(T)) -> ?T
+
+// No more sends: a recv on the empty channel gives none, and a for loop over it ends. Panics when the
+// channel is closed already.
+pub #builtin fn close[T](ch: Channel(T))
+
+// The number of messages waiting.
+pub #builtin fn len[T](ch: Channel(T)) -> int
+
+// Every message, as recv gives them, until the channel is closed and empty: for x in ch { }.
+pub #builtin fn each[T](ch: Channel(T), body: #block(x: T))
+
+// The number of processors that can run threads (1 under wasm).
+pub fn cpu_count() -> int { return #unsafe rt_cpu_count() }
+
+// Adds n to the int at p as one step no other thread can split, and gives the value before.
+pub fn atomic_add(p: *mut int, n: int) -> int { return #unsafe rt_atomic_add(mut p, n) }
+
+// The int at p, as another thread's atomic_add or atomic_store left it.
+pub fn atomic_load(p: *int) -> int { return #unsafe rt_atomic_load(p) }
+
+// Sets the int at p so that other threads' atomic_load sees it whole.
+pub fn atomic_store(p: *mut int, v: int) { #unsafe rt_atomic_store(mut p, v) }

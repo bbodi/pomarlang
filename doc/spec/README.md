@@ -19,6 +19,7 @@ the call site, no implicit anything.
 | grammar.md     | tokens, newline rule, the whole grammar, why it is context free |
 | generics.md    | `[T]` on functions, structs, unions; inference; per-instance checking |
 | ffi.md         | `extern`, `#unsafe`, the full list of unchecked operations    |
+| threads.md     | `std/thread`: spawn and join, a thread's arena, channels that carry copies |
 
 ## Decisions in one place
 
@@ -28,7 +29,7 @@ the call site, no implicit anything.
   `let mut` on writable bindings, `own` on every own declaration, `#` on
   every compile-time or unchecked thing.
 - Generics with `[T]`, inferred at each use, checked per instance (generics.md).
-  `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are builtin. `Pool(T)` is builtin too, declared in `std/pool`; every builtin is declared in `std/`.
+  `Array(T)`, `Map(K, V)`, `?T`, `Result(T, E)` are builtin. `Pool(T)` is builtin too, declared in `std/pool`, and so are `Thread(R)` and `Channel(T)`, in `std/thread`; every builtin is declared in `std/`.
 - No overloading, except `x[i]` and `for x in v` on a user type, which call the
   functions `index`, `index_mut`, `each`, `each_mut` (functions.md, 3a). No methods, no closures, no precedence, no implicit
   conversions except: own-type variant to its union, error to its superset,

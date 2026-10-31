@@ -238,6 +238,34 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `Str.from_cstr(p, maxlen)` (below) |
 
+## Threads and channels
+
+`std/thread` runs a named function of one parameter on a thread of its own. A `Thread(R)` is own:
+it ends with `join`, which gives the function's result. Channels carry copies between threads. The
+full rules are in `doc/spec/threads.md`.
+
+```
+import "std/thread"
+let t = thread::spawn(work, Job(id = 1))            // work is a name, not a value: no closures
+let r = thread::join(own t)                         // waits; r is work's result, moved into this arena
+thread::spawn(fill, &mut slots[i])                  // a *mut argument, for a thread that writes back
+let ch = thread::Channel(Row).make(64, bytes = 8192)  // bytes: room for what queued messages hold
+ch.send(row)                                        // a copy; waits while full
+let r = ch.recv() orelse break                      // waits while empty; none once closed and empty
+ch.try_recv(); ch.close(); ch.len()
+for r in ch { }                                     // recv until closed and empty
+thread::cpu_count(); thread::atomic_add(&mut n, 1); thread::atomic_load(&n)
+```
+
+- The thread allocates in an arena of its own. `join` moves the result out of it, so the result may
+  hold memory. Storing the thread's own memory into the caller's panics in a debug build.
+- A `Thread` cannot leave the arena block it was spawned in. One spawned with a pointer to a local
+  is joined in the same function: keep shared state in arena memory (`Array(int).with_len(n)`) to
+  put threads in an `Array`.
+- Channel messages are plain values. A `*T` in one is kept, buffers in the sender's arena are copied.
+- At most 63 threads run at once. Under `--target wasm`, `spawn` runs the thread to its end at once,
+  and a channel that would wait panics with `deadlock`.
+
 ## Pools and index overloading
 
 `std/pool` has `Pool(T)`: fixed slots that are reused, named by generational handles. `Pool` and `Handle`
@@ -481,7 +509,7 @@ game/world.pmr:40: panic: Pool full
 
 Every runtime panic does this: `panic`, `assert`, bounds checks, overflow, division by zero,
 conversion checks, the arena depth check, a full `Array`, `Map` or `Pool`, a stale handle,
-`orelse panic`. A chain longer than 30 frames shows the first 20, `... N more`, and the last 10.
+`orelse panic`. A panic in a thread prints that thread's chain, which ends at its function. A chain longer than 30 frames shows the first 20, `... N more`, and the last 10.
 The exit code is the same, 101.
 
 Debug builds keep the chain by default, and it costs nothing while the program runs: the

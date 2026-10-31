@@ -36,6 +36,7 @@ const char *bi_names[] = {
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
 	"#web_run",
+	"#thread_spawn", "#thread_join", "#chan_make", "#chan_send", "#chan_recv", "#chan_try_recv", "#chan_close", "#chan_len", "#chan_each",
 };
 static StrId bi_ids[BI_COUNT];
 static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
@@ -168,9 +169,10 @@ static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 static void fill_type(u32 d, TypeId t);
 
 static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
-	if (d == array_decl || d == map_decl || d == pool_decl || d == handle_decl) {
-		/* Array(T), Map(K, V), Pool(T) and Handle(T) are the builtin types: never instantiated, the declaration is only theirs */
-		TypeId bt = d == array_decl ? type_array(args[0]) : d == map_decl ? type_map(args[0], args[1]) : d == pool_decl ? type_pool(args[0]) : type_handle(args[0]);
+	if (d == array_decl || d == map_decl || d == pool_decl || d == handle_decl || d == thread_decl || d == channel_decl) {
+		/* Array(T), Map(K, V), Pool(T), Handle(T), Thread(R) and Channel(T) are the builtin types: never instantiated, the declaration is only theirs */
+		TypeId bt = d == array_decl ? type_array(args[0]) : d == map_decl ? type_map(args[0], args[1]) : d == pool_decl ? type_pool(args[0])
+			: d == thread_decl ? type_thread(args[0]) : d == channel_decl ? type_channel(args[0]) : type_handle(args[0]);
 		type_seed_fields(bt);
 		return bt;
 	}
@@ -376,12 +378,12 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 /* ---- collection ---- */
 
 /* the std files that declare builtins, by name */
-enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_OTHER };
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_OTHER };
 static int std_kind(u32 mi) {
 	if (!mods.v[mi].is_std) return SK_NONE;
-	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web"};
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread"};
 	const char *n = str_of(mods.v[mi].std_name);
-	for (int i = 0; i < 8; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	for (int i = 0; i < 9; i++) if (!strcmp(n, names[i])) return SK_STR + i;
 	return SK_OTHER;
 }
 
@@ -401,6 +403,8 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 	else if (ok && sk == SK_MAP && !strcmp(nm, "Map") && np == 2) { slot = &map_decl; kind = TY_MAP; }
 	else if (ok && sk == SK_POOL && !strcmp(nm, "Pool") && np == 1) { slot = &pool_decl; kind = TY_POOL; }
 	else if (ok && sk == SK_POOL && !strcmp(nm, "Handle") && np == 1) { slot = &handle_decl; kind = TY_HANDLE; }
+	else if (ok && sk == SK_THREAD && !strcmp(nm, "Thread") && np == 1) { slot = &thread_decl; kind = TY_THREAD; }
+	else if (ok && sk == SK_THREAD && !strcmp(nm, "Channel") && np == 1) { slot = &channel_decl; kind = TY_CHANNEL; }
 	if (!slot) { error_at(NT(n), "the compiler has no builtin type %s%s", nm, generic ? "" : " (or not with these type parameters)"); return 0; }
 	*slot = d;
 	/* types made before the declaration was known */
@@ -414,6 +418,14 @@ static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
 	if (sk == SK_WEB) return !strcmp(nm, "run") ? BI_WEB_RUN : 0;
+	if (sk == SK_THREAD) {
+		static const struct { const char *n; int bi; } th[] = {
+			{"spawn", BI_THREAD_SPAWN}, {"join", BI_THREAD_JOIN}, {"make", BI_CHAN_MAKE}, {"send", BI_CHAN_SEND}, {"recv", BI_CHAN_RECV},
+			{"try_recv", BI_CHAN_TRY_RECV}, {"close", BI_CHAN_CLOSE}, {"len", BI_CHAN_LEN}, {"each", BI_CHAN_EACH},
+		};
+		for (u32 i = 0; i < sizeof th / sizeof *th; i++) if (!strcmp(nm, th[i].n)) return th[i].bi;
+		return 0;
+	}
 	if (sk == SK_POOL) {
 		static const struct { const char *n; int bi; } pool[] = {
 			{"make", BI_POOL_MAKE}, {"insert", BI_POOL_INSERT}, {"remove", BI_POOL_REMOVE}, {"has", BI_POOL_HAS}, {"len", BI_POOL_LEN},
@@ -899,6 +911,7 @@ static void list_consumers(TypeId t, u32 tok) {
 	int k = types.v[t].kind;
 	if (k == TY_ARRAY && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
 	if (k == TY_RESULT || k == TY_OPT) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sif let x = own ... or orelse", shown++ ? ", " : "");
+	if (k == TY_THREAD) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sthread::join(own ...)", shown++ ? ", " : "");
 	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str(t)); return; }
 	if (more) snprintf(buf + l, sizeof buf - l, ", and %d more", more);
 	note_at(tok, "%s is consumed by: %s", type_str(t), buf);
@@ -1188,7 +1201,7 @@ static u32 place_local_root(u32 n) {
 static int type_has_ptr(TypeId t) {
 	Type *ty = &types.v[t];
 	switch (ty->kind) {
-	case TY_PTR: return 1;
+	case TY_PTR: case TY_THREAD: return 1;   /* a thread holds its argument */
 	case TY_OPT: case TY_FIXED: return type_has_ptr(ty->a);
 	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
 		for (u32 i = 0; i < ty->count; i++) if (type_has_ptr(tfields.v[ty->fields + i].type)) return 1;
@@ -2018,7 +2031,7 @@ static void unify(TypeId p, TypeId a, TypeId *bound) {
 		return;
 	case TY_PTR: unify(pt->a, at->kind == TY_PTR ? at->a : a, bound); return;   /* *T also takes a T place */
 	case TY_OPT: unify(pt->a, at->kind == TY_OPT ? at->a : a, bound); return;   /* a T lifts into ?T */
-	case TY_ARRAY: case TY_POOL: case TY_HANDLE: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
+	case TY_ARRAY: case TY_POOL: case TY_HANDLE: case TY_THREAD: case TY_CHANNEL: if (at->kind == pt->kind) unify(pt->a, at->a, bound); return;
 	case TY_MAP: case TY_RESULT: if (at->kind == pt->kind) { unify(pt->a, at->a, bound); unify(pt->b, at->b, bound); } return;
 	case TY_FIXED: if (at->kind == TY_FIXED && at->b == pt->b) unify(pt->a, at->a, bound); return;
 	case TY_STRUCT: case TY_UNION: {
@@ -2210,7 +2223,37 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 }
 
 /* the builtins whose declaration carries a real signature, and whose calls are checked against it */
-static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE); }
+static int bi_has_sig(int b) { return b == BI_PTR || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE) || (b >= BI_THREAD_JOIN && b <= BI_CHAN_EACH); }
+
+static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok);
+static void check_launder(u32 n, TypeId t, u32 tok);
+/* does a value of t own buffers a channel copies (a Str, String, Array, Map or Pool inside)? pointers are kept */
+static int holds_buffers(TypeId t) {
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: case TY_POOL: return 1;
+	case TY_OPT: case TY_FIXED: return holds_buffers(ty->a);
+	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (holds_buffers(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	}
+	return 0;
+}
+/* what the signatures of std/thread's builtins cannot say. res: the argument nodes in parameter order */
+static void thread_rules(int bi, u32 n, u32 res, TypeId rt, u32 bytes_default) {
+	if (bi == BI_CHAN_MAKE && types.v[rt].kind == TY_CHANNEL) {
+		TypeId mt = types.v[rt].a;
+		if (type_is_own(mt)) error_at(NT(n), "%s cannot carry own values: a message is copied", type_str(rt));
+		else if (holds_buffers(mt) && extra.v[res + 1] == bytes_default)
+			error_at(NT(n), "%s holds memory: give the channel room for what its messages hold, make(cap, bytes = n)", type_str(rt));
+	}
+	if (bi == BI_CHAN_SEND) {
+		/* like a push: the message outlives the function, a pointer to a local cannot go */
+		u32 x = extra.v[res + 1];
+		TypeId t = node_type[x];
+		if (t != NONE) { check_launder(x, t, NT(x)); check_stack_escape(x, t, NONE, NT(x)); }
+	}
+}
 
 /* A call of a #builtin fn declared with a real signature. It is checked against that signature as a call
    of a generic fn is: the type parameters are bound from the written type arguments, a constructor's type,
@@ -2254,6 +2297,16 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 	u32 res = check_args(n, sig_id, fname, 0);
 	for_block_body = fb;
 	TypeId rt = sigs.v[sig_id].ret;
+	/* a builtin has no Sig of its own, so nothing checked its defaults: a default argument stands for itself in res */
+	for (u32 j = 0; j < np; j++) {
+		SigParam *sp = &sparams.v[s.pstart + j];
+		if (sp->def != NONE && extra.v[res + j] == sp->def) {
+			u32 save = cur_mod; cur_mod = decls.v[d].mod;
+			check_value(sp->def, sp->type, MV_BORROW);
+			cur_mod = save;
+		}
+	}
+	u32 second_def = np > 1 ? sparams.v[s.pstart + 1].def : NONE;
 	sparams.n = sp0; sigs.n = sg0;
 	/* gen reads the arguments as a builtin call's: a count, then one node per parameter */
 	u32 arec = extra.n;
@@ -2261,6 +2314,7 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 	for (u32 j = 0; j < np; j++) vpush(extra, extra.v[res + j]);
 	node_aux[n] = arec;
 	node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi;
+	if (bi >= BI_THREAD_JOIN && bi <= BI_CHAN_EACH) thread_rules(bi, n, res, rt, second_def);
 	if (bi == BI_POOL_CLEAR && np == 1 && types.v[rt].kind == TY_NOTHING) {
 		TypeId pt = node_type[extra.v[res]];
 		if (types.v[pt].kind == TY_PTR) pt = types.v[pt].a;
@@ -2271,7 +2325,7 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 }
 
 /* the builtins that exist only as for-loop sources, called as a loop's iterator */
-static int bi_loop_only(int b) { return b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE; }
+static int bi_loop_only(int b) { return b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE || b == BI_CHAN_EACH; }
 
 /* a call of the builtin that declaration d stands for, from a dot-call or a qualified name */
 static TypeId call_builtin_decl(u32 n, u32 d, TypeId exp, int mark, int via_dot) {
@@ -2318,7 +2372,7 @@ static TypeId ctor_base(TypeId r) {
 }
 static int is_type_of_decl(TypeId t, u32 d) {
 	Type *ty = &types.v[t];
-	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP || ty->kind == TY_POOL || ty->kind == TY_HANDLE) && !(ty->flags & TF_VARIANT) && ty->decl == d;
+	return (ty->kind == TY_STRUCT || ty->kind == TY_UNION || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_ARRAY || ty->kind == TY_MAP || ty->kind == TY_POOL || ty->kind == TY_HANDLE || ty->kind == TY_THREAD || ty->kind == TY_CHANNEL) && !(ty->flags & TF_VARIANT) && ty->decl == d;
 }
 
 /* Type.fn(args): fn is declared next to the type and returns it, or ?T, or T or E.
@@ -2374,7 +2428,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (decls.v[fd].flags & DF_BUILTIN) {
 		/* Array(T).with_cap(n) and friends: the compiler's own constructor, the type as written is the result */
 		int bi = (int)decls.v[fd].aux2;
-		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN && bi != BI_FROM_PTR && bi != BI_POOL_MAKE) {
+		if (bi != BI_WITH_CAP && bi != BI_WITH_LEN && bi != BI_FROM_PTR && bi != BI_POOL_MAKE && bi != BI_CHAN_MAKE) {
 			error_at(NT(n), "%s is not a constructor, call it on a value: x.%s(...)", str_of(fname), str_of(fname));
 			check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 		}
@@ -2387,7 +2441,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi; in_unsafe = mark;
 			return check_builtin(n, bi, exp);
 		}
-		/* from_ptr and Pool's make carry real signatures: checked like a generic fn's, below */
+		/* from_ptr, Pool's make and Channel's make carry real signatures: checked like a generic fn's, below */
 	}
 	if (written != NONE && (decls.v[fd].flags & DF_GENERIC)) {
 		TypeId seed[16]; for (u32 i = 0; i < 16; i++) seed[i] = NONE;
@@ -2683,6 +2737,19 @@ static int argc_is_(u32 n, u32 want, const char *name, u32 *call_args, u32 call_
 }
 
 #define argc_is(n, w, nm) argc_is_(n, w, nm, A, cn)
+/* the declaration a function name written as an argument stands for (web::run, thread::spawn): -1 for none,
+   -2 when the module of a qualified name is unknown (already reported) */
+static int decl_named(u32 a) {
+	int d = -1;
+	if (NK(a) == N_IDENT && lookup_local(NA(a)) < 0) d = module_lookup(cur_mod, NA(a));
+	else if (NK(a) == N_QUAL) {
+		u32 m = lookup_import(cur_mod, NA(a), NT(a));
+		if (m == NONE) { set_type(a, T_BAD_ID); return -2; }
+		d = module_lookup(m, NB(a));
+		if (d >= 0 && !visible((u32)d, NT(a))) d = -1;
+	}
+	return d;
+}
 static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	if ((NF(n) & F_TARGS) && bi != BI_MEM_ALLOC && bi != BI_MEM_ALLOC_ZEROED) error_at(NT(n), "%s is not generic, it takes no type arguments", str_of(bi_ids[bi]));
 	const char *nm = bi_names[bi];
@@ -3065,20 +3132,43 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		/* web::run(frame): frame names a function the runtime calls; it is not a value */
 		if (!argc_is(n, 1, "run")) return set_type(n, T_BAD_ID);
 		u32 a = A[0];
-		int d = -1;
-		if (NK(a) == N_IDENT && lookup_local(NA(a)) < 0) d = module_lookup(cur_mod, NA(a));
-		else if (NK(a) == N_QUAL) {
-			u32 m = lookup_import(cur_mod, NA(a), NT(a));
-			if (m == NONE) { set_type(a, T_BAD_ID); break; }
-			d = module_lookup(m, NB(a));
-			if (d >= 0 && !visible((u32)d, NT(a))) d = -1;
-		}
+		int d = decl_named(a);
+		if (d == -2) break;
 		Decl *dd = d >= 0 ? &decls.v[d] : NULL;
 		Sig *s = dd && dd->kind == D_FN && !(dd->flags & (DF_GENERIC | DF_INLINE | DF_BUILTIN)) ? &sigs.v[dd->aux] : NULL;
 		if (!s || s->is_unsafe || s->np != 1 || sparams.v[s->pstart].type != T_F64_ID || sparams.v[s->pstart].own || s->ret != T_BOOL_ID)
 			error_at(NT(a), "web::run takes the name of a fn(dt: f64) -> bool");
 		else node_ref[a] = (u32)d;
 		set_type(a, T_NOTHING_ID);
+		break;
+	}
+	case BI_THREAD_SPAWN: {
+		/* thread::spawn(f, arg): f names the function the thread runs, it is not a value; arg is
+		   checked as the argument of a call of f, with its marks */
+		if (!argc_is(n, 2, "spawn")) return set_type(n, T_BAD_ID);
+		u32 a = A[0];
+		int d = decl_named(a);
+		if (d == -2) { check_expr(A[1], NONE); r = T_BAD_ID; break; }
+		Decl *dd = d >= 0 ? &decls.v[d] : NULL;
+		const char *fnm = dd ? str_of(dd->name) : "";
+		const char *why = NULL;
+		if (!dd || (dd->kind != D_FN && dd->kind != D_EXTERN)) why = "spawn takes the name of a function: thread::spawn(f, arg)";
+		else if (dd->kind == D_EXTERN) why = "spawn runs a pomarlang function, %s is an extern";
+		else if (dd->flags & DF_INLINE) why = "%s is an inline function and has no address: spawn needs a plain function";
+		else if (dd->flags & DF_GENERIC) why = "%s is generic: spawn needs a function whose parameter has a known type";
+		else if (dd->flags & DF_BUILTIN) why = "%s is the compiler's own code and has no address";
+		else if (sigs.v[dd->aux].is_unsafe) why = "%s is unsafe: spawn cannot vouch for it";
+		else if (sigs.v[dd->aux].np != 1 || sparams.v[sigs.v[dd->aux].pstart].def != NONE)
+			why = "%s takes the argument spawn passes: exactly one parameter, without a default";
+		if (why) { error_at(NT(a), why, fnm); set_type(a, T_BAD_ID); check_expr(A[1], NONE); r = T_BAD_ID; break; }
+		node_ref[a] = (u32)d;
+		set_type(a, T_NOTHING_ID);
+		u32 *sv = call_args, sn = call_nargs;
+		call_args = &A[1]; call_nargs = 1;
+		check_args(n, dd->aux, fnm, 0);
+		call_args = sv; call_nargs = sn;
+		decls.v[d].flags |= DF_SPAWNED;
+		r = type_thread(sigs.v[dd->aux].ret);
 		break;
 	}
 	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:
@@ -3946,6 +4036,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: read-only slots, writable slots, a consumed pool */
+enum { FK_CHAN = 105 };   /* for over a Channel: every message until it is closed and empty */
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
@@ -4175,11 +4266,15 @@ static void check_for(u32 n) {
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
 				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
 				else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
+				else if (types.v[c].kind == TY_CHANNEL) kind = FK_CHAN;
 			}
 		}
 		if (kind < 0) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
 		Type *ct = &types.v[c];
-		if (kind == FK_POOL || kind == FK_POOL_PTR) {
+		if (kind == FK_CHAN) {
+			if (nv != 1) error_at(NT(n), "for over a Channel gives one variable, the message");
+			vtypes[0] = ct->a;
+		} else if (kind == FK_POOL || kind == FK_POOL_PTR) {
 			/* every live slot in slot order: the handle and a pointer to the element */
 			if (nv != 2) error_at(NT(n), "the block of each takes 2 variables");
 			vtypes[0] = type_handle(ct->a); vtypes[1] = type_ptr(ct->a, kind == FK_POOL_PTR);
@@ -4386,6 +4481,8 @@ static int first_param_is(u32 d, TypeId t) {
 	case TY_STRING: return !strcmp(want, "String");
 	case TY_POOL: return !strcmp(want, "Pool");
 	case TY_HANDLE: return !strcmp(want, "Handle");
+	case TY_THREAD: return !strcmp(want, "Thread");
+	case TY_CHANNEL: return !strcmp(want, "Channel");
 	}
 	return 0;
 }
