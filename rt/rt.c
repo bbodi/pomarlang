@@ -1548,6 +1548,20 @@ i64 rt_getcwd(u8 *buf, i64 cap) {
 	return n;
 #endif
 }
+#ifndef _WIN32
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
+/* the environment as execve takes it, for std/process_unix.pmr: environ is a variable, which extern cannot name */
+char **rt_environ(void) {
+#ifdef __APPLE__
+	return *_NSGetEnviron();
+#else
+	extern char **environ;
+	return environ;
+#endif
+}
+#endif
 /* -1 when the variable is not set */
 i64 rt_getenv(const u8 *name, u8 *buf, i64 cap) {
 #ifdef _WIN32

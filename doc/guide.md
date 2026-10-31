@@ -591,6 +591,26 @@ if took > time::from_ms(16) { }               // from_nanos from_us from_ms from
 took.nanos()  took.us()  took.ms()  took.secs()
 ```
 
+`std/process` (`import "std/process"`): run other programs, after Go's `exec.Cmd` and Rust's `Child`. No
+shell: the arguments arrive as they are. A `Child` is own and ends with `wait`; its pipes are `os::File`
+values taken out of it. A nonzero exit is a `Status`, not an error; `NoProgram` and `SpawnFailed` are.
+Native only: under wasm every spawn is `SpawnFailed`.
+
+```
+let o = process::output(process::cmd("git", ["status", "--porcelain"])) orelse e { return err(e) }
+o.status.code  o.status.success()  o.stdout  o.stderr         // Array(u8); stderr drains on a thread
+let mut c = process::program("clangd")                         // cmd(name, []) cannot type the empty list
+set c.stdin = process::Stdio.Pipe                              // Inherit (the default), Pipe or Null
+set c.stdout = process::Stdio.Pipe
+set c.dir = some("/src")                                       // also process::arg, process::set_env, clear_env
+let own ch = process::spawn(c) orelse e { return err(e) }
+let own to = process::take_stdin(&mut ch)                      // os::write it, os::close it for EOF
+let own from = process::take_stdout(&mut ch)                   // os::read, os::lines; may move to a thread
+process::poll(&mut ch)  process::kill(&mut ch)  process::pid(&ch)   // poll: ?Status, never waits
+let st = process::wait(own ch)                                 // closes the pipes still in it
+process::run(c)  process::which("git")                         // run: Status; which: ?Str from PATH
+```
+
 `std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
 
 ```

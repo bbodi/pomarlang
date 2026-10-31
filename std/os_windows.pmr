@@ -27,6 +27,11 @@
 #link("rt_setenv") extern fn rt_setenv(name: *u8, value: *u8) -> int
 #link("rt_temp_dir") extern fn rt_temp_dir(buf: *mut u8, cap: int) -> int
 #link("Sleep") extern fn win_sleep(ms: u32)
+#link("_wsopen_s") extern fn c_wsopen_s(fd: *mut i32, path: *u8, flags: i32, share: i32, perm: i32) -> i32
+#link("_read") extern fn c_read(fd: i32, buf: *mut u8, n: u32) -> i32
+#link("_write") extern fn c_write(fd: i32, buf: *u8, n: u32) -> i32
+#link("_lseeki64") extern fn c_lseeki64(fd: i32, offset: int, whence: i32) -> int
+#link("_close") extern fn c_close(fd: i32) -> i32
 
 // The OS the program was built for: linux, macos, windows or wasm.
 pub static NAME: Str = "windows"
@@ -47,9 +52,18 @@ struct Stat64 {
 }
 static S_IFDIR: u16 = 0x4000
 
-static SEEK_SET: i32 = 0
-static SEEK_END: i32 = 2
-static O_BINARY: i32 = 32768
+static SEEK_SET: i32    = 0
+static SEEK_END: i32    = 2
+static O_BINARY: i32    = 32768
+static O_RDONLY: i32    = 0
+static O_WRONLY: i32    = 1
+static O_APPEND: i32    = 8
+static O_NOINHERIT: i32 = 128
+static O_CREAT: i32     = 256
+static O_TRUNC: i32     = 512
+static SH_DENYNO: i32   = 64
+static S_IREAD: i32     = 256
+static S_IWRITE: i32    = 128
 
 fn arg_count() -> int { return #unsafe rt_argc() }
 
@@ -277,24 +291,27 @@ fn tmp_dir() -> Str {
     }
 }
 
-// the file calls under File: a C FILE* kept in an int; mode 0 read, 1 create, 2 append
+// the file calls under File: a C runtime descriptor, unbuffered like unix's, so a pipe from std/process reads
+// what is there instead of waiting for a full buffer; mode 0 read, 1 create, 2 append
 fn fh_open(path: Str, mode: int) -> int {
     let p = wide(path)
-    let m = wide(if mode == 0 then "rb" else if mode == 1 then "wb" else "ab")
-    let f = #unsafe c_wfopen(p.ptr(), m.ptr())
-    if mem::is_null(f) then return -1
-    return #cast(int, f)
+    let flags = if mode == 0 then O_RDONLY
+        else if mode == 1 then O_WRONLY | O_CREAT | O_TRUNC
+        else O_WRONLY | O_CREAT | O_APPEND
+    let mut fd: i32 = -1
+    let e = #unsafe c_wsopen_s(&mut fd, p.ptr(), flags | O_BINARY | O_NOINHERIT, SH_DENYNO, S_IREAD | S_IWRITE)
+    if e != 0 then return -1
+    return int(fd)
 }
 
-fn fh_read(h: int, buf: *mut u8, n: int) -> int { return #unsafe c_fread(mut buf, 1, n, #cast(*u8, h)) }
+// _read and _write take an unsigned int count
+static IO_MAX = 1073741824
 
-fn fh_write(h: int, p: *u8, n: int) -> int { return #unsafe c_fwrite(p, 1, n, #cast(*u8, h)) }
+fn fh_read(h: int, buf: *mut u8, n: int) -> int { return int(#unsafe c_read(i32(h), mut buf, u32(min(n, IO_MAX)))) }
+
+fn fh_write(h: int, p: *u8, n: int) -> int { return int(#unsafe c_write(i32(h), p, u32(min(n, IO_MAX)))) }
 
 // from: 0 start, 1 current, 2 end; the new position
-fn fh_seek(h: int, offset: int, from: int) -> int {
-    let f = #cast(*u8, h)
-    if (#unsafe c_fseeki64(f, offset, i32(from))) != 0 then return -1
-    return #unsafe c_ftell(f)
-}
+fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe c_lseeki64(i32(h), offset, i32(from)) }
 
-fn fh_close(h: int) -> bool { return (#unsafe c_fclose(#cast(*u8, h))) == 0 }
+fn fh_close(h: int) -> bool { return (#unsafe c_close(i32(h))) == 0 }

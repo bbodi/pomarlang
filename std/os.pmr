@@ -250,6 +250,11 @@ pub fn open(path: Str) -> File or FsError {
     return ok(File(h = h, path = path))
 }
 
+// A File over a handle this program got some other way: a descriptor (linux, macos, windows, where it is
+// the C library's) or a handle of the wasm host. The File owns it from now on and close closes it; name is
+// what its errors say for a path. std/process makes its pipes with it.
+pub #unsafe fn from_handle(h: int, name: Str) -> File { return File(h = h, path = name) }
+
 // Makes a file to write, or empties the one there.
 pub fn create(path: Str) -> File or FsError {
     let h = fh_open(path, 1)

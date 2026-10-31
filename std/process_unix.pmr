@@ -1,0 +1,201 @@
+// std/process on linux and macos: posix_spawnp, straight to libc. make_pipe and errno are in
+// process_linux.pmr and process_macos.pmr.
+
+#link("posix_spawnp") extern fn c_posix_spawnp(
+    pid: *mut i32,
+    file: *u8,
+    fa: *int,
+    attr: *int,
+    argv: **u8,
+    envp: **u8,
+) -> i32
+#link("posix_spawn_file_actions_init") extern fn c_fa_init(fa: *mut int) -> i32
+#link("posix_spawn_file_actions_destroy") extern fn c_fa_destroy(fa: *mut int) -> i32
+#link("posix_spawn_file_actions_adddup2") extern fn c_fa_dup2(fa: *mut int, fd: i32, to: i32) -> i32
+#link("posix_spawn_file_actions_addopen") extern fn c_fa_open(
+    fa: *mut int,
+    fd: i32,
+    path: *u8,
+    flags: i32,
+    mode: u32,
+) -> i32
+#link("posix_spawn_file_actions_addchdir_np") extern fn c_fa_chdir(fa: *mut int, path: *u8) -> i32
+#link("posix_spawnattr_init") extern fn c_attr_init(attr: *mut int) -> i32
+#link("posix_spawnattr_destroy") extern fn c_attr_destroy(attr: *mut int) -> i32
+#link("posix_spawnattr_setflags") extern fn c_attr_flags(attr: *mut int, flags: i16) -> i32
+#link("posix_spawnattr_setsigdefault") extern fn c_attr_sigdefault(attr: *mut int, sigs: *int) -> i32
+#link("sigemptyset") extern fn c_sigemptyset(sigs: *mut int) -> i32
+#link("sigaddset") extern fn c_sigaddset(sigs: *mut int, sig: i32) -> i32
+#link("signal") extern fn c_signal(sig: i32, handler: int) -> int
+#link("waitpid") extern fn c_waitpid(pid: i32, status: *mut i32, options: i32) -> i32
+#link("kill") extern fn c_kill(pid: i32, sig: i32) -> i32
+#link("close") extern fn c_close(fd: i32) -> i32
+#link("access") extern fn c_access(path: *u8, mode: i32) -> i32
+#link("strerror") extern fn c_strerror(e: i32) -> *u8
+#link("rt_environ") extern fn rt_environ() -> **u8
+#link("rt_strlen") extern fn rt_strlen(p: *u8) -> int
+
+// Room for libc's posix_spawn_file_actions_t, posix_spawnattr_t and sigset_t, which C keeps opaque:
+// glibc's are 80, 336 and 128 bytes, macOS's 8, 8 and 4. More is fine, int keeps them aligned.
+static FA_WORDS     = 16
+static ATTR_WORDS   = 64
+static SIGSET_WORDS = 16
+
+static SIGPIPE: i32               = 13
+static SIGKILL: i32               = 9
+static SIG_IGN                    = 1
+static POSIX_SPAWN_SETSIGDEF: i16 = 4
+static O_RDWR: i32                = 2
+static WNOHANG: i32               = 1
+static ENOENT                     = 2
+static EINTR                      = 4
+static X_OK: i32                  = 1
+
+static PATH_SEP: u8 = 58   // ':'
+
+// s with a nul after it, for C
+fn cstr(s: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(s.len() + 1)
+    #unsafe mem::copy(&mut b[0], s.ptr(), s.len())
+    return b
+}
+
+// the part of a NAME=value entry before '='
+fn env_name(e: Str) -> Str {
+    for i in 0..e.len() {
+        if e[i] == 61 then return e.slice(0, i)
+    }
+    return e
+}
+
+fn start(c: *Cmd) -> Started or SpawnError {
+    // the strings C reads: kept alive in bufs until posix_spawnp returns
+    let mut bufs = Array(Array(u8)).with_cap(c.args.len() + c.env.len() + 3)
+    let mut argv = Array(*u8).with_cap(c.args.len() + 2)
+    push(&mut bufs, cstr(c.program))
+    push(&mut argv, bufs[0].ptr())
+    for a in c.args {
+        push(&mut bufs, cstr(a))
+        push(&mut argv, bufs[bufs.len() - 1].ptr())
+    }
+    push(&mut argv, #cast(*u8, 0))
+
+    let custom = c.clear_env or (c.env.len() > 0)
+    let base = #unsafe rt_environ()
+    let mut nbase = 0
+    if custom and (not c.clear_env) {
+        while not mem::is_null(*(#unsafe mem::at(base, nbase))) { set nbase += 1 }
+    }
+    let mut envp = Array(*u8).with_cap(nbase + c.env.len() + 1)
+    if custom {
+        if not c.clear_env {
+            // this program's entries, without the names c.env sets
+            for i in 0..nbase {
+                let p = *(#unsafe mem::at(base, i))
+                let e = #unsafe Str.from_ptr(p, #unsafe rt_strlen(p))
+                let mut kept = true
+                for o in c.env {
+                    if env_name(o) == env_name(e) then set kept = false
+                }
+                if kept then push(&mut envp, p)
+            }
+        }
+        for o in c.env {
+            push(&mut bufs, cstr(o))
+            push(&mut envp, bufs[bufs.len() - 1].ptr())
+        }
+        push(&mut envp, #cast(*u8, 0))
+    }
+
+    let mut fa = [FA_WORDS]int(fill = 0)
+    let mut attr = [ATTR_WORDS]int(fill = 0)
+    let mut sigs = [SIGSET_WORDS]int(fill = 0)
+    #unsafe c_fa_init(&mut fa[0])
+    #unsafe c_attr_init(&mut attr[0])
+    // the child starts with SIGPIPE at its default, whatever this program did with it
+    #unsafe c_sigemptyset(&mut sigs[0])
+    #unsafe c_sigaddset(&mut sigs[0], SIGPIPE)
+    #unsafe c_attr_sigdefault(&mut attr[0], &sigs[0])
+    #unsafe c_attr_flags(&mut attr[0], POSIX_SPAWN_SETSIGDEF)
+
+    let null = cstr("/dev/null")
+    let mut mine = [3]int(fill = -1)     // this program's end of each pipe
+    let mut theirs = [3]int(fill = -1)   // the child's end, closed here once it has started
+    let modes = [3]Stdio[c.stdin, c.stdout, c.stderr]
+    let mut piped = false
+    let mut failed = 0
+    for i in 0..3 {
+        if modes[i] as Stdio.{
+            Inherit then {}
+            Null    then #unsafe c_fa_open(&mut fa[0], i32(i), null.ptr(), O_RDWR, 0)
+            Pipe    then {
+                let mut fds = [2]i32(fill = -1)
+                if not make_pipe(&mut fds) {
+                    set failed = errno()
+                    break
+                }
+                // stdin: the child reads fds[0]; stdout and stderr: the child writes fds[1]
+                let child_end = if i == 0 then fds[0] else fds[1]
+                set theirs[i] = int(child_end)
+                set mine[i] = int(if i == 0 then fds[1] else fds[0])
+                #unsafe c_fa_dup2(&mut fa[0], child_end, i32(i))
+                set piped = true
+            }
+        }
+    }
+    if let d = c.dir {
+        let db = cstr(d)
+        push(&mut bufs, db)
+        #unsafe c_fa_chdir(&mut fa[0], bufs[bufs.len() - 1].ptr())   // glibc copies the path, macos may not
+    }
+    if piped then #unsafe c_signal(SIGPIPE, SIG_IGN)
+
+    let mut pid: i32 = 0
+    if failed == 0 {
+        let envs = if custom then envp.ptr() else #unsafe rt_environ()
+        set failed = int(#unsafe c_posix_spawnp(&mut pid, argv[0], &fa[0], &attr[0], argv.ptr(), envs))
+    }
+    #unsafe c_fa_destroy(&mut fa[0])
+    #unsafe c_attr_destroy(&mut attr[0])
+    for i in 0..3 {
+        if theirs[i] >= 0 then #unsafe c_close(i32(theirs[i]))
+    }
+    if failed != 0 {
+        for i in 0..3 {
+            if mine[i] >= 0 then #unsafe c_close(i32(mine[i]))
+        }
+        if failed == ENOENT then return err(NoProgram(program = c.program))
+        let m = #unsafe c_strerror(i32(failed))
+        return err(SpawnFailed(program = c.program, reason = fmt("{}", #unsafe Str.from_ptr(m, #unsafe rt_strlen(m)))))
+    }
+    return ok(Started(pid = int(pid), handle = 0, fds = mine))
+}
+
+// the Status once pid has ended; block: wait for it, else none while it runs
+fn reap(pid: int, handle: int, block: bool) -> ?Status {
+    let mut raw: i32 = 0
+    loop {
+        let r = #unsafe c_waitpid(i32(pid), &mut raw, if block then 0 else WNOHANG)
+        if r == 0 then return none
+        if r > 0 then break
+        if errno() != EINTR then return none
+    }
+    // the bits of wait(2): exited when the low 7 are 0, its code in the next 8; else the signal
+    let w = int(raw)
+    let sig = w & 127
+    if sig == 0 then return some(Status(code = (w >> 8) & 255, signal = 0))
+    return some(Status(code = -1, signal = sig))
+}
+
+fn terminate(pid: int, handle: int) { #unsafe c_kill(i32(pid), SIGKILL) }
+
+fn release(handle: int) {}
+
+// dir/name when it is a file this program may run; dir "" is name as it is
+fn find_exe(dir: Str, name: Str) -> ?Str {
+    let p = if dir.len() == 0 then name else fmt("{}/{}", dir, name)
+    if not os::is_file(p) then return none
+    let b = cstr(p)
+    if (#unsafe c_access(b.ptr(), X_OK)) != 0 then return none
+    return some(p)
+}

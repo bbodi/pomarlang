@@ -1,0 +1,18 @@
+// std/process on macos: the calls that differ from linux. macos has no pipe2.
+
+#link("pipe") extern fn c_pipe(fds: *mut i32) -> i32
+#link("fcntl") extern fn c_fcntl(fd: i32, cmd: i32, arg: i32) -> i32
+#link("__error") extern fn c_errno_location() -> *i32
+
+static F_SETFD: i32    = 2
+static FD_CLOEXEC: i32 = 1
+
+// a pipe whose ends a spawned program does not get, unless dup2 gives it one
+fn make_pipe(fds: *mut [2]i32) -> bool {
+    if (#unsafe c_pipe(&mut fds[0])) != 0 then return false
+    #unsafe c_fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+    #unsafe c_fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+    return true
+}
+
+fn errno() -> int { return int(*(#unsafe c_errno_location())) }

@@ -1,0 +1,369 @@
+// std/process on windows: CreateProcessW and pipes from kernel32. The parent's end of a pipe becomes a C
+// runtime descriptor, which is what os::File is here.
+import "std/strings"
+
+#link("CreatePipe") extern fn win_create_pipe(r: *mut int, w: *mut int, sa: *SecAttr, size: u32) -> i32
+#link("SetHandleInformation") extern fn win_set_handle_info(h: int, mask: u32, flags: u32) -> i32
+#link("GetStdHandle") extern fn win_get_std_handle(n: u32) -> int
+#link("GetCurrentProcess") extern fn win_current_process() -> int
+#link("DuplicateHandle") extern fn win_duplicate(
+    from: int,
+    h: int,
+    to: int,
+    out: *mut int,
+    access: u32,
+    inherit: i32,
+    opts: u32,
+) -> i32
+#link("CreateFileW") extern fn win_create_file(
+    name: *u8,
+    access: u32,
+    share: u32,
+    sa: *SecAttr,
+    disp: u32,
+    flags: u32,
+    tmpl: int,
+) -> int
+#link("CreateProcessW") extern fn win_create_process(
+    app: *u8,
+    line: *mut u8,
+    pa: int,
+    ta: int,
+    inherit: i32,
+    flags: u32,
+    env: *u8,
+    dir: *u8,
+    si: *StartupInfo,
+    pi: *mut ProcInfo,
+) -> i32
+#link("WaitForSingleObject") extern fn win_wait(h: int, ms: u32) -> u32
+#link("GetExitCodeProcess") extern fn win_exit_code(h: int, code: *mut u32) -> i32
+#link("TerminateProcess") extern fn win_terminate(h: int, code: u32) -> i32
+#link("CloseHandle") extern fn win_close(h: int) -> i32
+#link("GetLastError") extern fn win_last_error() -> u32
+#link("GetEnvironmentStringsW") extern fn win_env_strings() -> *u16
+#link("FreeEnvironmentStringsW") extern fn win_free_env(p: *u16) -> i32
+#link("MultiByteToWideChar") extern fn win_to_utf16(cp: u32, flags: u32, s: *u8, n: i32, w: *mut u8, wn: i32) -> i32
+#link("WideCharToMultiByte") extern fn win_to_utf8(
+    cp: u32,
+    flags: u32,
+    w: *u16,
+    wn: i32,
+    s: *mut u8,
+    n: i32,
+    def: int,
+    used: int,
+) -> i32
+#link("_open_osfhandle") extern fn c_open_osfhandle(h: int, flags: i32) -> i32
+
+struct SecAttr { len: u32, desc: int, inherit: i32 }
+
+struct StartupInfo {
+    cb:         u32,
+    reserved:   int,
+    desktop:    int,
+    title:      int,
+    x:          u32,
+    y:          u32,
+    xsize:      u32,
+    ysize:      u32,
+    xchars:     u32,
+    ychars:     u32,
+    fill:       u32,
+    flags:      u32,
+    show:       u16,
+    reserved2n: u16,
+    reserved2:  int,
+    std_in:     int,
+    std_out:    int,
+    std_err:    int,
+}
+
+struct ProcInfo { process: int, thread: int, pid: u32, tid: u32 }
+
+static CP_UTF8: u32                    = 65001
+static STD_HANDLES                     = [3]u32[0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4]   // STD_INPUT_HANDLE, OUTPUT, ERROR: -10, -11, -12
+static HANDLE_FLAG_INHERIT: u32        = 1
+static DUPLICATE_SAME_ACCESS: u32      = 2
+static GENERIC_READ_WRITE: u32         = 0xC0000000
+static FILE_SHARE_READ_WRITE: u32      = 3
+static OPEN_EXISTING: u32              = 3
+static INVALID_HANDLE                  = -1
+static STARTF_USESTDHANDLES: u32       = 0x100
+static CREATE_UNICODE_ENVIRONMENT: u32 = 0x400
+static WAIT_OBJECT_0: u32              = 0
+static INFINITE: u32                   = 0xFFFFFFFF
+static ERROR_FILE_NOT_FOUND: u32       = 2
+static ERROR_PATH_NOT_FOUND: u32       = 3
+static O_RDONLY: i32                   = 0
+
+static PATH_SEP: u8 = 59   // ';'
+
+// s as UTF-16 with extra zero bytes after it; s may hold nuls of its own
+fn wide_z(s: Str, extra: int) -> Array(u8) {
+    let mut b = Array(u8).with_len((2 * s.len()) + extra)
+    if s.len() > 0 then #unsafe win_to_utf16(CP_UTF8, 0, s.ptr(), i32(s.len()), &mut b[0], i32(s.len()))
+    return b
+}
+
+// the UTF-16 at p, n units, as UTF-8
+fn narrow(p: *u16, n: int) -> Str {
+    if n == 0 then return ""
+    let need = #unsafe win_to_utf8(CP_UTF8, 0, p, i32(n), mut #cast(*mut u8, 0), 0, 0, 0)
+    let mut b = Array(u8).with_len(int(need))
+    #unsafe win_to_utf8(CP_UTF8, 0, p, i32(n), &mut b[0], need, 0, 0)
+    return Str.from_bytes(b)
+}
+
+// the name of a NAME=value entry; a leading '=' is part of it (=C:=C:\dir)
+fn env_name(e: Str) -> Str {
+    for i in 1..e.len() {
+        if e[i] == 61 then return e.slice(0, i)
+    }
+    return e
+}
+
+// a as one word of a command line, the way the C runtime's argv parser reads it back
+fn quote_arg(out: *mut String, a: Str) {
+    let mut plain = a.len() > 0
+    for i in 0..a.len() {
+        let b = a[i]
+        if (b == 32) or (b == 9) or (b == 10) or (b == 11) or (b == 34) then set plain = false
+    }
+    if plain {
+        (mut out).push_str(a)
+        return
+    }
+    (mut out).push(34)
+    let mut slashes = 0
+    for i in 0..a.len() {
+        let b = a[i]
+        if b == 92 {
+            set slashes += 1
+            continue
+        }
+        // backslashes before a quote are doubled, and the quote escaped; elsewhere they stay as they are
+        let n = if b == 34 then (2 * slashes) + 1 else slashes
+        for k in 0..n { (mut out).push(92) }
+        (mut out).push(b)
+        set slashes = 0
+    }
+    for k in 0..(2 * slashes) { (mut out).push(92) }   // before the closing quote: doubled
+    (mut out).push(34)
+}
+
+fn is_relative(p: Str) -> bool {
+    if p.len() == 0 then return true
+    if (p[0] == 47) or (p[0] == 92) then return false
+    return not ((p.len() > 1) and (p[1] == 58))   // C:
+}
+
+// the environment block CreateProcessW takes: NAME=value entries with a nul after each, and one more
+fn env_block(c: *Cmd) -> Array(u8) {
+    let mut entries = Array(Str).with_cap(0)
+    if not c.clear_env {
+        let base = #unsafe win_env_strings()
+        // count first, so the Array has room
+        let mut n = 0
+        let mut i = 0
+        loop {
+            if *(#unsafe mem::at(base, i)) == 0 then break
+            while *(#unsafe mem::at(base, i)) != 0 { set i += 1 }
+            set i += 1
+            set n += 1
+        }
+        set entries = Array(Str).with_cap(n + c.env.len())
+        set i = 0
+        loop {
+            if *(#unsafe mem::at(base, i)) == 0 then break
+            let from = i
+            while *(#unsafe mem::at(base, i)) != 0 { set i += 1 }
+            let e = narrow(#unsafe mem::at(base, from), i - from)
+            set i += 1
+            let mut kept = true
+            for o in c.env {
+                if strings::equal_fold(env_name(o), env_name(e)) then set kept = false   // names ignore case here
+            }
+            if kept then push(&mut entries, e)
+        }
+        #unsafe win_free_env(base)
+    } else {
+        set entries = Array(Str).with_cap(c.env.len())
+    }
+    for o in c.env { push(&mut entries, o) }
+    let mut size = 1
+    for e in entries { set size += e.len() + 1 }
+    let mut all = String.with_cap(size)
+    for e in entries {
+        (&mut all).push_str(e)
+        (&mut all).push(0)
+    }
+    // the last nul ends the block; an empty block is two
+    return wide_z(all.as_str(), if entries.len() == 0 then 4 else 2)
+}
+
+fn start(c: *Cmd) -> Started or SpawnError {
+    // the program is found here, not by CreateProcessW, which would look in the working folder first
+    let mut exe = c.program
+    if let d = c.dir {
+        if is_relative(c.program) and (strings::contains_byte(c.program, 47) or strings::contains_byte(c.program, 92)) {
+            set exe = fmt("{}/{}", d, c.program)
+        }
+    }
+    let found = which(exe) orelse { return err(NoProgram(program = c.program)) }
+
+    let mut size = (2 * c.program.len()) + 3
+    for a in c.args { set size += (2 * a.len()) + 3 }
+    let mut line = String.with_cap(size)
+    quote_arg(&mut line, c.program)
+    for a in c.args {
+        (&mut line).push(32)
+        quote_arg(&mut line, a)
+    }
+
+    let sa = SecAttr(len = 24, desc = 0, inherit = 1)
+    let me = #unsafe win_current_process()
+    let nul = wide_z("NUL", 2)
+    let mut mine = [3]int(fill = -1)    // this program's end of each pipe
+    let mut theirs = [3]int(fill = 0)   // the handles the child gets, closed here once it has started
+    let modes = [3]Stdio[c.stdin, c.stdout, c.stderr]
+    let mut failed: u32 = 0
+    for i in 0..3 {
+        if modes[i] as Stdio.{
+            Inherit then {
+                // the child gets a copy that it may inherit; this program's own may not be inheritable
+                let h = #unsafe win_get_std_handle(STD_HANDLES[i])
+                if (h != 0) and (h != INVALID_HANDLE) {
+                    let mut d = 0
+                    if (#unsafe win_duplicate(me, h, me, &mut d, 0, 1, DUPLICATE_SAME_ACCESS)) !=
+                        0 then set theirs[i] = d
+                }
+            }
+            Null then {
+                let h = #unsafe win_create_file(
+                    nul.ptr(),
+                    GENERIC_READ_WRITE,
+                    FILE_SHARE_READ_WRITE,
+                    sa,
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                )
+                if h == INVALID_HANDLE {
+                    set failed = #unsafe win_last_error()
+                    break
+                }
+                set theirs[i] = h
+            }
+            Pipe then {
+                let mut r = 0
+                let mut w = 0
+                if (#unsafe win_create_pipe(&mut r, &mut w, sa, 0)) == 0 {
+                    set failed = #unsafe win_last_error()
+                    break
+                }
+                // stdin: the child reads r; stdout and stderr: the child writes w
+                let child_end = if i == 0 then r else w
+                let my_end = if i == 0 then w else r
+                #unsafe win_set_handle_info(my_end, HANDLE_FLAG_INHERIT, 0)
+                set theirs[i] = child_end
+                set mine[i] = my_end
+            }
+        }
+    }
+
+    let mut pi = ProcInfo(process = 0, thread = 0, pid = 0, tid = 0)
+    if failed == 0 {
+        let si = StartupInfo(
+            cb         = 104,
+            reserved   = 0,
+            desktop    = 0,
+            title      = 0,
+            x          = 0,
+            y          = 0,
+            xsize      = 0,
+            ysize      = 0,
+            xchars     = 0,
+            ychars     = 0,
+            fill       = 0,
+            flags      = STARTF_USESTDHANDLES,
+            show       = 0,
+            reserved2n = 0,
+            reserved2  = 0,
+            std_in     = theirs[0],
+            std_out    = theirs[1],
+            std_err    = theirs[2],
+        )
+        let app = wide_z(found, 2)
+        let mut cmdline = wide_z(line.as_str(), 2)   // CreateProcessW may write to it
+        let custom = c.clear_env or (c.env.len() > 0)
+        let env = if custom then env_block(c) else Array(u8).with_len(0)
+        let dir = wide_z(c.dir orelse "", 2)
+        let null = #cast(*u8, 0)
+        let mut dirp = null
+        if let d = c.dir { set dirp = dir.ptr() }
+        let ok = #unsafe win_create_process(
+            app.ptr(),
+            &mut cmdline[0],
+            0,
+            0,
+            1,
+            CREATE_UNICODE_ENVIRONMENT,
+            if custom then env.ptr() else null,
+            dirp,
+            si,
+            &mut pi,
+        )
+        if ok == 0 then set failed = #unsafe win_last_error()
+    }
+    for i in 0..3 {
+        if theirs[i] != 0 then #unsafe win_close(theirs[i])
+    }
+    if failed != 0 {
+        for i in 0..3 {
+            if mine[i] != -1 then #unsafe win_close(mine[i])
+        }
+        if (failed == ERROR_FILE_NOT_FOUND) or (failed == ERROR_PATH_NOT_FOUND) then return err(NoProgram(
+            program = c.program,
+        ))
+        return err(SpawnFailed(program = c.program, reason = fmt("windows error {}", failed)))
+    }
+    #unsafe win_close(pi.thread)
+    let mut fds = [3]int(fill = -1)
+    for i in 0..3 {
+        if mine[i] != -1 then set fds[i] = int(#unsafe c_open_osfhandle(mine[i], if i == 0 then 0 else O_RDONLY))
+    }
+    return ok(Started(pid = int(pi.pid), handle = pi.process, fds = fds))
+}
+
+// the Status once the process has ended; block: wait for it, else none while it runs
+fn reap(pid: int, handle: int, block: bool) -> ?Status {
+    if (#unsafe win_wait(handle, if block then INFINITE else 0)) != WAIT_OBJECT_0 then return none
+    let mut code: u32 = 0
+    #unsafe win_exit_code(handle, &mut code)
+    return some(Status(code = int(#bitcast(i32, code)), signal = 0))
+}
+
+fn terminate(pid: int, handle: int) { #unsafe win_terminate(handle, 1) }
+
+fn release(handle: int) { #unsafe win_close(handle) }
+
+// dir/name when it is a file; without an extension, name.exe and name.com are tried instead
+fn find_exe(dir: Str, name: Str) -> ?Str {
+    let p = if dir.len() == 0 then name else fmt("{}/{}", dir, name)
+    let mut has_ext = false
+    for i in 0..name.len() {
+        let b = name[i]
+        if (b == 47) or (b == 92) then set has_ext = false
+        if b == 46 then set has_ext = true
+    }
+    if has_ext {
+        if os::is_file(p) then return some(p)
+        return none
+    }
+    let exe = fmt("{}.exe", p)
+    if os::is_file(exe) then return some(exe)
+    let com = fmt("{}.com", p)
+    if os::is_file(com) then return some(com)
+    return none
+}

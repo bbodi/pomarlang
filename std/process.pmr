@@ -1,0 +1,236 @@
+// Other programs: start them, talk to them through pipes, wait for them. `import "std/process"`.
+//
+//     let o = process::output(process::cmd("git", ["status", "--porcelain"])) orelse e { ... }
+//     if not o.status.success() then println("{}", Str.from_bytes(o.stderr))
+//
+//     let mut c = process::program("clangd")
+//     set c.stdin = process::Stdio.Pipe
+//     set c.stdout = process::Stdio.Pipe
+//     let own child = process::spawn(c) orelse e { ... }
+//     let own to = process::take_stdin(&mut child)      // an os::File: os::write, os::close
+//     let own from = process::take_stdout(&mut child)   // os::read, os::lines; may go to a thread
+//     ...
+//     os::close(own to)                                 // the child reads the end of its input
+//     process::wait(own child)
+//
+// The program gets its arguments as they are: there is no shell, so nothing is split, quoted or
+// expanded. Write cmd("sh", ["-c", line]) for a shell and quote line yourself.
+//
+// A Child is own and ends with wait, so none is left behind as a zombie. Its pipes are os::File values,
+// taken out of it; wait closes the ones still in it. A program that exits with a code other than 0 is not
+// an error: its Status says so.
+//
+// Under linux and macos a spawn with a pipe makes this program ignore SIGPIPE, so writing to a child that
+// ended is a WriteFailed instead of the end of this program; the child itself gets the default back.
+// Under windows a program without an extension is looked for as .exe and .com: run a .bat or .cmd through
+// cmd /c. Under wasm there are no processes: spawn, run and output give SpawnFailed.
+//
+// What differs by OS is in process_unix.pmr (with process_linux.pmr and process_macos.pmr),
+// process_windows.pmr and process_wasm.pmr. Each declares: start, reap, terminate, release, find_exe and
+// PATH_SEP.
+import "std/os"
+import "std/thread"
+
+// No program of that name: not on PATH, or no file at the path given.
+pub error NoProgram { program: Str }
+
+// The OS could not start the program; reason is its message.
+pub error SpawnFailed { program: Str, reason: Str }
+
+pub error SpawnError = NoProgram | SpawnFailed
+
+// Where a stream of the child goes: this program's own, a pipe to take with take_stdin and the others,
+// or nowhere (/dev/null, NUL).
+pub union Stdio { Inherit, Pipe, Null }
+
+// What to run. Make one with cmd and set the fields that differ.
+pub struct Cmd {
+    pub program:   Str,          // a path, or a name looked up on this program's PATH
+    pub args:      Array(Str),   // without the program name
+    pub dir:       ?Str,         // the child's working folder; none: this program's. A relative program path starts there
+    pub env:       Array(Str),   // NAME=value entries, set on top of this program's environment
+    pub clear_env: bool,         // true: the child gets env and nothing else
+    pub stdin:     Stdio,
+    pub stdout:    Stdio,
+    pub stderr:    Stdio,
+}
+
+// How a program ended: code is its exit code, or -1 when signal (linux and macos) ended it.
+pub struct Status { pub code: int, pub signal: int }
+
+// What output collected.
+pub struct Output { pub status: Status, pub stdout: Array(u8), pub stderr: Array(u8) }
+
+// A running program. Own: it ends with wait, on every path.
+pub own struct Child {
+    pid:    int,
+    handle: int,    // the process handle under windows, 0 elsewhere
+    done:   bool,   // reaped already by poll; status holds the result
+    status: Status,
+    stdin:  ?os::File,
+    stdout: ?os::File,
+    stderr: ?os::File,
+}
+
+// What start gives: pid, handle and the parent's end of each pipe, -1 where there is none.
+struct Started { pid: int, handle: int, fds: [3]int }
+
+// The program with its arguments, everything Inherit, no folder or environment changes.
+pub fn cmd(program: Str, args: *[Str]) -> Cmd {
+    let mut a = Array(Str).with_cap(args.len())
+    for x in args { push(&mut a, x) }
+    return Cmd(
+        program   = program,
+        args      = a,
+        dir       = none,
+        env       = Array(Str).with_cap(0),
+        clear_env = false,
+        stdin     = Stdio.Inherit,
+        stdout    = Stdio.Inherit,
+        stderr    = Stdio.Inherit,
+    )
+}
+
+// The program with no arguments: cmd(program, []) cannot say the type of an empty list.
+pub fn program(name: Str) -> Cmd {
+    let none_yet = Array(Str).with_cap(0)
+    return cmd(name, none_yet)
+}
+
+// Adds one argument.
+pub fn arg(c: *mut Cmd, a: Str) { add(&mut c.args, a) }
+
+// Sets an environment variable for the child.
+pub fn set_env(c: *mut Cmd, name: Str, value: Str) { add(&mut c.env, fmt("{}={}", name, value)) }
+
+// push, with room made first when the Array is full
+fn add(a: *mut Array(Str), s: Str) {
+    if a.len() == a.cap() then (mut a).grow((2 * a.cap()) + 4)
+    push(mut a, s)
+}
+
+// Starts the program. The pipes it asked for are open in the Child: take them before wait.
+pub fn spawn(c: *Cmd) -> Child or SpawnError {
+    let s = start(c) orelse e { return err(e) }
+    return Child(
+        pid    = s.pid,
+        handle = s.handle,
+        done   = false,
+        status = Status(code = 0, signal = 0),
+        stdin  = pipe_file(s.fds[0], "stdin", c.program),
+        stdout = pipe_file(s.fds[1], "stdout", c.program),
+        stderr = pipe_file(s.fds[2], "stderr", c.program),
+    )
+}
+
+fn pipe_file(fd: int, which: Str, program: Str) -> ?os::File {
+    if fd < 0 then return none
+    return some(#unsafe os::from_handle(fd, fmt("{} of {}", which, program)))
+}
+
+// The pipe to the child's standard input. Close it to end the child's input. Panics when stdin was not
+// Stdio.Pipe or was taken already.
+pub fn take_stdin(c: *mut Child) -> os::File {
+    let own f = take(&mut c.stdin) orelse { panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)") }
+    return f
+}
+
+// The pipe from the child's standard output. Panics as take_stdin does.
+pub fn take_stdout(c: *mut Child) -> os::File {
+    let own f = take(&mut c.stdout) orelse { panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)") }
+    return f
+}
+
+// The pipe from the child's standard error. Panics as take_stdin does.
+pub fn take_stderr(c: *mut Child) -> os::File {
+    let own f = take(&mut c.stderr) orelse { panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)") }
+    return f
+}
+
+// The child's process id.
+pub fn pid(c: *Child) -> int { return c.pid }
+
+// Ends the child at once: SIGKILL, TerminateProcess. Nothing happens when it has ended already.
+// wait for it after.
+pub fn kill(c: *mut Child) {
+    if not c.done then terminate(c.pid, c.handle)
+}
+
+// The child's Status when it has ended, none while it runs. Never waits.
+pub fn poll(c: *mut Child) -> ?Status {
+    if c.done then return some(c.status)
+    if let s = reap(c.pid, c.handle, false) {
+        set c.done = true
+        set c.status = s
+        return some(s)
+    }
+    return none
+}
+
+// Waits for the child to end, closes the pipes still in it, and gives its Status.
+pub fn wait(own c: Child) -> Status {
+    // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
+    if let f = take(&mut c.stdin) { os::close(own f) }
+    if let f = take(&mut c.stdout) { os::close(own f) }
+    if let f = take(&mut c.stderr) { os::close(own f) }
+    let mut st = c.status
+    if not c.done {
+        let s = reap(c.pid, c.handle, true) orelse { panic("process::wait: the OS lost the child") }
+        set st = s
+    }
+    release(c.handle)
+    #unsafe forget(own c)
+    return st
+}
+
+// Runs the program with its streams as c says and waits for it.
+pub fn run(c: *Cmd) -> Status or SpawnError {
+    let own ch = spawn(c) orelse e { return err(e) }
+    return ok(wait(own ch))
+}
+
+// Runs the program and collects its standard output and error; stdin is as c says, Inherit unless set.
+pub fn output(c: *Cmd) -> Output or SpawnError {
+    let mut cc = *c
+    set cc.stdout = Stdio.Pipe
+    set cc.stderr = Stdio.Pipe
+    let own ch = spawn(cc) orelse e { return err(e) }
+    // stderr drains on a thread of its own: reading one pipe to its end while the child fills the
+    // other would leave both waiting
+    let own errs = thread::spawn(drain, own take_stderr(&mut ch))
+    let own outp = take_stdout(&mut ch)
+    let out = drain(own outp)
+    let errb = thread::join(own errs)
+    let st = wait(own ch)
+    return ok(Output(status = st, stdout = out, stderr = errb))
+}
+
+// everything in the pipe up to its end; a read error ends it as the end does
+fn drain(own f: os::File) -> Array(u8) {
+    let r = os::read_all(&mut f) orelse Array(u8).with_len(0)
+    os::close(own f)
+    return r
+}
+
+// The path of the program as spawn would find it: a name with a slash as it is when a file is there,
+// else the first match on PATH. Under windows a name without an extension is tried as .exe and .com.
+pub fn which(program: Str) -> ?Str {
+    if program.len() == 0 then return none
+    for i in 0..program.len() {
+        if (program[i] == 47) or (program[i] == 92) then return find_exe("", program)   // '/' or '\'
+    }
+    let path = os::getenv("PATH") orelse { return none }
+    let mut i = 0
+    while i <= path.len() {
+        let mut j = i
+        while (j < path.len()) and (path[j] != PATH_SEP) { set j += 1 }
+        if j > i {
+            if let p = find_exe(path.slice(i, j), program) { return some(p) }
+        }
+        set i = j + 1
+    }
+    return none
+}
+
+// The program exited with 0: st.success().
+pub fn success(st: Status) -> bool { return (st.code == 0) and (st.signal == 0) }
