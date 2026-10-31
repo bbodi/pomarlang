@@ -1,0 +1,25 @@
+// A user's own Pool, Handle, make, insert, remove, has and index in their own module work as written, next
+// to the builtin pool::Pool of std/pool, which only its module name reaches.
+import "std/pool"
+
+struct Handle { slot: int }
+struct Pool[T] { items: Array(T), live: int }
+
+fn make[T](cap: int) -> Pool(T) { return Pool(items = Array(T).with_cap(cap), live = 0) }
+fn insert[T](p: *mut Pool(T), own x: T) -> Handle {
+    push(&mut p.items, own x)
+    set p.live += 1
+    return Handle(slot = p.live - 1)
+}
+fn has[T](p: *Pool(T), h: Handle) -> bool { return (h.slot >= 0) and (h.slot < p.live) }
+fn index[T](p: *Pool(T), h: Handle) -> *T { return &p.items[h.slot] }
+
+fn main() {
+    let mut mine: Pool(int) = make(4)
+    let h = insert(&mut mine, 42)
+    let h2 = (&mut mine).insert(7)
+    println("mine {} {} {} {}", mine[h], mine[h2], has(&mine, h2), h2.slot)
+    let mut theirs: pool::Pool(int) = pool::make(4)
+    let t = pool::insert(&mut theirs, 5)
+    println("theirs {} {} {}", theirs[t], theirs.len(), t.slot())
+}

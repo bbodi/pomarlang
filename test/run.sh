@@ -66,6 +66,13 @@ rel=$(tail -n 1 "$tmp/release.out")
 rp=${rel%% passed*}
 rf=${rel#*, }; rf=${rf%% failed*}
 case "$rp$rf" in *[!0-9]*|"") echo "FAIL test/release.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+rp)); fail=$((fail+rf)) ;; esac
+# wasm: a few programs again under node (skipped without `make wasm` and node)
+sh test/wasm.sh > "$tmp/wasm.out" 2>&1
+sed '$d' "$tmp/wasm.out" | grep -v '^$'
+wr=$(tail -n 1 "$tmp/wasm.out")
+wp=${wr%% passed*}
+wf=${wr#*, }; wf=${wf%% failed*}
+case "$wp$wf" in *[!0-9]*|"") echo "FAIL test/wasm.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
