@@ -1,23 +1,23 @@
 import "std/os"
 
 fn leaks(path: Str) {
-    let own f = os::open(path) orelse e { return } // error: f not consumed at end of scope
+    let own f = os::open(path) orelse e { return }   // error: f not consumed at end of scope
     println("{}", os::size(&f))
 }
 
 fn twice(path: Str) {
     let own f = os::open(path) orelse e { return }
     os::close(own f)
-    os::close(own f) // error: use of consumed path f
+    os::close(own f)   // error: use of consumed path f
 }
 
 fn dropped(path: Str) {
-    os::create(path) // error: result not consumed
+    os::create(path)   // error: result not consumed
 }
 
 fn early(path: Str) -> Nothing or os::FsError {
     let own f = os::create(path) orelse e { return err(e) }
-    os::write(&mut f, "x") orelse e { return err(e) } // error: f not consumed before return
+    os::write(&mut f, "x") orelse e { return err(e) }   // error: f not consumed before return
     os::close(own f)
     return ok()
 }

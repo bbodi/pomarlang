@@ -2,15 +2,60 @@
 // load/decode give an own Image that must be freed with image::free.
 #c_source("c/impl_image.c", include = "c")
 
-#link("stbi_load_from_memory") pub extern fn load_from_memory(buf: *u8, len: i32, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut u8
-#link("stbi_load") pub extern fn load_c(filename: *u8, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut u8
-#link("stbi_load_16_from_memory") pub extern fn load_16_from_memory(buf: *u8, len: i32, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut u16
-#link("stbi_load_16") pub extern fn load_16_c(filename: *u8, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut u16
-#link("stbi_loadf_from_memory") pub extern fn loadf_from_memory(buf: *u8, len: i32, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut f32
-#link("stbi_loadf") pub extern fn loadf_c(filename: *u8, x: *mut i32, y: *mut i32, comp: *mut i32, req_comp: i32) -> *mut f32
+#link("stbi_load_from_memory") pub extern fn load_from_memory(
+    buf: *u8,
+    len: i32,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut u8
+#link("stbi_load") pub extern fn load_c(
+    filename: *u8,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut u8
+#link("stbi_load_16_from_memory") pub extern fn load_16_from_memory(
+    buf: *u8,
+    len: i32,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut u16
+#link("stbi_load_16") pub extern fn load_16_c(
+    filename: *u8,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut u16
+#link("stbi_loadf_from_memory") pub extern fn loadf_from_memory(
+    buf: *u8,
+    len: i32,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut f32
+#link("stbi_loadf") pub extern fn loadf_c(
+    filename: *u8,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+    req_comp: i32,
+) -> *mut f32
 #link("stbi_is_hdr_from_memory") pub extern fn is_hdr_from_memory(buf: *u8, len: i32) -> i32
 #link("stbi_is_16_bit_from_memory") pub extern fn is_16_bit_from_memory(buf: *u8, len: i32) -> i32
-#link("stbi_info_from_memory") pub extern fn info_from_memory(buf: *u8, len: i32, x: *mut i32, y: *mut i32, comp: *mut i32) -> i32
+#link("stbi_info_from_memory") pub extern fn info_from_memory(
+    buf: *u8,
+    len: i32,
+    x: *mut i32,
+    y: *mut i32,
+    comp: *mut i32,
+) -> i32
 #link("stbi_info") pub extern fn info_c(filename: *u8, x: *mut i32, y: *mut i32, comp: *mut i32) -> i32
 #link("stbi_failure_reason") pub extern fn failure_reason_c() -> *u8
 #link("stbi_image_free") pub extern fn image_free(p: *u8)
@@ -21,18 +66,18 @@
 #link("rt_strlen") extern fn c_strlen(p: *u8) -> int
 
 // Channel counts for req_comp (0 keeps the file's own).
-pub static GREY: i32 = 1
+pub static GREY: i32       = 1
 pub static GREY_ALPHA: i32 = 2
-pub static RGB: i32 = 3
-pub static RGBA: i32 = 4
+pub static RGB: i32        = 3
+pub static RGBA: i32       = 4
 
 pub error LoadFailed { reason: Str }
 
 pub own struct Image {
-    px: *u8           // malloc'd by stb, w * h * channels bytes, rows top to bottom
-    pub w: int
-    pub h: int
-    pub channels: int
+    px:           *u8,   // malloc'd by stb, w * h * channels bytes, rows top to bottom
+    pub w:        int,
+    pub h:        int,
+    pub channels: int,
 }
 
 fn reason() -> Str {
@@ -54,7 +99,14 @@ pub fn decode(bytes: *[u8], want: int) -> Image or LoadFailed {
     let mut y: i32 = 0
     let mut c: i32 = 0
     if bytes.len() == 0 then return err(LoadFailed(reason = "empty input"))
-    let mut px = #unsafe load_from_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut x, &mut y, &mut c, #cast(i32, want))
+    let mut px = #unsafe load_from_memory(
+        bytes.ptr(),
+        #cast(i32, bytes.len()),
+        &mut x,
+        &mut y,
+        &mut c,
+        #cast(i32, want),
+    )
     return wrap(px, x, y, c, want)
 }
 

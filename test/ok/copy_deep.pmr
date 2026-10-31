@@ -29,7 +29,12 @@ fn sum(a: Array(int)) -> int {
 fn copied_out(n: int) -> Outer {
     let mut result = Outer(id = 0, inner = make_inner("", 0), label = String.with_cap(1), extra = none)
     arena {
-        let o = Outer(id = n, inner = make_inner(fmt("t{}", n), n), label = fmt("L{}", n), extra = some(make_inner(fmt("x{}", n), n * 10)))
+        let o = Outer(
+            id    = n,
+            inner = make_inner(fmt("t{}", n), n),
+            label = fmt("L{}", n),
+            extra = some(make_inner(fmt("x{}", n), n * 10)),
+        )
         set result = copy(o)
     }
     return result
@@ -60,7 +65,11 @@ fn main() {
     if let e = c2.extra { println("2 extra {} {} {}", e.tag, e.nums[0], e.nums[1]) }
     let none_o = Outer(id = 3, inner = make_inner("n", 0), label = fmt("{}", 0), extra = none)
     let c2n = copy(none_o)
-    if let e = c2n.extra { println("2n wrong {}", e.tag) } else { println("2n none ok {}", c2n.id) }
+    if let e = c2n.extra {
+        println("2n wrong {}", e.tag)
+    } else {
+        println("2n none ok {}", c2n.id)
+    }
 
     // 3. Arrays of Str, Maybe(Str), arrays of arrays
     let mut names = Names(list = Array(Str).with_cap(3), best = some("top"))
@@ -84,7 +93,15 @@ fn main() {
     let c4 = copy(items)
     set items[0].nums[0] = 111
     set items[1].tag = "changed"
-    println("4 orig {} {} copy {} {} {} {}", items[0].nums[0], items[1].tag, c4[0].nums[0], c4[1].tag, c4[1].nums[1], len(c4))
+    println(
+        "4 orig {} {} copy {} {} {} {}",
+        items[0].nums[0],
+        items[1].tag,
+        c4[0].nums[0],
+        c4[1].tag,
+        c4[1].nums[1],
+        len(c4),
+    )
 
     // 5. unions: each variant, in a struct and in an array
     let mut h = Holder(shape = Shape.Poly(points = nums(7, 8), name = "tri"), shapes = Array(Shape).with_cap(4))
@@ -99,10 +116,10 @@ fn main() {
     if c5.shape as Shape.Poly { println("5 shape {} {} {}", c5.shape.name, c5.shape.points[0], c5.shape.points[1]) }
     for i, s in c5.shapes {
         if s as Shape.{
-            Empty then println("5 [{}] empty", i)
+            Empty  then println("5 [{}] empty", i)
             Circle then println("5 [{}] circle {.1}", i, s.value)
-            Named then println("5 [{}] named {}", i, s.value)
-            Poly then println("5 [{}] poly {} {} {}", i, s.name, s.points[0], s.points[1])
+            Named  then println("5 [{}] named {}", i, s.value)
+            Poly   then println("5 [{}] poly {} {} {}", i, s.name, s.points[0], s.points[1])
         }
     }
 
@@ -119,7 +136,11 @@ fn main() {
     put(&mut t.by_id, 9, "nine")
     if let v = get(c6.by_name, "a") { println("6 copy a {} {}", v[0], v[1]) }
     if let v = get(t.by_name, "a") { println("6 orig a {}", v[0]) }
-    if let v = get(c6.by_name, "c") { println("6 wrong c {}", v[0]) } else { println("6 copy has no c, has b: {}", has(c6.by_name, "b")) }
+    if let v = get(c6.by_name, "c") {
+        println("6 wrong c {}", v[0])
+    } else {
+        println("6 copy has no c, has b: {}", has(c6.by_name, "b"))
+    }
     if let v = get(c6.by_id, 1) { println("6 copy id1 {}", v) }
     if let v = get(t.by_id, 1) { println("6 orig id1 {}", v) }
     println("6 sizes copy {} {} orig {} {}", len(c6.by_name), len(c6.by_id), len(t.by_name), len(t.by_id))

@@ -4,32 +4,32 @@ union Shape { Dot, Circle: f64, Rect { w: int, h: int } }
 union Wrapper { Plain: Shape, Tagged { color: Color, shape: Shape }, Nothing }
 
 struct Sprite {
-    id: int
-    color: Color
-    shape: Shape
-    inner: Wrapper
+    id:    int,
+    color: Color,
+    shape: Shape,
+    inner: Wrapper,
 }
 
 fn area(s: Shape) -> int {
     return if s as Shape.{
-        Dot then 0
+        Dot    then 0
         Circle then #cast(int, s.value * 2.0)
-        Rect then s.w * s.h
+        Rect   then s.w * s.h
     }
 }
 
 fn name(c: Color) -> Str {
     return if c as Color.{
-        Red then "red"
+        Red   then "red"
         Green then "green"
-        Blue then "blue"
+        Blue  then "blue"
     }
 }
 
 fn describe(w: Wrapper) -> int {
     return if w as Wrapper.{
-        Plain then area(w.value)
-        Tagged then area(w.shape) + 1000
+        Plain   then area(w.value)
+        Tagged  then area(w.shape) + 1000
         Nothing then -1
     }
 }
@@ -44,7 +44,10 @@ fn main() {
     let sprites = [
         Sprite(id = 1, color = Color.Red, shape = Shape.Dot, inner = Wrapper.Nothing),
         Sprite(id = 2, color = Color.Blue, shape = Shape.Rect(w = 3, h = 4), inner = Wrapper.Plain(Shape.Circle(2.5))),
-        Sprite(id = 3, color = Color.Green, shape = Shape.Circle(1.0), inner = Wrapper.Tagged(color = Color.Blue, shape = Shape.Rect(w = 2, h = 5)))
+        Sprite(id = 3, color = Color.Green, shape = Shape.Circle(1.0), inner = Wrapper.Tagged(
+            color = Color.Blue,
+            shape = Shape.Rect(w = 2, h = 5),
+        )),
     ]
     for s in sprites {
         println("{} {} {} {}", s.id, name(s.color), area(s.shape), describe(s.inner))

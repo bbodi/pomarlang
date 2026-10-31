@@ -8,13 +8,21 @@ static mut frame_no = 0
 
 fn show(e: web::Event) {
     if e as web::Event.{
-        Key then println("key {} down {} mods {}", e.code, e.down, e.mods)
-        MouseMove then println("move {} {}", e.x, e.y)
+        Key         then println("key {} down {} mods {}", e.code, e.down, e.mods)
+        MouseMove   then println("move {} {}", e.x, e.y)
         MouseButton then println("button {} down {} at {} {}", e.button, e.down, e.x, e.y)
-        Wheel then println("wheel {} {}", e.dx, e.dy)
-        Touch then println("touch {} {} at {} {}", e.id, if e.phase == web::TouchPhase.Start then "start" else if e.phase == web::TouchPhase.Move then "move" else "end", e.x, e.y)
+        Wheel       then println("wheel {} {}", e.dx, e.dy)
+        Touch       then println(
+            "touch {} {} at {} {}",
+            e.id,
+            if e.phase == web::TouchPhase.Start then "start"
+                else if e.phase == web::TouchPhase.Move then "move"
+                else "end",
+            e.x,
+            e.y,
+        )
         Resize then println("resize {} {}", e.w, e.h)
-        Focus then println("focus {}", e.value)
+        Focus  then println("focus {}", e.value)
     }
 }
 
@@ -43,7 +51,11 @@ fn main() {
     println("args {} {}", len(a), a[0])
     let b = os::read_file("data/hello.txt") orelse panic("no preloaded file")
     print("{}", Str.from_bytes(b))
-    if let m = os::read_file("data/missing.txt") { println("read a missing file") } else e { println("missing file: not found") }
+    if let m = os::read_file("data/missing.txt") {
+        println("read a missing file")
+    } else e {
+        println("missing file: not found")
+    }
     os::write_file("data/written.txt", "kept") orelse panic("cannot write")
     web::run(frame)
 }

@@ -20,16 +20,33 @@ fn add(own a: Acc, x: int) -> Acc {
 // builder steps: they take own Div and give it back, so a temporary needs no own mark
 struct Div { pad: int, col: bool, log: *mut Array(int) }
 fn div(log: *mut Array(int)) -> Div { return Div(pad = 0, col = false, log = log) }
-fn column(own d: Div) -> Div { set d.col = true; push(mut d.log, 1); return d }
-fn p(own d: Div, n: int) -> Div { set d.pad = n; push(mut d.log, n); return d }
+fn column(own d: Div) -> Div {
+    set d.col = true
+    push(mut d.log, 1)
+    return d
+}
+fn p(own d: Div, n: int) -> Div {
+    set d.pad = n
+    push(mut d.log, n)
+    return d
+}
 
-fn bump[T](own x: T, f: T) -> T { set x = f; return x }
+fn bump[T](own x: T, f: T) -> T {
+    set x = f
+    return x
+}
 
 // one generic body for both kinds: let own is fine when T turns out plain
-fn keep[T](own x: T) -> T { let own y = own x; return y }
+fn keep[T](own x: T) -> T {
+    let own y = own x
+    return y
+}
 
 own struct Ticket { id: int }
-fn punch(own t: Ticket) -> int { #unsafe forget(own t); return 1 }
+fn punch(own t: Ticket) -> int {
+    #unsafe forget(own t)
+    return 1
+}
 
 fn render(own b: Band) -> int {
     for y in b.y0..b.y1 { set b.px[y] = y * y }
@@ -49,7 +66,7 @@ fn main() {
 
     println("{}", bump(own 1, 2))
     let own t = keep(own Ticket(id = 5))
-    set t.id += 1                                      // an own binding is writable
+    set t.id += 1   // an own binding is writable
     println("{} {} {}", keep(own 3), t.id, punch(own t))
 
     let mut log = Array(int).with_cap(8)

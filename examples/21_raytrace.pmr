@@ -14,11 +14,11 @@ struct Vec3 { x: f32, y: f32, z: f32 }
 struct Sphere { center: Vec3, radius: f32, color: Vec3, shine: f32 }
 struct Hit { t: f32, point: Vec3, normal: Vec3, color: Vec3, shine: f32 }
 
-static WIDTH = 320
+static WIDTH  = 320
 static HEIGHT = 200
-static LIGHT = Vec3(x = 5.0, y = 8.0, z = -3.0)
-static SKY = Vec3(x = 0.55, y = 0.7, z = 0.95)
-static ZERO = Vec3(x = 0.0, y = 0.0, z = 0.0)
+static LIGHT  = Vec3(x = 5.0, y = 8.0, z = -3.0)
+static SKY    = Vec3(x = 0.55, y = 0.7, z = 0.95)
+static ZERO   = Vec3(x = 0.0, y = 0.0, z = 0.0)
 
 fn add(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x + b.x, y = a.y + b.y, z = a.z + b.z) }
 fn sub(a: Vec3, b: Vec3) -> Vec3 { return Vec3(x = a.x - b.x, y = a.y - b.y, z = a.z - b.z) }
@@ -44,8 +44,7 @@ fn trace(spheres: *[Sphere], origin: Vec3, dir: Vec3) -> ?Hit {
         let t: f32 = (0.0 - b) - sqrt(disc)
         if (t > 0.001) and (t < best.t) {
             let p = add(origin, scale(dir, t))
-            set best = Hit(t = t, point = p, normal = normalize(sub(p, s.center)),
-                           color = s.color, shine = s.shine)
+            set best = Hit(t = t, point = p, normal = normalize(sub(p, s.center)), color = s.color, shine = s.shine)
             set found = true
         }
     }
@@ -56,8 +55,7 @@ fn trace(spheres: *[Sphere], origin: Vec3, dir: Vec3) -> ?Hit {
             let p = add(origin, scale(dir, t))
             let check = ((#cast(i64, floor(p.x)) + #cast(i64, floor(p.z))) % 2) == 0
             let color = if check then Vec3(x = 0.9, y = 0.9, z = 0.9) else Vec3(x = 0.2, y = 0.25, z = 0.3)
-            set best = Hit(t = t, point = p, normal = Vec3(x = 0.0, y = 1.0, z = 0.0),
-                           color = color, shine = 0.15)
+            set best = Hit(t = t, point = p, normal = Vec3(x = 0.0, y = 1.0, z = 0.0), color = color, shine = 0.15)
             set found = true
         }
     }
@@ -90,14 +88,30 @@ fn to_byte(x: f32) -> u8 { return #cast(u8, clamp(x, 0.0, 1.0) * 255.0) }
 
 fn main() {
     let mut spheres = Array(Sphere).with_cap(4)
-    push(&mut spheres, Sphere(center = Vec3(x = 0.0, y = 0.0, z = 4.0), radius = 1.0,
-                              color = Vec3(x = 0.9, y = 0.2, z = 0.2), shine = 0.4))
-    push(&mut spheres, Sphere(center = Vec3(x = -2.2, y = -0.3, z = 5.0), radius = 0.7,
-                              color = Vec3(x = 0.2, y = 0.8, z = 0.3), shine = 0.1))
-    push(&mut spheres, Sphere(center = Vec3(x = 2.0, y = 0.2, z = 6.0), radius = 1.2,
-                              color = Vec3(x = 0.9, y = 0.85, z = 0.3), shine = 0.7))
-    push(&mut spheres, Sphere(center = Vec3(x = 0.6, y = -0.7, z = 2.6), radius = 0.3,
-                              color = Vec3(x = 0.3, y = 0.4, z = 0.95), shine = 0.0))
+    push(&mut spheres, Sphere(
+        center = Vec3(x = 0.0, y = 0.0, z = 4.0),
+        radius = 1.0,
+        color  = Vec3(x = 0.9, y = 0.2, z = 0.2),
+        shine  = 0.4,
+    ))
+    push(&mut spheres, Sphere(
+        center = Vec3(x = -2.2, y = -0.3, z = 5.0),
+        radius = 0.7,
+        color  = Vec3(x = 0.2, y = 0.8, z = 0.3),
+        shine  = 0.1,
+    ))
+    push(&mut spheres, Sphere(
+        center = Vec3(x = 2.0, y = 0.2, z = 6.0),
+        radius = 1.2,
+        color  = Vec3(x = 0.9, y = 0.85, z = 0.3),
+        shine  = 0.7,
+    ))
+    push(&mut spheres, Sphere(
+        center = Vec3(x = 0.6, y = -0.7, z = 2.6),
+        radius = 0.3,
+        color  = Vec3(x = 0.3, y = 0.4, z = 0.95),
+        shine  = 0.0,
+    ))
 
     // The pixels, row by row.
     let mut rgb = Array(u8).with_cap((WIDTH * HEIGHT) * 3)
@@ -125,7 +139,11 @@ fn main() {
     for b in header { push(&mut ppm, b) }
     for b in rgb { push(&mut ppm, b) }
     let mut ok = false
-    if let done = os::write_file("raytrace.ppm", as_str(ppm)) { set ok = true } else e { set ok = false }
+    if let done = os::write_file("raytrace.ppm", as_str(ppm)) {
+        set ok = true
+    } else e {
+        set ok = false
+    }
     println("wrote raytrace.ppm: {} ({} bytes)", ok, ppm.len())
     let saved = png::save("raytrace.png", WIDTH, HEIGHT, &rgb)
     eprintln("wrote raytrace.png: {}", saved)

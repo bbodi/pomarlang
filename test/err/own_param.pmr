@@ -6,13 +6,13 @@ fn fill(own b: Band) { set b.px[0] = 1 }
 fn close(own f: File) { #unsafe forget(own f) }
 fn open() -> File { return File(fd = 1) }
 fn look(b: Band) {
-    set b.px[0] = 1 // error: read-only, reached through a read-only value
+    set b.px[0] = 1   // error: read-only, reached through a read-only value
 }
 fn pass_on(b: Band) {
-    fill(own b) // error: read-only value cannot be passed by own: Band holds a *mut that fill could write through
+    fill(own b)   // error: read-only value cannot be passed by own: Band holds a *mut that fill could write through
 }
-fn by_ptr(own p: *mut Band) {} // error: p cannot be own: a pointer parameter only borrows
-fn by_block(own body: #block(x: int)) {} // error: body cannot be own: a #block parameter only borrows
+fn by_ptr(own p: *mut Band) {}             // error: p cannot be own: a pointer parameter only borrows
+fn by_block(own body: #block(x: int)) {}   // error: body cannot be own: a #block parameter only borrows
 
 struct Div { pad: int }
 fn div() -> Div { return Div(pad = 0) }
@@ -25,31 +25,31 @@ fn render(own b: Band) -> Band { return b }
 fn chains() {
     let x = div().column()
     let base = div()
-    let y = base.column() // error: column takes d by own, write column(own base)
-    let z = merge(div(), div()) // error: merge takes b by own, write merge(own ...)
-    let w = div().width() // error: width takes d by own, write width(own ...)
-    let m = div().maybe() // error: maybe takes d by own, write maybe(own ...)
+    let y = base.column()         // error: column takes d by own, write column(own base)
+    let z = merge(div(), div())   // error: merge takes b by own, write merge(own ...)
+    let w = div().width()         // error: width takes d by own, write width(own ...)
+    let m = div().maybe()         // error: maybe takes d by own, write maybe(own ...)
 }
 fn spawned() {
     let mut fb = Array(int).with_len(2)
-    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb)) // error: render takes b by own, write render(own ...)
+    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb))   // error: render takes b by own, write render(own ...)
     let b = thread::join(own t)
 }
 
 fn main() {
     let mut fb = Array(int).with_len(2)
     let mut b = Band(y0 = 0, px = &mut fb)
-    fill(b) // error: fill takes b by own, write fill(own b)
-    fill(Band(y0 = 1, px = &mut fb)) // error: fill takes b by own, write fill(own ...)
-    close(open()) // error: close takes f by own, write close(own ...)
+    fill(b)                            // error: fill takes b by own, write fill(own b)
+    fill(Band(y0 = 1, px = &mut fb))   // error: fill takes b by own, write fill(own ...)
+    close(open())                      // error: close takes f by own, write close(own ...)
     let ro = Band(y0 = 0, px = &mut fb)
-    fill(own ro) // error: read-only value cannot be passed by own
+    fill(own ro)                       // error: read-only value cannot be passed by own
 }
 
 fn lets() {
-    let f = open() // error: File is own, write let own f
+    let f = open()       // error: File is own, write let own f
     close(own f)
-    let mut g = open() // error: File is own, write let own g
+    let mut g = open()   // error: File is own, write let own g
     close(own g)
-    let own n = 1 // error: int is plain: write let n or let mut n
+    let own n = 1        // error: int is plain: write let n or let mut n
 }

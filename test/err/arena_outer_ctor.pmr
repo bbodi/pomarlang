@@ -2,14 +2,14 @@
 struct Font { name: Str, size: int }
 struct Face { font: Font, tag: Str }
 union Shape {
-    Empty
-    Named: Str
+    Empty,
+    Named: Str,
 }
 
 fn leak_return(s: Str) -> Font {
     arena {
         let tmp = fmt("{}!", s)
-        return Font(name = tmp.as_str(), size = 1) // error: cannot leave it
+        return Font(name = tmp.as_str(), size = 1)   // error: cannot leave it
     }
 }
 
@@ -23,20 +23,20 @@ fn main() {
         let inner = tmp.as_str()
         let copied = copy(tmp.as_str())
         // one field not copied
-        set outer = Font(name = inner, size = 1) // error: cannot leave it
+        set outer = Font(name = inner, size = 1)                                 // error: cannot leave it
         // mixed: a copied field and an inner one
         let f = Face(font = Font(name = copied, size = 1), tag = inner)
-        set outer = f.font // error: cannot leave it
-        push(&mut shapes, Shape.Named(inner)) // error: cannot leave it
+        set outer = f.font                                                       // error: cannot leave it
+        push(&mut shapes, Shape.Named(inner))                                    // error: cannot leave it
         // a let of an inner value stays inner
         let held = Font(name = inner, size = 2)
-        set outer = held // error: cannot leave it
-        set maybe = some(inner) // error: cannot leave it
+        set outer = held                                                         // error: cannot leave it
+        set maybe = some(inner)                                                  // error: cannot leave it
         // a mutable binding may be reassigned to an inner value, so it stays inner
         let mut m = copied
         set m = inner
-        set maybe = some(m) // error: cannot leave it
+        set maybe = some(m)                                                      // error: cannot leave it
         // a nested struct with one inner field
-        set outer = Face(font = Font(name = inner, size = 1), tag = base).font // error: cannot leave it
+        set outer = Face(font = Font(name = inner, size = 1), tag = base).font   // error: cannot leave it
     }
 }

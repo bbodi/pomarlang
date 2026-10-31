@@ -46,9 +46,9 @@ struct Float4 { x: f32, y: f32, z: f32, w: f32 }
 fn float2(x: f32, y: f32) -> Float2 { return Float2(x = x, y = y) }
 fn float3(x: f32, y: f32, z: f32) -> Float3 { return Float3(x = x, y = y, z = z) }
 fn float4(x: f32, y: f32, z: f32, w: f32) -> Float4 { return Float4(x = x, y = y, z = z, w = w) }
-static ZERO2 = Float2(x = 0.0, y = 0.0)
-static WHITE = Float4(x = 1.0, y = 1.0, z = 1.0, w = 1.0)
-static PI: f32 = 3.14159265358979
+static ZERO2    = Float2(x = 0.0, y = 0.0)
+static WHITE    = Float4(x = 1.0, y = 1.0, z = 1.0, w = 1.0)
+static PI: f32  = 3.14159265358979
 static TAU: f32 = 6.28318530717959
 
 fn fl(i: int) -> f32 { return #cast(f32, i) }
@@ -74,7 +74,7 @@ fn normalize3(a: Float3) -> Float3 {
 // --- the WAD directory and little-endian values ------------------------------
 
 struct Lump { name: Str, start: int, size: int }
-static mut wad = Array(u8).with_cap(0)
+static mut wad   = Array(u8).with_cap(0)
 static mut lumps = Array(Lump).with_cap(0)
 
 fn require(cond: bool, message: Str) {
@@ -148,18 +148,23 @@ fn load_wad(path: Str) {
 static ATLAS_W = 2048
 static ATLAS_H = 4096
 struct Picture {
-    name: Str, kind: int,           // 0: patch, 1: wall texture, 2: flat
-    x: int, y: int, w: int, h: int,
-    left: int, top: int,            // patch anchor (weapons and sprites)
+    name: Str,
+    kind: int,   // 0: patch, 1: wall texture, 2: flat
+    x:    int,
+    y:    int,
+    w:    int,
+    h:    int,
+    left: int,
+    top:  int,   // patch anchor (weapons and sprites)
 }
-static mut pictures = Array(Picture).with_cap(4096)
-static mut atlas_pixels = Array(u8).with_len(33554432)    // ATLAS_W * ATLAS_H * 4
-static mut shelf_x = 0
-static mut shelf_y = 0
+static mut pictures     = Array(Picture).with_cap(4096)
+static mut atlas_pixels = Array(u8).with_len(33554432)   // ATLAS_W * ATLAS_H * 4
+static mut shelf_x      = 0
+static mut shelf_y      = 0
 static mut shelf_height = 0
-static mut palette = Array(u8).with_len(768)
-static mut font = Array(int).with_len(128)
-static mut sky_picture = 0
+static mut palette      = Array(u8).with_len(768)
+static mut font         = Array(int).with_len(128)
+static mut sky_picture  = 0
 
 fn find_picture(name: Str, kind: int) -> int {
     for i in 0..pictures.len() {
@@ -288,27 +293,42 @@ fn load_pictures() {
 
 struct Side { offset: Float2, upper: int, lower: int, middle: int, sector: int }
 struct Line {
-    a: Float2, b: Float2, flags: int, special: int, tag: int, front: int, back: int,
+    a:         Float2,
+    b:         Float2,
+    flags:     int,
+    special:   int,
+    tag:       int,
+    front:     int,
+    back:      int,
     activated: bool,
 }
 struct Sector {
-    floor: f32, ceiling: f32, floor_pic: int, ceiling_pic: int,
-    light: f32, special: int, tag: int,
-    start_floor: f32, start_ceiling: f32,
-    motion: int, target: f32, wait: f32, speed: f32,
-    secret_found: bool,
+    floor:         f32,
+    ceiling:       f32,
+    floor_pic:     int,
+    ceiling_pic:   int,
+    light:         f32,
+    special:       int,
+    tag:           int,
+    start_floor:   f32,
+    start_ceiling: f32,
+    motion:        int,
+    target:        f32,
+    wait:          f32,
+    speed:         f32,
+    secret_found:  bool,
 }
 struct Seg { a: Float2, b: Float2, sector: int }
 struct Subsector { first: int, count: int, sector: int }
 struct Node { origin: Float2, delta: Float2, front: int, back: int }
 struct FloorTriangle { a: Float2, b: Float2, c: Float2, sector: int }
-static mut vertices = Array(Float2).with_cap(32768)
-static mut sides = Array(Side).with_cap(16384)
-static mut lines = Array(Line).with_cap(16384)
-static mut sectors = Array(Sector).with_cap(4096)
-static mut segs = Array(Seg).with_cap(32768)
-static mut subsectors = Array(Subsector).with_cap(8192)
-static mut nodes = Array(Node).with_cap(8192)
+static mut vertices        = Array(Float2).with_cap(32768)
+static mut sides           = Array(Side).with_cap(16384)
+static mut lines           = Array(Line).with_cap(16384)
+static mut sectors         = Array(Sector).with_cap(4096)
+static mut segs            = Array(Seg).with_cap(32768)
+static mut subsectors      = Array(Subsector).with_cap(8192)
+static mut nodes           = Array(Node).with_cap(8192)
 static mut floor_triangles = Array(FloorTriangle).with_cap(32768)
 
 fn cross2(a: Float2, b: Float2) -> f32 { return (a.x * b.y) - (a.y * b.x) }
@@ -371,7 +391,12 @@ fn build_floors(child: int, poly: Slice(Float2), depth: int, scratch: *mut Array
             // Discard numerical slivers smaller than a twentieth of a
             // square map unit; their centroids can round across a BSP cut.
             if abs(cross2(sub2(clipped[i], clipped[0]), sub2(clipped[i + 1], clipped[0]))) > 0.1 {
-                push(&mut floor_triangles, FloorTriangle(a = clipped[0], b = clipped[i], c = clipped[i + 1], sector = leaf.sector))
+                push(&mut floor_triangles, FloorTriangle(
+                    a      = clipped[0],
+                    b      = clipped[i],
+                    c      = clipped[i + 1],
+                    sector = leaf.sector,
+                ))
             }
         }
     } else {
@@ -401,21 +426,34 @@ fn load_map() {
         let bottom = fl(i16le(sec, at))
         let top = fl(i16le(sec, at + 2))
         push(&mut sectors, Sector(
-            floor = bottom, ceiling = top,
-            floor_pic = flat(name_at(sec, at + 4)), ceiling_pic = flat(name_at(sec, at + 12)),
-            light = clamp(fl(i16le(sec, at + 20)) / 255.0, 0.0, 1.0),
-            special = i16le(sec, at + 22), tag = i16le(sec, at + 24),
-            start_floor = bottom, start_ceiling = top,
-            motion = 0, target = 0.0, wait = 0.0, speed = 0.0, secret_found = false))
+            floor         = bottom,
+            ceiling       = top,
+            floor_pic     = flat(name_at(sec, at + 4)),
+            ceiling_pic   = flat(name_at(sec, at + 12)),
+            light         = clamp(fl(i16le(sec, at + 20)) / 255.0, 0.0, 1.0),
+            special       = i16le(sec, at + 22),
+            tag           = i16le(sec, at + 24),
+            start_floor   = bottom,
+            start_ceiling = top,
+            motion        = 0,
+            target        = 0.0,
+            wait          = 0.0,
+            speed         = 0.0,
+            secret_found  = false,
+        ))
     }
     let sd = records("SIDEDEFS", 30)
     for i in 0..(sd.len() / 30) {
         let at = i * 30
         let sector = u16le(sd, at + 28)
         require(sector < sectors.len(), "bad sidedef sector")
-        push(&mut sides, Side(offset = float2(fl(i16le(sd, at)), fl(i16le(sd, at + 2))),
-            upper = wall_texture(name_at(sd, at + 4)), lower = wall_texture(name_at(sd, at + 12)),
-            middle = wall_texture(name_at(sd, at + 20)), sector = sector))
+        push(&mut sides, Side(
+            offset = float2(fl(i16le(sd, at)), fl(i16le(sd, at + 2))),
+            upper  = wall_texture(name_at(sd, at + 4)),
+            lower  = wall_texture(name_at(sd, at + 12)),
+            middle = wall_texture(name_at(sd, at + 20)),
+            sector = sector,
+        ))
     }
     let ld = records("LINEDEFS", 14)
     for i in 0..(ld.len() / 14) {
@@ -426,8 +464,16 @@ fn load_map() {
         let back = i16le(ld, at + 12)
         require((a < vertices.len()) and (b < vertices.len()), "bad linedef vertex")
         require((front < sides.len()) and (back >= -1) and (back < sides.len()), "bad linedef side")
-        push(&mut lines, Line(a = vertices[a], b = vertices[b], flags = u16le(ld, at + 4),
-            special = u16le(ld, at + 6), tag = u16le(ld, at + 8), front = front, back = back, activated = false))
+        push(&mut lines, Line(
+            a         = vertices[a],
+            b         = vertices[b],
+            flags     = u16le(ld, at + 4),
+            special   = u16le(ld, at + 6),
+            tag       = u16le(ld, at + 8),
+            front     = front,
+            back      = back,
+            activated = false,
+        ))
     }
     let sg = records("SEGS", 12)
     for i in 0..(sg.len() / 12) {
@@ -451,9 +497,12 @@ fn load_map() {
     let nd = records("NODES", 28)
     for i in 0..(nd.len() / 28) {
         let at = i * 28
-        push(&mut nodes, Node(origin = float2(fl(i16le(nd, at)), fl(i16le(nd, at + 2))),
-            delta = float2(fl(i16le(nd, at + 4)), fl(i16le(nd, at + 6))),
-            front = u16le(nd, at + 24), back = u16le(nd, at + 26)))
+        push(&mut nodes, Node(
+            origin = float2(fl(i16le(nd, at)), fl(i16le(nd, at + 2))),
+            delta  = float2(fl(i16le(nd, at + 4)), fl(i16le(nd, at + 6))),
+            front  = u16le(nd, at + 24),
+            back   = u16le(nd, at + 26),
+        ))
     }
     let mut bounds = Array(Float2).with_cap(4)
     push(&mut bounds, float2(-32768.0, -32768.0))
@@ -466,39 +515,77 @@ fn load_map() {
 
 // --- things, player and sound ------------------------------------------------
 
-static STEP: f32 = 1.0 / 60.0
+static STEP: f32          = 1.0 / 60.0
 static PLAYER_RADIUS: f32 = 16.0
 static PLAYER_HEIGHT: f32 = 56.0
 struct Player {
-    pos: Float2, z: f32, falling: f32, yaw: f32,
-    health: int, armor: int, bullets: int, shells: int,
-    weapon: int, shotgun: bool, chaingun: bool, blue_key: bool,
-    cooldown: f32, flash: f32, hurt: f32, bonus: f32, bob: f32,
+    pos:      Float2,
+    z:        f32,
+    falling:  f32,
+    yaw:      f32,
+    health:   int,
+    armor:    int,
+    bullets:  int,
+    shells:   int,
+    weapon:   int,
+    shotgun:  bool,
+    chaingun: bool,
+    blue_key: bool,
+    cooldown: f32,
+    flash:    f32,
+    hurt:     f32,
+    bonus:    f32,
+    bob:      f32,
 }
 struct Actor {
-    pos: Float2, z: f32, kind: int, picture: int,
-    radius: f32, health: int, alive: bool, solid: bool,
-    awake: bool, timer: f32, pain: f32, death: f32, attacking: f32,
+    pos:       Float2,
+    z:         f32,
+    kind:      int,
+    picture:   int,
+    radius:    f32,
+    health:    int,
+    alive:     bool,
+    solid:     bool,
+    awake:     bool,
+    timer:     f32,
+    pain:      f32,
+    death:     f32,
+    attacking: f32,
 }
 struct Fireball { pos: Float2, z: f32, velocity: Float2, vz: f32, life: f32 }
 fn new_player() -> Player {
-    return Player(pos = ZERO2, z = 0.0, falling = 0.0, yaw = 0.0,
-        health = 100, armor = 0, bullets = 50, shells = 0,
-        weapon = 2, shotgun = false, chaingun = false, blue_key = false,
-        cooldown = 0.0, flash = 0.0, hurt = 0.0, bonus = 0.0, bob = 0.0)
+    return Player(
+        pos      = ZERO2,
+        z        = 0.0,
+        falling  = 0.0,
+        yaw      = 0.0,
+        health   = 100,
+        armor    = 0,
+        bullets  = 50,
+        shells   = 0,
+        weapon   = 2,
+        shotgun  = false,
+        chaingun = false,
+        blue_key = false,
+        cooldown = 0.0,
+        flash    = 0.0,
+        hurt     = 0.0,
+        bonus    = 0.0,
+        bob      = 0.0,
+    )
 }
-static mut player = new_player()
-static mut actors = Array(Actor).with_cap(512)
-static mut fireballs = Array(Fireball).with_len(64)
-static mut next_fireball = 0
-static mut game_time: f32 = 0.0
+static mut player            = new_player()
+static mut actors            = Array(Actor).with_cap(512)
+static mut fireballs         = Array(Fireball).with_len(64)
+static mut next_fireball     = 0
+static mut game_time: f32    = 0.0
 static mut damage_clock: f32 = 0.0
-static mut kills = 0
-static mut total_monsters = 0
-static mut secrets = 0
-static mut total_secrets = 0
-static mut won = false
-static mut message: Str = ""
+static mut kills             = 0
+static mut total_monsters    = 0
+static mut secrets           = 0
+static mut total_secrets     = 0
+static mut won               = false
+static mut message: Str      = ""
 static mut message_time: f32 = 0.0
 static mut random_state: u32 = 12345
 
@@ -574,7 +661,7 @@ fn thing_picture(kind: int) -> Str {
 }
 
 // Sound: pomarlang has no audio library, so the game calls this and it is silent.
-fn sound(id: int, pos: Float2) { }
+fn sound(id: int, pos: Float2) {}
 
 fn reset_game() {
     clear(&mut actors)
@@ -619,14 +706,30 @@ fn reset_game() {
         let picture = find_picture(name, 0)
         if picture < 0 then panic("mini doom: missing thing sprite {}", name)
         let enemy = monster(kind)
-        let solid = enemy or (kind == 2035) or (kind == 2028) or (kind == 43) or
-                    (kind == 54) or (kind == 47) or (kind == 48)
+        let solid = enemy or
+            (kind == 2035) or
+            (kind == 2028) or
+            (kind == 43) or
+            (kind == 54) or
+            (kind == 47) or
+            (kind == 48)
         require(actors.len() < 512, "too many map things")
         let health = if enemy then monster_health(kind) else if kind == 2035 then 20 else 0
-        push(&mut actors, Actor(pos = pos, z = z, kind = kind, picture = picture,
-            radius = if (kind == 3002) or (kind == 58) then 30.0 else 16.0,
-            health = health, alive = true, solid = solid, awake = false,
-            timer = 0.5 + (fl(i % 10) * 0.1), pain = 0.0, death = 0.0, attacking = 0.0))
+        push(&mut actors, Actor(
+            pos       = pos,
+            z         = z,
+            kind      = kind,
+            picture   = picture,
+            radius    = if (kind == 3002) or (kind == 58) then 30.0 else 16.0,
+            health    = health,
+            alive     = true,
+            solid     = solid,
+            awake     = false,
+            timer     = 0.5 + (fl(i % 10) * 0.1),
+            pain      = 0.0,
+            death     = 0.0,
+            attacking = 0.0,
+        ))
         if enemy then set total_monsters += 1
     }
     require(have_start, "missing player-one start")
@@ -692,7 +795,9 @@ fn can_stand(pos: Float2, z: f32, radius: f32, height: f32, ignore: int, enemy: 
         if (not a.alive) or (not a.solid) then continue
         if (abs(a.z - z) < height) and (distance2(pos, a.pos) < (radius + a.radius)) then return false
     }
-    if enemy and (player.health > 0) and (abs(player.z - z) < height) and
+    if enemy and
+        (player.health > 0) and
+        (abs(player.z - z) < height) and
         (distance2(pos, player.pos) < (radius + PLAYER_RADIUS)) then return false
     return true
 }
@@ -819,8 +924,10 @@ fn use_ahead() {
         // Usable faces and closed passages stop the use ray. A farther
         // switch must never be activated through a wall or a closed door.
         let blocks = (b < 0) or ((b >= 0) and (sectors[b].ceiling <= sectors[b].floor))
-        let usable = (line.special != 0) and (line.special != 2) and (line.special != 88) and
-                     (cross2(sub2(line.b, line.a), sub2(player.pos, line.a)) <= 0.0)
+        let usable = (line.special != 0) and
+            (line.special != 2) and
+            (line.special != 88) and
+            (cross2(sub2(line.b, line.a), sub2(player.pos, line.a)) <= 0.0)
         if blocks or usable {
             set nearest = t
             set found = if usable then i else -1
@@ -922,8 +1029,16 @@ fn pickup(index: int) {
         set taken = player.shells < 100
         set player.shells = min(100, player.shells + (if kind == 2049 then 20 else 4))
         set text = "SHELLS"
-    } else if (kind == 2007) or (kind == 2048) or (kind == 8) or (kind == 2010) or (kind == 2046) or
-              (kind == 2047) or (kind == 17) or (kind == 2003) or (kind == 2004) or (kind == 2005) {
+    } else if (kind == 2007) or
+        (kind == 2048) or
+        (kind == 8) or
+        (kind == 2010) or
+        (kind == 2046) or
+        (kind == 2047) or
+        (kind == 17) or
+        (kind == 2003) or
+        (kind == 2004) or
+        (kind == 2005) {
         set taken = player.bullets < 300
         set player.bullets = min(300, player.bullets + (if (kind == 2048) or (kind == 8) then 50 else 10))
         if kind == 8 then set player.shells = min(100, player.shells + 8)
@@ -1012,15 +1127,21 @@ fn shoot() {
     }
     // Noise wakes nearby monsters only through open sight lines.
     for mut a in &mut actors {
-        if monster(a.kind) and (distance2(a.pos, player.pos) < 1000.0) and
+        if monster(a.kind) and
+            (distance2(a.pos, player.pos) < 1000.0) and
             visible(a.pos, a.z + 32.0, player.pos, player.z + 32.0) then set a.awake = true
     }
 }
 fn launch_fireball(a: *Actor) {
     let delta = sub2(player.pos, a.pos)
     let dist = max(1.0, length2(delta))
-    set fireballs[next_fireball] = Fireball(pos = a.pos, z = a.z + 32.0, velocity = scale2(delta, 280.0 / dist),
-        vz = ((((player.z + 30.0) - a.z) - 32.0) * 280.0) / dist, life = 5.0)
+    set fireballs[next_fireball] = Fireball(
+        pos      = a.pos,
+        z        = a.z + 32.0,
+        velocity = scale2(delta, 280.0 / dist),
+        vz       = ((((player.z + 30.0) - a.z) - 32.0) * 280.0) / dist,
+        life     = 5.0,
+    )
     set next_fireball = (next_fireball + 1) % fireballs.len()
     sound(9, a.pos)
 }
@@ -1040,7 +1161,9 @@ fn update_actors() {
                 for j in 0..actors.len() {
                     let other = &actors[j]
                     let d = distance2(a.pos, other.pos)
-                    if (j != i) and (other.health > 0) and (d < 160.0) and
+                    if (j != i) and
+                        (other.health > 0) and
+                        (d < 160.0) and
                         visible(a.pos, a.z + 24.0, other.pos, other.z + 28.0) {
                         damage_actor(j, max(0, #cast(int, 120.0 - (d * 0.7))))
                     }
@@ -1051,9 +1174,21 @@ fn update_actors() {
             // dropped item is a separate actor, so the corpse remains visible.
             if (old < 0.8) and (a.death >= 0.8) and ((a.kind == 3004) or (a.kind == 9)) and (actors.len() < 512) {
                 let kind = if a.kind == 9 then 2001 else 2007
-                push(&mut actors, Actor(pos = a.pos, z = a.z, kind = kind,
-                    picture = find_picture(thing_picture(kind), 0), radius = 0.0, health = 0, alive = true,
-                    solid = false, awake = false, timer = 0.0, pain = 0.0, death = 0.0, attacking = 0.0))
+                push(&mut actors, Actor(
+                    pos       = a.pos,
+                    z         = a.z,
+                    kind      = kind,
+                    picture   = find_picture(thing_picture(kind), 0),
+                    radius    = 0.0,
+                    health    = 0,
+                    alive     = true,
+                    solid     = false,
+                    awake     = false,
+                    timer     = 0.0,
+                    pain      = 0.0,
+                    death     = 0.0,
+                    attacking = 0.0,
+                ))
             }
             continue
         }
@@ -1131,7 +1266,10 @@ fn tick(direction: Float2, running: bool, firing: bool) {
         }
         for i in 0..actors.len() {
             let a = &actors[i]
-            if a.alive and (a.death == 0.0) and (not a.solid) and (distance2(a.pos, player.pos) < 28.0) and
+            if a.alive and
+                (a.death == 0.0) and
+                (not a.solid) and
+                (distance2(a.pos, player.pos) < 28.0) and
                 (abs(a.z - player.z) < 32.0) then pickup(i)
         }
     }
@@ -1174,8 +1312,17 @@ fn switch_texture(id: int, activated: bool) -> int {
     }
     return id
 }
-fn add_wall(out: *mut Array(Vertex), a: Float2, b: Float2, bottom: f32, top: f32,
-            texture: int, offset: Float2, anchor: f32, light: f32) {
+fn add_wall(
+    out: *mut Array(Vertex),
+    a: Float2,
+    b: Float2,
+    bottom: f32,
+    top: f32,
+    texture: int,
+    offset: Float2,
+    anchor: f32,
+    light: f32,
+) {
     if (texture < 0) or (top <= bottom) then return
     let pic = &pictures[texture]
     let u0 = offset.x / fl(pic.w)
@@ -1203,9 +1350,24 @@ fn world_mesh(out: *mut Array(Vertex)) {
             let texture = animated_flat(original)
             let shade: f32 = if original < 0 then -1.0 else lighting(triangle.sector)
             let rectangle = atlas_rect(texture)
-            push(mut out, Vertex(pos = world_point(triangle.a, height), uv = scale2(triangle.a, 1.0 / 64.0), rectangle = rectangle, light = shade))
-            push(mut out, Vertex(pos = world_point(triangle.b, height), uv = scale2(triangle.b, 1.0 / 64.0), rectangle = rectangle, light = shade))
-            push(mut out, Vertex(pos = world_point(triangle.c, height), uv = scale2(triangle.c, 1.0 / 64.0), rectangle = rectangle, light = shade))
+            push(mut out, Vertex(
+                pos       = world_point(triangle.a, height),
+                uv        = scale2(triangle.a, 1.0 / 64.0),
+                rectangle = rectangle,
+                light     = shade,
+            ))
+            push(mut out, Vertex(
+                pos       = world_point(triangle.b, height),
+                uv        = scale2(triangle.b, 1.0 / 64.0),
+                rectangle = rectangle,
+                light     = shade,
+            ))
+            push(mut out, Vertex(
+                pos       = world_point(triangle.c, height),
+                uv        = scale2(triangle.c, 1.0 / 64.0),
+                rectangle = rectangle,
+                light     = shade,
+            ))
         }
     }
     for line in &lines {
@@ -1233,23 +1395,29 @@ fn world_mesh(out: *mut Array(Vertex)) {
             }
             let other = &sectors[sides[other_id].sector]
             if (side.upper >= 0) and (not ((s.ceiling_pic < 0) and (other.ceiling_pic < 0))) {
-                let anchor = if (line.flags & 8) != 0 then s.ceiling
-                             else other.ceiling + fl(pictures[side.upper].h)
-                add_wall(mut out, a, b, max(s.floor, other.ceiling), s.ceiling,
-                         side.upper, side.offset, anchor, shade)
+                let anchor = if (line.flags & 8) != 0 then s.ceiling else other.ceiling + fl(pictures[side.upper].h)
+                add_wall(mut out, a, b, max(s.floor, other.ceiling), s.ceiling, side.upper, side.offset, anchor, shade)
             }
             if side.lower >= 0 {
                 let anchor = if (line.flags & 16) != 0 then s.ceiling else other.floor
-                add_wall(mut out, a, b, s.floor, min(s.ceiling, other.floor),
-                         side.lower, side.offset, anchor, shade)
+                add_wall(mut out, a, b, s.floor, min(s.ceiling, other.floor), side.lower, side.offset, anchor, shade)
             }
             if side.middle >= 0 {
                 let bottom = max(s.floor, other.floor)
                 let top = min(s.ceiling, other.ceiling)
                 let height = fl(pictures[side.middle].h)
                 let anchor = if (line.flags & 16) != 0 then bottom + height else top
-                add_wall(mut out, a, b, max(bottom, (anchor + side.offset.y) - height),
-                         min(top, anchor + side.offset.y), side.middle, side.offset, anchor, shade)
+                add_wall(
+                    mut out,
+                    a,
+                    b,
+                    max(bottom, (anchor + side.offset.y) - height),
+                    min(top, anchor + side.offset.y),
+                    side.middle,
+                    side.offset,
+                    anchor,
+                    shade,
+                )
             }
         }
     }
@@ -1295,7 +1463,13 @@ fn sprite_mesh(out: *mut Array(Vertex)) {
         billboard(mut out, a.pos, a.z, actor_picture(a), shade)
     }
     for f in &fireballs {
-        if f.life > 0.0 then billboard(mut out, f.pos, f.z - 8.0, frame_picture("BAL1", #cast(int, game_time * 8.0) % 2), 1.0)
+        if f.life > 0.0 then billboard(
+            mut out,
+            f.pos,
+            f.z - 8.0,
+            frame_picture("BAL1", #cast(int, game_time * 8.0) % 2),
+            1.0,
+        )
     }
 }
 
@@ -1365,9 +1539,9 @@ fn automap(out: *mut Array(HudVertex), screen: Float2) {
         let a = add2(center, mul2(sub2(line.a, player.pos), flip))
         let b = add2(center, mul2(sub2(line.b, player.pos), flip))
         let color = if line.special == 26 then float4(0.2, 0.45, 1.0, 1.0)
-                    else if line.special != 0 then float4(1.0, 0.8, 0.25, 1.0)
-                    else if line.back < 0 then float4(0.8, 0.23, 0.12, 1.0)
-                    else float4(0.3, 0.33, 0.3, 0.6)
+            else if line.special != 0 then float4(1.0, 0.8, 0.25, 1.0)
+            else if line.back < 0 then float4(0.8, 0.23, 0.12, 1.0)
+            else float4(0.3, 0.33, 0.3, 0.6)
         map_line(mut out, a, b, color)
     }
     let forward = float2(cos(player.yaw), -sin(player.yaw))
@@ -1380,7 +1554,10 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
     let bar_y = screen.y - 34.0
     let center = screen.x * 0.5
     if (player.health > 0) and (not show_map) {
-        let prefix = if player.weapon == 1 then "PUNG" else if player.weapon == 2 then "PISG" else if player.weapon == 3 then "SHTG" else "CHGG"
+        let prefix = if player.weapon == 1 then "PUNG"
+            else if player.weapon == 2 then "PISG"
+            else if player.weapon == 3 then "SHTG"
+            else "CHGG"
         let mut frame = 0
         if (player.weapon == 3) and (player.cooldown > 0.12) {
             set frame = min(3, 1 + #cast(int, (0.85 - player.cooldown) * 4.0))
@@ -1392,9 +1569,18 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
         let bob = sin(player.bob) * 1.4
         hud_picture(mut out, ((center - 160.0) - fl(p.left)) + bob, ((bar_y - 168.0) - fl(p.top)) + abs(bob), 1.0, id)
         if (player.flash > 0.0) and (player.weapon != 1) {
-            let flash_id = frame_picture(if player.weapon == 3 then "SHTF" else if player.weapon == 4 then "CHGF" else "PISF", 0)
+            let flash_id = frame_picture(
+                if player.weapon == 3 then "SHTF" else if player.weapon == 4 then "CHGF" else "PISF",
+                0,
+            )
             let f = &pictures[flash_id]
-            hud_picture(mut out, ((center - 160.0) - fl(f.left)) + bob, ((bar_y - 168.0) - fl(f.top)) + abs(bob), 1.0, flash_id)
+            hud_picture(
+                mut out,
+                ((center - 160.0) - fl(f.left)) + bob,
+                ((bar_y - 168.0) - fl(f.top)) + abs(bob),
+                1.0,
+                flash_id,
+            )
         }
         hud_quad(mut out, center - 2.0, bar_y * 0.5, 5.0, 1.0, 0, float4(0.9, 0.9, 0.7, 0.7))
         hud_quad(mut out, center, (bar_y * 0.5) - 2.0, 1.0, 5.0, 0, float4(0.9, 0.9, 0.7, 0.7))
@@ -1410,7 +1596,9 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
     hud_picture(mut out, center - 12.0, bar_y + 3.0, 1.0, find_picture(face, 0))
     text(mut out, 7.0, bar_y + 4.0, fmt("HEALTH {}%", player.health), WHITE)
     text(mut out, 7.0, bar_y + 18.0, fmt("ARMOR  {}%", player.armor), WHITE)
-    let ammo = if player.weapon == 1 then "FISTS" else if player.weapon == 3 then fmt("SHELLS {}", player.shells) else fmt("AMMO {}", player.bullets)
+    let ammo = if player.weapon == 1 then "FISTS"
+        else if player.weapon == 3 then fmt("SHELLS {}", player.shells)
+        else fmt("AMMO {}", player.bullets)
     text(mut out, center + 28.0, bar_y + 4.0, ammo, WHITE)
     text(mut out, center + 28.0, bar_y + 18.0, fmt("KILLS {}/{}", kills, total_monsters), WHITE)
     if player.blue_key then hud_picture(mut out, screen.x - 14.0, bar_y + 3.0, 0.7, find_picture("BKEYA0", 0))
@@ -1424,10 +1612,18 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
     }
     if paused or (player.health <= 0) or won {
         hud_quad(mut out, 0.0, (bar_y * 0.5) - 22.0, screen.x, 48.0, 0, float4(0.0, 0.0, 0.0, 0.75))
-        centered(mut out, screen.x, (bar_y * 0.5) - 15.0,
-                 if won then "LEVEL COMPLETE" else if player.health <= 0 then "YOU DIED" else "PAUSED")
-        centered(mut out, screen.x, bar_y * 0.5,
-                 if won or (player.health <= 0) then "R: RESTART" else "ESC OR CLICK TO RESUME")
+        centered(
+            mut out,
+            screen.x,
+            (bar_y * 0.5) - 15.0,
+            if won then "LEVEL COMPLETE" else if player.health <= 0 then "YOU DIED" else "PAUSED",
+        )
+        centered(
+            mut out,
+            screen.x,
+            bar_y * 0.5,
+            if won or (player.health <= 0) then "R: RESTART" else "ESC OR CLICK TO RESUME",
+        )
         if won then centered(mut out, screen.x, (bar_y * 0.5) + 12.0, fmt("SECRETS {}/{}", secrets, total_secrets))
     }
 }
@@ -1559,18 +1755,18 @@ fn look_at(eye: Float3, target: Float3, up: Float3) -> Array(f32) {
 
 // The mesh storage: filled and cleared every frame (a fixed capacity, set to a few times E1M1's need).
 static mut mesh = Array(Vertex).with_cap(400000)
-static mut hud = Array(HudVertex).with_cap(40000)
+static mut hud  = Array(HudVertex).with_cap(40000)
 
 static mut atlas_texture: u32 = 0
 static mut world_program: u32 = 0
-static mut hud_program: u32 = 0
-static mut world_vao: u32 = 0
-static mut hud_vao: u32 = 0
-static mut world_buffer: u32 = 0
-static mut hud_buffer: u32 = 0
+static mut hud_program: u32   = 0
+static mut world_vao: u32     = 0
+static mut hud_vao: u32       = 0
+static mut world_buffer: u32  = 0
+static mut hud_buffer: u32    = 0
 static mut loc_view_proj: i32 = 0
-static mut loc_eye: i32 = 0
-static mut loc_screen: i32 = 0
+static mut loc_eye: i32       = 0
+static mut loc_screen: i32    = 0
 
 // The atlas, both programs and the two vertex layouts (Vertex and HudVertex, packed floats).
 fn load_gpu() {
@@ -1680,6 +1876,7 @@ fn main() {
     while argument < argv.len() {
         let option = argv[argument]
         if option.eq("--silent") {
+
             // accepted, as in the Goose sample: there is no sound to silence
         } else if option.eq("--frames") {
             set argument += 1
@@ -1708,8 +1905,14 @@ fn main() {
     load_gpu()
     // frames: draw into an offscreen target of the window's size
     let mut screen_target = gl::target(WINDOW_W, WINDOW_H)
-    eprintln("loaded {} sectors, {} segs, {} pictures, {} floor triangles in {.1} ms", sectors.len(), segs.len(),
-        pictures.len(), floor_triangles.len(), (os::now() - t_load) * 1000.0)
+    eprintln(
+        "loaded {} sectors, {} segs, {} pictures, {} floor triangles in {.1} ms",
+        sectors.len(),
+        segs.len(),
+        pictures.len(),
+        floor_triangles.len(),
+        (os::now() - t_load) * 1000.0,
+    )
 
     // A hidden window has no focus; a shown one starts focused (a focus-lost event pauses).
     let mut paused = frames > 0
@@ -1761,8 +1964,10 @@ fn main() {
         if playing and was_playing {
             // Keep a short press until a simulation tick consumes it; a
             // press and release can both arrive between rendered frames.
-            if (not wait_for_fire) and (((win.clicked & 1) != 0) or sdl::pressed(&win, sdl::KEY_LCTRL) or
-                sdl::pressed(&win, sdl::KEY_RCTRL)) then set fire_pending = true
+            if (not wait_for_fire) and
+                (((win.clicked & 1) != 0) or
+                    sdl::pressed(&win, sdl::KEY_LCTRL) or
+                    sdl::pressed(&win, sdl::KEY_RCTRL)) then set fire_pending = true
             if mouse_relative then set player.yaw -= fl(win.mouse_dx) * 0.003
             if sdl::down(&win, sdl::KEY_LEFT) then set player.yaw += dt * 2.2
             if sdl::down(&win, sdl::KEY_RIGHT) then set player.yaw -= dt * 2.2
@@ -1773,14 +1978,23 @@ fn main() {
             if sdl::pressed(&win, sdl::KEY_4) and player.chaingun then set player.weapon = 4
             if sdl::pressed(&win, sdl::KEY_E) or sdl::pressed(&win, sdl::KEY_SPACE) then use_ahead()
             let mut direction = ZERO2
-            if sdl::down(&win, sdl::KEY_W) or sdl::down(&win, sdl::KEY_UP) then set direction = float2(direction.x, direction.y + 1.0)
-            if sdl::down(&win, sdl::KEY_S) or sdl::down(&win, sdl::KEY_DOWN) then set direction = float2(direction.x, direction.y - 1.0)
+            if sdl::down(&win, sdl::KEY_W) or sdl::down(&win, sdl::KEY_UP) then set direction = float2(
+                direction.x,
+                direction.y + 1.0,
+            )
+            if sdl::down(&win, sdl::KEY_S) or sdl::down(&win, sdl::KEY_DOWN) then set direction = float2(
+                direction.x,
+                direction.y - 1.0,
+            )
             if sdl::down(&win, sdl::KEY_D) then set direction = float2(direction.x + 1.0, direction.y)
             if sdl::down(&win, sdl::KEY_A) then set direction = float2(direction.x - 1.0, direction.y)
             set accumulator += dt
             while (accumulator >= STEP) and (not won) and (player.health > 0) {
-                tick(direction, sdl::down(&win, sdl::KEY_LSHIFT) or sdl::down(&win, sdl::KEY_RSHIFT),
-                     (fire_down or fire_pending) and (not wait_for_fire))
+                tick(
+                    direction,
+                    sdl::down(&win, sdl::KEY_LSHIFT) or sdl::down(&win, sdl::KEY_RSHIFT),
+                    (fire_down or fire_pending) and (not wait_for_fire),
+                )
                 set fire_pending = false
                 set accumulator -= STEP
             }
@@ -1805,8 +2019,7 @@ fn main() {
                 say(if screenshot("mini_doom.png", size.w, size.h) then "SAVED MINI_DOOM.PNG" else "SCREENSHOT FAILED")
             }
         }
-        if frames > 0 then #unsafe gl::finish()
-        else sdl::swap(&win)
+        if frames > 0 then #unsafe gl::finish() else sdl::swap(&win)
         set drawn += 1
         if drawn == frames then break
     }

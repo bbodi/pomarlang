@@ -1,8 +1,8 @@
 // Named variants, matching with narrowing, payload-less unions, nesting.
 union Packet {
-    Empty
-    Ping: int
-    Welcome { id: int, nick: Str }
+    Empty,
+    Ping: int,
+    Welcome { id: int, nick: Str },
 }
 
 union Dir { North, East, South, West }
@@ -11,8 +11,8 @@ union Event { Net: Packet, Key: int, Quit }
 
 fn describe(p: Packet) -> Str {
     return if p as Packet.{
-        Empty then "empty"
-        Ping then "ping"
+        Empty   then "empty"
+        Ping    then "ping"
         Welcome then p.nick
     }
 }
@@ -24,9 +24,9 @@ fn rename(p: *mut Packet, nick: Str) {
 fn turn(d: Dir) -> Dir {
     return if d as Dir.{
         North then Dir.East
-        East then Dir.South
+        East  then Dir.South
         South then Dir.West
-        West then Dir.North
+        West  then Dir.North
     }
 }
 
@@ -47,7 +47,7 @@ fn main() {
                 Ping then println("net ping {}", ev.value.value)
                 else println("net other")
             }
-            Key then println("key {}", ev.value)
+            Key  then println("key {}", ev.value)
             Quit then println("quit")
         }
     }

@@ -3,15 +3,15 @@ struct Ship { hp: int, name: Str }
 struct Ref { ship: *mut Ship }
 
 fn bump(p: *mut Ship) { set p.hp += 1 }
-fn name_of(p: *Ship) -> Str { return p.name }           // a Str, not a pointer into p
-fn hp_ptr(p: *mut Ship) -> *mut int { return &mut p.hp } // into the caller's memory
+fn name_of(p: *Ship) -> Str { return p.name }                            // a Str, not a pointer into p
+fn hp_ptr(p: *mut Ship) -> *mut int { return &mut p.hp }                 // into the caller's memory
 fn pick(a: *Ship, b: *Ship, first: bool) -> *Ship { return if first then a else b }
-fn elem(a: *mut Array(Ship), i: int) -> *mut Ship { return &mut a[i] } // arena memory
+fn elem(a: *mut Array(Ship), i: int) -> *mut Ship { return &mut a[i] }   // arena memory
 
 fn main() {
     let mut s = Ship(hp = 1, name = "kestrel")
     bump(&mut s)
-    let mut r = Ref(ship = &mut s)            // a local holding a pointer to a local
+    let mut r = Ref(ship = &mut s)   // a local holding a pointer to a local
     bump(mut r.ship)
     let mut h = hp_ptr(&mut s)
     set *h += 10

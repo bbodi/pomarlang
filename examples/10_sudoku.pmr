@@ -11,7 +11,7 @@ struct Board { cells: Array(u8), rows: Array(u16), cols: Array(u16), boxes: Arra
 static mut guesses = 0
 
 fn bit(d: u8) -> u16 {
-    let one: u16 = 1          // typed, so the shift is 16 bits wide
+    let one: u16 = 1   // typed, so the shift is 16 bits wide
     return one << d
 }
 fn box_of(i: int) -> int { return ((i / 27) * 3) + ((i % 9) / 3) }
@@ -43,12 +43,16 @@ fn unplace(b: *mut Board, i: int, d: u8) {
 // The digits still possible at cell i, as a mask.
 fn candidates(b: *Board, i: int) -> u16 {
     let used = b.rows[i / 9] | b.cols[i % 9] | b.boxes[box_of(i)]
-    return (~used) & 0x3FE               // bits 1..9
+    return (~used) & 0x3FE   // bits 1..9
 }
 
 fn parse(text: Str) -> Board {
-    let mut b = Board(cells = Array(u8).with_len(81), rows = Array(u16).with_len(9),
-                      cols = Array(u16).with_len(9), boxes = Array(u16).with_len(9))
+    let mut b = Board(
+        cells = Array(u8).with_len(81),
+        rows  = Array(u16).with_len(9),
+        cols  = Array(u16).with_len(9),
+        boxes = Array(u16).with_len(9),
+    )
     let mut i = 0
     for c in text {
         if (c >= c'1') and (c <= c'9') {
@@ -56,8 +60,7 @@ fn parse(text: Str) -> Board {
             set i += 1
         } else if (c == c'.') or (c == c'0') {
             set i += 1
-        } else {
-        }
+        } else {}
     }
     assert(i == 81)
     return b
@@ -75,8 +78,8 @@ fn solve(b: *mut Board) -> bool {
             set bestn = n
         }
     }
-    if best < 0 then return true         // no empty cell left: solved
-    if bestn == 0 then return false      // a cell with no options: dead end
+    if best < 0 then return true      // no empty cell left: solved
+    if bestn == 0 then return false   // a cell with no options: dead end
     let cands = candidates(b, best)
     for d in 1..10 {
         let digit = #cast(u8, d)
@@ -99,8 +102,7 @@ fn show(b: *Board) {
                 push_str(&mut line, " | ")
             } else if c < 8 {
                 push(&mut line, c' ')
-            } else {
-            }
+            } else {}
         }
         println("{}", line)
         if (r == 2) or (r == 5) then println("------+-------+------")

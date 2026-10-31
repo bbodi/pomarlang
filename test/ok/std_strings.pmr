@@ -11,24 +11,49 @@ fn main() {
     println("{} {} {}", strings::contains("hello", "ell"), strings::contains("hello", ""), strings::contains("", "a"))
     println("{} {}", strings::contains_byte("hello", c'l'), strings::contains_byte("", c'l'))
     println("{} {}", strings::find_byte("hello", c'l') orelse -1, strings::find_byte("hello", c'z') orelse -1)
-    println("{} {} {} {}", strings::find_last("abcabc", "bc") orelse -1, strings::find_last("abc", "") orelse -1,
-        strings::find_last("abc", "abcd") orelse -1, strings::find_last("abc", "x") orelse -1)
-    println("{} {} {} {}", strings::count("aaaa", "aa"), strings::count("abc", "x"), strings::count("abc", ""), strings::count("", "a"))
+    println(
+        "{} {} {} {}",
+        strings::find_last("abcabc", "bc") orelse -1,
+        strings::find_last("abc", "") orelse -1,
+        strings::find_last("abc", "abcd") orelse -1,
+        strings::find_last("abc", "x") orelse -1,
+    )
+    println(
+        "{} {} {} {}",
+        strings::count("aaaa", "aa"),
+        strings::count("abc", "x"),
+        strings::count("abc", ""),
+        strings::count("", "a"),
+    )
 
     // cut
     if let c = strings::cut("key=value=x", "=") { println("[{}] [{}]", c.before, c.after) }
     if let c = strings::cut("=v", "=") { println("[{}] [{}]", c.before, c.after) }
     if let c = strings::cut("k=", "=") { println("[{}] [{}]", c.before, c.after) }
     if let c = strings::cut("abc", "") { println("[{}] [{}]", c.before, c.after) }
-    if let c = strings::cut("abc", "=") { println("found [{}]", c.before) } else { println("no cut") }
+    if let c = strings::cut("abc", "=") {
+        println("found [{}]", c.before)
+    } else {
+        println("no cut")
+    }
     if let c = strings::cut("héllo→wörld", "→") { println("[{}] [{}]", c.before, c.after) }
 
     // trim
     println("[{}] [{}]", strings::trim_prefix("foobar", "foo"), strings::trim_prefix("foobar", "bar"))
     println("[{}] [{}]", strings::trim_suffix("foobar", "bar"), strings::trim_suffix("foobar", "foo"))
-    println("[{}] [{}] [{}]", strings::trim_left("xxhixx", "x"), strings::trim_right("xxhixx", "x"), strings::trim_chars("xyhiyx", "xy"))
+    println(
+        "[{}] [{}] [{}]",
+        strings::trim_left("xxhixx", "x"),
+        strings::trim_right("xxhixx", "x"),
+        strings::trim_chars("xyhiyx", "xy"),
+    )
     println("[{}] [{}]", strings::trim_chars("xxx", "x"), strings::trim_chars("", "x"))
-    println("[{}] [{}] [{}]", strings::trim_space("  \t a b \r\n"), strings::trim_space_left("  a "), strings::trim_space_right(" a  "))
+    println(
+        "[{}] [{}] [{}]",
+        strings::trim_space("  \t a b \r\n"),
+        strings::trim_space_left("  a "),
+        strings::trim_space_right(" a  "),
+    )
     println("[{}]", strings::trim_space("  "))
 
     // fields, split, lines
@@ -58,7 +83,13 @@ fn main() {
     println("[{}]", strings::join(none_parts, ","))
     let one = strings::fields("solo")
     println("[{}]", strings::join(one, ","))
-    println("[{}] [{}] [{}] [{}]", strings::repeat("ab", 3), strings::repeat("ab", 0), strings::repeat("", 5), strings::repeat("é", 2))
+    println(
+        "[{}] [{}] [{}] [{}]",
+        strings::repeat("ab", 3),
+        strings::repeat("ab", 0),
+        strings::repeat("", 5),
+        strings::repeat("é", 2),
+    )
     println("{}", strings::replace("a.b.c", ".", "::"))
     println("{}", strings::replace("aaaa", "aa", "b"))
     println("{}", strings::replace("abc", "b", ""))
@@ -75,30 +106,122 @@ fn main() {
     println("{} {}", strings::equal_fold("", ""), strings::equal_fold("a1", "a2"))
 
     // classes
-    println("{} {} {} {}", strings::is_space(c' '), strings::is_space(c'\n'), strings::is_space(c'a'), strings::is_space(11))
-    println("{} {} {} {}", strings::is_digit(c'0'), strings::is_digit(c'9'), strings::is_digit(c'a'), strings::is_digit(c'/'))
-    println("{} {} {} {}", strings::is_alpha(c'a'), strings::is_alpha(c'Z'), strings::is_alpha(c'1'), strings::is_alpha(200))
+    println(
+        "{} {} {} {}",
+        strings::is_space(c' '),
+        strings::is_space(c'\n'),
+        strings::is_space(c'a'),
+        strings::is_space(11),
+    )
+    println(
+        "{} {} {} {}",
+        strings::is_digit(c'0'),
+        strings::is_digit(c'9'),
+        strings::is_digit(c'a'),
+        strings::is_digit(c'/'),
+    )
+    println(
+        "{} {} {} {}",
+        strings::is_alpha(c'a'),
+        strings::is_alpha(c'Z'),
+        strings::is_alpha(c'1'),
+        strings::is_alpha(200),
+    )
     println("{} {} {}", strings::is_alnum(c'a'), strings::is_alnum(c'7'), strings::is_alnum(c'_'))
-    println("{} {} {} {}", strings::is_upper(c'A'), strings::is_upper(c'a'), strings::is_lower(c'a'), strings::is_lower(c'A'))
+    println(
+        "{} {} {} {}",
+        strings::is_upper(c'A'),
+        strings::is_upper(c'a'),
+        strings::is_lower(c'a'),
+        strings::is_lower(c'A'),
+    )
 
     // numbers
-    println("{} {} {}", strings::parse_int_base("ff", 16) orelse -1, strings::parse_int_base("-FF", 16) orelse 0, strings::parse_int_base("+101", 2) orelse 0)
-    println("{} {} {}", strings::parse_int_base("zz", 36) orelse 0, strings::parse_int_base("777", 8) orelse 0, strings::parse_int_base("12", 10) orelse 0)
-    println("{} {} {}", strings::parse_int_base("0x1f", 0) orelse 0, strings::parse_int_base("-0b11", 0) orelse 0, strings::parse_int_base("0o17", 0) orelse 0)
-    println("{} {} {}", strings::parse_int_base("017", 0) orelse 0, strings::parse_int_base("0", 0) orelse -1, strings::parse_int_base("08", 0) orelse -1)
-    println("{} {} {}", strings::parse_int_base("0x1f", 16) orelse -1, strings::parse_int_base("", 10) orelse -1, strings::parse_int_base("-", 10) orelse -1)
-    println("{} {} {}", strings::parse_int_base("12a", 10) orelse -1, strings::parse_int_base("2", 2) orelse -1, strings::parse_int_base(" 1", 10) orelse -1)
-    println("{} {}", strings::parse_int_base("9223372036854775807", 10) orelse 0, strings::parse_int_base("-9223372036854775808", 10) orelse 0)
-    println("{} {}", strings::parse_int_base("9223372036854775808", 10) orelse -1, strings::parse_int_base("-9223372036854775809", 10) orelse -1)
-    println("{} {}", strings::parse_int_base("99999999999999999999999", 10) orelse -1, strings::parse_int_base("-0", 10) orelse -1)
-    println("{} {}", strings::parse_uint_base("18446744073709551615", 10) orelse 0, strings::parse_uint_base("ffffffffffffffff", 16) orelse 0)
-    println("{} {}", strings::parse_uint_base("18446744073709551616", 10) orelse 7, strings::parse_uint_base("-1", 10) orelse 7)
-    println("{} {} {} {}", strings::format_int(0, 10), strings::format_int(255, 16), strings::format_int(-255, 2), strings::format_int(35, 36))
+    println(
+        "{} {} {}",
+        strings::parse_int_base("ff", 16) orelse -1,
+        strings::parse_int_base("-FF", 16) orelse 0,
+        strings::parse_int_base("+101", 2) orelse 0,
+    )
+    println(
+        "{} {} {}",
+        strings::parse_int_base("zz", 36) orelse 0,
+        strings::parse_int_base("777", 8) orelse 0,
+        strings::parse_int_base("12", 10) orelse 0,
+    )
+    println(
+        "{} {} {}",
+        strings::parse_int_base("0x1f", 0) orelse 0,
+        strings::parse_int_base("-0b11", 0) orelse 0,
+        strings::parse_int_base("0o17", 0) orelse 0,
+    )
+    println(
+        "{} {} {}",
+        strings::parse_int_base("017", 0) orelse 0,
+        strings::parse_int_base("0", 0) orelse -1,
+        strings::parse_int_base("08", 0) orelse -1,
+    )
+    println(
+        "{} {} {}",
+        strings::parse_int_base("0x1f", 16) orelse -1,
+        strings::parse_int_base("", 10) orelse -1,
+        strings::parse_int_base("-", 10) orelse -1,
+    )
+    println(
+        "{} {} {}",
+        strings::parse_int_base("12a", 10) orelse -1,
+        strings::parse_int_base("2", 2) orelse -1,
+        strings::parse_int_base(" 1", 10) orelse -1,
+    )
+    println(
+        "{} {}",
+        strings::parse_int_base("9223372036854775807", 10) orelse 0,
+        strings::parse_int_base("-9223372036854775808", 10) orelse 0,
+    )
+    println(
+        "{} {}",
+        strings::parse_int_base("9223372036854775808", 10) orelse -1,
+        strings::parse_int_base("-9223372036854775809", 10) orelse -1,
+    )
+    println(
+        "{} {}",
+        strings::parse_int_base("99999999999999999999999", 10) orelse -1,
+        strings::parse_int_base("-0", 10) orelse -1,
+    )
+    println(
+        "{} {}",
+        strings::parse_uint_base("18446744073709551615", 10) orelse 0,
+        strings::parse_uint_base("ffffffffffffffff", 16) orelse 0,
+    )
+    println(
+        "{} {}",
+        strings::parse_uint_base("18446744073709551616", 10) orelse 7,
+        strings::parse_uint_base("-1", 10) orelse 7,
+    )
+    println(
+        "{} {} {} {}",
+        strings::format_int(0, 10),
+        strings::format_int(255, 16),
+        strings::format_int(-255, 2),
+        strings::format_int(35, 36),
+    )
     println("{} {}", strings::format_int(9223372036854775807, 10), strings::format_int(-9223372036854775807 - 1, 10))
     println("{} {}", strings::format_int(-9223372036854775807 - 1, 16), strings::format_uint(18446744073709551615, 16))
-    println("{} {}", strings::parse_int_base(strings::format_int(-123456789, 7), 7) orelse 0, strings::format_uint(18446744073709551615, 10))
+    println(
+        "{} {}",
+        strings::parse_int_base(strings::format_int(-123456789, 7), 7) orelse 0,
+        strings::format_uint(18446744073709551615, 10),
+    )
     println("{} {}", strings::parse_bool("true") orelse false, strings::parse_bool("F") orelse true)
     println("{} {}", strings::parse_bool("1") orelse false, strings::parse_bool("TRUE") orelse false)
-    if let b = strings::parse_bool("yes") { println("some {}", b) } else { println("yes: none") }
-    if let b = strings::parse_bool("") { println("some {}", b) } else { println("empty: none") }
+    if let b = strings::parse_bool("yes") {
+        println("some {}", b)
+    } else {
+        println("yes: none")
+    }
+    if let b = strings::parse_bool("") {
+        println("some {}", b)
+    } else {
+        println("empty: none")
+    }
 }

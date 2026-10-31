@@ -1,37 +1,37 @@
 // let is read-only, every write is a set on a let mut, and compound assignment follows the same rules.
 struct Point { x: int, y: int }
-static LIMIT = 10
+static LIMIT       = 10
 static mut counter = 0
 
 fn bump(p: *mut Point) { set p.x += 1 }
 
 fn reassign() {
     let x = 1
-    set x = 2 // error: x is not let mut
+    set x = 2   // error: x is not let mut
 }
 
 fn compound() {
     let total = 0
-    set total += 5 // error: total is not let mut
+    set total += 5   // error: total is not let mut
 }
 
 fn field_of_let() {
     let p = Point(x = 1, y = 2)
-    set p.y = 3 // error: p is not let mut
+    set p.y = 3   // error: p is not let mut
 }
 
 fn element_of_let() {
     let xs = [1, 2, 3]
-    set xs[0] = 9 // error: xs is not let mut
+    set xs[0] = 9   // error: xs is not let mut
 }
 
 fn address_of_let() {
     let p = Point(x = 1, y = 2)
-    bump(&mut p) // error: cannot take &mut of
+    bump(&mut p)   // error: cannot take &mut of
 }
 
 fn static_const() {
-    set LIMIT = 11 // error: LIMIT is not
+    set LIMIT = 11   // error: LIMIT is not
 }
 
 fn ok_cases() {
@@ -42,11 +42,11 @@ fn ok_cases() {
 
 fn not_a_pointer() {
     let mut p = Point(x = 1, y = 2)
-    bump(mut p) // error: is not a pointer, write &mut
+    bump(mut p)   // error: is not a pointer, write &mut
 }
 
 fn ro_to_mut(p: *Point) {
-    let q: *mut Point = p // error: *T does not convert to *mut T
+    let q: *mut Point = p   // error: *T does not convert to *mut T
 }
 
 fn main() {}

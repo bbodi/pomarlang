@@ -45,45 +45,45 @@ import "lib/mc_vec" as vec
 
 // --- blocks and game state ----------------------------------------------------
 
-static WIDTH = 80
-static HEIGHT = 40
-static DEPTH = 80
-static VOLUME = 256000      // WIDTH * HEIGHT * DEPTH
-static CHUNK = 16
-static CHUNKS_X = 5         // WIDTH / CHUNK
-static CHUNKS_Z = 5         // DEPTH / CHUNK
-static SEA = 12
-static SLOTS = 8
-static MAX_LAMPS = 16
+static WIDTH           = 80
+static HEIGHT          = 40
+static DEPTH           = 80
+static VOLUME          = 256000   // WIDTH * HEIGHT * DEPTH
+static CHUNK           = 16
+static CHUNKS_X        = 5        // WIDTH / CHUNK
+static CHUNKS_Z        = 5        // DEPTH / CHUNK
+static SEA             = 12
+static SLOTS           = 8
+static MAX_LAMPS       = 16
 static DAY_LENGTH: f32 = 600.0
-static PI: f32 = 3.14159265358979
-static TAU: f32 = 6.28318530717959
+static PI: f32         = 3.14159265358979
+static TAU: f32        = 6.28318530717959
 
-static AIR: u8 = 0
-static GRASS: u8 = 1
-static DIRT: u8 = 2
-static STONE: u8 = 3
-static SAND: u8 = 4
-static WOOD: u8 = 5
-static LEAVES: u8 = 6
-static PLANKS: u8 = 7
-static COBBLE: u8 = 8
-static COAL: u8 = 9
-static WATER: u8 = 10
+static AIR: u8     = 0
+static GRASS: u8   = 1
+static DIRT: u8    = 2
+static STONE: u8   = 3
+static SAND: u8    = 4
+static WOOD: u8    = 5
+static LEAVES: u8  = 6
+static PLANKS: u8  = 7
+static COBBLE: u8  = 8
+static COAL: u8    = 9
+static WATER: u8   = 10
 static BEDROCK: u8 = 11
-static LAMP: u8 = 12
+static LAMP: u8    = 12
 
 // Inventory slots are separate from block IDs: stone drops cobblestone,
 // grass drops dirt, and coal is a crafting ingredient rather than a block.
 static SLOT_BLOCK: Array(u8) = [2, 8, 5, 7, 6, 4, 12, 0]   // DIRT COBBLE WOOD PLANKS LEAVES SAND LAMP AIR
-static SLOT_NAME = ["DIRT", "STONE", "WOOD", "PLANKS", "LEAVES", "SAND", "LAMPS", "COAL"]
+static SLOT_NAME             = ["DIRT", "STONE", "WOOD", "PLANKS", "LEAVES", "SAND", "LAMPS", "COAL"]
 
 struct Cell { x: int, y: int, z: int }
 struct Player {
-    feet: vec::Float3,
+    feet:     vec::Float3,
     velocity: f32,
-    yaw: f32,
-    pitch: f32,
+    yaw:      f32,
+    pitch:    f32,
     grounded: bool,
 }
 
@@ -91,23 +91,29 @@ struct Player {
 // passing or copying Game never copies the world. Transient input and GPU
 // handles are kept outside the saved state.
 struct Game {
-    version: u32,
-    seed: u32,
-    player: Player,
-    bag: Array(i32),
-    tool: i32,                 // 0: hands, 1: wooden pick, 2: stone pick
+    version:  u32,
+    seed:     u32,
+    player:   Player,
+    bag:      Array(i32),
+    tool:     i32,   // 0: hands, 1: wooden pick, 2: stone pick
     selected: i32,
 }
 fn new_player(x: f32, y: f32, z: f32, grounded: bool) -> Player {
     return Player(feet = vec::f3(x, y, z), velocity = 0.0, yaw = 0.0, pitch = 0.0, grounded = grounded)
 }
 fn new_game(seed: u32) -> Game {
-    return Game(version = 1, seed = seed, player = new_player(0.0, 0.0, 0.0, false),
-        bag = Array(i32).with_len(8), tool = 0, selected = 0)
+    return Game(
+        version  = 1,
+        seed     = seed,
+        player   = new_player(0.0, 0.0, 0.0, false),
+        bag      = Array(i32).with_len(8),
+        tool     = 0,
+        selected = 0,
+    )
 }
-static mut game = new_game(1)
-static mut blocks = Array(u8).with_len(256000)
-static mut day_time: f32 = 90.0       // Morning; zero is sunrise.
+static mut game          = new_game(1)
+static mut blocks        = Array(u8).with_len(256000)
+static mut day_time: f32 = 90.0   // Morning; zero is sunrise.
 
 fn fl(i: int) -> f32 { return #cast(f32, i) }
 fn fu(u: u32) -> f32 { return #cast(f32, u) }
@@ -130,23 +136,23 @@ fn advance_time(dt: f32) { set day_time = fmod(day_time + dt, DAY_LENGTH) }
 
 // A mesh is one chunk's GPU buffers: a vertex array object, vertices, indices.
 struct Mesh {
-    vao: u32,
+    vao:      u32,
     vertices: u32,
-    indices: u32,
-    count: int,
-    dirty: bool,
+    indices:  u32,
+    count:    int,
+    dirty:    bool,
 }
-static mut meshes = Array(Mesh).with_len(25)       // CHUNKS_X * CHUNKS_Z
-static mut lamps = Array(vec::Float4).with_len(16)
-static mut lamp_count = 0
-static mut message = String.with_cap(100)
+static mut meshes            = Array(Mesh).with_len(25)   // CHUNKS_X * CHUNKS_Z
+static mut lamps             = Array(vec::Float4).with_len(16)
+static mut lamp_count        = 0
+static mut message           = String.with_cap(100)
 static mut message_time: f32 = 0.0
 
 // Cosmetic fragments are a fixed pool: breaking another block reuses the
 // oldest slots. They never affect collisions, inventory, or saved games.
 static MAX_DEBRIS = 48
 struct Debris { pos: vec::Float3, velocity: vec::Float3, life: f32, tile: int }
-static mut debris = Array(Debris).with_len(48)
+static mut debris      = Array(Debris).with_len(48)
 static mut next_debris = 0
 
 fn clear_debris() {
@@ -157,11 +163,17 @@ fn clear_debris() {
 fn scatter(c: Cell, b: u8) {
     for i in 0..12 {
         let h = hash(c.x + i, c.y, c.z, game.seed)
-        let velocity = vec::f3((fu(h & 255) / 64.0) - 2.0, 1.5 + (fu((h >> 8) & 255) / 128.0),
-                               (fu((h >> 16) & 255) / 64.0) - 2.0)
+        let velocity = vec::f3(
+            (fu(h & 255) / 64.0) - 2.0,
+            1.5 + (fu((h >> 8) & 255) / 128.0),
+            (fu((h >> 16) & 255) / 64.0) - 2.0,
+        )
         set debris[next_debris] = Debris(
-            pos = vec::add(vec::add(position(c), vec::splat(0.5)), vec::scale(velocity, 0.12)),
-            velocity = velocity, life = 0.45 + (fl(i) * 0.012), tile = tile_for(b, 4))
+            pos      = vec::add(vec::add(position(c), vec::splat(0.5)), vec::scale(velocity, 0.12)),
+            velocity = velocity,
+            life     = 0.45 + (fl(i) * 0.012),
+            tile     = tile_for(b, 4),
+        )
         set next_debris = (next_debris + 1) % MAX_DEBRIS
     }
 }
@@ -320,11 +332,15 @@ fn generate(seed: u32) {
             let top = ground_height(x, z)
             for y in 0..max(top + 1, SEA + 1) {
                 let mut b = STONE
-                if y == 0 { set b = BEDROCK }
-                else if y > top { set b = WATER }
-                else if y == top { set b = if top <= (SEA + 1) then SAND else GRASS }
-                else if y >= (top - 3) { set b = if top <= (SEA + 1) then SAND else DIRT }
-                else {
+                if y == 0 {
+                    set b = BEDROCK
+                } else if y > top {
+                    set b = WATER
+                } else if y == top {
+                    set b = if top <= (SEA + 1) then SAND else GRASS
+                } else if y >= (top - 3) {
+                    set b = if top <= (SEA + 1) then SAND else DIRT
+                } else {
                     // Coarse vein clusters with little ragged edges.
                     let vein = (hash(x / 3, y / 3, z / 3, seed) % 13) == 0
                     if vein and ((hash(x, y, z, seed) % 4) != 0) { set b = COAL }
@@ -359,7 +375,7 @@ fn generate(seed: u32) {
             }
         }
     }
-    tree(38, 34)            // The first resource is always a few steps away.
+    tree(38, 34)   // The first resource is always a few steps away.
     respawn()
     find_lamps()
     dirty_all()
@@ -367,10 +383,10 @@ fn generate(seed: u32) {
 
 // --- walking, swimming, and a grid ray ---------------------------------------
 
-static RADIUS: f32 = 0.29
+static RADIUS: f32      = 0.29
 static BODY_HEIGHT: f32 = 1.8
-static EYE_HEIGHT: f32 = 1.62
-static STEP: f32 = 0.008333333333333333     // 1 / 120
+static EYE_HEIGHT: f32  = 1.62
+static STEP: f32        = 0.008333333333333333   // 1 / 120
 
 fn eye() -> vec::Float3 { return vec::add(game.player.feet, vec::f3(0.0, EYE_HEIGHT, 0.0)) }
 fn forward() -> vec::Float3 {
@@ -378,14 +394,20 @@ fn forward() -> vec::Float3 {
     return vec::f3(sin(p.yaw) * cos(p.pitch), sin(p.pitch), -cos(p.yaw) * cos(p.pitch))
 }
 fn overlaps(feet: vec::Float3, c: Cell) -> bool {
-    return ((feet.x + RADIUS) > fl(c.x)) and ((feet.x - RADIUS) < fl(c.x + 1)) and
-        ((feet.y + BODY_HEIGHT) > fl(c.y)) and (feet.y < fl(c.y + 1)) and
-        ((feet.z + RADIUS) > fl(c.z)) and ((feet.z - RADIUS) < fl(c.z + 1))
+    return ((feet.x + RADIUS) > fl(c.x)) and
+        ((feet.x - RADIUS) < fl(c.x + 1)) and
+        ((feet.y + BODY_HEIGHT) > fl(c.y)) and
+        (feet.y < fl(c.y + 1)) and
+        ((feet.z + RADIUS) > fl(c.z)) and
+        ((feet.z - RADIUS) < fl(c.z + 1))
 }
 fn blocked(feet: vec::Float3) -> bool {
     // The finite map's edges are walls, while its sky is open.
-    if (feet.x < RADIUS) or (feet.z < RADIUS) or (feet.x > (fl(WIDTH) - RADIUS)) or
-       (feet.z > (fl(DEPTH) - RADIUS)) or (feet.y < 1.0) { return true }
+    if (feet.x < RADIUS) or
+        (feet.z < RADIUS) or
+        (feet.x > (fl(WIDTH) - RADIUS)) or
+        (feet.z > (fl(DEPTH) - RADIUS)) or
+        (feet.y < 1.0) { return true }
     let lo = floor_cell(vec::sub(feet, vec::f3(RADIUS, 0.0, RADIUS)))
     let hi = floor_cell(vec::add(feet, vec::f3(RADIUS, BODY_HEIGHT - 0.001, RADIUS)))
     for y in lo.y..(hi.y + 1) {
@@ -427,8 +449,11 @@ fn move_axis(delta: vec::Float3, keep_support: bool) -> bool {
     for i in 0..10 {
         let mid = (lo + hi) * 0.5
         let candidate = vec::add(start, vec::scale(delta, mid))
-        if blocked(candidate) or (keep_support and (not supported(candidate))) { set hi = mid }
-        else { set lo = mid }
+        if blocked(candidate) or (keep_support and (not supported(candidate))) {
+            set hi = mid
+        } else {
+            set lo = mid
+        }
     }
     set game.player.feet = vec::add(game.player.feet, vec::scale(delta, lo))
     return true
@@ -469,17 +494,21 @@ fn ray(origin: vec::Float3, direction: vec::Float3, reach: f32) -> Hit {
     // targets nor guesses the placement face from a small sampling step.
     let mut at = floor_cell(origin)
     let mut before = at
-    let step = Cell(x = if direction.x >= 0.0 then 1 else -1,
-                    y = if direction.y >= 0.0 then 1 else -1,
-                    z = if direction.z >= 0.0 then 1 else -1)
+    let step = Cell(
+        x = if direction.x >= 0.0 then 1 else -1,
+        y = if direction.y >= 0.0 then 1 else -1,
+        z = if direction.z >= 0.0 then 1 else -1,
+    )
     let delta = vec::f3(
         if abs(direction.x) < 0.00001 then 1.0e8 else abs(1.0 / direction.x),
         if abs(direction.y) < 0.00001 then 1.0e8 else abs(1.0 / direction.y),
-        if abs(direction.z) < 0.00001 then 1.0e8 else abs(1.0 / direction.z))
+        if abs(direction.z) < 0.00001 then 1.0e8 else abs(1.0 / direction.z),
+    )
     let mut next = vec::f3(
         (if step.x > 0 then (fl(at.x) + 1.0) - origin.x else origin.x - fl(at.x)) * delta.x,
         (if step.y > 0 then (fl(at.y) + 1.0) - origin.y else origin.y - fl(at.y)) * delta.y,
-        (if step.z > 0 then (fl(at.z) + 1.0) - origin.z else origin.z - fl(at.z)) * delta.z)
+        (if step.z > 0 then (fl(at.z) + 1.0) - origin.z else origin.z - fl(at.z)) * delta.z,
+    )
     let mut travelled: f32 = 0.0
     while travelled <= reach {
         if solid(block_at(at)) then return Hit(found = true, at = at, before = before, distance = travelled)
@@ -643,11 +672,16 @@ fn valid_save(g: *Game, cells: *[u8], off: int, count: int) -> bool {
     if lights > MAX_LAMPS then return false
     let p = g.player
     // Positive tests reject NaNs as well as out-of-range values.
-    if not ((p.feet.x >= RADIUS) and (p.feet.x <= (fl(WIDTH) - RADIUS)) and
-            (p.feet.z >= RADIUS) and (p.feet.z <= (fl(DEPTH) - RADIUS)) and
-            (p.feet.y >= 1.0) and (p.feet.y <= (fl(HEIGHT) + 8.0)) and
-            (p.yaw >= -100.0) and (p.yaw <= 100.0) and (abs(p.pitch) <= 1.5) and
-            (abs(p.velocity) <= 30.0)) { return false }
+    if not ((p.feet.x >= RADIUS) and
+        (p.feet.x <= (fl(WIDTH) - RADIUS)) and
+        (p.feet.z >= RADIUS) and
+        (p.feet.z <= (fl(DEPTH) - RADIUS)) and
+        (p.feet.y >= 1.0) and
+        (p.feet.y <= (fl(HEIGHT) + 8.0)) and
+        (p.yaw >= -100.0) and
+        (p.yaw <= 100.0) and
+        (abs(p.pitch) <= 1.5) and
+        (abs(p.velocity) <= 30.0)) { return false }
     for z in 0..DEPTH {
         for x in 0..WIDTH {
             if cells[off + (z * WIDTH) + x] != BEDROCK then return false
@@ -704,7 +738,9 @@ fn restore(image: *[u8], n: int) -> bool {
     let legacy = magic(image, c'1')
     if legacy {
         if n != grid_end then return false
-    } else if (not magic(image, c'2')) or (n != (grid_end + CLOCK_SIZE)) { return false }
+    } else if (not magic(image, c'2')) or (n != (grid_end + CLOCK_SIZE)) {
+        return false
+    }
     let h = 4
     let mut header = new_game(get32(image, h + 4))
     set header.version = get32(image, h)
@@ -742,8 +778,11 @@ fn save_game() {
 }
 fn load_game() {
     if let image = os::read_file("mini_minecraft.sav") {
-        if restore(&image, image.len()) { say("WORLD LOADED") }
-        else { say("SAVE FILE IS DAMAGED OR INCOMPATIBLE") }
+        if restore(&image, image.len()) {
+            say("WORLD LOADED")
+        } else {
+            say("SAVE FILE IS DAMAGED OR INCOMPATIBLE")
+        }
     } else e {
         say("NO READABLE MINI_MINECRAFT.SAV")
     }
@@ -751,8 +790,8 @@ fn load_game() {
 
 // --- a 256 x 16 texture atlas, painted one pixel at a time --------------------
 
-static TILE_SIZE = 16
-static TILES = 16
+static TILE_SIZE  = 16
+static TILES      = 16
 static WHITE_TILE = 14
 struct Int3 { x: int, y: int, z: int }
 fn i3(x: int, y: int, z: int) -> Int3 { return Int3(x = x, y = y, z = z) }
@@ -806,20 +845,29 @@ fn pixel(tile: int, x: int, y: int, out: *mut Array(u8)) {
         set grain += if (hash(x / 2, 0, y / 2, 17) % 3) == 0 then -28 else 10
     }
     if tile == 8 {
-        if ((y % 4) == 0) or (((x + ((y / 4) * 7)) % 16) == 0) { set grain = -42 }
-        else { set grain += if (y % 4) == 1 then 12 else 0 }
+        if ((y % 4) == 0) or (((x + ((y / 4) * 7)) % 16) == 0) {
+            set grain = -42
+        } else {
+            set grain += if (y % 4) == 1 then 12 else 0
+        }
     }
     if tile == 9 {
         let row = y / 5
-        if ((y % 5) == 0) or (((x + (row * 3)) % 7) == 0) { set grain = -45 }
-        else if (y % 5) == 1 { set grain = 18 }
+        if ((y % 5) == 0) or (((x + (row * 3)) % 7) == 0) {
+            set grain = -45
+        } else if (y % 5) == 1 {
+            set grain = 18
+        }
     }
     if (tile == 10) and ((hash(x / 2, 0, y / 2, 9) % 5) == 0) { set color = i3(32, 34, 39) }
     if tile == 11 { set grain = if ((x + (y * 3)) % 13) < 2 then 20 else 0 }
     if tile == 12 { set grain *= 2 }
     if tile == 13 {
-        if (x < 2) or (x > 13) or (y < 2) or (y > 13) { set color = i3(94, 66, 39) }
-        else { set grain = if (x == 7) or (y == 7) then 25 else 0 }
+        if (x < 2) or (x > 13) or (y < 2) or (y > 13) {
+            set color = i3(94, 66, 39)
+        } else {
+            set grain = if (x == 7) or (y == 7) then 25 else 0
+        }
     }
     if tile >= WHITE_TILE then set grain = 0
     push(mut out, clamp_u8(color.x + grain))
@@ -843,17 +891,19 @@ fn make_atlas() -> u32 {
 fn atlas_uv(tile: int, x: f32, y: f32) -> vec::Float2 {
     // Sample inside the tile, so the nearest sampler never grabs a pixel
     // from its neighbour, even right at the edge of a face.
-    return vec::f2(((fl(tile * TILE_SIZE) + 0.5) + (x * 15.0)) / fl(TILE_SIZE * TILES),
-                   (0.5 + (y * 15.0)) / fl(TILE_SIZE))
+    return vec::f2(
+        ((fl(tile * TILE_SIZE) + 0.5) + (x * 15.0)) / fl(TILE_SIZE * TILES),
+        (0.5 + (y * 15.0)) / fl(TILE_SIZE),
+    )
 }
 
 // --- exposed faces, split into 16 x 40 x 16 chunks ----------------------------
 
 struct Vertex {
-    pos: vec::Float3,
-    normal: vec::Float3,
-    uv: vec::Float2,
-    shade: f32,
+    pos:      vec::Float3,
+    normal:   vec::Float3,
+    uv:       vec::Float2,
+    shade:    f32,
     material: f32,
 }
 fn normal_of(face: int) -> Cell {
@@ -881,7 +931,7 @@ fn corner(i: int) -> vec::Float2 {
     if i == 2 then return vec::f2(1.0, 1.0)
     return vec::f2(-1.0, 1.0)
 }
-static mut column_top = Array(int).with_len(6400)      // WIDTH * DEPTH
+static mut column_top = Array(int).with_len(6400)   // WIDTH * DEPTH
 
 fn offset(c: Cell, dir: Cell, amount: int) -> Cell {
     return cell(c.x + (dir.x * amount), c.y + (dir.y * amount), c.z + (dir.z * amount))
@@ -918,8 +968,13 @@ fn add_face(vertices: *mut Array(Vertex), indices: *mut Array(u32), c: Cell, b: 
         if e then set occlusion += 1
         if a and d then set occlusion = 3
         let shade = sky_light(outside) * (1.0 - (fl(occlusion) * 0.16))
-        let p = vec::add(vec::add(vec::add(vec::add(position(c), vec::splat(0.5)), vec::scale(position(n), 0.5)),
-            vec::scale(position(u), cr.x * 0.5)), vec::scale(position(v), cr.y * 0.5))
+        let p = vec::add(
+            vec::add(
+                vec::add(vec::add(position(c), vec::splat(0.5)), vec::scale(position(n), 0.5)),
+                vec::scale(position(u), cr.x * 0.5),
+            ),
+            vec::scale(position(v), cr.y * 0.5),
+        )
         let uv = atlas_uv(tile_for(b, face), (cr.x * 0.5) + 0.5, 0.5 - (cr.y * 0.5))
         push(mut vertices, Vertex(pos = p, normal = position(n), uv = uv, shade = shade, material = fl(#cast(int, b))))
     }
@@ -998,7 +1053,12 @@ fn rebuild_chunk(cx: int, cz: int) {
             #unsafe gl::bind_vertex_array(meshes[i].vao)
             set meshes[i].vertices = gl::gen_buffer()
             #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, meshes[i].vertices)
-            upload_bytes(gl::ARRAY_BUFFER, #cast(*u8, vertices.ptr()), vertices.len() * #sizeof(Vertex), gl::STATIC_DRAW)
+            upload_bytes(
+                gl::ARRAY_BUFFER,
+                #cast(*u8, vertices.ptr()),
+                vertices.len() * #sizeof(Vertex),
+                gl::STATIC_DRAW,
+            )
             vertex_layout()
             set meshes[i].indices = gl::gen_buffer()
             #unsafe gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, meshes[i].indices)
@@ -1168,24 +1228,25 @@ void main() {
 // A 5 x 7 font is enough for this sample. Each row is a five-bit mask.
 // No font file, font rasterizer, or text texture is needed: set bits become
 // little rectangles in the same batch as the panels and inventory icons.
-static CHARSET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+.:/()"
+static CHARSET           = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-+.:/()"
 static GLYPHS: Array(u8) = [
-    14, 17, 17, 31, 17, 17, 17,   30, 17, 17, 30, 17, 17, 30,   14, 17, 16, 16, 16, 17, 14,
-    30, 17, 17, 17, 17, 17, 30,   31, 16, 16, 30, 16, 16, 31,   31, 16, 16, 30, 16, 16, 16,
-    14, 17, 16, 23, 17, 17, 15,   17, 17, 17, 31, 17, 17, 17,   14, 4, 4, 4, 4, 4, 14,
-    7, 2, 2, 2, 18, 18, 12,       17, 18, 20, 24, 20, 18, 17,   16, 16, 16, 16, 16, 16, 31,
-    17, 27, 21, 21, 17, 17, 17,   17, 25, 21, 19, 17, 17, 17,   14, 17, 17, 17, 17, 17, 14,
-    30, 17, 17, 30, 16, 16, 16,   14, 17, 17, 17, 21, 18, 13,   30, 17, 17, 30, 20, 18, 17,
-    15, 16, 16, 14, 1, 1, 30,     31, 4, 4, 4, 4, 4, 4,         17, 17, 17, 17, 17, 17, 14,
-    17, 17, 17, 17, 17, 10, 4,    17, 17, 17, 21, 21, 21, 10,   17, 17, 10, 4, 10, 17, 17,
-    17, 17, 10, 4, 4, 4, 4,       31, 1, 2, 4, 8, 16, 31,
-    14, 17, 19, 21, 25, 17, 14,   4, 12, 4, 4, 4, 4, 14,        14, 17, 1, 2, 4, 8, 31,
-    30, 1, 1, 14, 1, 1, 30,       2, 6, 10, 18, 31, 2, 2,       31, 16, 16, 30, 1, 1, 30,
-    14, 16, 16, 30, 17, 17, 14,   31, 1, 2, 4, 8, 8, 8,         14, 17, 17, 14, 17, 17, 14,
-    14, 17, 17, 15, 1, 1, 14,
-    0, 0, 0, 31, 0, 0, 0,         0, 4, 4, 31, 4, 4, 0,         0, 0, 0, 0, 0, 12, 12,
-    0, 12, 12, 0, 12, 12, 0,      1, 2, 2, 4, 8, 8, 16,         2, 4, 8, 8, 8, 4, 2,
-    8, 4, 2, 2, 2, 4, 8]
+    14, 17, 17, 31, 17, 17, 17, 30, 17, 17, 30, 17, 17, 30, 14, 17, 16, 16, 16, 17, 14,
+    30, 17, 17, 17, 17, 17, 30, 31, 16, 16, 30, 16, 16, 31, 31, 16, 16, 30, 16, 16, 16,
+    14, 17, 16, 23, 17, 17, 15, 17, 17, 17, 31, 17, 17, 17, 14,  4,  4,  4,  4,  4, 14,
+     7,  2,  2,  2, 18, 18, 12, 17, 18, 20, 24, 20, 18, 17, 16, 16, 16, 16, 16, 16, 31,
+    17, 27, 21, 21, 17, 17, 17, 17, 25, 21, 19, 17, 17, 17, 14, 17, 17, 17, 17, 17, 14,
+    30, 17, 17, 30, 16, 16, 16, 14, 17, 17, 17, 21, 18, 13, 30, 17, 17, 30, 20, 18, 17,
+    15, 16, 16, 14,  1,  1, 30, 31,  4,  4,  4,  4,  4,  4, 17, 17, 17, 17, 17, 17, 14,
+    17, 17, 17, 17, 17, 10,  4, 17, 17, 17, 21, 21, 21, 10, 17, 17, 10,  4, 10, 17, 17,
+    17, 17, 10,  4,  4,  4,  4, 31,  1,  2,  4,  8, 16, 31,
+    14, 17, 19, 21, 25, 17, 14,  4, 12,  4,  4,  4,  4, 14, 14, 17,  1,  2,  4,  8, 31,
+    30,  1,  1, 14,  1,  1, 30,  2,  6, 10, 18, 31,  2,  2, 31, 16, 16, 30,  1,  1, 30,
+    14, 16, 16, 30, 17, 17, 14, 31,  1,  2,  4,  8,  8,  8, 14, 17, 17, 14, 17, 17, 14,
+    14, 17, 17, 15,  1,  1, 14,
+     0,  0,  0, 31,  0,  0,  0,  0,  4,  4, 31,  4,  4,  0,  0,  0,  0,  0,  0, 12, 12,
+     0, 12, 12,  0, 12, 12,  0,  1,  2,  2,  4,  8,  8, 16,  2,  4,  8,  8,  8,  4,  2,
+     8,  4,  2,  2,  2,  4,  8,
+]
 // Row `row` of the glyph for byte `c`; anything not in the font is blank.
 fn glyph_row(c: u8, row: int) -> int {
     for i in 0..len(CHARSET) {
@@ -1196,11 +1257,11 @@ fn glyph_row(c: u8, row: int) -> int {
 struct Rgba { r: u8, g: u8, b: u8, a: u8 }
 fn rgba(r: u8, g: u8, b: u8, a: u8) -> Rgba { return Rgba(r = r, g = g, b = b, a = a) }
 struct HudVertex { pos: vec::Float2, uv: vec::Float2, color: Rgba }
-static INK = rgba(235, 237, 223, 255)
-static MUTED = rgba(166, 183, 181, 255)
-static GOLD = rgba(250, 209, 116, 255)
-static PANEL = rgba(22, 34, 40, 225)
-static WHITE = rgba(255, 255, 255, 255)
+static INK       = rgba(235, 237, 223, 255)
+static MUTED     = rgba(166, 183, 181, 255)
+static GOLD      = rgba(250, 209, 116, 255)
+static PANEL     = rgba(22, 34, 40, 225)
+static WHITE     = rgba(255, 255, 255, 255)
 static GREY_TINT = rgba(105, 110, 113, 255)
 static ROW_PANEL = rgba(42, 57, 60, 250)
 
@@ -1255,15 +1316,23 @@ fn block_name(b: u8) -> Str {
 static HELP_LINES = [
     "WASD WALK  /  SPACE JUMP OR SWIM", "SHIFT RUN  /  ARROWS LOOK",
     "CTRL SNEAK - STOPS AT LEDGES",
-    "MOUSE LOOK  /  LEFT HOLD MINE", "RIGHT OR E PLACE - HOLD TO BUILD",
+    "MOUSE LOOK  /  LEFT HOLD MINE",    "RIGHT OR E PLACE - HOLD TO BUILD",
     "MIDDLE CLICK PICKS MATERIAL",
-    "1-8 OR WHEEL SELECT  /  C CRAFT", "F5 SAVE  /  F9 LOAD  /  F12 PHOTO",
-    "ESC PAUSE  /  H HIDE HELP"]
+    "1-8 OR WHEEL SELECT  /  C CRAFT",  "F5 SAVE  /  F9 LOAD  /  F12 PHOTO",
+    "ESC PAUSE  /  H HIDE HELP",
+]
 static CRAFT_TITLES = ["1  FOUR PLANKS", "2  WOODEN PICK", "3  STONE PICK", "4  FOUR LAMPS"]
-static CRAFT_COSTS = ["1 WOOD", "5 PLANKS", "3 STONE + 2 PLANKS + WOODEN PICK", "1 COAL + 1 PLANK"]
+static CRAFT_COSTS  = ["1 WOOD", "5 PLANKS", "3 STONE + 2 PLANKS + WOODEN PICK", "1 COAL + 1 PLANK"]
 
-fn hud(out: *mut Array(HudVertex), size: vec::Float2, hit: Hit, progress: f32,
-       crafting: bool, paused: bool, help: bool) {
+fn hud(
+    out: *mut Array(HudVertex),
+    size: vec::Float2,
+    hit: Hit,
+    progress: f32,
+    crafting: bool,
+    paused: bool,
+    help: bool,
+) {
     rect(mut out, 18.0, 18.0, 418.0, 99.0, PANEL)
     rect(mut out, 18.0, 18.0, 4.0, 99.0, GOLD)
     text(mut out, 34.0, 31.0, "MINI MINECRAFT", GOLD, 2.0)
@@ -1271,9 +1340,10 @@ fn hud(out: *mut Array(HudVertex), size: vec::Float2, hit: Hit, progress: f32,
     let tool = if game.tool == 0 then "HANDS" else if game.tool == 1 then "WOODEN PICK" else "STONE PICK"
     text(mut out, 34.0, 79.0, fmt("{}  /  SEED {}", tool, game.seed), MUTED, 1.0)
     let phase = if daylight() < 0.2 then "NIGHT - LIGHT YOUR HOME"
-                else if day_time > 450.0 then "DAWN"
-                else if day_time > 270.0 then "DUSK - CRAFT SOME LAMPS"
-                else if day_time < 150.0 then "MORNING" else "AFTERNOON"
+        else if day_time > 450.0 then "DAWN"
+        else if day_time > 270.0 then "DUSK - CRAFT SOME LAMPS"
+        else if day_time < 150.0 then "MORNING"
+        else "AFTERNOON"
     text(mut out, 34.0, 95.0, phase, MUTED, 1.0)
 
     if help and (not crafting) and (not paused) {
@@ -1281,7 +1351,9 @@ fn hud(out: *mut Array(HudVertex), size: vec::Float2, hit: Hit, progress: f32,
         rect(mut out, x, 18.0, 298.0, 192.0, PANEL)
         text(mut out, x + 14.0, 31.0, "MAKE YOURSELF AT HOME", GOLD, 1.5)
         for i in 0..9 { text(mut out, x + 14.0, 58.0 + (fl(i) * 16.0), HELP_LINES[i], INK, 1.0) }
-    } else if (not crafting) and (not paused) { text(mut out, size.x - 132.0, 26.0, "H - HELP", INK, 1.5) }
+    } else if (not crafting) and (not paused) {
+        text(mut out, size.x - 132.0, 26.0, "H - HELP", INK, 1.5)
+    }
 
     let bar_x = (size.x - (fl(SLOTS) * 66.0)) * 0.5
     let bar_y = size.y - 82.0
@@ -1331,8 +1403,14 @@ fn hud(out: *mut Array(HudVertex), size: vec::Float2, hit: Hit, progress: f32,
             let ready = can_craft(i)
             text(mut out, x + 28.0, row_y + 7.0, CRAFT_TITLES[i], if ready then INK else MUTED, 1.5)
             let owned = ((i == 1) and (game.tool >= 1)) or ((i == 2) and (game.tool >= 2))
-            text(mut out, x + 424.0, row_y + 8.0, if ready then "READY" else if owned then "OWNED" else "NEED",
-                 if ready then GOLD else MUTED, 1.0)
+            text(
+                mut out,
+                x + 424.0,
+                row_y + 8.0,
+                if ready then "READY" else if owned then "OWNED" else "NEED",
+                if ready then GOLD else MUTED,
+                1.0,
+            )
             text(mut out, x + 28.0, row_y + 26.0, CRAFT_COSTS[i], MUTED, 1.0)
         }
         text(mut out, x + 22.0, y + 264.0, "HOLD SHIFT WITH A RECIPE TO CRAFT ALL.", GOLD, 1.0)
@@ -1340,8 +1418,7 @@ fn hud(out: *mut Array(HudVertex), size: vec::Float2, hit: Hit, progress: f32,
     } else if paused {
         rect(mut out, (size.x - 400.0) * 0.5, (size.y * 0.5) - 45.0, 400.0, 90.0, PANEL)
         centred(mut out, size.x * 0.5, (size.y * 0.5) - 26.0, "PAUSED", GOLD)
-        text(mut out, (size.x * 0.5) - 162.0, (size.y * 0.5) + 4.0,
-             "CLICK OR ESC TO RESUME. F5 SAVES.", INK, 1.5)
+        text(mut out, (size.x * 0.5) - 162.0, (size.y * 0.5) + 4.0, "CLICK OR ESC TO RESUME. F5 SAVES.", INK, 1.5)
     }
 }
 static HUD_VERTEX = """
@@ -1440,9 +1517,9 @@ fn gameplay_tests() {
     set game.selected = 0
     pick_material(Hit(found = true, at = hit.before, before = hit.at, distance = 1.0))
     assert((game.selected == 6) and bag_is(6, 3))
-    assert(not place(hit))                  // Cannot place twice in the same cell.
+    assert(not place(hit))        // Cannot place twice in the same cell.
     let self_hit = Hit(found = true, at = cell(10, 1, 9), before = cell(10, 1, 10), distance = 1.0)
-    assert(not place(self_hit))             // Cannot trap the player in a block.
+    assert(not place(self_hit))   // Cannot trap the player in a block.
     assert(mine(hit.before) and (lamp_count == 0))
     walks(120, 0.0, 0.0, false, false, false)
     assert(game.player.grounded and (abs(game.player.feet.y - 1.0) < 0.005))
@@ -1491,7 +1568,7 @@ fn gameplay_tests() {
     set game.player = new_player(60.5, 4.001, 60.5, true)
     put(cell(60, 3, 60), AIR)
     walks(120, 0.0, 0.0, false, false, true)
-    assert(game.player.feet.y < 1.01)       // Mining the floor still makes us fall.
+    assert(game.player.feet.y < 1.01)   // Mining the floor still makes us fall.
 
     // Bulk crafting consumes only complete recipes, respects stack space,
     // and buys a permanent tool once. Ordinary crafting still makes one batch.
@@ -1572,14 +1649,31 @@ fn gameplay_tests() {
 // --- the GPU objects: Goose's sampler and three pipelines, as GL programs ----
 
 struct Gpu {
-    world: u32, sky: u32, hud: u32,
-    atlas: u32,
-    empty_vao: u32,                 // the sky triangle needs no vertex data
-    hud_vao: u32, hud_buffer: u32, hud_capacity: int,
-    debris_vao: u32, debris_buffer: u32,
-    w_view_proj: i32, w_atlas: i32, w_eye: i32, w_target: i32, w_lights: i32, w_haze: i32, w_sun: i32,
-    s_ahead: i32, s_right: i32, s_up: i32, s_info: i32, s_sun: i32, s_haze: i32,
-    h_size: i32, h_atlas: i32,
+    world:         u32,
+    sky:           u32,
+    hud:           u32,
+    atlas:         u32,
+    empty_vao:     u32,   // the sky triangle needs no vertex data
+    hud_vao:       u32,
+    hud_buffer:    u32,
+    hud_capacity:  int,
+    debris_vao:    u32,
+    debris_buffer: u32,
+    w_view_proj:   i32,
+    w_atlas:       i32,
+    w_eye:         i32,
+    w_target:      i32,
+    w_lights:      i32,
+    w_haze:        i32,
+    w_sun:         i32,
+    s_ahead:       i32,
+    s_right:       i32,
+    s_up:          i32,
+    s_info:        i32,
+    s_sun:         i32,
+    s_haze:        i32,
+    h_size:        i32,
+    h_atlas:       i32,
 }
 
 fn build(vs: Str, fs: Str) -> u32 {
@@ -1612,27 +1706,44 @@ fn make_gpu() -> Gpu {
     gl::attrib_f32(1, 2, stride, 8)
     gl::attrib_u8n(2, 4, stride, 16)
     #unsafe gl::bind_vertex_array(0)
-    return Gpu(world = world, sky = sky, hud = hud, atlas = atlas, empty_vao = empty_vao,
-        hud_vao = hud_vao, hud_buffer = hud_buffer, hud_capacity = 0,
-        debris_vao = debris_vao, debris_buffer = debris_buffer,
-        w_view_proj = gl::uniform(world, "view_proj"), w_atlas = gl::uniform(world, "atlas"),
-        w_eye = gl::uniform(world, "eye"), w_target = gl::uniform(world, "target"),
-        w_lights = gl::uniform(world, "lights"), w_haze = gl::uniform(world, "haze"),
-        w_sun = gl::uniform(world, "sun"),
-        s_ahead = gl::uniform(sky, "ahead"), s_right = gl::uniform(sky, "right"), s_up = gl::uniform(sky, "up"),
-        s_info = gl::uniform(sky, "info"), s_sun = gl::uniform(sky, "sun"), s_haze = gl::uniform(sky, "haze"),
-        h_size = gl::uniform(hud, "size"), h_atlas = gl::uniform(hud, "atlas"))
+    return Gpu(
+        world         = world,
+        sky           = sky,
+        hud           = hud,
+        atlas         = atlas,
+        empty_vao     = empty_vao,
+        hud_vao       = hud_vao,
+        hud_buffer    = hud_buffer,
+        hud_capacity  = 0,
+        debris_vao    = debris_vao,
+        debris_buffer = debris_buffer,
+        w_view_proj   = gl::uniform(world, "view_proj"),
+        w_atlas       = gl::uniform(world, "atlas"),
+        w_eye         = gl::uniform(world, "eye"),
+        w_target      = gl::uniform(world, "target"),
+        w_lights      = gl::uniform(world, "lights"),
+        w_haze        = gl::uniform(world, "haze"),
+        w_sun         = gl::uniform(world, "sun"),
+        s_ahead       = gl::uniform(sky, "ahead"),
+        s_right       = gl::uniform(sky, "right"),
+        s_up          = gl::uniform(sky, "up"),
+        s_info        = gl::uniform(sky, "info"),
+        s_sun         = gl::uniform(sky, "sun"),
+        s_haze        = gl::uniform(sky, "haze"),
+        h_size        = gl::uniform(hud, "size"),
+        h_atlas       = gl::uniform(hud, "atlas"),
+    )
 }
 
 fn set4(loc: i32, v: vec::Float4) { #unsafe gl::uniform4f(loc, v.x, v.y, v.z, v.w) }
 
 // Per-frame scratch with a fixed capacity, reused every frame.
 static mut hud_vertices = Array(HudVertex).with_cap(300000)
-static mut fragments = Array(Vertex).with_cap(288)         // MAX_DEBRIS * 6
+static mut fragments    = Array(Vertex).with_cap(288)   // MAX_DEBRIS * 6
 
 // --- the program: input, simulation, mesh updates, and drawing ---------------
 
-static WIDTH_PX = 1280
+static WIDTH_PX  = 1280
 static HEIGHT_PX = 800
 
 // The window runs the game; with frames > 0 it is hidden and the game draws
@@ -1701,8 +1812,11 @@ fn run(win: *mut sdl::Window, frames: int) {
             if sdl::pressed(win, sdl::KEY_H) then set help = not help
             if sdl::pressed(win, sdl::KEY_ESCAPE) {
                 if crafting then set crafting = false else set paused = not paused
-            } else if paused and click_left { set paused = false }
-            else if sdl::pressed(win, sdl::KEY_C) and (not paused) { set crafting = not crafting }
+            } else if paused and click_left {
+                set paused = false
+            } else if sdl::pressed(win, sdl::KEY_C) and (not paused) {
+                set crafting = not crafting
+            }
             if sdl::pressed(win, sdl::KEY_F5) then save_game()
             if sdl::pressed(win, sdl::KEY_F9) {
                 load_game()
@@ -1729,8 +1843,11 @@ fn run(win: *mut sdl::Window, frames: int) {
             let y = ((screen.y - 300.0) * 0.5) + 78.0
             for i in 0..4 {
                 let row_y = y + (fl(i) * 46.0)
-                let clicked = click_left and (mouse.x >= (x + 16.0)) and (mouse.x < (x + 488.0)) and
-                    (mouse.y >= row_y) and (mouse.y < (row_y + 40.0))
+                let clicked = click_left and
+                    (mouse.x >= (x + 16.0)) and
+                    (mouse.x < (x + 488.0)) and
+                    (mouse.y >= row_y) and
+                    (mouse.y < (row_y + 40.0))
                 if clicked or sdl::pressed(win, sdl::KEY_1 + i) {
                     craft_batches(i, sdl::down(win, sdl::KEY_LSHIFT) or sdl::down(win, sdl::KEY_RSHIFT))
                 }
@@ -1769,7 +1886,9 @@ fn run(win: *mut sdl::Window, frames: int) {
                 walk(direction, sdl::down(win, sdl::KEY_SPACE), sdl::down(win, sdl::KEY_LSHIFT), sneak)
                 set accumulator -= STEP
             }
-        } else { set accumulator = 0.0 }
+        } else {
+            set accumulator = 0.0
+        }
 
         let mut hit = ray(eye(), forward(), 6.0)
         if playing and was_playing and (not wait_for_buttons) {
@@ -1780,7 +1899,11 @@ fn run(win: *mut sdl::Window, frames: int) {
                     set mining_at = hit.at
                 }
                 let seconds = mining_seconds(block_at(hit.at))
-                if seconds > 0.0 { set progress += dt / seconds } else { set progress = 0.0 }
+                if seconds > 0.0 {
+                    set progress += dt / seconds
+                } else {
+                    set progress = 0.0
+                }
                 if progress >= 1.0 {
                     mine(hit.at)
                     set progress = 0.0
@@ -1793,8 +1916,9 @@ fn run(win: *mut sdl::Window, frames: int) {
             // Edges include a press and release between frames. Held input
             // repeats slowly enough to build a wall without emptying a stack.
             set place_delay = max(0.0, place_delay - dt)
-            if sdl::pressed(win, sdl::KEY_E) or click_right or
-               ((place_delay == 0.0) and (sdl::down(win, sdl::KEY_E) or hold_right)) {
+            if sdl::pressed(win, sdl::KEY_E) or
+                click_right or
+                ((place_delay == 0.0) and (sdl::down(win, sdl::KEY_E) or hold_right)) {
                 place(hit)
                 set place_delay = 0.22
                 set hit = ray(eye(), forward(), 6.0)
@@ -1826,7 +1950,12 @@ fn run(win: *mut sdl::Window, frames: int) {
         if fragment_count > 0 {
             #unsafe gl::bind_vertex_array(gpu.debris_vao)
             #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, gpu.debris_buffer)
-            #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, 0, #cast(i64, fragment_count * #sizeof(Vertex)), #cast(*u8, fragments.ptr()))
+            #unsafe gl::buffer_sub_data(
+                gl::ARRAY_BUFFER,
+                0,
+                #cast(i64, fragment_count * #sizeof(Vertex)),
+                #cast(*u8, fragments.ptr()),
+            )
         }
         let aspect = fl(pw) / fl(ph)
         let view = vec::look_at(eye(), vec::add(eye(), ahead), vec::f3(0.0, 1.0, 0.0))
@@ -1834,7 +1963,7 @@ fn run(win: *mut sdl::Window, frames: int) {
         let underwater = block_at(floor_cell(eye())) == WATER
         let sky_color = horizon()
         let haze = if underwater then vec::f4(0.08, 0.28, 0.38, 1.0)
-                   else vec::f4(sky_color.x, sky_color.y, sky_color.z, 0.0)
+            else vec::f4(sky_color.x, sky_color.y, sky_color.z, 0.0)
         let sun_dir = sun_direction()
         let sun = vec::f4(sun_dir.x, sun_dir.y, sun_dir.z, daylight())
         let mut aimed = vec::f4(0.0, 0.0, 0.0, -1.0)
@@ -1904,7 +2033,7 @@ fn run(win: *mut sdl::Window, frames: int) {
         if sdl::pressed(win, sdl::KEY_F12) {
             let shot = gl::read_rgb(pw, ph)
             if png::save("mini_minecraft.png", pw, ph, &shot) then say("SAVED MINI_MINECRAFT.PNG")
-            else { say("SCREENSHOT FAILED") }
+                else { say("SCREENSHOT FAILED") }
         }
         if headless then #unsafe gl::finish() else sdl::swap(win)
         set drawn += 1
@@ -1915,8 +2044,16 @@ fn run(win: *mut sdl::Window, frames: int) {
         let shot = gl::read_rgb(WIDTH_PX, HEIGHT_PX)
         let saved = png::save("mini_minecraft.png", WIDTH_PX, HEIGHT_PX, &shot)
         println("drew {} frames; saved mini_minecraft.png: {}", drawn, saved)
-        eprintln("{.3} ms per frame ({} frames of {}x{})", (total * 1000.0) / #cast(f64, drawn), drawn, WIDTH_PX, HEIGHT_PX)
-    } else { sdl::capture_mouse(mut win, false) }
+        eprintln(
+            "{.3} ms per frame ({} frames of {}x{})",
+            (total * 1000.0) / #cast(f64, drawn),
+            drawn,
+            WIDTH_PX,
+            HEIGHT_PX,
+        )
+    } else {
+        sdl::capture_mouse(mut win, false)
+    }
 }
 
 fn usage() -> Never {

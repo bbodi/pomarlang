@@ -7,25 +7,25 @@ own struct File { fd: int }
 fn close(own f: File) { #unsafe forget(own f) }
 
 struct Settings {
-    width: ?int
-    height: Maybe(int)       // the same type as ?int
-    title: Maybe(Str)
-    scale: ?f64
+    width:  ?int,
+    height: Maybe(int),   // the same type as ?int
+    title:  Maybe(Str),
+    scale:  ?f64,
 }
 
 // Result is always own, so a struct that holds one is own too.
 own struct Lookup {
-    key: Str
-    found: Result(int, LookupError)
-    file: Maybe(File)
+    key:   Str,
+    found: Result(int, LookupError),
+    file:  Maybe(File),
 }
 
 fn same_type(a: ?int) -> Maybe(int) { return a }
 
 // Nested optionals: the outer none and the inner none are different values.
 struct Cache {
-    hit: ??int                     // none: never looked up; some(none): looked up, nothing there
-    also: Maybe(Maybe(int))        // the same type, spelled out
+    hit:  ??int,               // none: never looked up; some(none): looked up, nothing there
+    also: Maybe(Maybe(int)),   // the same type, spelled out
 }
 
 fn show(c: ??int) -> Str {
@@ -55,7 +55,7 @@ fn report(own l: Lookup) {
     } else e {
         if e as LookupError.{
             NotFound then println("{}: no key {}", l.key, e.key)
-            Empty then println("{}: empty key", l.key)
+            Empty    then println("{}: empty key", l.key)
         }
     }
     if let f = own l.file {
@@ -88,12 +88,12 @@ fn main() {
 
     let never: ??int = none
     let empty: ??int = some(none)
-    let full: Maybe(Maybe(int)) = 5          // lifts through both levels
+    let full: Maybe(Maybe(int)) = 5   // lifts through both levels
     println("{} | {} | {}", show(never), show(empty), show(full))
     let mut cache = Cache(hit = none, also = some(some(9)))
     println("{} | {}", show(cache.hit), show(cache.also))
     set cache.hit = some(none)
-    set cache.also = cache.hit               // ??int and Maybe(Maybe(int)) are one type
+    set cache.also = cache.hit        // ??int and Maybe(Maybe(int)) are one type
     println("{} | {}", show(cache.hit), show(cache.also))
     let flat = cache.also orelse some(1) orelse 2
     println("flat {}", flat)

@@ -7,10 +7,10 @@
 import "std/os"
 import "vendor/sdl3"
 
-static WIN_W = 800
-static WIN_H = 500
-static BOXES = 8
-static RATE = 24000
+static WIN_W    = 800
+static WIN_H    = 500
+static BOXES    = 8
+static RATE     = 24000
 static TAU: f32 = 6.2831853
 
 struct Box { x: f32, y: f32, vx: f32, vy: f32, size: f32, r: u8, g: u8, b: u8 }
@@ -44,9 +44,16 @@ fn main() {
     let mut boxes = Array(Box).with_cap(BOXES)
     for i in 0..BOXES {
         let a = (TAU * f32(i)) / f32(BOXES)
-        push(&mut boxes, Box(x = 60.0 + (80.0 * f32(i)), y = 40.0 + (40.0 * f32(i)),
-            vx = (140.0 * cos(a)) + 40.0, vy = (120.0 * sin(a)) + 40.0, size = 30.0 + (f32(i % 3) * 14.0),
-            r = #cast(u8, 90 + (20 * i)), g = #cast(u8, 220 - (22 * i)), b = #cast(u8, 120 + (15 * ((i * 3) % 8)))))
+        push(&mut boxes, Box(
+            x    = 60.0 + (80.0 * f32(i)),
+            y    = 40.0 + (40.0 * f32(i)),
+            vx   = (140.0 * cos(a)) + 40.0,
+            vy   = (120.0 * sin(a)) + 40.0,
+            size = 30.0 + (f32(i % 3) * 14.0),
+            r    = #cast(u8, 90 + (20 * i)),
+            g    = #cast(u8, 220 - (22 * i)),
+            b    = #cast(u8, 120 + (15 * ((i * 3) % 8))),
+        ))
     }
     let mut px: f32 = 380.0
     let mut py: f32 = 230.0
@@ -59,10 +66,10 @@ fn main() {
         while sdl3::poll(&mut e) {
             let kind = sdl3::event_type(&e)
             if kind == sdl3::EVENT_QUIT then set running = false
-            else if (kind == sdl3::EVENT_KEY_DOWN) and not sdl3::key_repeat(&e) {
-                if sdl3::key_scancode(&e) == sdl3::SCANCODE_ESCAPE then set running = false
-                if sdl3::key_scancode(&e) == sdl3::SCANCODE_SPACE then sdl3::audio_put(&audio, &bleep)
-            }
+                else if (kind == sdl3::EVENT_KEY_DOWN) and not sdl3::key_repeat(&e) {
+                    if sdl3::key_scancode(&e) == sdl3::SCANCODE_ESCAPE then set running = false
+                    if sdl3::key_scancode(&e) == sdl3::SCANCODE_SPACE then sdl3::audio_put(&audio, &bleep)
+                }
         }
         let now = #unsafe sdl3::get_ticks()
         let dt = f32(now - last) / 1000.0

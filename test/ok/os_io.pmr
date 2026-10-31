@@ -5,8 +5,14 @@ fn main() {
     let path = "/tmp/pomar_os_io_test.bin"
     let mut s = String.with_cap(300000)
     for i in 0..300000 { push_str(&mut s, if (i % 7) == 0 then "a" else "b") }
-    os::write_file(path, s.as_str()) orelse e { println("write failed"); return }
-    let d = os::read_file(path) orelse e { println("read failed"); return }
+    os::write_file(path, s.as_str()) orelse e {
+        println("write failed")
+        return
+    }
+    let d = os::read_file(path) orelse e {
+        println("read failed")
+        return
+    }
     let mut sum = 0
     for b in d { set sum += int(b) }
     println("{} bytes, sum {}", d.len(), sum)
@@ -14,5 +20,9 @@ fn main() {
     let t0 = os::now()
     os::sleep(0.01)
     println("slept {}", (os::now() - t0) >= 0.0)
-    if let x = os::read_file(path) { println("still there") } else e { println("gone") }
+    if let x = os::read_file(path) {
+        println("still there")
+    } else e {
+        println("gone")
+    }
 }

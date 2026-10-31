@@ -3,30 +3,30 @@ struct Ship { hp: int }
 error Bad { code: int }
 
 fn no_mut(p: *mut ?Ship) {
-    if let s = p { set s.hp = 1 } // error: read-only: s needs mut
+    if let s = p { set s.hp = 1 }   // error: read-only: s needs mut
 }
 fn read_only(p: *?Ship) {
-    if let mut s = p { set s.hp = 1 } // error: mut needs a *mut ?T: *?Ship is read-only
+    if let mut s = p { set s.hp = 1 }   // error: mut needs a *mut ?T: *?Ship is read-only
 }
 fn through_result(p: *mut Result(Ship, Bad)) {
-    if let mut s = p { set s.hp = 1 } // error: if let through a pointer needs an optional
+    if let mut s = p { set s.hp = 1 }   // error: if let through a pointer needs an optional
 }
 fn own_ptr(p: *mut ?Ship) {
-    if let mut s = own p { set s.hp = 1 } // error: own does not apply to a pointer
+    if let mut s = own p { set s.hp = 1 }   // error: own does not apply to a pointer
 }
 fn escape_local() -> *mut Ship {
     let mut o: ?Ship = some(Ship(hp = 1))
-    if let mut s = &mut o { return s } // error: this points into a local variable, which ends with the function
+    if let mut s = &mut o { return s }   // error: this points into a local variable, which ends with the function
     panic("none")
 }
 fn escape_read() -> *Ship {
     let o: ?Ship = some(Ship(hp = 1))
-    if let s = &o { return s } // error: this points into a local variable, which ends with the function
+    if let s = &o { return s }   // error: this points into a local variable, which ends with the function
     panic("none")
 }
 fn escape_store(out: *mut Array(*Ship)) {
     let mut o: ?Ship = some(Ship(hp = 1))
-    if let mut s = &mut o { push(mut out, s) } // error: this points into a local variable, which ends with the function
+    if let mut s = &mut o { push(mut out, s) }   // error: this points into a local variable, which ends with the function
 }
 fn fine(p: *mut ?Ship) -> *mut Ship {
     if let mut s = p { return s }

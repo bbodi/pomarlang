@@ -53,18 +53,20 @@ fn main() {
 
     // from_cstr: stops at the nul, or at maxlen
     let mut c = Array(u8).with_len(6)
-    for i in 0..4 { set c[i] = #cast(u8, 65 + i) }   // ABCD, then zeros
+    for i in 0..4 { set c[i] = #cast(u8, 65 + i) }     // ABCD, then zeros
     println("[{}]", Str.from_cstr(c.ptr(), 6))
     println("[{}]", Str.from_cstr(c.ptr(), 2))
     println("[{}]", Str.from_cstr(c.ptr(), 0))
     println("[{}]", Str.from_cstr(c.ptr(), 4))
     println("[{}]", Str.from_cstr(c.ptr(), -3))
     let mut z = Array(u8).with_len(3)
-    println("[{}]", Str.from_cstr(z.ptr(), 3))              // nul first: empty
-    set z[0] = c'x'; set z[1] = c'y'; set z[2] = c'z'
-    println("[{}]", Str.from_cstr(z.ptr(), 3))              // no nul inside maxlen: all three, never past
-    println("[{}]", Str.from_cstr(#cast(*u8, 0), 8))     // null: empty
-    println("[{}]", Str.from_cstr("lit".ptr(), 10))        // a literal is nul terminated
+    println("[{}]", Str.from_cstr(z.ptr(), 3))         // nul first: empty
+    set z[0] = c'x'
+    set z[1] = c'y'
+    set z[2] = c'z'
+    println("[{}]", Str.from_cstr(z.ptr(), 3))         // no nul inside maxlen: all three, never past
+    println("[{}]", Str.from_cstr(#cast(*u8, 0), 8))   // null: empty
+    println("[{}]", Str.from_cstr("lit".ptr(), 10))    // a literal is nul terminated
 
     // Array(T).from_ptr: a view with len = cap = n
     let mut ints = Array(int).with_len(4)

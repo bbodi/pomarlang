@@ -21,7 +21,7 @@ fn main() {
     let own c = pull(mut at_mut(&mut a, 0))
     println("{} {}", c.id, c.name)
     close(own c)
-    #unsafe forget(own a)       // the slot is spent, the array is not used again
+    #unsafe forget(own a)   // the slot is spent, the array is not used again
 
     let mut n = 5
     let mut p = &mut n
@@ -39,7 +39,10 @@ fn main() {
     close(own r)
     let h4 = pool::insert(&mut conns, Conn(id = 40, name = "forty"))
     println("{} {} {}", conns.len(), h4.slot(), conns[h1].name)
-    for k in pool::free(own conns) { println("free {}", k.name); close(own k) }
+    for k in pool::free(own conns) {
+        println("free {}", k.name)
+        close(own k)
+    }
     println("closed {}", closed)
 
     // a pool of plain values and of values holding strings

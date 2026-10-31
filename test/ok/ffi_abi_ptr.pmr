@@ -20,7 +20,20 @@ struct Two { a: *u8, b: *u8 }
 #link("c_nested_make") extern fn nested_make(p: *u8, n: i64, q: *i32, k: i64) -> Nested
 #link("c_nested_sum") extern fn nested_sum(r: Nested) -> i64
 #link("c_two_swap") extern fn two_swap(t: Two) -> Two
-#link("c_ptr_pressure") extern fn ptr_pressure(a: i64, s1: Span, b: i64, s2: Span, t: Two, c: i64, d: i64, e: i64, s3: Span, f: f64, m: Mid, o: OnlyPtr) -> i64
+#link("c_ptr_pressure") extern fn ptr_pressure(
+    a: i64,
+    s1: Span,
+    b: i64,
+    s2: Span,
+    t: Two,
+    c: i64,
+    d: i64,
+    e: i64,
+    s3: Span,
+    f: f64,
+    m: Mid,
+    o: OnlyPtr,
+) -> i64
 #link("c_ret_ptr_pressure") extern fn ret_ptr_pressure(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, t: Two) -> Two
 
 fn main() {
@@ -48,7 +61,10 @@ fn main() {
     println("{} {}", r.s.n, #unsafe nested_sum(r))
     let sw = #unsafe two_swap(Two(a = &buf[0], b = &buf[5]))
     println("{}", (#cast(i64, sw.a) - #cast(i64, sw.b)) == 5)
-    println("{}", #unsafe ptr_pressure(1, s, 2, t, Two(a = &buf[0], b = &buf[0]), 3, 4, 5, Span(p = &buf[2], n = 3), 6.5, m, o))
+    println(
+        "{}",
+        #unsafe ptr_pressure(1, s, 2, t, Two(a = &buf[0], b = &buf[0]), 3, 4, 5, Span(p = &buf[2], n = 3), 6.5, m, o),
+    )
     let rp = #unsafe ret_ptr_pressure(1, 2, 3, 4, 5, 6, Two(a = &buf[0], b = &buf[0]))
     println("{} {}", #cast(i64, rp.a) - #cast(i64, rp.b), #cast(i64, rp.b) == #cast(i64, &buf[0]))
 }

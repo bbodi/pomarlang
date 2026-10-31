@@ -2,15 +2,28 @@
 // Pixels are rows top to bottom, comp channels per pixel (1 grey, 2 grey+alpha, 3 RGB, 4 RGBA).
 #c_source("c/impl_image_write.c", include = "c")
 
-#link("stbi_write_png") pub extern fn png_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8, stride_in_bytes: i32) -> i32
+#link("stbi_write_png") pub extern fn png_c(
+    filename: *u8,
+    w: i32,
+    h: i32,
+    comp: i32,
+    data: *u8,
+    stride_in_bytes: i32,
+) -> i32
 #link("stbi_write_bmp") pub extern fn bmp_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
 #link("stbi_write_tga") pub extern fn tga_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8) -> i32
 #link("stbi_write_jpg") pub extern fn jpg_c(filename: *u8, w: i32, h: i32, comp: i32, data: *u8, quality: i32) -> i32
 #link("stbi_write_hdr") pub extern fn hdr_c(filename: *u8, w: i32, h: i32, comp: i32, data: *f32) -> i32
-#link("stbi_write_png_to_mem") pub extern fn png_to_mem(pixels: *u8, stride_in_bytes: i32, w: i32, h: i32, comp: i32, out_len: *mut i32) -> *u8
+#link("stbi_write_png_to_mem") pub extern fn png_to_mem(
+    pixels: *u8,
+    stride_in_bytes: i32,
+    w: i32,
+    h: i32,
+    comp: i32,
+    out_len: *mut i32,
+) -> *u8
 #link("stbi_flip_vertically_on_write") pub extern fn flip_vertically_on_write(flag: i32)
 #link("free") extern fn c_free(p: *u8)
-
 
 pub error WriteFailed { path: Str }
 pub error BadPixels { need: int, have: int }
@@ -39,7 +52,10 @@ fn done(rc: i32, path: Str) -> Nothing or SaveError {
 pub fn write_png(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
-    return done(#unsafe png_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, w * comp)), path)
+    return done(
+        #unsafe png_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, w * comp)),
+        path,
+    )
 }
 
 pub fn write_bmp(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
@@ -58,14 +74,24 @@ pub fn write_tga(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing
 pub fn write_jpg(path: Str, w: int, h: int, comp: int, pixels: *[u8], quality: int) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
-    return done(#unsafe jpg_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, quality)), path)
+    return done(
+        #unsafe jpg_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr(), #cast(i32, quality)),
+        path,
+    )
 }
 
 // The PNG file's bytes, without touching the disk.
 pub fn encode_png(w: int, h: int, comp: int, pixels: *[u8]) -> Array(u8) or EncodeError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let mut n: i32 = 0
-    let src = #unsafe png_to_mem(pixels.ptr(), #cast(i32, w * comp), #cast(i32, w), #cast(i32, h), #cast(i32, comp), &mut n)
+    let src = #unsafe png_to_mem(
+        pixels.ptr(),
+        #cast(i32, w * comp),
+        #cast(i32, w),
+        #cast(i32, h),
+        #cast(i32, comp),
+        &mut n,
+    )
     if mem::is_null(src) then return err(EncodeFailed())
     let mut out = Array(u8).with_len(#cast(int, n))
     #unsafe mem::copy(&mut out[0], src, #cast(int, n))

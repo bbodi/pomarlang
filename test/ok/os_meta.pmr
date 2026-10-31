@@ -2,21 +2,64 @@
 import "std/os"
 fn main() {
     let path = "build/pomar_test_meta.txt"
-    os::write_file(path, "hello world") orelse e { println("write failed"); return }
-    let n = os::file_size(path) orelse e { println("size failed"); return }
-    let t = os::file_mtime(path) orelse e { println("mtime failed"); return }
+    os::write_file(path, "hello world") orelse e {
+        println("write failed")
+        return
+    }
+    let n = os::file_size(path) orelse e {
+        println("size failed")
+        return
+    }
+    let t = os::file_mtime(path) orelse e {
+        println("mtime failed")
+        return
+    }
     println("size {}, after 2023 {}", n, t > 1700000000.0)
-    let b = os::read_file_at(path, 6, 100) orelse e { println("read failed"); return }
-    let z = os::read_file_at(path, 50, 4) orelse e { println("read failed"); return }
-    let w = os::read_file_at(path, 0, 0) orelse e { println("read failed"); return }
+    let b = os::read_file_at(path, 6, 100) orelse e {
+        println("read failed")
+        return
+    }
+    let z = os::read_file_at(path, 50, 4) orelse e {
+        println("read failed")
+        return
+    }
+    let w = os::read_file_at(path, 0, 0) orelse e {
+        println("read failed")
+        return
+    }
     println("{} | {} {}", Str.from_bytes(b.slice(0, b.len())), z.len(), w.len())
-    os::make_dir("build/pomar_test_dir") orelse e { println("mkdir failed"); return }
-    os::make_dir("build/pomar_test_dir") orelse e { println("mkdir again failed"); return }
-    os::write_file("build/pomar_test_dir/x.txt", "x") orelse e { println("write in dir failed"); return }
+    os::make_dir("build/pomar_test_dir") orelse e {
+        println("mkdir failed")
+        return
+    }
+    os::make_dir("build/pomar_test_dir") orelse e {
+        println("mkdir again failed")
+        return
+    }
+    os::write_file("build/pomar_test_dir/x.txt", "x") orelse e {
+        println("write in dir failed")
+        return
+    }
     os::remove_file("build/pomar_test_dir/x.txt")
     os::remove_file(path)
-    if let s = os::file_size(path) { println("still there") } else e { println("size: gone") }
-    if let s = os::file_mtime(path) { println("still there") } else e { println("mtime: gone") }
-    if let s = os::read_file_at(path, 0, 1) { println("still there") } else e { println("read_at: gone") }
-    if let s = os::make_dir("build/no/such/parent") { println("made") } else e { println("mkdir: no parent") }
+    if let s = os::file_size(path) {
+        println("still there")
+    } else e {
+        println("size: gone")
+    }
+    if let s = os::file_mtime(path) {
+        println("still there")
+    } else e {
+        println("mtime: gone")
+    }
+    if let s = os::read_file_at(path, 0, 1) {
+        println("still there")
+    } else e {
+        println("read_at: gone")
+    }
+    if let s = os::make_dir("build/no/such/parent") {
+        println("made")
+    } else e {
+        println("mkdir: no parent")
+    }
 }

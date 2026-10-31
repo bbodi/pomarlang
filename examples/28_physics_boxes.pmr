@@ -28,19 +28,26 @@ import "lib/png"
 struct Vec3 { x: f64, y: f64, z: f64 }
 struct Quat { x: f64, y: f64, z: f64, w: f64 }
 struct Body {
-    p: Vec3, v: Vec3, q: Quat, w: Vec3, half: Vec3, r: f64,
-    cr: int, cg: int, cb: int
+    p:    Vec3,
+    v:    Vec3,
+    q:    Quat,
+    w:    Vec3,
+    half: Vec3,
+    r:    f64,
+    cr:   int,
+    cg:   int,
+    cb:   int,
 }
 struct Rng { s: u64 }
 
-static ARENA = 18.0
-static CELLS = 24
-static CELL = 1.3
-static DT = 1.0 / 60.0
-static GRID = 40            // grid cells across the arena, 1.0 each
-static GRID_Y = 32
+static ARENA    = 18.0
+static CELLS    = 24
+static CELL     = 1.3
+static DT       = 1.0 / 60.0
+static GRID     = 40   // grid cells across the arena, 1.0 each
+static GRID_Y   = 32
 static SUBSTEPS = 4
-static GRAVITY = 10.0
+static GRAVITY  = 10.0
 static SCREEN_W = 1280
 static SCREEN_H = 720
 
@@ -54,8 +61,7 @@ fn dot(a: Vec3, b: Vec3) -> f64 { return ((a.x * b.x) + (a.y * b.y)) + (a.z * b.
 fn length(a: Vec3) -> f64 { return sqrt(dot(a, a)) }
 fn normalize(a: Vec3) -> Vec3 { return scale(a, 1.0 / length(a)) }
 fn cross(a: Vec3, b: Vec3) -> Vec3 {
-    return Vec3(x = (a.y * b.z) - (a.z * b.y), y = (a.z * b.x) - (a.x * b.z),
-                z = (a.x * b.y) - (a.y * b.x))
+    return Vec3(x = (a.y * b.z) - (a.z * b.y), y = (a.z * b.x) - (a.x * b.z), z = (a.x * b.y) - (a.y * b.x))
 }
 
 fn axis(i: int) -> Vec3 {
@@ -127,9 +133,17 @@ fn hue(h: f64) -> Vec3 {
 }
 
 fn new_body(p: Vec3, v: Vec3, q: Quat, w: Vec3, half: Vec3, color: Vec3) -> Body {
-    return Body(p = p, v = v, q = q, w = w, half = half,
-                r = max(max(half.x, half.y), half.z),
-                cr = #cast(int, color.x), cg = #cast(int, color.y), cb = #cast(int, color.z))
+    return Body(
+        p    = p,
+        v    = v,
+        q    = q,
+        w    = w,
+        half = half,
+        r    = max(max(half.x, half.y), half.z),
+        cr   = #cast(int, color.x),
+        cg   = #cast(int, color.y),
+        cb   = #cast(int, color.z),
+    )
 }
 
 // --- physics -----------------------------------------------------------------
@@ -224,8 +238,7 @@ fn collide_world(b: *mut Body, angle: f64, arm_w: f64, arm_half: Vec3, arm_at: V
     }
 }
 
-fn step(bodies: *mut [Body], head: *mut [int], nxt: *mut [int],
-        angle: f64, arm_w: f64, dt: f64) {
+fn step(bodies: *mut [Body], head: *mut [int], nxt: *mut [int], angle: f64, arm_w: f64, dt: f64) {
     let arm_half = vec(ARENA * 0.55, 0.6, 0.35)
     let arm_at = vec(0.0, 0.6, 0.0)
     let n = bodies.len()
@@ -280,8 +293,7 @@ fn project(cam: Cam, p: Vec3) -> Proj {
     if zc < 0.3 then return Proj(x = 0.0, y = 0.0, iz = 0.0, ok = false)
     let nx = dot(rel, cam.right) / (zc * cam.tan_half * cam.aspect)
     let ny = dot(rel, cam.up) / (zc * cam.tan_half)
-    return Proj(x = ((nx * 0.5) + 0.5) * SCREEN_W, y = (0.5 - (ny * 0.5)) * SCREEN_H,
-                iz = 1.0 / zc, ok = true)
+    return Proj(x = ((nx * 0.5) + 0.5) * SCREEN_W, y = (0.5 - (ny * 0.5)) * SCREEN_H, iz = 1.0 / zc, ok = true)
 }
 
 fn edge(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
@@ -325,8 +337,7 @@ fn triangle(cam: Cam, rgb: *mut [u8], depth: *mut [f64], a: Vec3, b: Vec3, c: Ve
 }
 
 // One box: six faces, each lit by the sun and the sky, hazed by distance.
-fn draw_box(cam: Cam, rgb: *mut [u8], depth: *mut [f64], p: Vec3, q: Quat, half: Vec3,
-            base: Vec3, sun: Vec3) {
+fn draw_box(cam: Cam, rgb: *mut [u8], depth: *mut [f64], p: Vec3, q: Quat, half: Vec3, base: Vec3, sun: Vec3) {
     let haze = vec(0.62, 0.72, 0.84)
     for f in 0..6 {
         let sign = if (f % 2) == 0 then 1.0 else -1.0
@@ -343,9 +354,11 @@ fn draw_box(cam: Cam, rgb: *mut [u8], depth: *mut [f64], p: Vec3, q: Quat, half:
             let lb = (0.85 * diffuse) + (0.8 * sky)
             let dist = length(sub(cam.eye, mid))
             let fog = 1.0 - exp((0.0 - dist) * 0.006)
-            let color = vec((((base.x * lr) * (1.0 - fog)) + (haze.x * fog)),
-                            (((base.y * lg) * (1.0 - fog)) + (haze.y * fog)),
-                            (((base.z * lb) * (1.0 - fog)) + (haze.z * fog)))
+            let color = vec(
+                (((base.x * lr) * (1.0 - fog)) + (haze.x * fog)),
+                (((base.y * lg) * (1.0 - fog)) + (haze.y * fog)),
+                (((base.z * lb) * (1.0 - fog)) + (haze.z * fog)),
+            )
             let mut c = Array(Vec3).with_cap(4)
             for k in 0..4 {
                 let cx = if (k == 0) or (k == 3) then -1.0 else 1.0
@@ -402,11 +415,16 @@ fn main() {
         let rows = 8
         for row in 0..rows {
             for k in 0..(rows - row) {
-                let at = add(center, vec((#cast(f64, k) - (#cast(f64, rows - row - 1) * 0.5)) * 1.02, 0.5 + #cast(f64, row), 0.0))
+                let at = add(
+                    center,
+                    vec((#cast(f64, k) - (#cast(f64, rows - row - 1) * 0.5)) * 1.02, 0.5 + #cast(f64, row), 0.0),
+                )
                 let shade = 180.0 + #cast(f64, row * 9)
                 let color = if p == 0 then vec(shade, shade, 90.0) else vec(90.0, shade, shade)
-                push(&mut bodies, new_body(at, vec(0.0, 0.0, 0.0), quat_identity(), vec(0.0, 0.0, 0.0),
-                                           vec(0.5, 0.5, 0.5), color))
+                push(
+                    &mut bodies,
+                    new_body(at, vec(0.0, 0.0, 0.0), quat_identity(), vec(0.0, 0.0, 0.0), vec(0.5, 0.5, 0.5), color),
+                )
             }
         }
     }
@@ -424,8 +442,10 @@ fn main() {
         // New boxes, and once there are enough, the oldest lifted back up.
         for k in 0..rate {
             let at = raindrop(dropped, &mut r)
-            let turn = quat_axis_angle(add(vec(flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0)),
-                                           vec(0.01, 0.01, 0.01)), flt(&mut r, 0.0, 3.14))
+            let turn = quat_axis_angle(
+                add(vec(flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0), flt(&mut r, -1.0, 1.0)), vec(0.01, 0.01, 0.01)),
+                flt(&mut r, 0.0, 3.14),
+            )
             let velocity = vec(flt(&mut r, -0.3, 0.3), flt(&mut r, -5.0, -3.0), flt(&mut r, -0.3, 0.3))
             let spin = vec(flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0), flt(&mut r, -3.0, 3.0))
             let h = (#cast(f64, dropped) * 0.0007) + flt(&mut r, 0.0, 0.05)
@@ -486,8 +506,14 @@ fn main() {
     let fwd = normalize(sub(vec(0.0, 2.0, 0.0), eye))
     let right = normalize(cross(fwd, vec(0.0, 1.0, 0.0)))
     let up = cross(right, fwd)
-    let cam = Cam(eye = eye, right = right, up = up, fwd = fwd, tan_half = tan(0.45),
-                  aspect = #cast(f64, SCREEN_W) / #cast(f64, SCREEN_H))
+    let cam = Cam(
+        eye      = eye,
+        right    = right,
+        up       = up,
+        fwd      = fwd,
+        tan_half = tan(0.45),
+        aspect   = #cast(f64, SCREEN_W) / #cast(f64, SCREEN_H),
+    )
     let sun = normalize(vec(0.45, 1.0, 0.3))
     let mut rgb = Array(u8).with_len((SCREEN_W * SCREEN_H) * 3)
     let mut depth = Array(f64).with_len(SCREEN_W * SCREEN_H)
@@ -499,17 +525,35 @@ fn main() {
     let ident = quat_identity()
     for i in 0..5 {
         let col = if i == 0 then vec(96.0, 104.0, 112.0) else wall_color
-        draw_box(cam, &mut rgb, &mut depth, pieces[i * 2], ident, pieces[(i * 2) + 1],
-                 vec(col.x / 255.0, col.y / 255.0, col.z / 255.0), sun)
+        draw_box(
+            cam,
+            &mut rgb,
+            &mut depth,
+            pieces[i * 2],
+            ident,
+            pieces[(i * 2) + 1],
+            vec(col.x / 255.0, col.y / 255.0, col.z / 255.0),
+            sun,
+        )
     }
     draw_box(cam, &mut rgb, &mut depth, vec(0.0, 0.6, 0.0), arm_q, arm_half, vec(0.9, 0.35, 0.24), sun)
     for i in 0..bodies.len() {
-        let col = vec(#cast(f64, bodies[i].cr) / 255.0, #cast(f64, bodies[i].cg) / 255.0, #cast(f64, bodies[i].cb) / 255.0)
+        let col = vec(
+            #cast(f64, bodies[i].cr) / 255.0,
+            #cast(f64, bodies[i].cg) / 255.0,
+            #cast(f64, bodies[i].cb) / 255.0,
+        )
         draw_box(cam, &mut rgb, &mut depth, bodies[i].p, bodies[i].q, bodies[i].half, col, sun)
     }
     let saved = png::save("physics_boxes.png", SCREEN_W, SCREEN_H, &rgb)
-    println("drew {} frames; dropped {} boxes; all in the arena: {}; the arm turned {} degrees; saved physics_boxes.png: {}",
-            drawn, dropped, inside, #cast(int, round((2.0 * acos(arm_q.w)) * 57.29578)), saved)
+    println(
+        "drew {} frames; dropped {} boxes; all in the arena: {}; the arm turned {} degrees; saved physics_boxes.png: {}",
+        drawn,
+        dropped,
+        inside,
+        #cast(int, round((2.0 * acos(arm_q.w)) * 57.29578)),
+        saved,
+    )
     eprintln("{} of {} pyramid boxes moving", toppled, pyramid_boxes)
     eprintln("simulated in {.1} ms", (t1 - t0) * 1000.0)
 }

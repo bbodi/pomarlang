@@ -29,12 +29,12 @@ fn each_mut(g: *mut Grid, body: #block(y: int, r: *mut Row)) {
 fn bump(c: *mut Cell) { set c.v += 100 }
 fn show(c: *Cell) -> int { return c.v }
 fn double(c: *mut Cell) { set c.v *= 2 }
-fn bump_any[T](x: *mut T) { }       // generic: its argument is typed once to infer T, and must still be a write
+fn bump_any[T](x: *mut T) {}   // generic: its argument is typed once to infer T, and must still be a write
 fn zero(r: *mut Row) { for mut cell in &mut r.cells { set cell.v = 0 } }
 
 fn through_ptr(g: *mut Grid) {
-    set g[1].cells[0].v = 7        // a write through *mut
-    bump(&mut g[1].cells[1])       // &mut
+    set g[1].cells[0].v = 7    // a write through *mut
+    bump(&mut g[1].cells[1])   // &mut
 }
 
 fn read_only(g: *Grid) -> int { return g[1].cells[0].v + g[1].cells[1].v }
@@ -50,7 +50,7 @@ fn main() {
     println("{} {} {}", g[0].cells[1].v, g[1].cells[2].v, g[1].cells[2].tag)
     through_ptr(&mut g)
     println("{} {}", read_only(&g), show(g[1].cells[1]))
-    let c = g[0].cells[1]                   // a copy of the cell
+    let c = g[0].cells[1]   // a copy of the cell
     set g[0].cells[1].v = 0
     println("copy {} now {}", c.v, g[0].cells[1].v)
     let p = &g[0].cells[1]

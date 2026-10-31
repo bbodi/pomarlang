@@ -5,30 +5,32 @@
 // hand: a countdown loop and an iterative factorial.
 
 union Op {
-    Push: int,                           // push a constant
-    Load: int,                           // push local variable `slot`
-    Store: int,                          // pop into local `slot`
-    Add, Sub, Mul,                       // pop two, push the result
-    Dup,                                 // duplicate the top
-    Jump: int,                           // jump to instruction `to`
-    JumpIfZero: int,                     // pop; jump if it was zero
-    Print,                               // pop and print
+    Push:  int,        // push a constant
+    Load:  int,        // push local variable `slot`
+    Store: int,        // pop into local `slot`
+    Add,
+    Sub,
+    Mul,               // pop two, push the result
+    Dup,               // duplicate the top
+    Jump:       int,   // jump to instruction `to`
+    JumpIfZero: int,   // pop; jump if it was zero
+    Print,             // pop and print
     Halt,
 }
 
 fn op_name(o: Op) -> Str {
     if o as Op.{
-        Push then return "push"
-        Load then return "load"
-        Store then return "store"
-        Add then return "add"
-        Sub then return "sub"
-        Mul then return "mul"
-        Dup then return "dup"
-        Jump then return "jump"
+        Push       then return "push"
+        Load       then return "load"
+        Store      then return "store"
+        Add        then return "add"
+        Sub        then return "sub"
+        Mul        then return "mul"
+        Dup        then return "dup"
+        Jump       then return "jump"
         JumpIfZero then return "jz"
-        Print then return "print"
-        Halt then return "halt"
+        Print      then return "print"
+        Halt       then return "halt"
     }
 }
 
@@ -40,10 +42,10 @@ fn disassemble(code: *[Op]) {
         if i < 10 then push(&mut l, c' ')
         push_str(&mut l, fmt("{}  {}", i, op_name(o)))
         if o as Op.{
-            Push then push_str(&mut l, fmt(" {}", o.value))
-            Load then push_str(&mut l, fmt(" {}", o.value))
-            Store then push_str(&mut l, fmt(" {}", o.value))
-            Jump then push_str(&mut l, fmt(" {}", o.value))
+            Push       then push_str(&mut l, fmt(" {}", o.value))
+            Load       then push_str(&mut l, fmt(" {}", o.value))
+            Store      then push_str(&mut l, fmt(" {}", o.value))
+            Jump       then push_str(&mut l, fmt(" {}", o.value))
             JumpIfZero then push_str(&mut l, fmt(" {}", o.value))
             else {}
         }
@@ -64,10 +66,10 @@ fn run(code: *[Op]) -> int {
         set pc += 1
         set steps += 1
         if op as Op.{
-            Push then push(&mut stack, op.value)
-            Load then push(&mut stack, locals[op.value])
+            Push  then push(&mut stack, op.value)
+            Load  then push(&mut stack, locals[op.value])
             Store then set locals[op.value] = pop(&mut stack) orelse 0
-            Add then {
+            Add   then {
                 let b = pop(&mut stack) orelse 0
                 let a = pop(&mut stack) orelse 0
                 push(&mut stack, a + b)
@@ -87,7 +89,7 @@ fn run(code: *[Op]) -> int {
                 push(&mut stack, a)
                 push(&mut stack, a)
             }
-            Jump then set pc = op.value
+            Jump       then set pc = op.value
             JumpIfZero then {
                 let a = pop(&mut stack) orelse 0
                 if a == 0 then set pc = op.value
@@ -107,7 +109,7 @@ fn main() {
     let mut countdown = Array(Op).with_cap(32)
     push(&mut countdown, Op.Push(3))
     push(&mut countdown, Op.Store(0))
-    push(&mut countdown, Op.Load(0))             // 2: loop head
+    push(&mut countdown, Op.Load(0))   // 2: loop head
     push(&mut countdown, Op.JumpIfZero(10))
     push(&mut countdown, Op.Load(0))
     push(&mut countdown, Op.Print)
@@ -115,7 +117,7 @@ fn main() {
     push(&mut countdown, Op.Push(1))
     push(&mut countdown, Op.Sub)
     push(&mut countdown, Op.Store(0))
-    push(&mut countdown, Op.Jump(2))             // 10 is past this: Halt below
+    push(&mut countdown, Op.Jump(2))   // 10 is past this: Halt below
     push(&mut countdown, Op.Halt)
     // A wrong target above: index 10 is the Jump, not the Halt. Patch it,
     // as an assembler's second pass would.
@@ -128,10 +130,10 @@ fn main() {
     // factorial: acc = 1; n = 10; while n != 0 { acc = acc * n; n = n - 1 }; print acc
     let mut fact = Array(Op).with_cap(32)
     push(&mut fact, Op.Push(1))
-    push(&mut fact, Op.Store(1))                 // acc
+    push(&mut fact, Op.Store(1))   // acc
     push(&mut fact, Op.Push(10))
-    push(&mut fact, Op.Store(0))                 // n
-    push(&mut fact, Op.Load(0))                  // 4: loop head
+    push(&mut fact, Op.Store(0))   // n
+    push(&mut fact, Op.Load(0))    // 4: loop head
     push(&mut fact, Op.JumpIfZero(15))
     push(&mut fact, Op.Load(1))
     push(&mut fact, Op.Load(0))
@@ -142,7 +144,7 @@ fn main() {
     push(&mut fact, Op.Sub)
     push(&mut fact, Op.Store(0))
     push(&mut fact, Op.Jump(4))
-    push(&mut fact, Op.Load(1))                  // 15
+    push(&mut fact, Op.Load(1))    // 15
     push(&mut fact, Op.Print)
     push(&mut fact, Op.Halt)
     println("factorial:")

@@ -48,16 +48,22 @@ pub fn mul_m(a: Mat4, b: Mat4) -> Mat4 {
 // OpenGL clip space: y up, depth from -1 to 1 (Goose's gfx used 0 to 1).
 pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     let f = 1.0 / tan(fovy * 0.5)
-    return Mat4(c0 = f4(f / aspect, 0.0, 0.0, 0.0), c1 = f4(0.0, f, 0.0, 0.0),
+    return Mat4(
+        c0 = f4(f / aspect, 0.0, 0.0, 0.0),
+        c1 = f4(0.0, f, 0.0, 0.0),
         c2 = f4(0.0, 0.0, (far + near) / (near - far), -1.0),
-        c3 = f4(0.0, 0.0, ((2.0 * far) * near) / (near - far), 0.0))
+        c3 = f4(0.0, 0.0, ((2.0 * far) * near) / (near - far), 0.0),
+    )
 }
 
 pub fn look_at(eye: Float3, target: Float3, up: Float3) -> Mat4 {
     let f = normalize(sub(target, eye))
     let s = normalize(cross(f, up))
     let u = cross(s, f)
-    return Mat4(c0 = f4(s.x, u.x, -f.x, 0.0), c1 = f4(s.y, u.y, -f.y, 0.0),
+    return Mat4(
+        c0 = f4(s.x, u.x, -f.x, 0.0),
+        c1 = f4(s.y, u.y, -f.y, 0.0),
         c2 = f4(s.z, u.z, -f.z, 0.0),
-        c3 = f4(-dot(s, eye), -dot(u, eye), dot(f, eye), 1.0))
+        c3 = f4(-dot(s, eye), -dot(u, eye), dot(f, eye), 1.0),
+    )
 }

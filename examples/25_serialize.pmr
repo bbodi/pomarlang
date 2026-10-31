@@ -25,14 +25,13 @@
 //   ../build/pomar run 25_serialize.pmr
 import "std/os"
 
-
-static NODE = 37           // bytes per node
-static WORD_AT = 1
+static NODE     = 37   // bytes per node
+static WORD_AT  = 1
 static COUNT_AT = 25
-static LEFT_AT = 29
+static LEFT_AT  = 29
 static RIGHT_AT = 33
-static MAXWORD = 24
-static HK: u64 = 11400714819323198485
+static MAXWORD  = 24
+static HK: u64  = 11400714819323198485
 static HK2: u64 = 15485907386658061715
 
 // --- bytes -------------------------------------------------------------------
@@ -315,14 +314,23 @@ fn hash(s: *[u8], at: int, n: int) -> u64 {
 // An open-addressing table over words in a text, linear probing over a
 // power-of-two slot array, doubling at 2/3 load -- Goose's dictionary.
 struct Dict {
-    tags: Array(u32), starts: Array(int), lens: Array(int), vals: Array(int),
-    size: int, count: int
+    tags:   Array(u32),
+    starts: Array(int),
+    lens:   Array(int),
+    vals:   Array(int),
+    size:   int,
+    count:  int,
 }
 
 fn dict_new(cap: int) -> Dict {
-    return Dict(tags = Array(u32).with_len(cap), starts = Array(int).with_len(cap),
-                lens = Array(int).with_len(cap), vals = Array(int).with_len(cap),
-                size = 0, count = 0)
+    return Dict(
+        tags   = Array(u32).with_len(cap),
+        starts = Array(int).with_len(cap),
+        lens   = Array(int).with_len(cap),
+        vals   = Array(int).with_len(cap),
+        size   = 0,
+        count  = 0,
+    )
 }
 
 fn dict_grow(d: *mut Dict, cap: int) {
@@ -429,13 +437,16 @@ fn main() {
     for b in head { push(&mut image, b) }
     for b in index { push(&mut image, b) }
     let mut saved = false
-    if let done = os::write_file("index.gsx", as_str(image)) { set saved = true } else e { set saved = false }
+    if let done = os::write_file("index.gsx", as_str(image)) {
+        set saved = true
+    } else e {
+        set saved = false
+    }
     if not saved {
         println("cannot write")
         os::exit(1)
     }
-    println("image {} bytes = {} nodes x {} + {}", head.len() + index.len(), nodes,
-            index.len() / nodes, head.len())
+    println("image {} bytes = {} nodes x {} + {}", head.len() + index.len(), nodes, index.len() / nodes, head.len())
 
     // Loading is a read, a verify and a copy.
     let file = os::read_file("index.gsx") orelse e {
@@ -451,8 +462,7 @@ fn main() {
     let t1 = os::now()
     let mut empty_pool = Array(u8).with_cap(0)
     let loaded = back orelse empty_pool
-    println("loaded {}, {} nodes, same size {}", accepted(back), loaded.len() / NODE,
-            loaded.len() == index.len())
+    println("loaded {}, {} nodes, same size {}", accepted(back), loaded.len() / NODE, loaded.len() == index.len())
 
     // The same queries against the loaded copy.
     let queries = "alice rabbit down think curiosity nonexistentword"
@@ -488,13 +498,12 @@ fn main() {
         set treload = sum >= 0
         set ttotals = sum == walk_compact(&tiny, 0, tiny.len())
     }
-    println("compact {} bytes for {} nodes, reload {} totals {}", timage.len(), nodes,
-            treload, ttotals)
+    println("compact {} bytes for {} nodes, reload {} totals {}", timage.len(), nodes, treload, ttotals)
 
     // What a verifier is for. Flipping a byte of a link makes an offset that
     // points somewhere the array does not reach; in a language that trusted
     // the file, following it would be a wild read. Here it is a `false`.
-    let pfx = image.len() - index.len()          // the framing prefix
+    let pfx = image.len() - index.len()                  // the framing prefix
     let mut tampered = Array(u8).with_cap(image.len())
     for b in image { push(&mut tampered, b) }
     set tampered[pfx + 29] = tampered[pfx + 29] ^ 0x40   // inside the first link
@@ -506,7 +515,7 @@ fn main() {
     // number in it. A checksum is the answer to that.
     let mut edited = Array(u8).with_cap(image.len())
     for b in image { push(&mut edited, b) }
-    set edited[pfx + 25] = edited[pfx + 25] ^ 0x01       // inside the first count
+    set edited[pfx + 25] = edited[pfx + 25] ^ 0x01   // inside the first count
     let ed = verify_nodes(&edited, 0)
     println("edited count {}, still a tree {}", accepted(ed), nodes_of(ed) == nodes)
 
@@ -522,8 +531,14 @@ fn main() {
     push(&mut e0, 0)
     let e1 = verify_nodes(&e0, 0)
     let z1 = verify_nodes(&zero, 0)
-    println("truncated {}, extended {}, empty {} {}, no prefix {}", accepted(verify_nodes(&cut, 0)),
-            accepted(verify_nodes(&grown, 0)), accepted(e1), nodes_of(e1), accepted(z1))
+    println(
+        "truncated {}, extended {}, empty {} {}, no prefix {}",
+        accepted(verify_nodes(&cut, 0)),
+        accepted(verify_nodes(&grown, 0)),
+        accepted(e1),
+        nodes_of(e1),
+        accepted(z1),
+    )
 
     // The image is an ordinary byte array, so it also goes straight into a
     // message with a header of its own.
@@ -531,8 +546,13 @@ fn main() {
     for b in "GSX1" { push(&mut msg, b) }
     for b in image { push(&mut msg, b) }
     let wire = verify_nodes(&msg, 4)
-    println("message {} bytes, tag {}, reload {} {}", msg.len(), word_str(&msg, 0, 4),
-            accepted(wire), nodes_of(wire) == nodes)
+    println(
+        "message {} bytes, tag {}, reload {} {}",
+        msg.len(),
+        word_str(&msg, 0, 4),
+        accepted(wire),
+        nodes_of(wire) == nodes,
+    )
 
     os::remove_file("index.gsx")
     eprintln("verify+copy of {} bytes: {.3} ms", image.len(), (t1 - t0) * 1000.0)
