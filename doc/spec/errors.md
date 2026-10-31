@@ -70,7 +70,7 @@ produce a `T` or end in `return`, `break`, `continue`, or `panic`.
 ```
 let n = parse(s) orelse 0                          // error dropped, on purpose, visible
 let n = parse(s) orelse e { log(e.line); return }
-let f = open(path) orelse e { return err(e) }      // propagate, widening if needed
+let own f = open(path) orelse e { return err(e) }      // propagate, widening if needed
 ```
 
 `orelse` also works on `?T`, without a binding: `let x = maybe orelse return`.
@@ -108,7 +108,7 @@ value at the `return` is the usual error, and the fix is written out:
 
 ```
 fn load(path: Str) -> Result(Config, AppError) {
-    let f = open(path) orelse e { return err(e) }
+    let own f = open(path) orelse e { return err(e) }
     let cfg = parse(f) orelse e { return err(e) }               // error: f not consumed
     let cfg = parse(f) orelse e { close(own f); return err(e) }
     close(own f)

@@ -33,8 +33,8 @@ set r.value = 5               // error: r is not let mut
 `set` is the only assignment form. `=` outside `let`, `set`, named arguments,
 and struct literals is a syntax error.
 
-Every writable root has `mut` or `own` written at it: `let mut x`, a
-parameter of type `*mut T` or `Ref(mut …)` (the caller wrote `&mut` or
+Every writable root has `mut` or `own` written at it: `let mut x`, `let own
+x` (section 1 of the ownership chapter), a parameter of type `*mut T` or `Ref(mut …)` (the caller wrote `&mut` or
 `mut`), or an own by-value parameter (the caller wrote `own`).
 
 ## 2. Parameters

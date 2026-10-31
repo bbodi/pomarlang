@@ -39,13 +39,13 @@ fn close(own t: Ticket) -> int {
 fn nothing(x: int) {}
 
 fn main() {
-    let t = thread::spawn(sum_to, Job(id = 3, n = 5))
+    let own t = thread::spawn(sum_to, Job(id = 3, n = 5))
     println("sum_to: {}", thread::join(own t))
 
     let r = thread::join(own thread::spawn(report, 6))
     println("{}: {} squares, last {}, {}", r.name, r.squares.len(), r.squares[5], r.tag)
 
-    let mut threads = Array(thread::Thread(Report)).with_cap(4)
+    let own threads = Array(thread::Thread(Report)).with_cap(4)
     for i in 1..5 { push(&mut threads, own thread::spawn(report, i)) }
     for th in free(own threads) {
         let rep = thread::join(own th)
@@ -58,7 +58,7 @@ fn main() {
     let mut counter = Array(int).with_len(1)
     let mut slots = Array(Slot).with_cap(3)
     for i in 0..3 { push(&mut slots, Slot(out = &mut outs[i], counter = &mut counter[0])) }
-    let mut fills = Array(thread::Thread(Nothing)).with_cap(3)
+    let own fills = Array(thread::Thread(Nothing)).with_cap(3)
     for i in 0..3 { push(&mut fills, own thread::spawn(fill, &mut slots[i])) }
     for f in free(own fills) { thread::join(own f) }
     for o in outs { println("filled {}: {}", o.len(), o[o.len() - 1]) }
@@ -68,12 +68,12 @@ fn main() {
     let mut local = Array(int).with_cap(2)
     let mut one = 0
     let mut s = Slot(out = &mut local, counter = &mut one)
-    let lt = thread::spawn(fill, &mut s)
+    let own lt = thread::spawn(fill, &mut s)
     thread::join(own lt)
     println("local {} {}", local.len(), one)
 
     // own values move into the thread and back out
-    let back = thread::join(own thread::spawn(stamp, own Ticket(id = 7)))
+    let own back = thread::join(own thread::spawn(stamp, own Ticket(id = 7)))
     println("ticket {}", close(own back))
 
     thread::join(own thread::spawn(nothing, 1))

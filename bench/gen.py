@@ -100,7 +100,7 @@ def unit(m, k):
              "        for mut q in &mut tmp { set q.x = q.x + q.y }",
              "        for q in &tmp { if q.x > 4.0 { set acc += 1 } }",
              "    }",
-             "    let h = common::Handle(id = n)",
+             "    let own h = common::Handle(id = n)",
              "    set acc += common::close(own h)",
              "    let mut k = 0",
              "    while k < 10 {",

@@ -3924,7 +3924,14 @@ static void check_let(u32 n) {
 		if (types.v[t].kind == TY_NOTHING) error_at(NT(n), "%s has no value", "this expression");
 		if (types.v[t].kind == TY_NEVER) dt = T_BAD_ID;
 	}
-	int mut = (NF(n) & F_MUT) != 0;
+	int mut = (NF(n) & F_MUT) != 0, own = (NF(n) & F_OWN) != 0;
+	/* an own binding says so at the name, and is writable like an own parameter */
+	if (types.v[dt].kind != TY_BAD && types.v[dt].kind != TY_NEVER) {
+		const char *nm = str_of(TOKSTR(NT(n)));
+		if (type_is_own(dt) && !own) error_at(NT(n), "%s is own, write let own %s", type_str(dt), nm);
+		else if (own && !type_is_own(dt) && inst_ctx == NONE) error_at(NT(n), "%s is plain: write let %s or let mut %s", type_str(dt), nm, nm);
+	}
+	if (own) mut = 1;
 	if (mut) check_launder(NA(n), t, NT(NA(n)));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */

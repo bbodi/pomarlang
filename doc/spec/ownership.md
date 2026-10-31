@@ -31,6 +31,14 @@ Own-ness is decided by the type alone:
 Memory is not a resource here: containers are freed by their arena (memory
 chapter). A container is own only because of what it holds.
 
+A binding of an own type says so at its name: `let own f = open(p)`. Plain
+`let f = open(p)` is the error `File is own, write let own f`, and `let own`
+of a plain type is the error `int is plain: write let n or let mut n`. An own
+binding is writable, like an own parameter, so there is no `let own mut`. In
+a generic function `let own` is allowed for a `T` that turns out plain, so one
+body serves both kinds. Pattern bindings (`if let`, `for`, block parameters)
+are unchanged: their `own` is on the value or in the declaration.
+
 A `struct` that has a field of an own type must be declared `own struct`.
 Otherwise the compiler reports `own field in plain struct`. This keeps every
 own type greppable by the word `own`.
@@ -52,7 +60,7 @@ A value is consumed by exactly these actions:
 1. Passing it by value to a function. The call site must mark it:
    `close(own f)`.
 2. Moving it into a binding, a field, or a container:
-   `let g = own f`, `set p.name = own s`, `Pool(name = own s, …)`,
+   `let own g = own f`, `set p.name = own s`, `Pool(name = own s, …)`,
    `push(&mut arr, own x)`.
 3. Returning it: `return f`. No marker, returning always transfers ownership.
 4. Matching it by `own` (section 6).
@@ -233,6 +241,8 @@ fn rotate(p: *mut Pool, own fresh: String) {
 | Message                                        | Rule |
 |------------------------------------------------|------|
 | `own field in plain struct`                    | 1    |
+| `File is own, write let own f`                 | 1    |
+| `int is plain: write let n or let mut n`       | 1    |
 | `X is own, write f(own x)`                     | 2    |
 | `use of consumed path p.name`                  | 4.2  |
 | `p is partially consumed`                      | 4.2  |

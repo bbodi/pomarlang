@@ -136,7 +136,7 @@ error IoError = NotFound | Permission  // sets flatten and widen by themselves
 fn open(p: Str) -> File or IoError { ... return err(Permission) ... return ok(f) }
 fn check(x: int) -> Nothing or IoError { ... return ok() }
 
-let f = open(p) orelse e { return err(e) }   // value, or leave
+let own f = open(p) orelse e { return err(e) } // value, or leave
 let n = parse_int(s) orelse 0                // or a fallback value
 if let f = open(p) { ... } else e { ... }    // both arms continue
 let maybe: ?int = none
@@ -184,7 +184,8 @@ own `T`.
 
 `own struct`, `own union` and `own error` declare types that must be consumed
 exactly once on every path: passed with `own x`, returned, stored, or matched
-with `own`. `Result` is always own, so every result must be handled.
+with `own`. `Result` is always own, so every result must be handled. A binding
+of an own value is written `let own f = open(p)`, and is writable.
 `Array(T)`, `Map(K, V)` and `Pool(T)` are own when their elements are. A leaf own value
 ends with `#unsafe forget(own x)` inside the function that releases it, right
 after the extern call that does the releasing.
@@ -249,7 +250,7 @@ full rules are in `doc/spec/threads.md`.
 
 ```
 import "std/thread"
-let t = thread::spawn(work, Job(id = 1))            // work is a name, not a value: no closures
+let own t = thread::spawn(work, Job(id = 1))        // work is a name, not a value: no closures
 let r = thread::join(own t)                         // waits; r is work's result, moved into this arena
 thread::spawn(fill, &mut slots[i])                  // a *mut argument, for a thread that writes back
 let ch = thread::Channel(Row).make(64, bytes = 8192)  // bytes: room for what queued messages hold

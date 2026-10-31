@@ -24,7 +24,7 @@ fn main() {
     let rows = thread::Channel(Row).make(36, bytes = 36 * 96)
     for y in 0..36 { jobs.send(y) }
     jobs.close()
-    let mut ts = Array(thread::Thread(int)).with_cap(8)
+    let own ts = Array(thread::Thread(int)).with_cap(8)
     for i in 0..8 { push(&mut ts, own thread::spawn(worker, Work(jobs = jobs, rows = rows))) }
     for k in 0..36 { let r = rows.recv() orelse panic("short") ... }
     for t in free(own ts) { thread::join(own t) }
