@@ -560,6 +560,22 @@ is_space is_digit is_alpha is_alnum is_upper is_lower                 // on a u8
 parse_int_base(s, base) parse_uint_base format_int(n, base) format_uint parse_bool  // base 0: 0x 0b 0o 0
 ```
 
+`std/regex` (`import "std/regex"`): regular expressions in RE2 syntax, matched leftmost-first like Go, a port of the
+engine in mujs. Byte offsets out, UTF-8 matched by code point; `\d \s \w \b` and `(?i)` are ASCII. Beyond RE2 it has
+lookahead and back-references; it lacks lookbehind and `\p{..}`. A backtracker with its own stack: long lines cost no
+native stack, and a match past `regex::MAX_STEPS` steps gives up as no match. The file's header lists the syntax.
+
+```
+let re = regex::compile("(?P<k>\\w+)=(\\d+)") orelse e { return err(e) }   // BadRegex { at, why }
+let re = regex::must("\\bif\\b")                    // panics on a bad pattern: for patterns in the source
+re.find(s)  re.find_at(s, from)  -> ?Match              // m.start, m.end
+for m in regex::matches(&re, s) { }                     // all, as Go: no overlap, no empty match right after one
+re.find_all(s)  re.is_match(s)
+let caps = re.captures(s) orelse return                 // 2 offsets per group, -1 for one that took no part
+re.group(&caps, s, 1)  re.groups()  re.group_index("k")  // ?Str, int, ?int
+re.replace_all(s, "$2=${k} $$")  regex::quote(s)  re.literal_prefix()   // Prefix { lit, complete }
+```
+
 `std/bin` (`import "std/bin"`, Go's encoding/binary) reads and writes numbers in bytes, no allocation. Reads take `*[u8]`
 and puts `*mut [u8]`, so an `Array(u8)`, a `[N]u8` and a slice all work; appends grow an `Array(u8)`.
 Out-of-range offsets panic: `bin::u32le: offset 10 + 4 past length 12`.
