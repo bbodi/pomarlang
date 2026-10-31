@@ -669,7 +669,6 @@ int main(int argc, char **argv) {
 		if (tgt->arch != host.arch || tgt->tos != host.os) cross = tgt;
 	}
 	if (cross) {
-		if (cross->tos == TYG_OS_WINDOWS) { fprintf(stderr, "pomar: --target %s: the runtime (rt/rt.c) has no Windows port yet\n", cross->name); return 1; }
 		gen_arch = cross->arch; gen_os = cross->tos;
 		gen_dwarf = cross->tos == TYG_OS_WINDOWS;  /* zig links with MinGW's lld, which reads DWARF, not CodeView */
 		if (is_run && cross->tos == TYG_OS_DARWIN) { fprintf(stderr, "pomar: a %s program can't run on this machine; pomar build it and copy it to a Mac\n", cross->name); return 1; }
@@ -773,6 +772,8 @@ int main(int argc, char **argv) {
 		memset(&tc, 0, sizeof tc);
 		snprintf(tc.cc, sizeof tc.cc, "zig cc -target %s -fno-sanitize=undefined", cross->zig);
 	} else tc = toolchain(cc_name);
+	/* Linux raises the stack limit at start for the trace's deep recursion; Windows sets it at link time */
+	if (!strcmp(target_os, "windows") && gen_trace && !wasm && !tc.msvc) strncat(tc.ld, " -Wl,--stack,268435456", sizeof tc.ld - strlen(tc.ld) - 1);
 	/* the panic-time walk needs frame pointers, no tail calls, and a DWARF 4 line table (the C
 	   compiler's, from tinygen's #line); inlining by -O2 still merges frames */
 	const char *tflags = gen_trace && !wasm && !tc.msvc ? " -g -gdwarf-4 -fno-omit-frame-pointer -fno-optimize-sibling-calls" : "";

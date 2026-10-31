@@ -1,7 +1,7 @@
 /* The runtime linked into every pomarlang program: the memory image and its arenas,
  * maps, printing and formatting, panics, and the few OS calls the std library wraps.
- * It builds for Linux and macOS with libc, and freestanding for wasm32, where a small
- * host (rt/wasm/host.mjs) provides output, files, time and math. */
+ * It builds for Linux and macOS with libc, for Windows with MinGW (zig cc), and freestanding
+ * for wasm32, where a small host (rt/wasm/host.mjs) provides output, files, time and math. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE   /* ucontext register names, for the stack overflow handler */
 #endif
@@ -70,8 +70,9 @@ static u8 *image;
 static size_t region_size(int d) { return d == 0 ? ((size_t)1 << 30) : ((size_t)192 << 20); }
 static u8 *region_base(int d) { return d == 0 ? image : image + ((size_t)1 << 30) + (size_t)(d - 1) * ((size_t)192 << 20); }
 static void plat_init_image(void) { image = (u8 *)(((uintptr_t)&__heap_base + 4095) & ~(uintptr_t)4095); }
-/* make sure memory exists up to end */
-static void plat_commit(u8 *end) {
+/* make sure memory exists from `from` up to end */
+static void plat_commit(u8 *from, u8 *end) {
+	(void)from;
 	size_t have = __builtin_wasm_memory_size(0) * 65536;
 	if ((uintptr_t)end <= have) return;
 	size_t need = ((uintptr_t)end - have + 65535) / 65536;
@@ -97,13 +98,18 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <time.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/mman.h>
 #include <sys/resource.h>
-#include <time.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <signal.h>
-#include <sys/stat.h>
+#endif
 #ifdef __linux__
 #include <elf.h>
 #endif
@@ -119,31 +125,72 @@ static int nslots = MAX_SLOTS;
 #define SLOTS_USABLE nslots
 static size_t region_size(int d) { (void)d; return (size_t)1 << region_shift; }
 static u8 *slot_region(int s, int d) { return image + (((size_t)s * MAX_DEPTH + (size_t)d) << region_shift); }
-/* one reservation for every thread's regions, smaller where the system refuses the big one */
-static void plat_init_image(void) {
-	static const struct { int slots, shift; } try[] = { {64, 34}, {64, 32}, {64, 30}, {8, 30}, {1, 30} };
-	for (size_t i = 0; i < sizeof try / sizeof *try; i++) {
-		image = mmap(NULL, ((size_t)try[i].slots * MAX_DEPTH) << try[i].shift, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-		if (image != MAP_FAILED) { nslots = try[i].slots; region_shift = try[i].shift; return; }
-	}
-	fprintf(stderr, "cannot reserve memory\n"); exit(1);
-}
-static void plat_commit(u8 *end) { (void)end; }
-/* keep the memory zero for the next block, and give big blocks back to the OS */
-static void plat_release(u8 *base, size_t used) {
-	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
-	else memset(base, 0, used);
-}
 /* the region of an image address, slot * MAX_DEPTH + depth (-1: outside the image): one subtraction and a shift */
 static int addr_region(uintptr_t a) {
 	uintptr_t off = a - (uintptr_t)image;
 	if (off >= ((uintptr_t)nslots * MAX_DEPTH) << region_shift) return -1;
 	return (int)(off >> region_shift);
 }
+#ifdef _WIN32
+/* Windows does not overcommit: the image is reserved, and each region committed as its bump
+ * pointer passes the end of what is committed, a megabyte at a time. */
+static u8 *committed[MAX_SLOTS * MAX_DEPTH];   /* per region: the end of its committed memory, 0 for none */
+static void *plat_reserve(size_t n) { return VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE); }
+#define RESERVE_FAILED NULL
+static void plat_commit(u8 *from, u8 *end) {
+	if (end <= from) return;
+	int r = addr_region((uintptr_t)end - 1);
+	if (r < 0) return;
+	u8 *base = image + ((size_t)r << region_shift), *c = committed[r] ? committed[r] : base;
+	if (end <= c) return;
+	size_t want = ((size_t)(end - base) + ((size_t)1 << 20) - 1) & ~(((size_t)1 << 20) - 1);
+	if (want > region_size(0)) want = region_size(0);
+	if (!VirtualAlloc(c, (size_t)(base + want - c), MEM_COMMIT, PAGE_READWRITE)) { fprintf(stderr, "out of memory\n"); exit(1); }
+	committed[r] = base + want;
+}
+/* used is from the start of a region: big blocks are decommitted, which zeroes them */
+static void plat_release(u8 *base, size_t used) {
+	int r = addr_region((uintptr_t)base);
+	if (used > ((size_t)64 << 20) && r >= 0 && committed[r]) { VirtualFree(base, (size_t)(committed[r] - base), MEM_DECOMMIT); committed[r] = 0; }
+	else memset(base, 0, used);
+}
+#else
+static void *plat_reserve(size_t n) { return mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0); }
+#define RESERVE_FAILED MAP_FAILED
+static void plat_commit(u8 *from, u8 *end) { (void)from; (void)end; }
+/* keep the memory zero for the next block, and give big blocks back to the OS */
+static void plat_release(u8 *base, size_t used) {
+	if (used > ((size_t)64 << 20)) madvise(base, used, MADV_DONTNEED);
+	else memset(base, 0, used);
+}
+#endif
+/* one reservation for every thread's regions, smaller where the system refuses the big one */
+static void plat_init_image(void) {
+	static const struct { int slots, shift; } try[] = { {64, 34}, {64, 32}, {64, 30}, {8, 30}, {1, 30} };
+	for (size_t i = 0; i < sizeof try / sizeof *try; i++) {
+		image = plat_reserve(((size_t)try[i].slots * MAX_DEPTH) << try[i].shift);
+		if (image != RESERVE_FAILED) { nslots = try[i].slots; region_shift = try[i].shift; return; }
+	}
+	fprintf(stderr, "cannot reserve memory\n"); exit(1);
+}
 static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
+#ifdef _WIN32
+/* exit() with other threads still alive lost the exit code (seen under wine) */
+static void plat_exit(int code) { fflush(stdout); fflush(stderr); TerminateProcess(GetCurrentProcess(), (UINT)code); exit(code); }
+#else
 static void plat_exit(int code) { fflush(stdout); exit(code); }
+#endif
 static int fmt_f64(double v, i64 prec, char *b) {
 	int n;
+#ifdef _WIN32
+	/* the UCRT spells these -nan(ind) and the like; print them as glibc does */
+	if (v != v || isinf(v)) {
+		n = 0;
+		if (signbit(v)) b[n++] = '-';
+		memcpy(b + n, v != v ? "nan" : "inf", 3);
+		return n + 3;
+	}
+#endif
 	if (prec >= 0) return snprintf(b, 64, "%.*f", (int)prec, v);
 	n = snprintf(b, 64, "%.15g", v);
 	if (strtod(b, NULL) != v) n = snprintf(b, 64, "%.17g", v);
@@ -202,7 +249,7 @@ static void *bump_alloc(Arenas *a, int d, i64 size, i64 align) {
 	u8 *p = (u8 *)(((uintptr_t)a->bump[d] + (uintptr_t)align - 1) & ~((uintptr_t)align - 1));
 	if ((size_t)(p + size - region_of(a, d)) > region_size(d)) rt_panic("arena region exhausted", 22, "", 0);
 	a->bump[d] = p + size;
-	plat_commit(a->bump[d]);
+	plat_commit(p, a->bump[d]);
 	zero_dirty(a, d, p, size);
 	return p;  /* fresh memory is zero; reused memory is cleared on reset, or here when poisoned */
 }
@@ -279,7 +326,7 @@ static void tput(const void *p, size_t n) {
 static void sink_write(const void *p, size_t n) {
 	if (sink_kind == 2) {
 		/* the string sits at the top of the arena and grows in place */
-		plat_commit(SPTR(sink_str) + sink_str->len + n);
+		plat_commit(SPTR(sink_str) + sink_str->len, SPTR(sink_str) + sink_str->len + n);
 		memcpy(SPTR(sink_str) + sink_str->len, p, n);
 		sink_str->len += (i64)n;
 		A->bump[A->depth] = SPTR(sink_str) + sink_str->len;
@@ -299,7 +346,11 @@ void rt_sink_end(void) {
 static void out_final(void) {
 #ifndef __wasm__
 	static int ending;
+#ifdef _WIN32
+	if (__atomic_exchange_n(&ending, 1, __ATOMIC_SEQ_CST)) for (;;) Sleep(INFINITE);
+#else
 	if (__atomic_exchange_n(&ending, 1, __ATOMIC_SEQ_CST)) for (;;) pause();
+#endif
 	if (multi()) {
 		pthread_mutex_lock(&out_lock);
 		if (tlen) { temit(tbuf, tlen); tlen = 0; }
@@ -409,8 +460,8 @@ void rt_ss_overflow(i64 fn) {
 	SsFrame *top = (SsFrame *)(uintptr_t)rt_ss_top;
 	rt_panic(b, (i64)(18 + k), ss_file(top->fn), top->line);
 }
-#elif defined(PMR_HAS_TRACE) && (defined(__linux__) || defined(__APPLE__))
-/* ---- native: the frame-pointer walk ---- */
+#elif defined(PMR_HAS_TRACE) && (defined(__linux__) || defined(__APPLE__) || defined(_WIN32))
+/* ---- native: the frame-pointer walk (on Windows the unwind tables) ---- */
 extern int main(int argc, char **argv);
 /* the table gen writes: nfn records "symbol\0file\0name\0", one per function with a body */
 static const char *ss_tab;
@@ -418,11 +469,15 @@ static i64 ss_nfn;
 static __thread uintptr_t uw_main_fp; /* main's frame (a thread's entry): the walk stops below it, at pmr_entry (the thunk) */
 
 typedef struct {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 	const u8 *base; size_t size;
-	const Elf64_Sym *sym; size_t nsym; const char *str; size_t strsz;
 	const u8 *line; size_t linesz;
 	uintptr_t bias;                   /* where the program is loaded, against the addresses in its file */
+#endif
+#ifdef __linux__
+	const Elf64_Sym *sym; size_t nsym; const char *str; size_t strsz;
+#elif defined(_WIN32)
+	const u8 *info, *abbrev, *dstr; size_t infosz, abbrevsz, dstrsz;   /* .debug_info names the functions */
 #else
 	int unused;
 #endif
@@ -443,11 +498,13 @@ static int uw_same_path(const char *a, const char *b) {
 	size_t na = strlen(a), nb = strlen(b);
 	if (na < nb) { const char *t = a; a = b; b = t; size_t s = na; na = nb; nb = s; }
 	if (memcmp(a + na - nb, b, nb) != 0) return 0;
-	return na == nb || a[na - nb - 1] == '/';
+	return na == nb || a[na - nb - 1] == '/' || a[na - nb - 1] == '\\';
 }
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 static int uw_in(const UwImg *im, u64 off, u64 len) { return off <= im->size && len <= im->size - off; }
+#endif
+#ifdef __linux__
 /* maps the running executable and finds its symbols and line table */
 static int uw_img(UwImg *im) {
 	memset(im, 0, sizeof *im);
@@ -502,7 +559,60 @@ static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *st
 	}
 	return 0;
 }
+#elif defined(_WIN32)
+static u32 uw_rd32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
+static unsigned uw_rd16(const u8 *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
+static wchar_t uw_path[32768];        /* static: the overflow handler runs on what is left of the stack */
+/* maps the running executable and finds its DWARF: .debug_info and .debug_abbrev for the
+ * functions, .debug_line for the lines. No symbol table: zig's linker writes none. */
+static int uw_img(UwImg *im) {
+	memset(im, 0, sizeof *im);
+	DWORD pn = GetModuleFileNameW(NULL, uw_path, 32768);
+	if (pn == 0 || pn >= 32768) return 0;
+	HANDLE f = CreateFileW(uw_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE) return 0;
+	LARGE_INTEGER sz;
+	HANDLE m = GetFileSizeEx(f, &sz) ? CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL) : NULL;
+	CloseHandle(f);
+	if (!m) return 0;
+	const u8 *b = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+	CloseHandle(m);
+	if (!b) return 0;
+	im->base = b; im->size = (size_t)sz.QuadPart;
+	if (im->size < 64 || b[0] != 'M' || b[1] != 'Z') return 0;
+	u32 pe = uw_rd32(b + 0x3c);
+	if (!uw_in(im, pe, 24) || memcmp(b + pe, "PE\0\0", 4) != 0) return 0;
+	const u8 *coff = b + pe + 4, *opt = coff + 20;
+	unsigned nsec = uw_rd16(coff + 2), optsz = uw_rd16(coff + 16);
+	u32 symptr = uw_rd32(coff + 8), nsym = uw_rd32(coff + 12);
+	if (optsz < 32 || !uw_in(im, (u64)(opt - b), (u64)optsz + (u64)nsec * 40) || uw_rd16(opt) != 0x20b) return 0;  /* PE32+ */
+	u64 imagebase; memcpy(&imagebase, opt + 24, 8);
+	/* a section name longer than 8 bytes is "/offset" into the string table after the symbols */
+	const char *strtab = NULL; u64 strsz = 0, so = (u64)symptr + (u64)nsym * 18;
+	if (symptr && uw_in(im, so, 4)) { strtab = (const char *)b + so; strsz = im->size - so; }
+	const u8 *sh = opt + optsz;
+	for (unsigned i = 0; i < nsec; i++, sh += 40) {
+		char name[64]; memcpy(name, sh, 8); name[8] = 0;
+		if (name[0] == '/' && strtab) {
+			u64 off = strtoull(name + 1, NULL, 10);
+			if (off >= strsz) continue;
+			size_t k = 0; while (k < 63 && off + k < strsz && strtab[off + k]) { name[k] = strtab[off + k]; k++; }
+			name[k] = 0;
+		}
+		u32 vsize = uw_rd32(sh + 8), rawsz = uw_rd32(sh + 16), raw = uw_rd32(sh + 20);
+		u32 n = vsize && vsize < rawsz ? vsize : rawsz;   /* the raw size is padded to the file alignment */
+		if (!uw_in(im, raw, n)) continue;
+		if (!strcmp(name, ".debug_info")) { im->info = b + raw; im->infosz = n; }
+		else if (!strcmp(name, ".debug_abbrev")) { im->abbrev = b + raw; im->abbrevsz = n; }
+		else if (!strcmp(name, ".debug_line")) { im->line = b + raw; im->linesz = n; }
+		else if (!strcmp(name, ".debug_str")) { im->dstr = b + raw; im->dstrsz = n; }
+	}
+	im->bias = (uintptr_t)GetModuleHandleW(NULL) - (uintptr_t)imagebase;
+	return im->info && im->abbrev;
+}
+#endif
 
+#if defined(__linux__) || defined(_WIN32)
 /* ---- DWARF .debug_line, versions 2 to 4 (tinygen's, and the C compiler's with -gdwarf-4) ---- */
 typedef struct { const u8 *p, *e; } UwCur;
 static u64 uw_u(UwCur *c, int n) { u64 v = 0; for (int i = 0; i < n && c->p < c->e; i++) v |= (u64)*c->p++ << (8 * i); return v; }
@@ -619,6 +729,91 @@ static int uw_line(const UwImg *im, u64 la, const char *fnfile, const char **row
 	}
 	return 0;
 }
+#ifdef _WIN32
+/* ---- DWARF .debug_info, versions 2 to 4: the function holding an address ---- */
+/* one attribute's value: a number, or a string */
+static int uw_form(const UwImg *im, UwCur *c, u64 form, int asz, int ver, u64 *v, const char **s) {
+	*v = 0; *s = 0;
+	u64 n;
+	switch (form) {
+	case 0x01: *v = uw_u(c, asz); break;                              /* addr */
+	case 0x0b: case 0x0c: case 0x11: *v = uw_u(c, 1); break;          /* data1 flag ref1 */
+	case 0x05: case 0x12: *v = uw_u(c, 2); break;                     /* data2 ref2 */
+	case 0x06: case 0x13: case 0x17: *v = uw_u(c, 4); break;          /* data4 ref4 sec_offset */
+	case 0x07: case 0x14: case 0x20: *v = uw_u(c, 8); break;          /* data8 ref8 ref_sig8 */
+	case 0x0d: *v = (u64)uw_sleb(c); break;
+	case 0x0f: case 0x15: *v = uw_uleb(c); break;                     /* udata ref_udata */
+	case 0x10: *v = uw_u(c, ver <= 2 ? asz : 4); break;               /* ref_addr */
+	case 0x08: *s = uw_str(c); break;                                 /* string */
+	case 0x0e: n = uw_u(c, 4); *s = n < im->dstrsz ? (const char *)im->dstr + n : 0; break;  /* strp */
+	case 0x19: break;                                                 /* flag_present */
+	case 0x09: case 0x18: n = uw_uleb(c); goto skip;                  /* block exprloc */
+	case 0x0a: n = uw_u(c, 1); goto skip;
+	case 0x03: n = uw_u(c, 2); goto skip;
+	case 0x04: n = uw_u(c, 4); goto skip;
+	case 0x16: return uw_form(im, c, uw_uleb(c), asz, ver, v, s);     /* indirect */
+	default: return 0;
+	}
+	return 1;
+skip:
+	c->p = n < (u64)(c->e - c->p) ? c->p + n : c->e;
+	return 1;
+}
+#define UW_ABBRS 4096
+static const u8 *uw_abbr[UW_ABBRS];   /* the unit's abbreviations by code */
+/* the function symbol holding runtime address la, from its DW_TAG_subprogram: the linkage
+ * name, else the name, up to a ".", and its start */
+static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *start) {
+	u64 a = la - im->bias;
+	const u8 *p = im->info, *end = p + im->infosz;
+	while (end - p > 11) {
+		u32 ulen = uw_rd32(p);
+		if (ulen == 0 || ulen >= 0xfffffff0u || (u64)ulen > (u64)(end - p - 4)) break;
+		UwCur c = { p + 4, p + 4 + ulen };
+		p = c.e;
+		int ver = (int)uw_u(&c, 2);
+		if (ver < 2 || ver > 4) continue;
+		u64 aoff = uw_u(&c, 4); int asz = (int)uw_u(&c, 1);
+		if (aoff >= im->abbrevsz) continue;
+		/* an abbreviation: its code, tag, a children byte, then (attribute, form) pairs up to 0, 0 */
+		memset(uw_abbr, 0, sizeof uw_abbr);
+		UwCur ac = { im->abbrev + aoff, im->abbrev + im->abbrevsz };
+		for (;;) {
+			u64 code = uw_uleb(&ac);
+			if (!code || ac.p >= ac.e) break;
+			if (code < UW_ABBRS) uw_abbr[code] = ac.p;
+			uw_uleb(&ac); ac.p++;
+			while (ac.p < ac.e) { u64 at = uw_uleb(&ac), fm = uw_uleb(&ac); if (!at && !fm) break; }
+		}
+		while (c.p < c.e) {
+			u64 code = uw_uleb(&c);
+			if (!code) continue;                  /* the end of a DIE's children */
+			if (code >= UW_ABBRS || !uw_abbr[code]) break;
+			UwCur d = { uw_abbr[code], im->abbrev + im->abbrevsz };
+			u64 tag = uw_uleb(&d); d.p++;
+			u64 lo = 0, hi = 0; int has_lo = 0, hi_len = 0, ok = 1;
+			const char *name = 0, *link = 0;
+			for (;;) {
+				u64 at = uw_uleb(&d), fm = uw_uleb(&d), v; const char *sv;
+				if (!at && !fm) break;
+				if (!uw_form(im, &c, fm, asz, ver, &v, &sv)) { ok = 0; break; }
+				if (at == 0x11) { lo = v; has_lo = 1; }                  /* low_pc */
+				else if (at == 0x12) { hi = v; hi_len = fm != 0x01; }    /* high_pc: a length unless an address */
+				else if (at == 0x03) name = sv;
+				else if (at == 0x6e || at == 0x2007) link = sv;           /* linkage_name, MIPS_linkage_name */
+			}
+			if (!ok) break;
+			if (tag == 0x2e && has_lo && (link || name) && a >= lo && a < (hi_len ? lo + hi : hi)) {
+				*nm = link ? link : name;
+				size_t l = 0; while ((*nm)[l] && (*nm)[l] != '.') l++;
+				*len = l; *start = lo + im->bias;
+				return 1;
+			}
+		}
+	}
+	return 0;
+}
+#endif
 #else /* __APPLE__ */
 /* macOS: the linker leaves DWARF in the object files (a .dSYM holds it), so no lines; the
  * function names come from dladdr and the same table */
@@ -664,6 +859,23 @@ static void uw_add(const UwImg *im, u64 la) {
 	}
 	uw_pend = la; uw_havep = 1;
 }
+#ifdef _WIN32
+static __thread uintptr_t uw_stop;    /* main, or thr_main in a thread: the walk ends at its frame */
+/* ctx's callers, through the unwind tables (.pdata): a Win64 prologue saves rbp but does not
+ * leave it pointing at the saved one, so there is no frame chain to follow */
+static void uw_unwind(const UwImg *im, CONTEXT *ctx) {
+	while (ctx->Rip) {
+		DWORD64 ib, sp = ctx->Rsp;
+		PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(ctx->Rip, &ib, NULL);
+		if (fe) { void *hd; DWORD64 est; RtlVirtualUnwind(UNW_FLAG_NHANDLER, ib, ctx->Rip, fe, ctx, &hd, &est, NULL); }
+		else { ctx->Rip = *(DWORD64 *)ctx->Rsp; ctx->Rsp += 8; }   /* a leaf: the return address is on top */
+		if (!ctx->Rip || ctx->Rsp <= sp) break;
+		fe = RtlLookupFunctionEntry(ctx->Rip, &ib, NULL);
+		if (fe && ib + fe->BeginAddress == uw_stop) break;
+		uw_add(im, ctx->Rip - 1);     /* inside the call instruction, not after it */
+	}
+}
+#else
 /* fp: a frame record, [fp] the caller's fp and [fp+8] the return address, up to main's */
 static void uw_walk(const UwImg *im, uintptr_t fp, uintptr_t lo) {
 	while (fp >= lo && (fp & 7) == 0 && fp < uw_main_fp) {
@@ -673,6 +885,7 @@ static void uw_walk(const UwImg *im, uintptr_t fp, uintptr_t lo) {
 		fp = next;
 	}
 }
+#endif
 
 static void uw_print_frame(const UwImg *im, u64 la, const char *file, i64 line) {
 	const char *fnfile, *name; u64 start;
@@ -698,25 +911,22 @@ static void ss_print(const char *file, i64 line) {
 	UwImg im;
 	if (!uw_img(&im)) return;
 	uw_n = 0; uw_havep = 0; uw_started = 0;
+#ifdef _WIN32
+	CONTEXT ctx; RtlCaptureContext(&ctx);
+	uw_unwind(&im, &ctx);
+#else
 	uw_walk(&im, (uintptr_t)__builtin_frame_address(0), 0);
+#endif
 	uw_report(&im, file, line);
 }
 
-#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
-/* ---- runaway recursion: the stack's end is a SIGSEGV, caught on a stack of its own ---- */
-static u8 uw_alt[65536] __attribute__((aligned(16)));
+#if (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))) || (defined(_WIN32) && defined(__x86_64__))
+/* ---- runaway recursion: the end of the stack, caught on a stack of its own (Linux) or in
+ * the reserve Windows keeps for it ---- */
 static void ss_header(const char *msg, i64 len, const char *file, i64 line);
-static void uw_segv(int sig, siginfo_t *si, void *ucv) {
-	ucontext_t *uc = ucv;
-	uintptr_t pc, sp, fp, lr = 0;
-#if defined(__x86_64__)
-	pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP]; fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
-#else
-	pc = (uintptr_t)uc->uc_mcontext.pc; sp = (uintptr_t)uc->uc_mcontext.sp; fp = (uintptr_t)uc->uc_mcontext.regs[29]; lr = (uintptr_t)uc->uc_mcontext.regs[30];
-#endif
-	uintptr_t a = (uintptr_t)si->si_addr;
-	/* a fault just below the stack pointer is the stack running out; anything else is a real crash */
-	if (a + 65536 < sp || a >= uw_main_fp) { signal(sig, SIG_DFL); return; }
+/* the registers where the stack ran out; ctx is Windows' context of the fault */
+static void uw_overflow(uintptr_t pc, uintptr_t sp, uintptr_t fp, uintptr_t lr, void *ctx) {
+	(void)fp; (void)ctx;
 	out_final();
 	char msg[260]; size_t ml = 14; memcpy(msg, "stack overflow", ml);
 	const char *hfile = "", *callee = 0; i64 hline = 0;
@@ -728,12 +938,18 @@ static void uw_segv(int sig, siginfo_t *si, void *ucv) {
 		if (uw_name(&im, pc, &ff, &nm, &start)) callee = nm;
 		if (insym && pc == start) {
 			/* the push of the new frame failed: the caller is the innermost frame, its return address is on top */
-#if defined(__x86_64__)
+#if defined(__x86_64__) && !defined(_WIN32)
 			lr = *(uintptr_t *)sp;
 #endif
+#ifndef _WIN32
 			if (lr) uw_add(&im, lr - 1);
+#endif
 		} else uw_add(&im, pc);
+#ifdef _WIN32
+		uw_unwind(&im, ctx);              /* from the start of a function, its first step is to the caller */
+#else
 		uw_walk(&im, fp, sp);
+#endif
 		if (uw_n > 0) {
 			const char *rf = 0; i64 rl = 0, own = 0;
 			if (uw_name(&im, uw_head[0], &ff, &nm, &start)) {
@@ -748,12 +964,47 @@ static void uw_segv(int sig, siginfo_t *si, void *ucv) {
 	if (uw_n > 0) uw_report(&im, 0, 0);
 	plat_exit(101);
 }
+#ifdef _WIN32
+static LONG CALLBACK uw_veh(EXCEPTION_POINTERS *ep) {
+	if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_STACK_OVERFLOW) return EXCEPTION_CONTINUE_SEARCH;
+	CONTEXT *c = ep->ContextRecord;
+	uw_overflow((uintptr_t)c->Rip, (uintptr_t)c->Rsp, (uintptr_t)c->Rbp, 0, c);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+/* the stack the handler gets once the guard page is gone */
+static void uw_guarantee(void) { ULONG g = 128 << 10; SetThreadStackGuarantee(&g); }
+#define UW_HAVE_VEH 1
+#else
+static u8 uw_alt[65536] __attribute__((aligned(16)));
+static void uw_segv(int sig, siginfo_t *si, void *ucv) {
+	ucontext_t *uc = ucv;
+	uintptr_t pc, sp, fp, lr = 0;
+#if defined(__x86_64__)
+	pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP]; fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
+#else
+	pc = (uintptr_t)uc->uc_mcontext.pc; sp = (uintptr_t)uc->uc_mcontext.sp; fp = (uintptr_t)uc->uc_mcontext.regs[29]; lr = (uintptr_t)uc->uc_mcontext.regs[30];
+#endif
+	uintptr_t a = (uintptr_t)si->si_addr;
+	/* a fault just below the stack pointer is the stack running out; anything else is a real crash */
+	if (a + 65536 < sp || a >= uw_main_fp) { signal(sig, SIG_DFL); return; }
+	uw_overflow(pc, sp, fp, lr, 0);
+}
 #define UW_HAVE_SEGV 1
+#endif
 #endif
 #endif /* native */
 
 #ifdef PMR_HAS_TRACE
-#ifndef __wasm__
+#ifdef _WIN32
+/* the main thread's stack is set at link time (the driver gives 256 MB with a trace) */
+void rt_trace_init(const u8 *table, i64 nfn) {
+	ss_tab = (const char *)table; ss_nfn = nfn;
+#ifdef UW_HAVE_VEH
+	uw_guarantee();
+	AddVectoredExceptionHandler(1, uw_veh);
+#endif
+}
+#elif !defined(__wasm__)
 /* the chain needs the machine stack to hold what it counts: the 8 MB default is short for
  * runaway or just deep recursion, and the main thread's stack grows up to the limit when
  * touched, so raise the soft limit */
@@ -1146,42 +1397,72 @@ static int g_argc; static char **g_argv;
 i64 rt_argc(void) { return g_argc; }
 const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
 i64 rt_strlen(const u8 *p) { return (i64)strlen((const char *)p); }
+#ifdef _WIN32
+/* paths are UTF-8 in the program; Windows wants UTF-16 for anything past ASCII */
+typedef wchar_t PathBuf[4096];
+static FILE *path_open(const u8 *path, i64 plen, const wchar_t *mode, wchar_t *w) {
+	if (plen >= 2048) return NULL;
+	int n = plen ? MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)plen, w, 4095) : 0;
+	if (plen && n <= 0) return NULL;
+	w[n] = 0;
+	return mode ? _wfopen(w, mode) : NULL;
+}
+#define OPEN(path, plen, mode) PathBuf wp; FILE *f = path_open(path, plen, L##mode, wp)
+#define FTELL _ftelli64
+#define FSEEK _fseeki64
+#else
+#define OPEN(path, plen, mode) char p[4096]; if (plen >= (i64)sizeof p) return -1; \
+	memcpy(p, path, (size_t)plen); p[plen] = 0; FILE *f = fopen(p, mode)
+#define FTELL ftello
+#define FSEEK fseeko
+#endif
 /* the size of a file, or -1; then its bytes into a buffer of that size (the caller allocates) */
 i64 rt_file_size(const u8 *path, i64 plen) {
-	char p[4096]; if (plen >= (i64)sizeof p) return -1;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "rb");
+	OPEN(path, plen, "rb");
 	if (!f) return -1;
-	fseek(f, 0, SEEK_END); long n = ftell(f);
+	FSEEK(f, 0, SEEK_END); i64 n = (i64)FTELL(f);
 	fclose(f);
 	return n;
 }
 i64 rt_file_read(const u8 *path, i64 plen, u8 *buf, i64 n) {
-	char p[4096]; if (plen >= (i64)sizeof p) return -1;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "rb");
+	OPEN(path, plen, "rb");
 	if (!f) return -1;
 	size_t got = fread(buf, 1, (size_t)n, f);
 	fclose(f);
 	return got == (size_t)n ? n : -1;
 }
 i64 rt_write_file(const u8 *path, i64 plen, const u8 *data, i64 n) {
-	char p[4096]; if (plen >= (i64)sizeof p) return 0;
-	memcpy(p, path, (size_t)plen); p[plen] = 0;
-	FILE *f = fopen(p, "wb");
+	if (plen >= 2048) return 0;
+	OPEN(path, plen, "wb");
 	if (!f) return 0;
 	size_t w = fwrite(data, 1, (size_t)n, f);
 	fclose(f);
 	return w == (size_t)n;
 }
+#ifdef _WIN32
+i64 rt_remove_file(const u8 *path, i64 plen) {
+	PathBuf w;
+	if (plen >= 2048) return 0;
+	path_open(path, plen, NULL, w);
+	return _wremove(w) == 0;
+}
+double rt_now(void) {
+	static LARGE_INTEGER freq; LARGE_INTEGER t;
+	if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&t);
+	return (double)t.QuadPart / (double)freq.QuadPart;
+}
+void rt_sleep(double s) { if (s > 0) Sleep((DWORD)(s * 1000 + 0.5)); }
+#else
 i64 rt_remove_file(const u8 *path, i64 plen) {
 	char p[4096]; if (plen >= (i64)sizeof p) return 0;
 	memcpy(p, path, (size_t)plen); p[plen] = 0;
 	return remove(p) == 0;
 }
 double rt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
-void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
 void rt_sleep(double s) { struct timespec ts; ts.tv_sec = (time_t)s; ts.tv_nsec = (long)((s - (double)ts.tv_sec) * 1e9); nanosleep(&ts, NULL); }
+#endif
+void rt_exit(i64 code) { out_final(); plat_exit((int)code); }
 i64 rt_read_stdin(u8 **out) {
 	size_t cap = 1 << 16, n = 0;
 	u8 *buf = malloc(cap);
@@ -1321,6 +1602,12 @@ static void *thr_main(void *p) {
 	A = &arenas[t->slot];
 #ifdef PMR_HAS_TRACE
 	uw_main_fp = (uintptr_t)__builtin_frame_address(0);   /* a panic's chain ends at the thunk */
+#ifdef _WIN32
+	uw_stop = (uintptr_t)&thr_main;
+#endif
+#endif
+#ifdef UW_HAVE_VEH
+	if (ss_tab) uw_guarantee();
 #endif
 #ifdef UW_HAVE_SEGV
 	/* the overflow handler runs on a stack of its own, one per thread */
@@ -1369,7 +1656,11 @@ u8 *rt_join(u8 *rec, const char *file, i64 line) {
 	__atomic_sub_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
 	return rec + t->roff;
 }
+#ifdef _WIN32
+i64 rt_cpu_count(void) { SYSTEM_INFO si; GetSystemInfo(&si); return si.dwNumberOfProcessors > 0 ? (i64)si.dwNumberOfProcessors : 1; }
+#else
 i64 rt_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (i64)n : 1; }
+#endif
 i64 rt_atomic_add(i64 *p, i64 n) { return __atomic_fetch_add(p, n, __ATOMIC_SEQ_CST); }
 i64 rt_atomic_load(const i64 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
 void rt_atomic_store(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
@@ -1529,10 +1820,34 @@ __attribute__((export_name("pmr_start"))) void pmr_start(void) {
 	oflush();
 }
 #else
+#ifdef _WIN32
+/* the arguments as UTF-8, and stdio without the \n to \r\n translation */
+static void win_init(int *argc, char ***argv) {
+	_setmode(_fileno(stdin), _O_BINARY); _setmode(_fileno(stdout), _O_BINARY); _setmode(_fileno(stderr), _O_BINARY);
+	int n = 0;
+	wchar_t **w = CommandLineToArgvW(GetCommandLineW(), &n);
+	if (!w) return;
+	char **v = malloc(sizeof(char *) * (size_t)(n + 1));
+	for (int i = 0; i < n; i++) {
+		int k = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, NULL, 0, NULL, NULL);
+		v[i] = malloc((size_t)(k > 0 ? k : 1)); v[i][0] = 0;
+		if (k > 0) WideCharToMultiByte(CP_UTF8, 0, w[i], -1, v[i], k, NULL, NULL);
+	}
+	v[n] = NULL;
+	LocalFree(w);
+	*argc = n; *argv = v;
+}
+#endif
 int main(int argc, char **argv) {
+#ifdef _WIN32
+	win_init(&argc, &argv);
+#endif
 	g_argc = argc; g_argv = argv;
 #if defined(PMR_HAS_TRACE) && !defined(__wasm__)
 	uw_main_fp = (uintptr_t)__builtin_frame_address(0);   /* the frame chain ends here */
+#ifdef _WIN32
+	uw_stop = (uintptr_t)&main;
+#endif
 #endif
 	rt_init();
 	pmr_entry();

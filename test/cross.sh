@@ -8,7 +8,7 @@ command -v zig >/dev/null || { echo "skipped: no zig"; exit 0; }
 command -v file >/dev/null || { echo "skipped: no file command"; exit 0; }
 pass=0; fail=0
 tmp=$(mktemp -d)
-for t in "linux-x64:ELF 64-bit.*x86-64" "linux-arm64:ELF 64-bit.*aarch64" "macos-x64:Mach-O 64-bit x86_64 executable" "macos-arm64:Mach-O 64-bit arm64 executable"; do
+for t in "linux-x64:ELF 64-bit.*x86-64" "linux-arm64:ELF 64-bit.*aarch64" "macos-x64:Mach-O 64-bit x86_64 executable" "macos-arm64:Mach-O 64-bit arm64 executable" "windows-x64:PE32+ executable.*x86-64"; do
 	target=${t%%:*}; want=${t#*:}
 	for f in test/ok/abort_assert.pmr test/ok/c_source.pmr test/ok/ffi_structs.pmr test/project; do
 		[ -e "$f" ] || continue

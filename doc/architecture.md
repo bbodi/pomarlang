@@ -255,8 +255,15 @@ chain of calls. Native builds record nothing at run time; wasm keeps a shadow st
   chain from the interrupted frame (a fault on the first instruction of a function uses the
   return address on top of the stack) and prints `stack overflow in f`; any other fault gets the
   default action.
-- **macOS.** Names from `dladdr` and the same table, no lines, no overflow handler. Windows has
-  no `rt.c` port.
+- **macOS.** Names from `dladdr` and the same table, no lines, no overflow handler.
+- **Windows.** A Win64 prologue saves rbp without leaving it pointing at the saved one, so there
+  is no frame chain: the walk unwinds with `RtlVirtualUnwind` and the `.pdata` tables, which
+  tinygen and the C compiler both write, and stops at `main` (`thr_main` in a thread). zig's linker
+  writes no COFF symbol table, so the runtime maps the `.exe`, finds the DWARF sections from the
+  section headers, and takes each function's symbol and range from its `DW_TAG_subprogram` in
+  `.debug_info`; lines come from `.debug_line` as on Linux. Overflow is a vectored exception
+  handler for `EXCEPTION_STACK_OVERFLOW`, with `SetThreadStackGuarantee` for its stack. Arenas
+  are reserved with `VirtualAlloc` and committed a megabyte at a time as the bump pointer passes.
 
 **wasm.** There is no stack to walk, so gen (`gen_shadow`) wraps every function in a shadow
 stack and the runtime keeps the chain.

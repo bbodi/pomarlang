@@ -6,18 +6,25 @@
 # line of <name>.nostderr may be. Extra build flags (--stack-trace) go in <name>.flags.
 # Prints failures, then a last line "N passed, M failed".
 cd "$(dirname "$0")/.."
-POMAR="./build/pomar"
+POMAR="${POMAR:-./build/pomar}"   # FLAGS and RUN as in run.sh
 pass=0; fail=0
 tmp=$(mktemp -d)
+# <name>.skip as in run.sh: the OSes and runners the test does not run on
+case "$FLAGS" in
+	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
+esac
+skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
 for f in test/release/*.pmr; do
 	[ -f "$f" ] || continue
 	name=$(basename "$f" .pmr)
+	[ -f "test/release/$name.skip" ] && grep -qxE "$skips" "test/release/$name.skip" && continue
 	exp="test/release/$name.out"
 	flags=""; [ -f "test/release/$name.flags" ] && flags=$(cat "test/release/$name.flags")
-	if ! $POMAR build "$f" --release --quiet $flags -o "$tmp/$name" 2> "$tmp/$name.err"; then
+	if ! $POMAR build "$f" --release --quiet $flags $FLAGS -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile with --release"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
 	fi
-	"$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
+	$RUN "$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
 	code=$?
 	if [ -f "test/release/$name.aborts" ]; then
 		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; fail=$((fail+1)); continue; fi

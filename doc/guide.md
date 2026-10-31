@@ -34,8 +34,9 @@ only use libc. The runtime is compiled once per target and cached in `~/.cache/p
 `#library` names and `only =` follow the target. A library other than libc has to
 exist for the target, and `--cc=name` replaces zig with your own cross compiler.
 The target that is this machine builds as if `--target` were not given.
-Windows is not ready: the runtime has no Windows port yet. A glibc arm64 program
-needs an aarch64 sysroot under qemu (`QEMU_LD_PREFIX`).
+Windows programs use MinGW's C library (zig's UCRT), take their arguments and paths as UTF-8,
+and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
+(`QEMU_LD_PREFIX`).
 
 ## Names and lines
 
@@ -538,8 +539,10 @@ the function that called it. Code inlined from another module shows its own loca
 `(inlined)`, then the calling frame.
 
 On macOS the chain shows function names and files without lines (the linker leaves the line
-table in the object files), and a stack overflow is a plain segfault. A stripped executable
-or one without `/proc` prints no chain.
+table in the object files), and a stack overflow is a plain segfault. On Windows the main
+thread's stack is 256 MB from the link instead, and the overflow is caught in the stack's
+reserve; wine 10 cannot deliver that, so there it ends with exit code 1 and no chain. A
+stripped executable or one without `/proc` prints no chain.
 
 ## Limits
 

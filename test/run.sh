@@ -4,13 +4,23 @@
 # If test/ok/<name>.aborts exists, the program must exit nonzero, its stdout must
 # match <name>.out, and every nonblank line of <name>.stderr must be in its stderr.
 # FLAGS adds build flags, RUN runs the programs: FLAGS="--target windows-x64" RUN=wine test/run.sh
+# <name>.<os>.out replaces <name>.out on that OS. <name>.skip lists, one per line, the OSes
+# and runners (wine) the test does not run on.
 cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"
-pass=0; fail=0
+pass=0; fail=0; skip=0
 tmp=$(mktemp -d)
+# the OS the programs are built for: the --target in FLAGS, else this machine's
+case "$FLAGS" in
+	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
+esac
+skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
 for f in test/ok/*.pmr; do
 	name=$(basename "$f" .pmr)
+	if [ -f "test/ok/$name.skip" ] && grep -qxE "$skips" "test/ok/$name.skip"; then skip=$((skip+1)); continue; fi
 	exp="test/ok/$name.out"
+	[ -f "test/ok/$name.$tos.out" ] && exp="test/ok/$name.$tos.out"
 	if ! $POMAR build "$f" --quiet $FLAGS -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
 	fi
@@ -52,7 +62,9 @@ done
 # project directories (test/project, test/project_*): pomar build dir finds the one file with fn main
 for dir in test/project test/project_*; do
 	[ -f "$dir/expected.out" ] || continue
-	if $POMAR build "$dir" --quiet $FLAGS -o "$tmp/project" 2> "$tmp/project.err" && $RUN "$tmp/project" | cmp -s - "$dir/expected.out"; then
+	exp="$dir/expected.out"
+	[ -f "$dir/expected.$tos.out" ] && exp="$dir/expected.$tos.out"
+	if $POMAR build "$dir" --quiet $FLAGS -o "$tmp/project" 2> "$tmp/project.err" && $RUN "$tmp/project" | cmp -s - "$exp"; then
 		pass=$((pass+1))
 	else
 		echo "FAIL $dir"; cat "$tmp/project.err"; fail=$((fail+1))
@@ -105,5 +117,6 @@ ap=${ar%% passed*}
 af=${ar#*, }; af=${af%% failed*}
 case "$ap$af" in *[!0-9]*|"") echo "FAIL test/abi.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+ap)); fail=$((fail+af)) ;; esac
 rm -rf "$tmp"
+[ $skip = 0 ] || echo "skipped $skip on $tos${RUN:+ under $RUN} (their .skip files)"
 echo "$pass passed, $fail failed"
 [ $fail = 0 ]
