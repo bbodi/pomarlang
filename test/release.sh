@@ -2,7 +2,8 @@
 # Release-build checks. run.sh only builds debug, where overflow panics; here every
 # test/release/<name>.pmr is built with --release and its stdout must equal <name>.out.
 # If test/release/<name>.aborts exists the program must exit nonzero instead (stdout
-# still compared), and every nonblank line of <name>.stderr must be in its stderr.
+# still compared), and every nonblank line of <name>.stderr must be in its stderr, and no
+# line of <name>.nostderr may be. Extra build flags (--stack-trace) go in <name>.flags.
 # Prints failures, then a last line "N passed, M failed".
 cd "$(dirname "$0")/.."
 POMAR="./build/pomar"
@@ -12,7 +13,8 @@ for f in test/release/*.pmr; do
 	[ -f "$f" ] || continue
 	name=$(basename "$f" .pmr)
 	exp="test/release/$name.out"
-	if ! $POMAR build "$f" --release --quiet -o "$tmp/$name" 2> "$tmp/$name.err"; then
+	flags=""; [ -f "test/release/$name.flags" ] && flags=$(cat "test/release/$name.flags")
+	if ! $POMAR build "$f" --release --quiet $flags -o "$tmp/$name" 2> "$tmp/$name.err"; then
 		echo "FAIL $f: does not compile with --release"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
 	fi
 	"$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
@@ -33,6 +35,14 @@ for f in test/release/*.pmr; do
 				echo "FAIL $f: stderr lacks: $want"; bad=1
 			fi
 		done < "test/release/$name.stderr"
+	fi
+	if [ -f "test/release/$name.nostderr" ]; then
+		while IFS= read -r unwanted; do
+			case "$unwanted" in *[![:space:]]*) ;; *) continue ;; esac
+			if grep -qF -- "$unwanted" "$tmp/$name.stderr"; then
+				echo "FAIL $f: stderr has: $unwanted"; bad=1
+			fi
+		done < "test/release/$name.nostderr"
 	fi
 	if [ $bad = 1 ]; then fail=$((fail+1)); continue; fi
 	pass=$((pass+1))

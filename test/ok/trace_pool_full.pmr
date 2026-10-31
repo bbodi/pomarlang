@@ -1,0 +1,16 @@
+// A panic inside std/pool shows the user's calling frames: insert, spawn, main.
+import "std/pool"
+
+struct Ship { hp: int }
+
+fn spawn(p: *mut pool::Pool(Ship), hp: int) -> pool::Handle(Ship) {
+    return pool::insert(mut p, Ship(hp = hp))
+}
+
+fn main() {
+    let mut p: pool::Pool(Ship) = pool::make(1)
+    spawn(&mut p, 3)
+    println("one in")
+    spawn(&mut p, 4)
+    println("unreachable")
+}

@@ -1,0 +1,17 @@
+// A stale pool handle panics inside std/pool, and the chain leads back to the user's line.
+import "std/pool"
+
+struct Ship { hp: int }
+
+fn hp_of(p: *pool::Pool(Ship), h: pool::Handle(Ship)) -> int {
+    return p[h].hp
+}
+
+fn main() {
+    let mut p: pool::Pool(Ship) = pool::make(2)
+    let h = pool::insert(&mut p, Ship(hp = 3))
+    pool::remove(&mut p, h)
+    println("removed")
+    println("{}", hp_of(&p, h))
+    println("unreachable")
+}

@@ -1,0 +1,28 @@
+// An inline function has no frame: a panic in the #block body shows the function that wrote the
+// body, and a panic in a function the body calls shows that function above it.
+fn each_even(n: int, body: #block(i: int)) {
+    for i in 0..n {
+        if (i % 2) == 0 then body(i)
+    }
+}
+
+fn check(i: int) -> int {
+    if i == 4 { panic("four") }
+    return i
+}
+
+fn run() {
+    for i in each_even(10) {
+        println("{}", check(i))
+    }
+}
+
+fn direct() {
+    for i in each_even(10) {
+        if i == 2 { panic("two") }
+    }
+}
+
+fn main() {
+    run()
+}
