@@ -1,0 +1,15 @@
+// nothing reachable through *[T] or a let binding can be written, and s.ptr through them is a *T
+fn put(xs: *[int]) {
+    set xs[0] = 1 // error: read-only, reached through a read-only value
+    set xs.len = 0 // error: read-only, reached through a read-only value
+    let p: *mut int = xs.ptr // error: *T does not convert to *mut T
+    set *xs.ptr = 2 // error: read-only, reached through a read-only value
+}
+
+fn main() {
+    let mut a = [1, 2, 3]
+    let s = a.slice(0, 2)
+    set s[0] = 5 // error: s is not let mut
+    set s.len = 1 // error: s is not let mut
+    let mut w = a.slice(0, 2) // error: read-only value cannot be stored as Slice(int)
+}

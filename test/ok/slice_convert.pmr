@@ -1,0 +1,96 @@
+// What passes to *[T] and *mut [T]: an Array, a [N]T, a Str and a String (bytes), a slice. Each gets a header of its own.
+fn total(xs: *[int]) -> int {
+    let mut t = 0
+    for x in xs { set t += x }
+    return t
+}
+
+fn bytes_sum(xs: *[u8]) -> int {
+    let mut t = 0
+    for x in xs { set t += int(x) }
+    return t
+}
+
+fn bump(xs: *mut [int]) {
+    for mut p in mut xs { set *p += 1 }
+}
+
+// writes the slice's own header: the source must not notice
+fn shrink(xs: *mut [int]) -> int {
+    set xs.len = 1
+    set xs.ptr = #cast(*mut int, #unsafe mem::at(xs.ptr, 1))
+    return xs[0]
+}
+
+fn upper(xs: *mut [u8]) {
+    for mut p in mut xs {
+        if (*p >= 97) and (*p <= 122) then set *p = *p - 32
+    }
+}
+
+fn first_len(xs: *[int]) -> int { return xs.len }
+
+static LEVELS = [4]int[10, 20, 30, 40]
+
+fn main() {
+    let mut a = [1, 2, 3, 4]
+    println("{} {}", total(a), total(&a))
+    let pa = &a
+    println("{}", total(pa))
+    bump(&mut a)
+    println("{} {} {} {}", a[0], a[1], a[2], a[3])
+    let mut pm = &mut a
+    bump(mut pm)
+    println("{} {}", a[0], a[3])
+
+    // a fixed array, read and written in place
+    let mut f = [3]int[1, 2, 3]
+    println("{}", total(f))
+    bump(&mut f)
+    println("{} {} {}", f[0], f[1], f[2])
+    println("{} {}", total(LEVELS), first_len(LEVELS))
+
+    // the callee's header writes stay with its header: a keeps its length and its buffer
+    println("{}", shrink(&mut a))
+    println("{} {} {}", a.len(), a[0], first_len(a))
+    println("{}", shrink(&mut f))
+    println("{} {}", len(f), f[0])
+
+    // Str and String are bytes
+    println("{}", bytes_sum("abc"))
+    let mut st = String.with_cap(8)
+    push_str(&mut st, "hey")
+    println("{}", bytes_sum(st))
+    upper(&mut st)
+    println("{}", st.as_str())
+    let raw = "xyz".bytes()
+    println("{}", bytes_sum(raw))
+    let mut buf = Array(u8).with_len(3)
+    for i in 0..3 { set buf[i] = u8(97 + i) }
+    upper(&mut buf)
+    println("{}", Str.from_bytes(buf))
+
+    // slices of slices share the one buffer
+    let mut b = [0, 1, 2, 3, 4, 5, 6, 7]
+    let mut outer = (&mut b).slice(2, 7)
+    let mut inner = (&mut outer).slice(1, 3)
+    set inner[0] = 99
+    println("{} {} {}", b[3], outer[1], inner[0])
+    println("{} {} {}", outer.len, inner.len, total(inner))
+    bump(&mut inner)
+    println("{} {}", b[3], b[4])
+
+    // empty slices
+    let e = b.slice(3, 3)
+    println("{} {} {}", e.len, total(e), len(copy(e)))
+    let none_at_end = b.slice(8, 8)
+    println("{}", none_at_end.len)
+    let mut z = Array(int).with_len(0)
+    println("{} {}", total(z), len(z.slice(0, 0)))
+    for x in e { println("never {}", x) }
+
+    // the slice header is a pointer: it follows the array it was cut from
+    let live = b.slice(0, 2)
+    set b[0] = -5
+    println("{}", live[0])
+}

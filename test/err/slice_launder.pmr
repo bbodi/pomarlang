@@ -1,0 +1,15 @@
+// a view of read-only data does not come back writable: not through let mut, a set or a return
+fn view(a: *[int]) -> Slice(int) {
+    return a.slice(0, 1) // error: read-only value cannot be stored as Slice(int)
+}
+
+fn keep(a: *[int]) -> Slice(int) {
+    let s = a.slice(0, 1)
+    return s // error: read-only value cannot be stored as Slice(int)
+}
+
+fn main() {
+    let a = [1, 2, 3]
+    let mut w = a.slice(1, 3) // error: read-only value cannot be stored as Slice(int)
+    let own_view = (&mut a).slice(0, 1) // error: cannot take &mut of a
+}
