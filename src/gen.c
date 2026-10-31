@@ -2965,6 +2965,34 @@ static void gen_entry(void) {
 			if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
 		}
 	}
+	if (test_build) {
+		/* each test: if the binary was asked for it by name, run it. rt_test_want also answers --list. */
+		for (u32 k = 0; k < test_decls.n; k++) {
+			u32 d = test_decls.v[k];
+			char id[1024]; snprintf(id, sizeof id, "%s.%s", str_of(mods.v[decls.v[d].mod].name), str_of(decls.v[d].name));
+			tyg_val want = rtcall("rt_test_want", 'l', "pl", cstr(id), ic((i64)strlen(id)));
+			tyg_block run = tyg_block_new(P), next = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_NE, want, ic(0)), run, next);
+			tyg_block_set(P, run);
+			TypeId R = sigs.v[decls.v[d].aux].ret;
+			if (R == T_NOTHING_ID) tyg_call(P, sig_of(decls.v[d].aux), tyg_direct(dsym[d]), NULL, 0, NULL, NULL);
+			else {   /* Nothing or E: an err (tag 1) fails the test */
+				tyg_addr res = temp(R);
+				tyg_call(P, sig_of(decls.v[d].aux), tyg_direct(dsym[d]), NULL, 0, NULL, &res);
+				tyg_block failed = tyg_block_new(P);
+				tyg_branch(P, tyg_cmp(P, TYG_NE, tyg_load(P, TYG_I32, res, 0), tyg_iconst(P, TYG_I32, 0)), failed, next);
+				tyg_block_set(P, failed);
+				panic_at(decls.v[d].tok, "test returned an error");
+				tyg_block_set(P, next);
+				continue;
+			}
+			tyg_jump(P, next);
+			tyg_block_set(P, next);
+		}
+		tyg_ret(P, 0);
+		if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in entry)\n", tyg_error(M)); exit(1); }
+		return;
+	}
 	Sig *ms = &sigs.v[decls.v[main_decl].aux];
 	tyg_val r = tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, NULL);
 	if (ms->ret == T_INT_ID) rtcall("rt_exit", 'v', "l", r);

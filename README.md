@@ -30,6 +30,8 @@ build/pomar build .                             # a project folder, no build fil
 build/pomar run file.pmr -- args
 build/pomar build file.pmr -o prog
 build/pomar check file.pmr
+build/pomar test .                              # the tests: x_test.pmr beside x.pmr, fn test_name(); one process each, like go test
+build/pomar test file.pmr --run name -v         # one module, tests matching name, with their output
 build/pomar check file.pmr --os windows         # the files for another OS: sys_windows.pmr instead of sys_linux.pmr
 build/pomar build file.pmr --release            # optimised, through the C compiler at -O2
 build/pomar build file.pmr --cc=clang           # debug objects from a C compiler instead of tinygen

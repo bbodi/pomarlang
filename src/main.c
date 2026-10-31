@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <glob.h>
 #include <errno.h>
 #include <limits.h>
@@ -64,6 +65,11 @@ static const char *os_suffix(const char *name, size_t len, size_t *base_len) {
 static int is_unix(const char *os) { return !strcmp(os, "linux") || !strcmp(os, "macos"); }
 static int os_matches(const char *os) { return !strcmp(os, files_os) || (!strcmp(os, "unix") && is_unix(files_os)); }
 
+static int ends_with(const char *s, const char *suf) { size_t a = strlen(s), b = strlen(suf); return a >= b && !strcmp(s + a - b, suf); }
+
+/* pomar test: the modules being tested read their _test files; the ones they import do not */
+static int test_load;
+
 /* one file of a module; -1 when it cannot be read */
 static int load_file(const char *path, StrId import_path, u32 unit, StrId name) {
 	Module m = {0};
@@ -104,8 +110,9 @@ static void norm_path(char *p) {
 }
 
 /* The module at prefix (a path without .pmr): prefix.pmr, then prefix_unix.pmr and prefix_<os>.pmr
-   for the target. Its files get consecutive indices; the first one is the module. A file that is
-   not .pmr is a module on its own. */
+   for the target, and in a pomar test build prefix_test.pmr, prefix_unix_test.pmr and
+   prefix_<os>_test.pmr. Its files get consecutive indices; the first one is the module. A file that
+   is not .pmr is a module on its own. */
 static u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 tok) {
 	char key[8192];
 	snprintf(key, sizeof key, "%s", exact ? exact : prefix);
@@ -123,6 +130,14 @@ static u32 load_module(const char *prefix, const char *exact, StrId import_path,
 		if (is_unix(files_os)) { snprintf(path, sizeof path, "%s_unix.pmr", prefix); load_file(path, import_path, unit, name); }
 		snprintf(path, sizeof path, "%s_%s.pmr", prefix, files_os);
 		load_file(path, import_path, unit, name);
+		if (test_load && mods.n > unit) {   /* a test build: the _test files join the module, after its other files */
+			for (int i = 0; i < 3; i++) {
+				if (i == 1 && !is_unix(files_os)) continue;
+				snprintf(path, sizeof path, i == 0 ? "%s_test.pmr" : i == 1 ? "%s_unix_test.pmr" : "%s_%s_test.pmr", prefix, files_os);
+				int f = load_file(path, import_path, unit, name);
+				if (f >= 0) mods.v[f].is_test = 1;
+			}
+		}
 	}
 	if (mods.n == unit) {
 		/* only on the way to the error: does the module have files for other OSes */
@@ -155,6 +170,12 @@ static void load_imports(const char *root_dir) {
 			if (os) {
 				error_at(NT(n), "%s is the %s file of module %.*s, import \"%.*s\"", last, os, (int)(last - ip + bl), ip, (int)(last - ip + bl), ip);
 				node_aux[n] = mi;   /* any module: checking stops before it matters */
+				continue;
+			}
+			if (ends_with(last, "_test")) {
+				int ml = (int)(last - ip + strlen(last) - 5);
+				error_at(NT(n), "%s is the test file of module %.*s, import \"%.*s\"", last, ml, ip, ml, ip);
+				node_aux[n] = mi;
 				continue;
 			}
 			char path[8192];
@@ -266,7 +287,6 @@ static const Target targets[] = {
 	{"windows-x64", "windows", "x86_64-windows-gnu", TYG_ARCH_X64,   TYG_OS_WINDOWS},
 };
 
-static int ends_with(const char *s, const char *suf) { size_t a = strlen(s), b = strlen(suf); return a >= b && !strcmp(s + a - b, suf); }
 
 /* #library and #framework in every module, turned into linker arguments for this platform */
 static int collect_libraries(Toolchain *tc, int wasm, char *libs, size_t cap) {
@@ -335,6 +355,7 @@ static char *find_main(const char *dir) {
 	while ((e = readdir(d))) {
 		size_t l = strlen(e->d_name);
 		if (l < 5 || strcmp(e->d_name + l - 4, ".pmr")) continue;
+		if (l > 9 && !strcmp(e->d_name + l - 9, "_test.pmr")) continue;   /* a test file is never the program */
 		size_t bl; const char *os = os_suffix(e->d_name, l - 4, &bl);
 		if (os && !os_matches(os)) continue;   /* another OS's file */
 		snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
@@ -614,6 +635,103 @@ static int write_web(const char *outdir, const char *name, char **preloads, int 
 	return write_all(dst, html, (size_t)hn);
 }
 
+static double now_ms(void);
+
+/* In a forked child: run the program av[0] with av[1..]. wasm: under node; another machine's
+   program: under wine or qemu. Never returns. */
+static void exec_program(char **av, int wasm, const Target *cross) {
+	int argc = 0; while (av[argc]) argc++;
+	if (wasm) {
+		char host[4200]; snprintf(host, sizeof host, "%s/../rt/wasm/host.mjs", exe_dir);
+		char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 4));
+		/* the program's recursion uses V8's stack; give it most of the 8 MB main thread */
+		int j = 0; nav[j++] = "node"; nav[j++] = "--stack-size=7800"; nav[j++] = host;
+		for (int i = 0; av[i]; i++) nav[j++] = av[i];
+		execvp("node", nav); perror("exec node"); _exit(127);
+	}
+	if (cross) {
+		const char *runner = cross->tos == TYG_OS_WINDOWS ? "wine" : cross->arch == TYG_ARCH_ARM64 ? "qemu-aarch64" : "qemu-x86_64";
+		char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 3));
+		int j = 0; nav[j++] = (char *)runner;
+		for (int i = 0; av[i]; i++) nav[j++] = av[i];
+		execvp(runner, nav); fprintf(stderr, "pomar: running a %s program needs %s: ", cross->name, runner); perror(""); _exit(127);
+	}
+	execv(av[0], av); perror("exec"); _exit(127);
+}
+
+/* ---- pomar test ---- */
+
+/* the module prefixes (a path without .pmr or suffixes) under dir that have a _test file for this OS, in name order */
+static void find_test_modules(const char *dir, StrList *out) {
+	DIR *d = opendir(dir);
+	if (!d) { fprintf(stderr, "pomar: cannot open directory %s\n", dir); exit(1); }
+	StrList names = {0};
+	struct dirent *e;
+	while ((e = readdir(d))) if (e->d_name[0] != '.') list_push(&names, e->d_name);
+	closedir(d);
+	qsort(names.v, names.n, sizeof *names.v, cmp_str);
+	for (u32 i = 0; i < names.n; i++) {
+		char path[PATH_MAX]; snprintf(path, sizeof path, "%s/%s", dir, names.v[i]);
+		struct stat st;
+		if (stat(path, &st) != 0) continue;
+		if (S_ISDIR(st.st_mode)) { find_test_modules(path, out); continue; }
+		size_t l = strlen(names.v[i]);
+		if (l <= 9 || strcmp(names.v[i] + l - 9, "_test.pmr")) continue;
+		size_t bl = l - 9; const char *os = os_suffix(names.v[i], bl, &bl);   /* foo_linux_test.pmr is foo's */
+		if (os && !os_matches(os)) continue;
+		path[strlen(dir) + 1 + bl] = 0;
+		int seen = 0;
+		for (u32 k = 0; k < out->n; k++) seen |= !strcmp(out->v[k], path);
+		if (!seen) list_push(out, path);
+	}
+}
+
+/* Runs each test in a process of its own, output captured. Go-style report; returns the exit code. */
+static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, const char *filter, int verbose) {
+	u32 passed = 0, failed = 0;
+	for (u32 t = 0; t < n; t++) {
+		if (filter && !strstr(ids[t], filter)) continue;
+		char tmpl[] = "/tmp/pomar-testout-XXXXXX";
+		int fd = mkstemp(tmpl);
+		if (fd < 0) { perror("pomar: mkstemp"); return 1; }
+		char *av[3] = {(char *)exe, ids[t], NULL};
+		fflush(stdout);
+		double t0 = now_ms();
+		pid_t pid = fork();
+		if (pid == 0) {
+			int nul = open("/dev/null", O_RDONLY);
+			if (nul >= 0) dup2(nul, 0);
+			dup2(fd, 1); dup2(fd, 2); close(fd);
+			exec_program(av, wasm, cross);
+		}
+		int status = 0;
+		waitpid(pid, &status, 0);
+		double secs = (now_ms() - t0) / 1000.0;
+		off_t len = lseek(fd, 0, SEEK_END);
+		lseek(fd, 0, SEEK_SET);
+		char *out = xcalloc((size_t)len + 1);
+		if (read(fd, out, (size_t)len) != len) len = 0;
+		out[len > 0 ? len : 0] = 0;
+		close(fd); unlink(tmpl);
+		int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		if (ok) { passed++; printf("ok    %s\n", names[t]); }
+		else { failed++; printf("FAIL  %s  (%.2fs)\n", names[t], secs); }
+		if (!ok || verbose) {
+			for (char *line = out; *line;) {
+				char *nl = strchr(line, '\n');
+				printf("    %.*s\n", (int)(nl ? nl - line : (long)strlen(line)), line);
+				if (!nl) break;
+				line = nl + 1;
+			}
+		}
+		if (!ok && WIFSIGNALED(status)) printf("    killed by signal %d\n", WTERMSIG(status));
+		else if (!ok && WEXITSTATUS(status) != 101) printf("    exit status %d\n", WEXITSTATUS(status));   /* 101 is a panic, which printed itself */
+		free(out);
+	}
+	printf("%u passed, %u failed\n", passed, failed);
+	return failed ? 1 : 0;
+}
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 
 static void usage(void) {
@@ -630,6 +748,7 @@ static void usage(void) {
 		"         --target web   -o names a folder: name.wasm, pomar.js, index.html (default name-web)\n"
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"       pomar run file.pmr [-- args...]\n"
+		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [build flags]   run the test_ fns of the _test files\n"
 		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n");
 	exit(2);
 }
@@ -654,6 +773,8 @@ int main(int argc, char **argv) {
 	const char *os_flag = NULL;
 	const char *cc_name = getenv("CC");
 	const Target *tgt = NULL;
+	const char *run_filter = NULL;
+	int verbose = 0, list_only = 0;
 	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -682,11 +803,18 @@ int main(int argc, char **argv) {
 		}
 		else if (!strcmp(argv[i], "--preload") && i + 1 < argc) preloads[npre++] = argv[++i];
 		else if (!strcmp(argv[i], "--os") && i + 1 < argc) os_flag = argv[++i];
+		else if (!strcmp(argv[i], "--run") && i + 1 < argc) run_filter = argv[++i];
+		else if (!strcmp(argv[i], "-v")) verbose = 1;
+		else if (!strcmp(argv[i], "--list")) list_only = 1;
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
-	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check");
-	if (!is_run && !is_check && strcmp(cmd, "build")) usage();
+	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check"), is_testcmd = !strcmp(cmd, "test");
+	if (!is_run && !is_check && !is_testcmd && strcmp(cmd, "build")) usage();
+	if (!is_testcmd && (run_filter || verbose || list_only)) { fprintf(stderr, "pomar: --run, -v and --list are for pomar test\n"); return 2; }
+	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
+	test_build = is_testcmd;
+	if (is_testcmd) timing = 0;   /* the report is the output; --time brings the build line back */
 	if (npre && !web) { fprintf(stderr, "pomar: --preload is for --target web\n"); return 2; }
 	/* a --target that is this machine builds like no --target at all */
 	target_os = HOST_OS;
@@ -699,7 +827,7 @@ int main(int argc, char **argv) {
 	if (cross) {
 		gen_arch = cross->arch; gen_os = cross->tos;
 		gen_dwarf = cross->tos == TYG_OS_WINDOWS;  /* zig links with MinGW's lld, which reads DWARF, not CodeView */
-		if (is_run && cross->tos == TYG_OS_DARWIN) { fprintf(stderr, "pomar: a %s program can't run on this machine; pomar build it and copy it to a Mac\n", cross->name); return 1; }
+		if ((is_run || is_testcmd) && cross->tos == TYG_OS_DARWIN) { fprintf(stderr, "pomar: a %s program can't run on this machine; pomar build it and copy it to a Mac\n", cross->name); return 1; }
 	}
 	if (os_flag) {
 		if (!is_check) { fprintf(stderr, "pomar: --os is for pomar check: a build is for its --target\n"); return 2; }
@@ -709,27 +837,42 @@ int main(int argc, char **argv) {
 		files_os = os_flag;
 	} else files_os = wasm ? "wasm" : target_os;
 	struct stat sb;
+	StrList test_mods = {0};
+	const char *test_root = NULL;
 	if (stat(file, &sb) == 0 && S_ISDIR(sb.st_mode)) {
 		/* a directory: the output is named after it, like go build */
 		char real[PATH_MAX];
 		if (!realpath(file, real)) snprintf(real, sizeof real, "%s", file);
 		const char *b = strrchr(real, '/');
 		snprintf(project_name, sizeof project_name, "%s", b && b[1] ? b + 1 : "main");
-		file = find_main(file);
+		if (is_testcmd) {
+			find_test_modules(file, &test_mods);
+			if (!test_mods.n) { fprintf(stderr, "pomar: no _test.pmr file in %s\n", file); return 1; }
+			test_root = file;
+			char first[PATH_MAX]; snprintf(first, sizeof first, "%s.pmr", test_mods.v[0]);
+			file = xstrdup(first);
+		} else file = find_main(file);
 	}
 
 	double t0 = now_ms();
 	types_init();
-	char *root_dir = dir_of(file);
-	{	/* the main file is one file of its module: x_linux.pmr builds module x */
+	char *root_dir = test_root ? xstrdup(test_root) : dir_of(file);
+	{	/* the main file is one file of its module: x_linux.pmr builds module x; x_test.pmr is x's in pomar test */
 		const char *b = strrchr(file, '/'); b = b ? b + 1 : file;
 		size_t fl = strlen(file), bl;
 		if (fl > 4 && !strcmp(file + fl - 4, ".pmr")) {
-			const char *os = os_suffix(b, strlen(b) - 4, &bl);
+			size_t nl = strlen(b) - 4;
+			int is_tf = nl > 5 && !memcmp(b + nl - 5, "_test", 5);
+			if (is_tf && !test_build) { fprintf(stderr, "pomar: %s is a test file: pomar test builds and runs it\n", file); return 1; }
+			if (is_tf) nl -= 5;
+			const char *os = os_suffix(b, nl, &bl);
 			if (os && !os_matches(os)) { fprintf(stderr, "pomar: %s is a file for %s, and this build is for %s\n", file, os, files_os); return 1; }
-			char prefix[8192]; snprintf(prefix, sizeof prefix, "%.*s", (int)(b - file + (os ? bl : strlen(b) - 4)), file);
+			char prefix[8192]; snprintf(prefix, sizeof prefix, "%.*s", (int)(b - file + (os ? bl : nl)), file);
+			test_load = test_build;
 			load_module(prefix, NULL, NONE, NONE);
 		} else load_module(NULL, file, NONE, NONE);
+		for (u32 i = 1; i < test_mods.n; i++) load_module(test_mods.v[i], NULL, NONE, NONE);
+		test_load = 0;
 	}
 	{	/* the prelude: std/str.pmr, array.pmr, map.pmr and string.pmr declare Str, Array, Map and String and their functions, std/core.pmr the free ones; all are in every program */
 		static const struct { const char *file, *name; u32 *mod; } prelude[] = {
@@ -746,6 +889,11 @@ int main(int argc, char **argv) {
 	load_imports(root_dir);
 	double t1 = now_ms();
 	if (n_errors) return 1;
+	if (is_testcmd) {
+		int any = 0;
+		for (u32 m = 0; m < mods.n; m++) any |= mods.v[m].is_test;
+		if (!any) { fprintf(stderr, "pomar: no _test.pmr file for %s\n", file); return 1; }
+	}
 	u8 *state = xcalloc(mods.n);
 	for (u32 m = 0; m < mods.n; m++) if (mods.v[m].unit == m && !visit(m, state, &module_init_order)) break;
 	if (n_errors) return 1;
@@ -753,6 +901,20 @@ int main(int argc, char **argv) {
 	if (wasm && !n_errors && !is_check) check_wasm_ffi();
 	double t2 = now_ms();
 	if (n_errors) return 1;
+	/* the tests: "module.test_name" is what the binary is asked for; the name shown drops the module unless another test has the same name */
+	char **test_ids = NULL, **test_names = NULL;
+	if (is_testcmd) {
+		test_ids = xcalloc(sizeof(char *) * (test_decls.n + 1)); test_names = xcalloc(sizeof(char *) * (test_decls.n + 1));
+		for (u32 k = 0; k < test_decls.n; k++) {
+			Decl *dd = &decls.v[test_decls.v[k]];
+			char id[1024]; snprintf(id, sizeof id, "%s.%s", str_of(mods.v[dd->mod].name), str_of(dd->name));
+			test_ids[k] = xstrdup(id);
+			int dup = 0;
+			for (u32 j = 0; j < test_decls.n; j++) dup |= j != k && decls.v[test_decls.v[j]].name == dd->name;
+			test_names[k] = dup ? test_ids[k] : (char *)str_of(dd->name);
+		}
+		if (list_only) { for (u32 k = 0; k < test_decls.n; k++) puts(test_ids[k]); return 0; }
+	}
 	if (is_check) {
 		if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, total %.1f ms (%u lines, %u modules)\n", t1 - t0, t2 - t1, t2 - t0, total_lines(), mods.n);
 		return 0;
@@ -761,6 +923,12 @@ int main(int argc, char **argv) {
 	char exe[4096], obj[4096];
 	const char *ext = wasm ? ".wasm" : !strcmp(target_os, "windows") ? ".exe" : "";
 	if (out) snprintf(exe, sizeof exe, "%s", out);
+	else if (is_testcmd) {
+		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
+		const char *nm = project_name[0] ? project_name : base;
+		int nl = project_name[0] ? (int)strlen(nm) : (int)strlen(nm) - 4;   /* a file's name without .pmr */
+		snprintf(exe, sizeof exe, "/tmp/pomar-test-%d-%.*s%s", (int)getpid(), nl, nm, ext);
+	}
 	else if (project_name[0]) {
 		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%s%s", (int)getpid(), project_name, ext);
 		else snprintf(exe, sizeof exe, "%s%s", project_name, ext);
@@ -870,6 +1038,11 @@ int main(int argc, char **argv) {
 		if (is_run) printf("built %s/index.html; serve the folder and open it, e.g. python3 -m http.server -d %s\n", webdir, webdir);
 		return 0;
 	}
+	if (is_testcmd) {
+		int code = run_tests(exe, wasm, cross, test_ids, test_names, test_decls.n, run_filter, verbose);
+		if (!out) remove(exe);
+		return code;
+	}
 	if (is_run) {
 		char **av = xcalloc(sizeof(char *) * (size_t)(argc + 2));
 		int k = 0;
@@ -878,22 +1051,7 @@ int main(int argc, char **argv) {
 		av[k] = NULL;
 		fflush(stdout);
 		pid_t pid = fork();
-		if (pid == 0 && wasm) {
-			char host[4200]; snprintf(host, sizeof host, "%s/../rt/wasm/host.mjs", exe_dir);
-			char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 4));
-			/* the program's recursion uses V8's stack; give it most of the 8 MB main thread */
-			int j = 0; nav[j++] = "node"; nav[j++] = "--stack-size=7800"; nav[j++] = host;
-			for (int i = 0; av[i]; i++) nav[j++] = av[i];
-			execvp("node", nav); perror("exec node"); _exit(127);
-		}
-		if (pid == 0 && cross) {  /* another machine's program: wine, or qemu for the other Linux arch */
-			const char *runner = cross->tos == TYG_OS_WINDOWS ? "wine" : cross->arch == TYG_ARCH_ARM64 ? "qemu-aarch64" : "qemu-x86_64";
-			char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 3));
-			int j = 0; nav[j++] = (char *)runner;
-			for (int i = 0; av[i]; i++) nav[j++] = av[i];
-			execvp(runner, nav); fprintf(stderr, "pomar: running a %s program needs %s: ", cross->name, runner); perror(""); _exit(127);
-		}
-		if (pid == 0) { execv(exe, av); perror("exec"); _exit(127); }
+		if (pid == 0) exec_program(av, wasm, cross);
 		int status = 0;
 		waitpid(pid, &status, 0);
 		remove(exe);

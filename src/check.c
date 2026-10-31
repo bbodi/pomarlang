@@ -5,6 +5,8 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
+int test_build;
+VecU32 test_decls;   /* the test_ fns of the _test files, in source order */
 u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE, prelude_core_mod = NONE;
 VecU32 fn_order;
 VecU32 static_order;
@@ -4569,6 +4571,21 @@ static void lint_builtin_decls(void) {
 	}
 }
 
+/* a test is a top-level fn test_<name>() in a _test file: no parameters, no result or Nothing or E */
+static void collect_tests(u32 nd) {
+	for (u32 d = 0; d < nd; d++) {
+		Decl *dd = &decls.v[d];
+		if (dd->kind != D_FN || !mods.v[toks.v[dd->tok].mod].is_test) continue;
+		const char *nm = str_of(dd->name);
+		if (strncmp(nm, "test_", 5)) continue;
+		if (dd->flags & DF_GENERIC) { error_at(dd->tok, "test function %s can't be generic", nm); continue; }
+		Sig *s = &sigs.v[dd->aux];
+		int res = types.v[s->ret].kind == TY_RESULT && types.v[s->ret].a == T_NOTHING_ID;
+		if (s->np || (s->ret != T_NOTHING_ID && !res)) { error_at(dd->tok, "test function %s must have no parameters and no result, or the result Nothing or an error", nm); continue; }
+		vpush(test_decls, d);
+	}
+}
+
 void check_program(void) {
 	sema_tables_grow();
 	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Map = intern_c("Map");
@@ -4583,6 +4600,7 @@ void check_program(void) {
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC)) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
 	resolve_sigs();
+	if (test_build) collect_tests(nd);
 	if (getenv("POMAR_RESOLVE_DECLS")) lint_builtin_decls();
 	/* defaults, checked once in an empty function */
 	for (u32 s = 0; s < sigs.n; s++) for (u32 i = 0; i < sigs.v[s].np; i++) {
@@ -4638,6 +4656,7 @@ void check_program(void) {
 		free(seen); free(stack.v);
 	}
 	if (getenv("POMAR_DECL_MAP")) print_decl_map();
+	if (test_build) return;   /* the test entry replaces main */
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];

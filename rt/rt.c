@@ -25,6 +25,9 @@ HOST(host_exit) void host_exit(i64 code);
 HOST(host_fmt_f64) i64 host_fmt_f64(double v, i64 prec, u8 *buf);
 HOST(host_parse_f64) i64 host_parse_f64(const u8 *s, i64 n, double *out);
 HOST(host_now) double host_now(void);
+HOST(host_argc) i64 host_argc(void);
+HOST(host_arg_len) i64 host_arg_len(i64 i);
+HOST(host_arg_copy) void host_arg_copy(i64 i, u8 *dst);
 /* arguments, files and stdin are host calls straight from std/os_wasm.pmr */
 
 /* freestanding: the C the compiler and clang emit call these */
@@ -167,7 +170,11 @@ static void plat_init_image(void) {
 	}
 	fprintf(stderr, "cannot reserve memory\n"); exit(1);
 }
-static void plat_write(int fd, const void *p, size_t n) { fwrite(p, 1, n, fd == 2 ? stderr : stdout); if (fd == 2) fflush(stderr); }
+static void plat_write(int fd, const void *p, size_t n) {
+	if (fd == 2) fflush(stdout);   /* what stdout holds came first: a test run captures both in one file */
+	fwrite(p, 1, n, fd == 2 ? stderr : stdout);
+	if (fd == 2) fflush(stderr);
+}
 #ifdef _WIN32
 /* exit() with other threads still alive lost the exit code (seen under wine) */
 static void plat_exit(int code) { fflush(stdout); fflush(stderr); TerminateProcess(GetCurrentProcess(), (UINT)code); exit(code); }
@@ -1723,6 +1730,29 @@ i64 rt_chan_len(RtChan *c) { ch_lock(c); i64 n = c->count; ch_unlock(c); return 
  * Entry
  * ====================================================================== */
 extern void pmr_entry(void);
+
+/* pomar test: 1 when the test binary was asked for the test called name (its first argument).
+   With --list it prints the name instead and answers 0. */
+static i64 test_arg_is(const char *a, i64 an, const char *name, i64 len) {
+	if (an == 6 && !memcmp(a, "--list", 6)) { owrite(name, (size_t)len); owrite("\n", 1); return 0; }
+	return an == len && !memcmp(a, name, (size_t)len);
+}
+#ifdef __wasm__
+i64 rt_test_want(const char *name, i64 len) {
+	char buf[512];
+	if (host_argc() < 2 || host_arg_len(1) >= (i64)sizeof buf) return 0;
+	i64 an = host_arg_len(1);
+	host_arg_copy(1, (u8 *)buf);
+	return test_arg_is(buf, an, name, len);
+}
+#else
+static int g_argc; static char **g_argv;
+i64 rt_test_want(const char *name, i64 len) {
+	if (g_argc < 2) return 0;
+	return test_arg_is(g_argv[1], (i64)strlen(g_argv[1]), name, len);
+}
+#endif
+
 static void rt_init(void) {
 	plat_init_image();
 	for (int s = 0; s < MAX_SLOTS; s++) {
@@ -1756,7 +1786,6 @@ static void win_init(int *argc, char ***argv) {
 }
 #endif
 /* the arguments, for std/os_unix.pmr */
-static int g_argc; static char **g_argv;
 i64 rt_argc(void) { return g_argc; }
 const u8 *rt_argv(i64 i) { return (const u8 *)g_argv[i]; }
 int main(int argc, char **argv) {

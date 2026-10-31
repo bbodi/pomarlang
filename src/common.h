@@ -81,6 +81,7 @@ typedef struct {
 	StrId std_name;
 	u32 unit;         /* the module this file belongs to: the index of its first file. name_linux.pmr and the
 	                     like are files of module name, loaded right after it; declarations carry the unit */
+	int is_test;      /* a _test file: part of its module only in a pomar test build */
 	char *key;        /* on a unit's first file: the path without .pmr or OS suffix, to find the module again */
 } Module;
 typedef VEC(Module) VecModule;
