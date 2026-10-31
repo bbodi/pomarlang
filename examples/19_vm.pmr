@@ -35,7 +35,7 @@ fn op_name(o: Op) -> Str {
 // A listing: index, mnemonic, and the operand if there is one.
 fn disassemble(code: *Array(Op)) {
     for i, o in code {
-        let mut l = String(cap = 64)
+        let mut l = String.with_cap(64)
         if i < 100 then push(&mut l, c' ')
         if i < 10 then push(&mut l, c' ')
         push_str(&mut l, fmt("{}  {}", i, op_name(o)))
@@ -55,8 +55,8 @@ fn disassemble(code: *Array(Op)) {
 // instructions executed. The operand stack is a fixed-capacity array, the
 // locals a small zeroed one, and a jump is an index store.
 fn run(code: *Array(Op)) -> int {
-    let mut stack = Array(int, cap = 64)
-    let mut locals = Array(int, len = 8)
+    let mut stack = Array(int).with_cap(64)
+    let mut locals = Array(int).with_len(8)
     let mut pc = 0
     let mut steps = 0
     loop {
@@ -104,7 +104,7 @@ fn run(code: *Array(Op)) -> int {
 
 fn main() {
     // countdown: n = 3; while n != 0 { print n; n = n - 1 }
-    let mut countdown = Array(Op, cap = 32)
+    let mut countdown = Array(Op).with_cap(32)
     push(&mut countdown, Op.Push(3))
     push(&mut countdown, Op.Store(0))
     push(&mut countdown, Op.Load(0))             // 2: loop head
@@ -126,7 +126,7 @@ fn main() {
     println("ran {} instructions", steps)
 
     // factorial: acc = 1; n = 10; while n != 0 { acc = acc * n; n = n - 1 }; print acc
-    let mut fact = Array(Op, cap = 32)
+    let mut fact = Array(Op).with_cap(32)
     push(&mut fact, Op.Push(1))
     push(&mut fact, Op.Store(1))                 // acc
     push(&mut fact, Op.Push(10))

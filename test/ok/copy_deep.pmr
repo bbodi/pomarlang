@@ -11,7 +11,7 @@ union Shape { Empty, Circle: f64, Named: Str, Poly { points: Array(int), name: S
 struct Holder { shape: Shape, shapes: Array(Shape) }
 
 fn nums(a: int, b: int) -> Array(int) {
-    let mut r = Array(int, cap = 4)
+    let mut r = Array(int).with_cap(4)
     push(&mut r, a)
     push(&mut r, b)
     return r
@@ -27,7 +27,7 @@ fn sum(a: Array(int)) -> int {
 
 // a copy made inside an arena block, returned to the caller's arena
 fn copied_out(n: int) -> Outer {
-    let mut result = Outer(id = 0, inner = make_inner("", 0), label = String(cap = 1), extra = none)
+    let mut result = Outer(id = 0, inner = make_inner("", 0), label = String.with_cap(1), extra = none)
     arena {
         let o = Outer(id = n, inner = make_inner(fmt("t{}", n), n), label = fmt("L{}", n), extra = some(make_inner(fmt("x{}", n), n * 10)))
         set result = copy(o)
@@ -47,7 +47,7 @@ fn main() {
     println("1 cleared {} copy still {} cap {}", len(a.nums), len(c1.nums), cap(c1.nums))
 
     // 2. nested structs, String, Maybe of a struct
-    let mut lab = String(cap = 16)
+    let mut lab = String.with_cap(16)
     push_str(&mut lab, "lab1")
     let mut o = Outer(id = 1, inner = make_inner("in", 5), label = lab, extra = some(make_inner("ex", 7)))
     let c2 = copy(o)
@@ -63,14 +63,14 @@ fn main() {
     if let e = c2n.extra { println("2n wrong {}", e.tag) } else { println("2n none ok {}", c2n.id) }
 
     // 3. Arrays of Str, Maybe(Str), arrays of arrays
-    let mut names = Names(list = Array(Str, cap = 3), best = some("top"))
+    let mut names = Names(list = Array(Str).with_cap(3), best = some("top"))
     push(&mut names.list, "ann")
     push(&mut names.list, "bob")
     let c3 = copy(names)
     set names.list[0] = "zed"
     println("3 orig {} copy {} {} {}", names.list[0], c3.list[0], c3.list[1], len(c3.list))
     if let b = c3.best { println("3 best {}", b) }
-    let mut grid = Array(Array(int), cap = 2)
+    let mut grid = Array(Array(int)).with_cap(2)
     push(&mut grid, nums(1, 2))
     push(&mut grid, nums(3, 4))
     let cg = copy(grid)
@@ -78,7 +78,7 @@ fn main() {
     println("3 grid orig {} copy {} {}", grid[1][0], cg[1][0], sum(cg[0]))
 
     // 4. an array of structs holding arrays
-    let mut items = Array(Inner, cap = 3)
+    let mut items = Array(Inner).with_cap(3)
     push(&mut items, make_inner("p", 1))
     push(&mut items, make_inner("q", 10))
     let c4 = copy(items)
@@ -87,7 +87,7 @@ fn main() {
     println("4 orig {} {} copy {} {} {} {}", items[0].nums[0], items[1].tag, c4[0].nums[0], c4[1].tag, c4[1].nums[1], len(c4))
 
     // 5. unions: each variant, in a struct and in an array
-    let mut h = Holder(shape = Shape.Poly(points = nums(7, 8), name = "tri"), shapes = Array(Shape, cap = 4))
+    let mut h = Holder(shape = Shape.Poly(points = nums(7, 8), name = "tri"), shapes = Array(Shape).with_cap(4))
     push(&mut h.shapes, Shape.Empty)
     push(&mut h.shapes, Shape.Circle(2.5))
     push(&mut h.shapes, Shape.Named("sq"))
@@ -107,7 +107,7 @@ fn main() {
     }
 
     // 6. maps: Str keys with Array values, int keys with Str values
-    let mut t = Table(by_name = Map(Str, Array(int), cap = 8), by_id = Map(int, Str, cap = 8), total = 2)
+    let mut t = Table(by_name = Map(Str, Array(int)).with_cap(8), by_id = Map(int, Str).with_cap(8), total = 2)
     put(&mut t.by_name, "a", nums(1, 2))
     put(&mut t.by_name, "b", nums(3, 4))
     put(&mut t.by_id, 1, "one")
@@ -123,7 +123,7 @@ fn main() {
     if let v = get(c6.by_id, 1) { println("6 copy id1 {}", v) }
     if let v = get(t.by_id, 1) { println("6 orig id1 {}", v) }
     println("6 sizes copy {} {} orig {} {}", len(c6.by_name), len(c6.by_id), len(t.by_name), len(t.by_id))
-    let mm = Map(Str, int, cap = 4)
+    let mm = Map(Str, int).with_cap(4)
     let mut m2 = mm
     put(&mut m2, "k", 1)
     let cm = copy(m2)
@@ -132,11 +132,11 @@ fn main() {
     if let v = get(cm, "k") { println("6 map copy k {} len {}", v, len(cm)) }
 
     // 7. a recursive type
-    let mut root = Node(label = "root", kids = Array(Node, cap = 2))
-    let mut kid = Node(label = "kid", kids = Array(Node, cap = 1))
-    push(&mut kid.kids, Node(label = "leaf", kids = Array(Node, cap = 0)))
+    let mut root = Node(label = "root", kids = Array(Node).with_cap(2))
+    let mut kid = Node(label = "kid", kids = Array(Node).with_cap(1))
+    push(&mut kid.kids, Node(label = "leaf", kids = Array(Node).with_cap(0)))
     push(&mut root.kids, kid)
-    push(&mut root.kids, Node(label = "kid2", kids = Array(Node, cap = 0)))
+    push(&mut root.kids, Node(label = "kid2", kids = Array(Node).with_cap(0)))
     let c7 = copy(root)
     set root.kids[0].kids[0].label = "LEAF"
     set root.kids[1].label = "KID2"
@@ -151,7 +151,7 @@ fn main() {
         let mid = make_inner(fmt("mid{}", 1), 20)
         let mut mid_kept = copy(mid)
         arena {
-            let deep = Names(list = Array(Str, cap = 2), best = some(fmt("deep{}", 1)))
+            let deep = Names(list = Array(Str).with_cap(2), best = some(fmt("deep{}", 1)))
             let mut d = deep
             push(&mut d.list, fmt("d{}", 1))
             let in_mid = copy(d)
@@ -163,7 +163,7 @@ fn main() {
     }
     println("8 outer {} {} {}", outer_kept.tag, outer_kept.nums[0], outer_kept.nums[1])
     // many iterations: every round's copy survives the round's arena
-    let mut acc = Array(Inner, cap = 5)
+    let mut acc = Array(Inner).with_cap(5)
     for i in 0..5 {
         arena {
             let t = make_inner(fmt("r{}", i), i)
@@ -177,7 +177,7 @@ fn main() {
     let pl = Plain(a = 1, b = 2.5)
     let cp = copy(pl)
     println("9 {} {.1} {}", cp.a, cp.b, copy(41) + 1)
-    let mut st = String(cap = 8)
+    let mut st = String.with_cap(8)
     push_str(&mut st, "ab")
     let cs = copy(st)
     push_str(&mut st, "cd")

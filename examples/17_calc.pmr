@@ -15,7 +15,7 @@ union Token { Num: f64, Name { at: int, n: int }, Op: u8, End }
 
 struct Parser { line: Str, tokens: Array(Token), pos: int }
 
-static mut vars = Map(Str, f64, cap = 64)
+static mut vars = Map(Str, f64).with_cap(64)
 
 fn fail(msg: Str) -> CalcError { return CalcError(msg = msg) }
 
@@ -154,7 +154,7 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
             return ok(v)
         }
         Op then {
-            let mut s = String(cap = 8)
+            let mut s = String.with_cap(8)
             push(&mut s, t.value)
             return err(fail(fmt("unexpected '{}'", s)))
         }
@@ -164,7 +164,7 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
 
 // One line: `name = expr` or `expr`. Every deep failure comes back here.
 fn evaluate(line: Str) -> f64 or CalcError {
-    let mut p = Parser(line = line, tokens = Array(Token, cap = line.len() + 2), pos = 0)
+    let mut p = Parser(line = line, tokens = Array(Token).with_cap(line.len() + 2), pos = 0)
     tokenize(&mut p) orelse e { return err(e) }
     // An assignment is a name followed by '='.
     if p.tokens.len() > 2 {

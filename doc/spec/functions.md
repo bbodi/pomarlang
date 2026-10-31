@@ -74,9 +74,24 @@ two never meet.
 `Str` is declared in `std/str.pmr`, so its constructors are ordinary ones:
 `Str.from_bytes(buf)`, `Str.from_cstr(p, maxlen)`, `#unsafe Str.from_ptr(p, n)`
 (strings chapter, 3a). `Array` is declared in `std/array.pmr` and has one constructor function,
-`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b). `Map` is declared in `std/map.pmr` and has none:
-`Map.make()` is `Map has no function make in map`. `String` has none: `String.make()` is
-`String has no constructor functions`.
+`#unsafe Array(T).from_ptr(p, n)` (ffi chapter, 3b), and the `#builtin` ones below. `Map` is declared in
+`std/map.pmr`: `Map.make()` is `Map has no function make in map`. `String` is declared in `std/string.pmr`.
+
+### 2a. `#builtin fn`
+
+A declaration with no body whose code the compiler supplies. It is allowed only in the std prelude
+(`std/str.pmr`, `std/array.pmr`, `std/map.pmr`, `std/string.pmr`) and only for names the compiler knows:
+
+```
+pub #builtin fn with_cap[T](cap: int) -> Array(T)      // Array(int).with_cap(8): empty, room for 8
+pub #builtin fn with_len[T](n: int) -> Array(T)        // Array(u8).with_len(n): n zeroed elements, plain T only
+pub #builtin fn with_cap[K, V](cap: int) -> Map(K, V)  // Map(Str, int).with_cap(32)
+pub #builtin fn with_cap(cap: int) -> String           // String.with_cap(64)
+```
+
+The type arguments are written before the dot; `Array.with_cap(8)` is an error. The constructors allocate in the
+current arena, never grow, and panic on a negative size. `Array(T, cap = n)`, `Array(T, len = n)`,
+`Map(K, V, cap = n)` and `String(cap = n)` are gone: each is an error that names the replacement.
 
 ## 3a. Index and loop overloading
 

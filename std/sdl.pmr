@@ -131,7 +131,7 @@ pub own struct Window {
 }
 
 fn cstr(s: Str) -> *u8 {
-    let mut b = Array(u8, cap = s.len() + 1)
+    let mut b = Array(u8).with_cap(s.len() + 1)
     for c in s { push(&mut b, c) }
     push(&mut b, 0)
     return b.ptr()
@@ -160,8 +160,8 @@ pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
     let tex = #unsafe sdl_create_texture(ren, PIXELFORMAT_RGB24, TEXTUREACCESS_STREAMING, #cast(i32, w), #cast(i32, h))
     if #cast(int, tex) == 0 then return err(OpenFailed(reason = sdl_error()))
     return ok(Window(win = win, ren = ren, tex = tex, ctx = #cast(*u8, 0), w = w, h = h, keys = [NUM_SCANCODES]u8(fill = 0),
-        pressed = Array(int, cap = 64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
-        focus_lost = false, event = Array(u8, len = 64)))
+        pressed = Array(int).with_cap(64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
+        focus_lost = false, event = Array(u8).with_len(64)))
 }
 
 // A window with an OpenGL 3.3 core context, w x h pixels. hidden: no window on screen,
@@ -181,8 +181,8 @@ pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> Window 
     #unsafe sdl_gl_set_swap_interval(if vsync then 1 else 0)
     let null: *u8 = #cast(*u8, 0)
     return ok(Window(win = win, ren = null, tex = null, ctx = ctx, w = w, h = h, keys = [NUM_SCANCODES]u8(fill = 0),
-        pressed = Array(int, cap = 64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
-        focus_lost = false, event = Array(u8, len = 64)))
+        pressed = Array(int).with_cap(64), buttons = 0, clicked = 0, wheel = 0, mouse_dx = 0, mouse_dy = 0,
+        focus_lost = false, event = Array(u8).with_len(64)))
 }
 
 // Shows what was drawn with OpenGL this frame.

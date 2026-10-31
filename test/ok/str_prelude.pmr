@@ -32,16 +32,16 @@ fn main() {
     println("{}", first_of("q", "r"))
     let l = Line(text = "row", n = 5)
     println("{} {}", l.text, l.text.len())
-    let mut m = Map(Str, Str, cap = 8)
+    let mut m = Map(Str, Str).with_cap(8)
     put(&mut m, "k", "v")
     println("{}", get(m, "k") orelse "none")
-    let mut words = Array(Str, cap = 4)
+    let mut words = Array(Str).with_cap(4)
     push(&mut words, "w1")
     push(&mut words, t)
     println("{} {}", words[0], words[1])
 
     // from_ptr: any bytes, no copy
-    let mut b = Array(u8, len = 5)
+    let mut b = Array(u8).with_len(5)
     for i in 0..5 { set b[i] = #cast(u8, 97 + i) }
     let a = #unsafe Str.from_ptr(b.ptr(), 3)
     println("{} {}", a, a.len())
@@ -52,14 +52,14 @@ fn main() {
     println("{}", len(b))   // the array is still there
 
     // from_cstr: stops at the nul, or at maxlen
-    let mut c = Array(u8, len = 6)
+    let mut c = Array(u8).with_len(6)
     for i in 0..4 { set c[i] = #cast(u8, 65 + i) }   // ABCD, then zeros
     println("[{}]", Str.from_cstr(c.ptr(), 6))
     println("[{}]", Str.from_cstr(c.ptr(), 2))
     println("[{}]", Str.from_cstr(c.ptr(), 0))
     println("[{}]", Str.from_cstr(c.ptr(), 4))
     println("[{}]", Str.from_cstr(c.ptr(), -3))
-    let mut z = Array(u8, len = 3)
+    let mut z = Array(u8).with_len(3)
     println("[{}]", Str.from_cstr(z.ptr(), 3))              // nul first: empty
     set z[0] = c'x'; set z[1] = c'y'; set z[2] = c'z'
     println("[{}]", Str.from_cstr(z.ptr(), 3))              // no nul inside maxlen: all three, never past
@@ -67,7 +67,7 @@ fn main() {
     println("[{}]", Str.from_cstr("lit".ptr(), 10))        // a literal is nul terminated
 
     // Array(T).from_ptr: a view with len = cap = n
-    let mut ints = Array(int, len = 4)
+    let mut ints = Array(int).with_len(4)
     set ints[2] = 7
     let v = #unsafe Array(int).from_ptr(&ints[0], 3)
     println("{} {} {}", len(v), cap(v), v[2])

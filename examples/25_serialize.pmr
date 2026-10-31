@@ -206,10 +206,10 @@ fn compact(pool: *Array(u8), n: int, out: *mut Array(u8)) -> int {
 // Walks the elements of a compact image, checking the framing and that every
 // link lands on an element start. Returns the sum of the counts, or -1.
 fn walk_compact(b: *Array(u8), from: int, end: int) -> int {
-    let mut starts = Array(u8, len = (end - from) + 1)
-    let mut links_at = Array(int, cap = end - from)
-    let mut links_to = Array(int, cap = end - from)
-    let mut pos = Array(int, len = 1)
+    let mut starts = Array(u8).with_len((end - from) + 1)
+    let mut links_at = Array(int).with_cap(end - from)
+    let mut links_to = Array(int).with_cap(end - from)
+    let mut pos = Array(int).with_len(1)
     set pos[0] = from
     let mut sum = 0
     while pos[0] < end {
@@ -249,14 +249,14 @@ fn walk_compact(b: *Array(u8), from: int, end: int) -> int {
 // of 37-byte nodes. Returns the node region, or none. Every link must be
 // zero or land on the first byte of a node.
 fn verify_nodes(b: *Array(u8), from: int) -> ?Array(u8) {
-    let mut pos = Array(int, len = 1)
+    let mut pos = Array(int).with_len(1)
     set pos[0] = from
     let n = read_uleb(b, &mut pos, b.len())
     if n < 0 then return none
     if (b.len() - pos[0]) != n then return none
     if (n % NODE) != 0 then return none
     let base = pos[0]
-    let mut region = Array(u8, cap = n)
+    let mut region = Array(u8).with_cap(n)
     for i in 0..n { push(&mut region, b[base + i]) }
     for node in 0..(n / NODE) {
         let at = node * NODE
@@ -320,8 +320,8 @@ struct Dict {
 }
 
 fn dict_new(cap: int) -> Dict {
-    return Dict(tags = Array(u32, len = cap), starts = Array(int, len = cap),
-                lens = Array(int, len = cap), vals = Array(int, len = cap),
+    return Dict(tags = Array(u32).with_len(cap), starts = Array(int).with_len(cap),
+                lens = Array(int).with_len(cap), vals = Array(int).with_len(cap),
                 size = 0, count = 0)
 }
 
@@ -383,7 +383,7 @@ fn dict_bump(d: *mut Dict, text: *Array(u8), at: int, n: int) {
 }
 
 fn word_str(text: *Array(u8), at: int, n: int) -> String {
-    let mut s = String(cap = n + 1)
+    let mut s = String.with_cap(n + 1)
     for i in 0..n { push(&mut s, text[at + i]) }
     return s
 }
@@ -413,7 +413,7 @@ fn main() {
         }
     }
 
-    let mut index = Array(u8, cap = (counts.count * NODE) + 1)
+    let mut index = Array(u8).with_cap((counts.count * NODE) + 1)
     for s in 0..counts.size {
         if counts.tags[s] != 0 {
             insert(&mut index, &text, counts.starts[s], counts.lens[s], counts.vals[s])
@@ -423,9 +423,9 @@ fn main() {
     println("indexed {} words from {}", nodes, path)
 
     // Saving is a write of the element region behind a ULEB byte count.
-    let mut head = Array(u8, cap = 10)
+    let mut head = Array(u8).with_cap(10)
     push_uleb(&mut head, index.len())
-    let mut image = Array(u8, cap = (head.len() + index.len()) + 8)
+    let mut image = Array(u8).with_cap((head.len() + index.len()) + 8)
     for b in head { push(&mut image, b) }
     for b in index { push(&mut image, b) }
     let mut saved = false
@@ -442,14 +442,14 @@ fn main() {
         println("cannot re-read")
         os::exit(1)
     }
-    let mut p = Array(int, len = 1)
+    let mut p = Array(int).with_len(1)
     let n = read_uleb(&file, &mut p, file.len())
     let k = p[0]
     println("prefix says {} bytes after {}, file has {}", n, k, file.len() - k)
     let t0 = os::now()
     let back = verify_nodes(&file, 0)
     let t1 = os::now()
-    let mut empty_pool = Array(u8, cap = 0)
+    let mut empty_pool = Array(u8).with_cap(0)
     let loaded = back orelse empty_pool
     println("loaded {}, {} nodes, same size {}", accepted(back), loaded.len() / NODE,
             loaded.len() == index.len())
@@ -460,7 +460,7 @@ fn main() {
     let mut qstart = 0
     for qi in 0..(queries.len() + 1) {
         if (qi == queries.len()) or (queries[qi] == c' ') {
-            let mut q = Array(u8, cap = (qi - qstart) + 1)
+            let mut q = Array(u8).with_cap((qi - qstart) + 1)
             for j in qstart..qi { push(&mut q, queries[j]) }
             let a = lookup(&index, &q, 0, q.len())
             let b = lookup(&loaded, &q, 0, q.len())
@@ -472,14 +472,14 @@ fn main() {
     println("answers match {}, depth {} = {}", same, depth(&loaded, 0), depth(&index, 0))
 
     // The compact form: variable-size elements, varint links.
-    let mut tiny = Array(u8, cap = index.len())
+    let mut tiny = Array(u8).with_cap(index.len())
     compact(&index, 0, &mut tiny)
-    let mut timage = Array(u8, cap = tiny.len() + 10)
-    let mut thead = Array(u8, cap = 10)
+    let mut timage = Array(u8).with_cap(tiny.len() + 10)
+    let mut thead = Array(u8).with_cap(10)
     push_uleb(&mut thead, tiny.len())
     for b in thead { push(&mut timage, b) }
     for b in tiny { push(&mut timage, b) }
-    let mut tp = Array(int, len = 1)
+    let mut tp = Array(int).with_len(1)
     let tn = read_uleb(&timage, &mut tp, timage.len())
     let mut treload = false
     let mut ttotals = false
@@ -495,7 +495,7 @@ fn main() {
     // points somewhere the array does not reach; in a language that trusted
     // the file, following it would be a wild read. Here it is a `false`.
     let pfx = image.len() - index.len()          // the framing prefix
-    let mut tampered = Array(u8, cap = image.len())
+    let mut tampered = Array(u8).with_cap(image.len())
     for b in image { push(&mut tampered, b) }
     set tampered[pfx + 29] = tampered[pfx + 29] ^ 0x40   // inside the first link
     let bad = verify_nodes(&tampered, 0)
@@ -504,21 +504,21 @@ fn main() {
     // Verification is about safety, not integrity: a byte inside a *count*
     // still describes a valid tree, so the image is accepted with the wrong
     // number in it. A checksum is the answer to that.
-    let mut edited = Array(u8, cap = image.len())
+    let mut edited = Array(u8).with_cap(image.len())
     for b in image { push(&mut edited, b) }
     set edited[pfx + 25] = edited[pfx + 25] ^ 0x01       // inside the first count
     let ed = verify_nodes(&edited, 0)
     println("edited count {}, still a tree {}", accepted(ed), nodes_of(ed) == nodes)
 
     // Truncation, extension, and an empty file.
-    let mut cut = Array(u8, cap = image.len())
+    let mut cut = Array(u8).with_cap(image.len())
     for b in image { push(&mut cut, b) }
     pop(&mut cut)
-    let mut grown = Array(u8, cap = image.len() + 1)
+    let mut grown = Array(u8).with_cap(image.len() + 1)
     for b in image { push(&mut grown, b) }
     push(&mut grown, 0)
-    let zero = Array(u8, cap = 1)
-    let mut e0 = Array(u8, cap = 1)
+    let zero = Array(u8).with_cap(1)
+    let mut e0 = Array(u8).with_cap(1)
     push(&mut e0, 0)
     let e1 = verify_nodes(&e0, 0)
     let z1 = verify_nodes(&zero, 0)
@@ -527,7 +527,7 @@ fn main() {
 
     // The image is an ordinary byte array, so it also goes straight into a
     // message with a header of its own.
-    let mut msg = Array(u8, cap = image.len() + 4)
+    let mut msg = Array(u8).with_cap(image.len() + 4)
     for b in "GSX1" { push(&mut msg, b) }
     for b in image { push(&mut msg, b) }
     let wire = verify_nodes(&msg, 4)

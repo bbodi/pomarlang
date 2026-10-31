@@ -16,7 +16,7 @@ unions, and own types do not. Pass a `Str` as `s.ptr()` and `s.len()`. C memory
 comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
 pomarlang and pass `mut buf.ptr`: `std/os` reads a file by asking the runtime for its size, allocating
-`Array(u8, len = n)` and letting C fill it.
+`Array(u8).with_len(n)` and letting C fill it.
 
 On native an `extern` is a symbol from a linked library. On wasm it is an
 import from the host, module `env`, same name. `#link("name")` on the

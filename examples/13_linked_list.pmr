@@ -9,8 +9,8 @@
 struct Node { val: int, prev: int, next: int }
 
 static HEAD = 0
-static mut pool = Array(Node, cap = 64)
-static mut free_slots = Array(int, cap = 64)
+static mut pool = Array(Node).with_cap(64)
+static mut free_slots = Array(int).with_cap(64)
 
 // Takes a free slot if there is one, else pushes a new one.
 fn alloc(n: Node) -> int {
@@ -61,7 +61,7 @@ fn each_node(body: #block(n: int)) {
 }
 
 fn show(label: Str) {
-    let mut line = String(cap = 256)
+    let mut line = String.with_cap(256)
     push_str(&mut line, label)
     push_str(&mut line, ":")
     for n in each_node() { push_str(&mut line, fmt(" {}", pool[n].val)) }
@@ -111,7 +111,7 @@ fn main() {
     show("9 moved to front")
 
     // Walk backwards through the prev links.
-    let mut back = String(cap = 256)
+    let mut back = String.with_cap(256)
     let mut b = pool[HEAD].prev
     while not is_end(b) {
         push_str(&mut back, fmt(" {}", pool[b].val))

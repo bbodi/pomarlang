@@ -138,7 +138,7 @@ pub static UNPACK_ALIGNMENT: u32 = 0x0CF5
 pub error ShaderFailed { log: String }
 
 fn zstr(s: Str) -> Array(u8) {
-    let mut b = Array(u8, cap = s.len() + 1)
+    let mut b = Array(u8).with_cap(s.len() + 1)
     for c in s { push(&mut b, c) }
     push(&mut b, 0)
     return b
@@ -153,7 +153,7 @@ fn compile_stage(kind: u32, src: Str) -> u32 or ShaderFailed {
     let mut status: i32 = 0
     #unsafe get_shader_iv(s, COMPILE_STATUS, &mut status)
     if status == 0 {
-        let mut log = Array(u8, len = 4096)
+        let mut log = Array(u8).with_len(4096)
         let mut len: i32 = 0
         #unsafe get_shader_info_log(s, 4096, &mut len, &mut log[0])
         return err(ShaderFailed(log = fmt("{} shader: {}", if kind == VERTEX_SHADER then "vertex" else "fragment", Str.from_bytes(slice(log, 0, #cast(int, len))))))
@@ -174,7 +174,7 @@ pub fn program(vertex: Str, fragment: Str) -> u32 or ShaderFailed {
     let mut status: i32 = 0
     #unsafe get_program_iv(p, LINK_STATUS, &mut status)
     if status == 0 {
-        let mut log = Array(u8, len = 4096)
+        let mut log = Array(u8).with_len(4096)
         let mut len: i32 = 0
         #unsafe get_program_info_log(p, 4096, &mut len, &mut log[0])
         return err(ShaderFailed(log = fmt("link: {}", Str.from_bytes(slice(log, 0, #cast(int, len))))))
@@ -233,12 +233,12 @@ pub fn texture_rgba(w: int, h: int, data: *Array(u8), mipmaps: bool) -> u32 {
 
 // The current framebuffer's pixels as w*h*3 RGB bytes, rows top to bottom (what lib/png wants).
 pub fn read_rgb(w: int, h: int) -> Array(u8) {
-    let mut raw = Array(u8, len = w * h * 3)
+    let mut raw = Array(u8).with_len(w * h * 3)
     #unsafe pixel_store(PACK_ALIGNMENT, 1)
     #unsafe finish()
     #unsafe read_pixels_raw(0, 0, #cast(i32, w), #cast(i32, h), RGB, UNSIGNED_BYTE, &mut raw[0])
     // GL rows run bottom to top
-    let mut out = Array(u8, len = w * h * 3)
+    let mut out = Array(u8).with_len(w * h * 3)
     let row = w * 3
     for y in 0..h {
         let src = (h - 1 - y) * row

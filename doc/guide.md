@@ -180,10 +180,10 @@ let old = replace(&mut p.name, own new)     // take an own field out through a p
 Everything allocates from the current arena; nothing is freed one by one.
 
 ```
-let a = Array(int, cap = 100)    // fixed capacity, push past it panics
-let g = Array(u8, len = 1000)    // len = n: n zeroed elements
-let m = Map(Str, int, cap = 64)
-let s = String(cap = 256)
+let a = Array(int).with_cap(100)    // fixed capacity, push past it panics
+let g = Array(u8).with_len(1000)    // len = n: n zeroed elements
+let m = Map(Str, int).with_cap(64)
+let s = String.with_cap(256)
 let ships: pool::Pool(Ship) = pool::make(100)   // std/pool: slots with handles, see below
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
@@ -272,9 +272,13 @@ let d = Str.from_cstr(p, 256)         // up to the first nul, looking at 256 byt
 Like `Str`, `Array` and `Map` are declared in the prelude, in `std/array.pmr` and
 `std/map.pmr`, and every `Array(X)` and `Map(K, V)` is the compiler's builtin type that
 declaration stands for. Their fields are private: `pub struct Array[T] { ptr: *mut T,
-len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int, cap = 8)`,
-`Array(u8, len = n)`, `Map(Str, int, cap = 32)`, literals, indexing and every builtin work as ever.
-Read the buffer with the accessors in `std/array.pmr`:
+len: int, cap: int }` and `pub struct Map[K, V] { handle: *mut u8 }`. `Array(int).with_cap(8)`,
+`Array(u8).with_len(n)`, `Map(Str, int).with_cap(32)` and `String.with_cap(64)` are the constructors:
+`#builtin` functions of the prelude (`pub #builtin fn with_cap[T](cap: int) -> Array(T)` and so on), which
+have no body, because the compiler supplies the code, and are allowed in the prelude only. The older
+`Array(int, cap = 8)`, `Array(u8, len = n)`, `Map(K, V, cap = n)` and `String(cap = n)` are gone and say what
+to write instead. `String` is in the prelude too, `std/string.pmr`, with private fields; `s.ptr()` is its
+read-only buffer address. Literals, indexing and every builtin work as ever. Read the buffer with the accessors in `std/array.pmr`:
 
 ```
 let p = a.ptr()              // *T, read-only: any Array, also an empty one

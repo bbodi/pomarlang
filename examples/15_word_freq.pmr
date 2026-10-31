@@ -51,7 +51,7 @@ fn main() {
     let text: Str = as_str(data)
 
     // Count. One map lookup per word; the key is a slice of `text`.
-    let mut counts = Map(Str, int, cap = 4096)
+    let mut counts = Map(Str, int).with_cap(4096)
     let mut total = 0
     let mut longest = text.slice(0, 0)
     let mut i = 0
@@ -71,7 +71,7 @@ fn main() {
     }
 
     // Into an array of rows, sorted by count and then alphabetically.
-    let mut rows = Array(Entry, cap = counts.len())
+    let mut rows = Array(Entry).with_cap(counts.len())
     for w, n in counts { push(&mut rows, Entry(word = w, count = n)) }
     sort_rows(&mut rows)
 
@@ -85,7 +85,7 @@ fn main() {
     for k in 0..15 {
         let r = rows[k]
         let num = fmt("{}", r.count)
-        let mut line = String(cap = 64)
+        let mut line = String.with_cap(64)
         for pad in 0..(7 - num.len()) { push(&mut line, c' ') }
         push_str(&mut line, num)
         push_str(&mut line, "  ")

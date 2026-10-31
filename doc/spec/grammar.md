@@ -57,6 +57,7 @@ decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
 
 ```
 fn_decl     = [ "#unsafe" ] "fn" snake [ tparams ] "(" [ params ] ")" [ "->" type ] block
+            | "#builtin" "fn" snake [ tparams ] "(" [ params ] ")" [ "->" type ]   (* std prelude only, no body *)
 params      = param { "," param } [ "," ]
 param       = [ "own" ] snake ":" type [ "=" expr ]
 struct_decl = [ "own" ] "struct" Camel "{" NL { [ "pub" ] field NL } "}"
@@ -146,8 +147,9 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
   payload: `Point(x = 1)`, `Packet.Ping(42)`. Without `call_args` it is a
   payload-less variant: `Packet.Empty`. `Camel(types) "." snake call_args` is a
   constructor call: `Pool(Ship).make(8)`, `Str.from_bytes(b)`,
-  `#unsafe Array(u8).from_ptr(p, n)`. `Array(` or `Map(` followed by a name and `=` is a
-  struct literal (only the prelude writes one); `Array(T, cap = n)` starts with a type.
+  `#unsafe Array(u8).from_ptr(p, n)`, `Array(int).with_cap(8)`, `String.with_cap(64)`. `Name(`
+  followed by a name and `=` is a struct literal; `Array(T, cap = n)`, the old constructor,
+  starts with a type and is an error that names the function to write.
 - `snake "::" snake` is a module-qualified function or static.
   `snake "::" Camel` is a module-qualified type and lives in `type`.
 - A `block_expr` is only valid as an argument to a `#block` parameter;

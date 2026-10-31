@@ -89,7 +89,7 @@ fn shade(spheres: *Array(Sphere), origin: Vec3, dir: Vec3, depth: int) -> Vec3 {
 fn to_byte(x: f32) -> u8 { return #cast(u8, clamp(x, 0.0, 1.0) * 255.0) }
 
 fn main() {
-    let mut spheres = Array(Sphere, cap = 4)
+    let mut spheres = Array(Sphere).with_cap(4)
     push(&mut spheres, Sphere(center = Vec3(x = 0.0, y = 0.0, z = 4.0), radius = 1.0,
                               color = Vec3(x = 0.9, y = 0.2, z = 0.2), shine = 0.4))
     push(&mut spheres, Sphere(center = Vec3(x = -2.2, y = -0.3, z = 5.0), radius = 0.7,
@@ -100,7 +100,7 @@ fn main() {
                               color = Vec3(x = 0.3, y = 0.4, z = 0.95), shine = 0.0))
 
     // The pixels, row by row.
-    let mut rgb = Array(u8, cap = (WIDTH * HEIGHT) * 3)
+    let mut rgb = Array(u8).with_cap((WIDTH * HEIGHT) * 3)
     let t0 = os::now()
     let eye = Vec3(x = 0.0, y = 0.5, z = 0.0)
     let wf = #cast(f32, WIDTH)
@@ -121,7 +121,7 @@ fn main() {
 
     // The same bytes as a PPM, with its header in front.
     let header = fmt("P6 {} {} 255\n", WIDTH, HEIGHT)
-    let mut ppm = Array(u8, cap = header.len() + rgb.len())
+    let mut ppm = Array(u8).with_cap(header.len() + rgb.len())
     for b in header { push(&mut ppm, b) }
     for b in rgb { push(&mut ppm, b) }
     let mut ok = false
@@ -134,7 +134,7 @@ fn main() {
     // The same scene, 80x25, as brightness characters.
     let ramp = " .:-=+*#%@"
     for cy in 0..25 {
-        let mut line = String(cap = 100)
+        let mut line = String.with_cap(100)
         for cx in 0..80 {
             let x = (cx * WIDTH) / 80
             let y = (cy * HEIGHT) / 25

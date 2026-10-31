@@ -854,35 +854,6 @@ static GV gen_expr(u32 n) {
 	case N_IF: return gen_if(n, 1);
 	case N_MATCH: return gen_match(n, 1);
 	case N_ORELSE: return gen_orelse(n);
-	case N_NEWCONT: {
-		u32 rec = NA(n);
-		u32 nty = extra.v[rec];
-		u32 na = extra.v[rec + 1 + nty];
-		TypeId t = node_type[n];
-		tyg_val cap = ic(0); int has_len = 0;
-		for (u32 i = 0; i < na; i++) {
-			u32 a = extra.v[rec + 2 + nty + i];
-			cap = gen_value(NA(a)).v;
-			if (!strcmp(str_of(TOKSTR(NT(a))), "len")) has_len = 1;
-		}
-		tyg_local cl = tyg_local_new(P, 8, 8);
-		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), cap, 0);
-		check_or_panic(tyg_cmp(P, TYG_SGE, cap, ic(0)), NT(n), "negative capacity");
-		if (types.v[t].kind == TY_MAP) {
-			TypeId k = types.v[t].a, v = types.v[t].b;
-			int kstr = types.v[k].kind == TY_STR || types.v[k].kind == TY_STRING;
-			return gv_val(rtcall("rt_map_new", 'p', "llll", tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), ic(tsize(k)), ic(tsize(v)), ic(kstr)));
-		}
-		TypeId et = types.v[t].kind == TY_ARRAY ? types.v[t].a : T_U8_ID;
-		u32 es = tsize(et);
-		tyg_val c = tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0);
-		tyg_val p = rtcall("rt_alloc", 'p', "ll", es == 1 ? c : tyg_bin(P, TYG_MUL, c, ic(es)), ic(talign(et)));
-		tyg_addr a = temp(t);
-		tyg_store(P, TYG_I64, a, p, 0);
-		tyg_store(P, TYG_I64, addr_off(a, 8), has_len ? c : ic(0), 0);
-		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
-		return gv_mem(a);
-	}
 	case N_FIXEDLIT: case N_ARRAYLIT: {
 		TypeId t = node_type[n], et = types.v[t].a;
 		if (types.v[t].kind == TY_FIXED) {
@@ -2457,6 +2428,29 @@ static GV gen_builtin(u32 n, int bi) {
 			store(tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), v, rt);
 		}
 		return load(r, rt);
+	}
+	case BI_WITH_CAP: case BI_WITH_LEN: {
+		/* Array(T).with_cap(n), .with_len(n), Map(K, V).with_cap(n), String.with_cap(n) */
+		int has_len = bi == BI_WITH_LEN;
+		tyg_val cap = gen_value(A[0]).v;
+		tyg_local cl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(cl, 0), cap, 0);
+		check_or_panic(tyg_cmp(P, TYG_SGE, cap, ic(0)), NT(n), "negative capacity");
+		TypeId t = rt;
+		if (types.v[t].kind == TY_MAP) {
+			TypeId k = types.v[t].a, v = types.v[t].b;
+			int kstr = types.v[k].kind == TY_STR || types.v[k].kind == TY_STRING;
+			return gv_val(rtcall("rt_map_new", 'p', "llll", tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0), ic(tsize(k)), ic(tsize(v)), ic(kstr)));
+		}
+		TypeId et = types.v[t].kind == TY_ARRAY ? types.v[t].a : T_U8_ID;
+		u32 es = tsize(et);
+		tyg_val c = tyg_load(P, TYG_I64, tyg_at_local(cl, 0), 0);
+		tyg_val p = rtcall("rt_alloc", 'p', "ll", es == 1 ? c : tyg_bin(P, TYG_MUL, c, ic(es)), ic(talign(et)));
+		tyg_addr a = temp(t);
+		tyg_store(P, TYG_I64, a, p, 0);
+		tyg_store(P, TYG_I64, addr_off(a, 8), has_len ? c : ic(0), 0);
+		tyg_store(P, TYG_I64, addr_off(a, 16), c, 0);
+		return gv_mem(a);
 	}
 	case BI_MOVE_OUT: {
 		tyg_val p = gen_value(A[0]).v;

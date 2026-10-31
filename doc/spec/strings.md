@@ -6,7 +6,7 @@
 |------------------|-------------------------------------------------------|
 | `u8`             | one byte                                              |
 | `Str`            | a plain slice of bytes, UTF-8, pointer plus length    |
-| `String(cap = n)` | a fixed-capacity byte builder in the current arena   |
+| `String`         | a fixed-capacity byte builder in the current arena, `String.with_cap(n)` |
 
 `Str` is a plain struct, `pub struct Str { ptr: *u8, len: int }`, declared in
 `std/str.pmr`. That module is the prelude: every program loads it without an

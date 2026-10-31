@@ -80,12 +80,12 @@ fn same(a: *Array(u8), b: Str) -> bool {
 
 fn main() {
     // 1. Frequencies.
-    let mut freq = Array(int, len = 256)
+    let mut freq = Array(int).with_len(256)
     for c in TEXT { set freq[#cast(int, c)] += 1 }
 
     // 2. One leaf per used symbol, all in the priority queue.
-    let mut nodes = Array(Node, cap = 512)
-    let mut heap = Array(i32, cap = 512)
+    let mut nodes = Array(Node).with_cap(512)
+    let mut heap = Array(i32).with_cap(512)
     for c, f in freq {
         if f > 0 {
             push(&mut nodes, Node(weight = #cast(i32, f), sym = #cast(i16, c), left = NONE, right = NONE))
@@ -107,10 +107,10 @@ fn main() {
     println("{} nodes, {} bytes of tree", nodes.len(), nodes.len() * 10)
 
     // 4. Codes.
-    let mut codes = Array(Code, len = 256)
+    let mut codes = Array(Code).with_len(256)
     assign(&nodes, root, 0, 0, &mut codes)
     for c in "aeiost ," {
-        let mut line = String(cap = 64)
+        let mut line = String.with_cap(64)
         push(&mut line, c'\'')
         if c == c' ' then push_str(&mut line, "space") else push(&mut line, c)
         push_str(&mut line, fmt("' x{}: ", freq[#cast(int, c)]))
@@ -125,7 +125,7 @@ fn main() {
 
     // 5. Encode: append each code's bits, most significant first, into a
     //    byte array; `nbits` is the real length.
-    let mut packed = Array(u8, cap = 1024)
+    let mut packed = Array(u8).with_cap(1024)
     let mut nbits = 0
     for c in TEXT {
         let code = codes[#cast(int, c)]
@@ -143,7 +143,7 @@ fn main() {
     println("{} bits = {} bytes; {}% of the original", nbits, packed.len(), (packed.len() * 100) / TEXT.len())
 
     // 6. Decode: walk from the root, one bit per step, emitting at leaves.
-    let mut out = Array(u8, cap = 1024)
+    let mut out = Array(u8).with_cap(1024)
     let mut cur = root
     for i in 0..nbits {
         let bit = (packed[i / 8] >> #cast(u8, 7 - (i % 8))) & 1

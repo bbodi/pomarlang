@@ -22,8 +22,8 @@ An arena is a bump allocator over a range of the image. Allocation is one
 add and one compare. There is no per-value free.
 
 There is always a **current arena**, an implicit context value. Every
-allocating operation uses it: `Array(T, cap = n)`, `Map(K, V, cap = n)`,
-`String(cap = n)`, string concatenation, `copy`. A function allocates in
+allocating operation uses it: `Array(T).with_cap(n)`, `Map(K, V).with_cap(n)`,
+`String.with_cap(n)`, string concatenation, `copy`. A function allocates in
 the arena of its caller, so returning an allocated value needs nothing
 written.
 
@@ -89,7 +89,7 @@ block ends, whatever arena they live in.
 ## 4. Containers have a fixed capacity
 
 ```
-let mut names = Array(Str, cap = 100)
+let mut names = Array(Str).with_cap(100)
 push(&mut names, "a")                   // panics with "Array(Str) full" at 101
 ```
 
@@ -185,8 +185,8 @@ covers them. So is a store through a pointer to a local, or through a
 pointer to a static, whose address is outside the image.
 
 ```
-static mut cache = Array(int, cap = 4)
-fn remember() { let mut t = Array(int, cap = 4); set cache = t }
+static mut cache = Array(int).with_cap(4)
+fn remember() { let mut t = Array(int).with_cap(4); set cache = t }
 arena { remember() }
 // panic: value from arena depth 1 stored into depth 0 (a static), use copy
 ```
@@ -199,7 +199,7 @@ no check and no cost.
 
 A debug build fills the memory an `arena` block frees with `0xDD`, so a stale
 pointer reads obvious garbage instead of the next tenant's data or zeros.
-Allocation still returns zeroed memory (`Array(T, len = n)`, `Map` and `Pool`
+Allocation still returns zeroed memory (`Array(T).with_len(n)`, `Map` and `Pool`
 rely on it): memory that was poisoned is zeroed when it is handed out.
 Release builds zero at the end of the block as before.
 

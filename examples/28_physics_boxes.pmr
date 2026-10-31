@@ -346,7 +346,7 @@ fn draw_box(cam: Cam, rgb: *mut Array(u8), depth: *mut Array(f64), p: Vec3, q: Q
             let color = vec((((base.x * lr) * (1.0 - fog)) + (haze.x * fog)),
                             (((base.y * lg) * (1.0 - fog)) + (haze.y * fog)),
                             (((base.z * lb) * (1.0 - fog)) + (haze.z * fog)))
-            let mut c = Array(Vec3, cap = 4)
+            let mut c = Array(Vec3).with_cap(4)
             for k in 0..4 {
                 let cx = if (k == 0) or (k == 3) then -1.0 else 1.0
                 let cy = if k >= 2 then 1.0 else -1.0
@@ -378,7 +378,7 @@ fn main() {
     // The pieces drawn but never moved: the floor and four walls, as
     // (center, half size).
     let wall_color = vec(150.0, 155.0, 165.0)
-    let mut pieces = Array(Vec3, cap = 10)
+    let mut pieces = Array(Vec3).with_cap(10)
     push(&mut pieces, vec(0.0, -0.5, 0.0))
     push(&mut pieces, vec(ARENA + 1.0, 0.5, ARENA + 1.0))
     push(&mut pieces, vec(0.0, 1.5, ARENA + 0.5))
@@ -396,7 +396,7 @@ fn main() {
     let mut arm_angle = 0.0
 
     // Two pyramids for the pour to bury and the arm to knock down.
-    let mut bodies = Array(Body, cap = 80 + max_boxes)
+    let mut bodies = Array(Body).with_cap(80 + max_boxes)
     for p in 0..2 {
         let center = if p == 0 then vec(8.0, 0.0, 5.0) else vec(-7.0, 0.0, -8.0)
         let rows = 8
@@ -411,8 +411,8 @@ fn main() {
         }
     }
     let pyramid_boxes = bodies.len()
-    let mut head = Array(int, len = (GRID * GRID) * GRID_Y)
-    let mut nxt = Array(int, len = 80 + max_boxes)
+    let mut head = Array(int).with_len((GRID * GRID) * GRID_Y)
+    let mut nxt = Array(int).with_len(80 + max_boxes)
 
     // --- the pour ------------------------------------------------------------
     let mut r = Rng(s = 2026)
@@ -489,8 +489,8 @@ fn main() {
     let cam = Cam(eye = eye, right = right, up = up, fwd = fwd, tan_half = tan(0.45),
                   aspect = #cast(f64, SCREEN_W) / #cast(f64, SCREEN_H))
     let sun = normalize(vec(0.45, 1.0, 0.3))
-    let mut rgb = Array(u8, len = (SCREEN_W * SCREEN_H) * 3)
-    let mut depth = Array(f64, len = SCREEN_W * SCREEN_H)
+    let mut rgb = Array(u8).with_len((SCREEN_W * SCREEN_H) * 3)
+    let mut depth = Array(f64).with_len(SCREEN_W * SCREEN_H)
     for px in 0..(SCREEN_W * SCREEN_H) {
         set rgb[px * 3] = 158
         set rgb[(px * 3) + 1] = 184

@@ -42,15 +42,15 @@ fn render_row(y: int, out: *mut Array(u8), at: int) {
 fn main() {
     // In order first.
     let t0 = os::now()
-    let mut serial = Array(u8, len = WIDTH * HEIGHT)
+    let mut serial = Array(u8).with_len(WIDTH * HEIGHT)
     for y in 0..HEIGHT { render_row(y, &mut serial, y * WIDTH) }
     let t1 = os::now()
 
     // Then rows in a scrambled order (stepping by 7, which shares no factor
     // with 36), each landing in a buffer in arrival order; `order` maps a row
     // index to where its bytes went.
-    let mut rows = Array(u8, len = WIDTH * HEIGHT)
-    let mut order = Array(int, len = HEIGHT)
+    let mut rows = Array(u8).with_len(WIDTH * HEIGHT)
+    let mut order = Array(int).with_len(HEIGHT)
     for done in 0..HEIGHT {
         let y = (done * 7) % HEIGHT
         set order[y] = done * WIDTH
@@ -62,7 +62,7 @@ fn main() {
     let mut same = true
     for y in 0..HEIGHT {
         let k = order[y]
-        let mut line = String(cap = WIDTH + 1)
+        let mut line = String.with_cap(WIDTH + 1)
         for x in 0..WIDTH {
             push(&mut line, rows[k + x])
             if rows[k + x] != serial[(y * WIDTH) + x] then set same = false
