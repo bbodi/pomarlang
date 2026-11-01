@@ -450,10 +450,25 @@ static void out_final(void) {
 	oflush();
 }
 
+static const char dig2[] =
+	"0001020304050607080910111213141516171819"
+	"2021222324252627282930313233343536373839"
+	"4041424344454647484950515253545556575859"
+	"6061626364656667686970717273747576777879"
+	"8081828384858687888990919293949596979899";
+
+/* the digits of v, two per division, written backwards to end just before end: where they start */
+static char *u64_back(u64 v, char *end) {
+	while (v >= 100) { u64 q = v / 100; end -= 2; memcpy(end, dig2 + 2 * (v - q * 100), 2); v = q; }
+	if (v >= 10) { end -= 2; memcpy(end, dig2 + 2 * v, 2); }
+	else *--end = (char)('0' + v);
+	return end;
+}
+
 static int fmt_u64(u64 v, char *b) {
-	char t[24]; int n = 0;
-	do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v);
-	for (int i = 0; i < n; i++) b[i] = t[n - 1 - i];
+	char t[20], *p = u64_back(v, t + 20);
+	int n = (int)(t + 20 - p);
+	memcpy(b, p, (size_t)n);
 	return n;
 }
 static int fmt_i64(i64 v, char *b) {
@@ -516,7 +531,8 @@ static int fmt_decimal(int neg, u64 d, int k, char *b) {
 	if (neg) b[n++] = '-';
 	if (d == 0) { memcpy(b + n, "0.0", 3); return n + 3; }
 	while (d % 10 == 0) { d /= 10; k++; }
-	char t[24]; int nd = fmt_u64(d, t);
+	char tb[20], *t = u64_back(d, tb + 20);
+	int nd = (int)(tb + 20 - t);
 	int e = nd - 1 + k;
 	if (e >= -4 && e < 16) {
 		if (k >= 0) {
