@@ -18,12 +18,15 @@
 //
 // Matching is leftmost-first like Go, Perl and JS: the first alternative that leads to a match wins, not
 // the longest. The text is UTF-8 and matched by code point; a bad byte is one U+FFFD. Offsets are bytes.
-// \d \s \w \b and case folding are ASCII only. The matcher backtracks with a stack of its own, so a long
+// \d \s \w and \b are ASCII, as in RE2; (?i) folds case by Unicode's simple mapping (std/unicode). The matcher backtracks with a stack of its own, so a long
 // line costs no native stack; a match that takes more than MAX_STEPS steps (a pattern like (x+x+)+y on a
 // long line) gives up and counts as no match.
 //
 // A Regex is plain and read-only once compiled: compile allocates it in the current arena, a match call
 // allocates nothing that outlives it, and one Regex can serve any number of threads.
+import "std/utf8"
+import "std/unicode"
+
 // The step budget of one find: past it the search gives up and reports no match.
 pub static MAX_STEPS = 4000000
 
@@ -89,7 +92,7 @@ static TOO_LONG = -2
 
 union Kind { Cat, Alt, Rep, Bol, Eol, Word, NWord, Par, Pla, Nla, Any, Char, Class, NClass, Ref }
 
-// flag: lazy for Rep, fold for Char and Ref, newline for Any, multi-line for Bol and Eol. m..n is a
+// flag: lazy for Rep, fold for Char, Class, NClass and Ref, newline for Any, multi-line for Bol and Eol. m..n is a
 // repeat's range; n is also the group of Par and Ref and the set of Class and NClass. x and y are the
 // children, -1 for none.
 struct Node { kind: Kind, flag: bool, m: int, n: int, c: u32, x: int, y: int }
@@ -154,7 +157,7 @@ fn put[T](a: *mut Array(T), x: T) {
 
 fn bad(p: *Parser, why: Str) -> BadRegex { return BadRegex(at = p.at, why = why) }
 
-fn lower(c: u32) -> u32 {
+fn ascii_lower(c: u32) -> u32 {
     if (c >= 65) and (c <= 90) then return c + 32
     return c
 }
@@ -163,6 +166,23 @@ fn is_word(b: u8) -> bool {
     return (b == 95) or ((b >= 48) and (b <= 57)) or ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))
 }
 
+// The letter c stands for ignoring case, the same for every member of a case family: s, S and the long s
+// share one, so do k, K and the Kelvin sign, and the three sigmas. The Turkish dotted I and dotless i keep
+// their own, as in Unicode's simple case folding and Go.
+fn fold_key(c: u32) -> u32 {
+    if c < 0x80 {
+        if (c >= 65) and (c <= 90) then return c + 32
+        return c
+    }
+    if (c == 0x130) or (c == 0x131) then return c
+    return unicode::lower(unicode::upper(c))
+}
+
+fn fold_eq(a: u32, b: u32) -> bool { return (a == b) or (fold_key(a) == fold_key(b)) }
+
+// the last code point std/unicode gives a case to
+static LAST_CASED: u32 = 0x1E943
+
 fn hex(b: u8) -> int {
     if (b >= 48) and (b <= 57) then return #cast(int, b) - 48
     if (b >= 97) and (b <= 102) then return #cast(int, b) - 87
@@ -170,75 +190,17 @@ fn hex(b: u8) -> int {
     return -1
 }
 
-// ---- UTF-8, strict as Go's: a bad byte is one U+FFFD (the same rules as std/utf8) ----
-
-static MAX_CP: u32 = 0x10FFFF
-
-struct Decoded { cp: u32, n: int }
-
-fn bad_byte() -> Decoded { return Decoded(cp = 0xFFFD, n = 1) }
-
-fn cont(b: u8, lo: u8, hi: u8) -> bool { return (b >= lo) and (b <= hi) }
-
-fn low6(b: u8) -> u32 { return #cast(u32, b & 0x3F) }
-
-// the code point that starts at byte at < len(s), and the bytes it takes
-fn decode(s: Str, at: int) -> Decoded {
-    let n = s.len()
-    let b0 = s[at]
-    if b0 < 0x80 then return Decoded(cp = #cast(u32, b0), n = 1)
-    if (b0 < 0xC2) or (b0 > 0xF4) then return bad_byte()
-    if b0 < 0xE0 {
-        if ((at + 1) >= n) or (not cont(s[at + 1], 0x80, 0xBF)) then return bad_byte()
-        return Decoded(cp = (#cast(u32, b0 & 0x1F) << 6) | low6(s[at + 1]), n = 2)
-    }
-    // the second byte's range rules out overlongs (E0, F0), surrogates (ED) and values past MAX_CP (F4)
-    let mut lo: u8 = 0x80
-    let mut hi: u8 = 0xBF
-    if b0 == 0xE0 then set lo = 0xA0
-    if b0 == 0xED then set hi = 0x9F
-    if b0 == 0xF0 then set lo = 0x90
-    if b0 == 0xF4 then set hi = 0x8F
-    if ((at + 1) >= n) or (not cont(s[at + 1], lo, hi)) then return bad_byte()
-    if ((at + 2) >= n) or (not cont(s[at + 2], 0x80, 0xBF)) then return bad_byte()
-    if b0 < 0xF0 {
-        return Decoded(cp = (#cast(u32, b0 & 0x0F) << 12) | (low6(s[at + 1]) << 6) | low6(s[at + 2]), n = 3)
-    }
-    if ((at + 3) >= n) or (not cont(s[at + 3], 0x80, 0xBF)) then return bad_byte()
-    let cp = (#cast(u32, b0 & 0x07) << 18) | (low6(s[at + 1]) << 12) | (low6(s[at + 2]) << 6) | low6(s[at + 3])
-    return Decoded(cp = cp, n = 4)
-}
-
-// pushes the 1 to 4 bytes of cp, a code point the pattern held
-fn encode(out: *mut String, cp: u32) {
-    if cp < 0x80 {
-        push(mut out, #cast(u8, cp))
-    } else if cp < 0x800 {
-        push(mut out, #cast(u8, 0xC0 | (cp >> 6)))
-        push(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
-    } else if cp < 0x10000 {
-        push(mut out, #cast(u8, 0xE0 | (cp >> 12)))
-        push(mut out, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
-        push(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
-    } else {
-        push(mut out, #cast(u8, 0xF0 | (cp >> 18)))
-        push(mut out, #cast(u8, 0x80 | ((cp >> 12) & 0x3F)))
-        push(mut out, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
-        push(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
-    }
-}
-
 // the code point at byte i, with an ASCII fast path
-fn rune_at(s: Str, i: int) -> Decoded {
+fn rune_at(s: Str, i: int) -> utf8::Decoded {
     let b = s[i]
-    if b < 0x80 then return Decoded(cp = #cast(u32, b), n = 1)
-    return decode(s, i)
+    if b < 0x80 then return utf8::Decoded(cp = #cast(u32, b), n = 1)
+    return utf8::decode(s, i)
 }
 
 // the bytes the code point at i takes
 fn width(s: Str, i: int) -> int {
     if s[i] < 0x80 then return 1
-    return decode(s, i).n
+    return utf8::decode(s, i).n
 }
 
 // ---- lexer ----
@@ -406,7 +368,7 @@ fn named_ranges(name: Str) -> ?Array(u32) {
 
 // the class \d, \s or \w for its letter, ignoring case
 fn perl_name(c: u32) -> Str {
-    let l = lower(c)
+    let l = ascii_lower(c)
     if l == c'd' then return "digit"
     if l == c's' then return "perl_space"
     return "word"
@@ -430,24 +392,35 @@ fn add_named(p: *mut Parser, name: Str, neg: bool) {
         set lo = r[i + 1] + 1
         set i += 2
     }
-    add_range(mut p, lo, MAX_CP)
+    add_range(mut p, lo, utf8::MAX_CP)
 }
 
-// For (?i): the other case of every ASCII letter in class k, which must be the last class.
+// For (?i): adds the fold key of every member to class k, which must be the last class, as sorted ranges.
 fn fold_set(p: *mut Parser, k: int) {
+    let mut keys = Array(u32).with_cap(64)
     let to = p.sets[k].to
     let mut i = p.sets[k].from
     while i < to {
-        let lo = p.spans[i]
-        let hi = p.spans[i + 1]
-        // the part inside a..z and the part inside A..Z, moved to the other case
-        let a = max(lo, 97)
-        let b = min(hi, 122)
-        if a <= b then add_range(mut p, a - 32, b - 32)
-        let a2 = max(lo, 65)
-        let b2 = min(hi, 90)
-        if a2 <= b2 then add_range(mut p, a2 + 32, b2 + 32)
+        let hi = min(p.spans[i + 1], LAST_CASED)
+        let mut c = p.spans[i]
+        while c <= hi {
+            let f = fold_key(c)
+            if f != c then put(&mut keys, f)
+            set c += 1
+        }
         set i += 2
+    }
+    sort(&mut keys)
+    let mut j = 0
+    while j < keys.len() {
+        let lo = keys[j]
+        let mut last = lo
+        while ((j + 1) < keys.len()) and (keys[j + 1] <= (last + 1)) {
+            set j += 1
+            set last = keys[j]
+        }
+        add_range(mut p, lo, last)
+        set j += 1
     }
 }
 
@@ -728,7 +701,7 @@ fn parse_atom(p: *mut Parser) -> int or BadRegex {
     let fold = (p.flags & FOLD) != 0
     if look == T_CHAR {
         let k = node(mut p, Kind.Char)
-        set p.nodes[k].c = if fold then lower(p.ch) else p.ch
+        set p.nodes[k].c = p.ch
         set p.nodes[k].flag = fold
         next(mut p) orelse e { return e }
         return k
@@ -737,6 +710,7 @@ fn parse_atom(p: *mut Parser) -> int or BadRegex {
         if fold then fold_set(mut p, p.cc)
         let k = node(mut p, if look == T_CLASS then Kind.Class else Kind.NClass)
         set p.nodes[k].n = p.cc
+        set p.nodes[k].flag = fold
         next(mut p) orelse e { return e }
         return k
     }
@@ -1075,11 +1049,13 @@ fn compile_node(prog: *mut Array(Inst), nodes: *[Node], i0: int, slot: *mut int)
             Class then {
                 let k = emit(mut prog, Op.Class)
                 set prog[k].n = n.n
+                set prog[k].flag = n.flag
                 return
             }
             NClass then {
                 let k = emit(mut prog, Op.NClass)
                 set prog[k].n = n.n
+                set prog[k].flag = n.flag
                 return
             }
             Ref then {
@@ -1136,7 +1112,7 @@ fn build(pattern: Str) -> Regex or BadRegex {
         if inst.op == Op.Save {
             set i += 1
         } else if (inst.op == Op.Char) and (not inst.flag) {
-            encode(&mut lit, inst.c)
+            utf8::encode(&mut lit, inst.c)
             set i += 1
         } else {
             break
@@ -1210,6 +1186,14 @@ fn unwind(w: *mut Work, t: int) {
     }
 }
 
+// class k holds c, or under (?i) its fold key (a folded class holds the key of every member)
+fn in_set_fold(re: *Regex, k: int, c: u32, fold: bool) -> bool {
+    if in_set(re, k, c) then return true
+    if not fold then return false
+    let f = fold_key(c)
+    return (f != c) and in_set(re, k, f)
+}
+
 fn in_set(re: *Regex, k: int, c: u32) -> bool {
     let s = re.sets[k]
     let mut i = s.from
@@ -1220,17 +1204,27 @@ fn in_set(re: *Regex, k: int, c: u32) -> bool {
     return false
 }
 
-// whether s[a..a+n] equals s[b..b+n], ASCII case folded when fold
-fn same(s: Str, a: int, b: int, n: int, fold: bool) -> bool {
-    for i in 0..n {
-        let x = s[a + i]
-        let y = s[b + i]
-        if x != y {
-            if not fold then return false
-            if lower(#cast(u32, x)) != lower(#cast(u32, y)) then return false
-        }
+// The bytes at sp that repeat group text s[a..b], or -1: the same bytes, or under fold the same code points
+// ignoring case, which may take a different number of bytes (k and the Kelvin sign).
+fn ref_len(s: Str, sp: int, a: int, b: int, fold: bool) -> int {
+    let n = s.len()
+    if not fold {
+        let len = b - a
+        if (sp + len) > n then return -1
+        for i in 0..len { if s[sp + i] != s[a + i] then return -1 }
+        return len
     }
-    return true
+    let mut i = a
+    let mut j = sp
+    while i < b {
+        if j >= n then return -1
+        let x = rune_at(s, i)
+        let y = rune_at(s, j)
+        if not fold_eq(x.cp, y.cp) then return -1
+        set i += x.n
+        set j += y.n
+    }
+    return j - sp
 }
 
 // Runs the program from pc at byte sp, backtracking through the choice points it pushes. The end of the
@@ -1300,24 +1294,20 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
             Char then {
                 if sp >= n {
                     set fail = true
-                } else {
-                    let b = s[sp]
-                    if b < 0x80 {
-                        let c = #cast(u32, b)
-                        if (if inst.flag then lower(c) else c) == inst.c {
-                            set sp += 1
-                            set pc += 1
-                        } else {
-                            set fail = true
-                        }
+                } else if (not inst.flag) and (s[sp] < 0x80) {
+                    if #cast(u32, s[sp]) == inst.c {
+                        set sp += 1
+                        set pc += 1
                     } else {
-                        let d = decode(s, sp)
-                        if d.cp == inst.c {
-                            set sp += d.n
-                            set pc += 1
-                        } else {
-                            set fail = true
-                        }
+                        set fail = true
+                    }
+                } else {
+                    let d = rune_at(s, sp)
+                    if (d.cp == inst.c) or (inst.flag and fold_eq(d.cp, inst.c)) {
+                        set sp += d.n
+                        set pc += 1
+                    } else {
+                        set fail = true
                     }
                 }
             }
@@ -1326,7 +1316,7 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
                     set fail = true
                 } else {
                     let d = rune_at(s, sp)
-                    if in_set(re, inst.n, d.cp) {
+                    if in_set_fold(re, inst.n, d.cp, inst.flag) {
                         set sp += d.n
                         set pc += 1
                     } else {
@@ -1339,7 +1329,7 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
                     set fail = true
                 } else {
                     let d = rune_at(s, sp)
-                    if in_set(re, inst.n, d.cp) {
+                    if in_set_fold(re, inst.n, d.cp, inst.flag) {
                         set fail = true
                     } else {
                         set sp += d.n
@@ -1351,9 +1341,9 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
                 // a group that took no part matches empty, as in JS
                 let a = w.slots[inst.n * 2]
                 let b = w.slots[(inst.n * 2) + 1]
-                let len = if (a >= 0) and (b >= a) then b - a else 0
-                if ((sp + len) <= n) and same(s, sp, a, len, inst.flag) {
-                    set sp += len
+                let k = if (a >= 0) and (b >= a) then ref_len(s, sp, a, b, inst.flag) else 0
+                if k >= 0 {
+                    set sp += k
                     set pc += 1
                 } else {
                     set fail = true
@@ -1413,7 +1403,7 @@ fn search(re: *Regex, s: Str, from: int, caps: *mut [int]) -> ?Match {
         loop {
             if re.anchored and (at > 0) then break
             if re.prefix.len() > 0 {
-                let k = str::find(s.slice(at, n), re.prefix) orelse break
+                let k = s.slice(at, n).find(re.prefix) orelse break
                 set at += k
             }
             let end = run(re, s, 0, at, &mut w)

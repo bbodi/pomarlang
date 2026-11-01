@@ -1,0 +1,80 @@
+// std/unicode: classes, simple case mapping, case folding and grapheme clusters, ASCII and beyond.
+import "std/unicode"
+import "std/utf8"
+
+fn classes(s: Str) {
+    for cp in utf8::chars(s) {
+        let mut c = String.with_cap(16)
+        if unicode::is_letter(cp) then push(&mut c, c'L')
+        if unicode::is_upper(cp) then push(&mut c, c'U')
+        if unicode::is_lower(cp) then push(&mut c, c'l')
+        if unicode::is_digit(cp) then push(&mut c, c'D')
+        if unicode::is_mark(cp) then push(&mut c, c'M')
+        if unicode::is_punct(cp) then push(&mut c, c'P')
+        if unicode::is_space(cp) then push(&mut c, c'S')
+        if unicode::is_control(cp) then push(&mut c, c'C')
+        print("{}:{} ", cp, c)
+    }
+    println("")
+}
+
+// the code points as a Str
+fn cps(v: *[int]) -> Str {
+    let mut out = String.with_cap(v.len() * 4)
+    for cp in v { utf8::encode(&mut out, #cast(u32, cp)) }
+    return out.as_str()
+}
+
+fn clusters(s: Str) {
+    print("{} clusters:", unicode::grapheme_count(s))
+    for g in unicode::graphemes(s) { print(" [{}]", g) }
+    println("")
+}
+
+fn main() {
+    println("unicode {}", unicode::VERSION)
+    classes("aZ5_ \t$")
+    // é, Σ, ß, ǅ (title case), Ⅷ (a number with a case), ٣ (Arabic-Indic three), U+0301, «, U+3000, U+0085
+    classes(cps([0xE9, 0x3A3, 0xDF, 0x1C5, 0x2167, 0x663, 0x301, 0xAB, 0x3000, 0x85]))
+    println(
+        "digit {} {} {}",
+        unicode::digit_value(0x37) orelse -1,
+        unicode::digit_value(0x663) orelse -1,
+        unicode::digit_value(0x1D7D9) orelse -1,
+    )
+    println(
+        "upper {} {} {} {}",
+        unicode::upper(0x61),
+        unicode::upper(0xE9),
+        unicode::upper(0x101),
+        unicode::upper(0xDF),
+    )
+    println("lower {} {} {}", unicode::lower(0x100), unicode::lower(0x3A3), unicode::lower(0x10400))
+
+    println("{}", unicode::to_upper("Straße, ÿ, ǆ, ı, ⱥ"))
+    println("{}", unicode::to_lower("ÀÉÎÕÜ ΣΑΣ İ"))
+    let same = "plain ascii 123"
+    println("unchanged {}", unicode::to_upper("ABC 123") == "ABC 123")
+    println("bad byte kept {}", unicode::to_upper("a\xFFb") == "A\xFFB")
+    println(
+        "fold {} {} {} {}",
+        unicode::equal_fold("Straße", "STRAßE"),
+        unicode::equal_fold("Kelvin", cps([0x212A, 0x65, 0x6C, 0x76, 0x69, 0x6E])),
+        unicode::equal_fold("ſ", "S"),
+        unicode::equal_fold(same, "PLAIN ASCII 123"),
+    )
+    println(
+        "no fold {} {} {}",
+        unicode::equal_fold("Straße", "STRASSE"),
+        unicode::equal_fold("ı", "i"),
+        unicode::equal_fold("ab", "abc"),
+    )
+
+    clusters("abc\r\nd")
+    clusters(cps([0x65, 0x301, 0x302, 0x78]))                                   // marks join their base
+    clusters("🇭🇺🇯🇵🇺")                                                           // flags pair up, an odd one stands alone
+    clusters(cps([0x1F469, 0x200D, 0x1F469, 0x200D, 0x1F467, 0x1F3FD, 0x21]))   // a ZWJ family, then a skin tone
+    clusters(cps([0x1100, 0x1161, 0x11A8, 0xAC00, 0x11A8]))                     // Hangul jamo and a syllable
+    clusters(cps([0x915, 0x94D, 0x937, 0x93F]))                                 // Devanagari kssa: GB9c
+    clusters("")
+}

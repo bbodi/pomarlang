@@ -561,7 +561,7 @@ parse_int_base(s, base) parse_uint_base format_int(n, base) format_uint parse_bo
 ```
 
 `std/regex` (`import "std/regex"`): regular expressions in RE2 syntax, matched leftmost-first like Go, a port of the
-engine in mujs. Byte offsets out, UTF-8 matched by code point; `\d \s \w \b` and `(?i)` are ASCII. Beyond RE2 it has
+engine in mujs. Byte offsets out, UTF-8 matched by code point; `\d \s \w \b` are ASCII, `(?i)` folds Unicode case as Go does. Beyond RE2 it has
 lookahead and back-references; it lacks lookbehind and `\p{..}`. A backtracker with its own stack: long lines cost no
 native stack, and a match past `regex::MAX_STEPS` steps gives up as no match. The file's header lists the syntax.
 
