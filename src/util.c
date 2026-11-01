@@ -104,23 +104,82 @@ void tok_pos(u32 tok, u32 *line, u32 *col) {
 	*line = lo + 1; *col = off - m->line_start[lo] + 1;
 }
 
-static void vreport(const char *kind, u32 tok, const char *fmt, va_list ap) {
-	if (tok == NONE || tok >= toks.n) fprintf(stderr, "%s: ", kind);
-	else {
-		u32 line, col; tok_pos(tok, &line, &col);
-		fprintf(stderr, "%s:%u:%u: %s: ", mods.v[toks.v[tok].mod].path, line, col, kind);
+u32 tok_len(u32 tok) {
+	if (tok == NONE || tok >= toks.n) return 0;
+	Tok t = toks.v[tok];
+	if (t.kind == T_NL || t.kind == T_EOF) return 0;
+	Module *m = &mods.v[t.mod];
+	const char *s = m->src;
+	u32 end = m->src_len, i = t.off;
+	if (tok + 1 < toks.n && toks.v[tok + 1].mod == t.mod && toks.v[tok + 1].off > t.off) end = toks.v[tok + 1].off;
+	if (t.kind == T_STR && i + 2 < end && s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"') {   /* """raw""" */
+		for (i += 3; i + 2 < end && !(s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"'); i++) {}
+		return (i + 3 <= end ? i + 3 : end) - t.off;
 	}
+	if (t.kind == T_STR || t.kind == T_CHAR) {   /* to the closing quote, past escapes */
+		while (i < end && s[i] != '"' && s[i] != '\'') i++;
+		char q = i < end ? s[i++] : 0;
+		while (i < end && s[i] != q && s[i] != '\n') i += s[i] == '\\' ? 2 : 1;
+		return (i < end && s[i] == q ? i + 1 : i) - t.off;
+	}
+	/* anything else ends at the next token, a comment or a space */
+	while (i < end && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' && !(s[i] == '/' && i + 1 < end && s[i + 1] == '/')) i++;
+	return i > t.off ? i - t.off : 1;
+}
+
+VecDiag diags;
+int diag_collect;
+jmp_buf *diag_bail;
+
+void diag_reset(void) {
+	for (u32 i = 0; i < diags.n; i++) free(diags.v[i].msg);
+	diags.n = 0;
+	n_errors = 0;
+}
+static __attribute__((cold, noinline)) void diag_push(int kind, u32 tok, const char *fmt, va_list ap) {
+	char buf[4096];
+	vsnprintf(buf, sizeof buf, fmt, ap);
+	Diag d = {(u8)kind, NONE, 0, 0, xstrdup(buf)};
+	if (tok != NONE && tok < toks.n) { d.file = toks.v[tok].mod; d.off = toks.v[tok].off; d.len = tok_len(tok); }
+	vpush(diags, d);
+}
+static void report_pos(const char *kind, u32 file, u32 off) {
+	if (file == NONE) { fprintf(stderr, "%s: ", kind); return; }
+	Module *m = &mods.v[file];
+	line_starts(m);
+	u32 lo = 0, hi = m->nlines;
+	while (hi - lo > 1) { u32 mid = (lo + hi) / 2; if (m->line_start[mid] <= off) lo = mid; else hi = mid; }
+	fprintf(stderr, "%s:%u:%u: %s: ", m->path, lo + 1, off - m->line_start[lo] + 1, kind);
+}
+void diag_print(const Diag *d) {
+	report_pos(d->kind == DIAG_NOTE ? "note" : "error", d->file, d->off);
+	fprintf(stderr, "%s\n", d->msg);
+}
+static void vreport(const char *kind, u32 tok, const char *fmt, va_list ap) {
+	if (tok == NONE || tok >= toks.n) report_pos(kind, NONE, 0);
+	else report_pos(kind, toks.v[tok].mod, toks.v[tok].off);
 	vfprintf(stderr, fmt, ap);
 	fputc('\n', stderr);
 }
 void error_at(u32 tok, const char *fmt, ...) {
+	if (diag_collect) {
+		va_list ap; va_start(ap, fmt); diag_push(DIAG_ERROR, tok, fmt, ap); va_end(ap);
+		if (error_hook) error_hook();
+		/* a guard against a pass that keeps reporting the same thing: the library stops, it never exits */
+		if (++n_errors > 2000 && diag_bail) longjmp(*diag_bail, 1);
+		return;
+	}
 	if (!errors_quiet) {
 		va_list ap; va_start(ap, fmt); vreport("error", tok, fmt, ap); va_end(ap);
 		if (error_hook) error_hook();
 	}
 	if (++n_errors > 50) { fprintf(stderr, "too many errors\n"); exit(1); }
 }
-void note_at(u32 tok, const char *fmt, ...) { va_list ap; va_start(ap, fmt); vreport("note", tok, fmt, ap); va_end(ap); }
+void note_at(u32 tok, const char *fmt, ...) {
+	va_list ap; va_start(ap, fmt);
+	if (diag_collect) diag_push(DIAG_NOTE, tok, fmt, ap); else vreport("note", tok, fmt, ap);
+	va_end(ap);
+}
 void fatal(const char *fmt, ...) {
 	va_list ap; va_start(ap, fmt);
 	fprintf(stderr, "pomar: "); vfprintf(stderr, fmt, ap); fputc('\n', stderr);

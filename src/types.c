@@ -392,3 +392,11 @@ const char *type_str(TypeId id) {
 		return "struct {...}";
 	}
 }
+
+void types_reset(void) {
+	types.n = 0; tfields.n = 0; decls.n = 0; sparams.n = 0; sigs.n = 0;
+	if (ttab) memset(ttab, 0xff, ttab_cap * sizeof *ttab);
+	ttab_n = 0;
+	array_decl = slice_decl = map_decl = string_decl = pool_decl = handle_decl = thread_decl = channel_decl = NONE;
+	types_init();
+}

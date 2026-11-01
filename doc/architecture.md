@@ -337,7 +337,8 @@ large arrays, not millions of small objects.
 
 ```
 src/
-  main.c        driver, file loading, link step
+  main.c        driver, link step
+  load.c        file loading: a module's files, imports, the prelude, #build values
   str.c         interner
   lex.c         tokens, newline rule
   parse.c       recursive descent, post-order nodes

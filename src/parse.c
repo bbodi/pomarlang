@@ -1037,3 +1037,8 @@ u32 parse_module(u32 mi) {
 	u32 c; u32 s = list_end(mark, &c);
 	return mods.v[mi].root = mk(N_LIST, mods.v[mi].tok_first, s, c);
 }
+
+void parse_reset(void) {
+	nodes.n = 0; extra.n = 0; scratch.n = 0; generics.n = 0;
+	P = 0; mod_id = 0; no_fill_args = 0; builtin_sig = 0; parse_no_embed = 0; parsed_use = 0;
+}

@@ -97,6 +97,26 @@ void error_at(u32 tok, const char *fmt, ...);
 void note_at(u32 tok, const char *fmt, ...);
 void fatal(const char *fmt, ...);
 void tok_pos(u32 tok, u32 *line, u32 *col);
+u32 tok_len(u32 tok);              /* the length of the token's text in its file */
 void prepare_line_starts(void);
+
+/* Collected diagnostics, for the library (src/api.c): with diag_collect set, error_at and note_at
+   append here instead of printing, and too many errors stop at diag_bail instead of exiting. */
+enum { DIAG_ERROR, DIAG_NOTE };
+typedef struct { u8 kind; u32 file, off, len; char *msg; } Diag;   /* file: a mods index, NONE for none */
+typedef VEC(Diag) VecDiag;
+extern VecDiag diags;
+extern int diag_collect;
+#include <setjmp.h>
+extern jmp_buf *diag_bail;
+void diag_reset(void);             /* no diagnostics and no errors */
+void diag_print(const Diag *d);    /* as error_at prints it */
+
+/* Starting over: each pass empties its tables and keeps their memory. The interner is kept. */
+void lex_reset(void);
+void parse_reset(void);
+void types_reset(void);
+void check_reset(void);
+void load_reset(void);
 
 #endif

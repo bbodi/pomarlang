@@ -1251,9 +1251,11 @@ static COLD int use_lookup(u32 mod, StrId name, u32 tok) {
    lookup tries the uses only after the module's own names missed. mod_pub lists each module's pub
    names, built at the first use. */
 static VecU32 *mod_pub;
+static u32 mod_pub_n;
 static COLD void use_clashes(u32 owner, u32 target, u32 tok) {
 	if (!mod_pub) {
-		mod_pub = xcalloc(sizeof(VecU32) * (mods.n + 1));
+		mod_pub_n = mods.n + 1;
+		mod_pub = xcalloc(sizeof(VecU32) * mod_pub_n);
 		for (u32 d = 0; d < decls.n; d++) {
 			int k = decls.v[d].kind;
 			if ((k == D_FN || k == D_EXTERN || k == D_TYPE || k == D_STATIC) && (decls.v[d].flags & DF_PUB) && !(decls.v[d].flags & DF_INSTANCE) && decls.v[d].mod < mods.n)
@@ -5463,4 +5465,26 @@ void check_program(void) {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];
 		if (s->np || (s->ret != T_NOTHING_ID && s->ret != T_INT_ID)) error_at(decls.v[main_decl].tok, "main takes no parameters and returns nothing or int");
 	}
+}
+
+void check_reset(void) {
+	tables_n = 0;   /* sema_tables_grow fills the side tables again, in the memory they have */
+	main_decl = NONE; test_decls.n = 0;
+	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
+	fn_order.n = 0; spawn_types.n = 0; static_order.n = 0;
+	if (mtab_cap) memset(mtab_v, 0xff, mtab_cap * sizeof *mtab_v);
+	mtab_n = 0;
+	cur_mod = 0; next_error_tag = 1;
+	mod_uses.n = 0; free(mod_has_use); mod_has_use = NULL; block_uses = 0; use_floor = 0;
+	tenv.n = 0; generic_hint = NONE;
+	type_insts.n = 0; fn_insts.n = 0; pending_insts.n = 0; inst_ctx = NONE;
+	filling_types = 0; own_checks.n = 0; build_flags_asked.n = 0;
+	dead_nodes.n = 0; have_build = 0; fnptr_types.n = 0; pending_uses.n = 0;
+	locals.n = 0; scope_marks.n = 0; paths.n = 0; st.n = 0; loops.n = 0; narrows.n = 0;
+	fsig = NULL; fsig_id = 0; fret = 0; reach = 0; arena_depth = 0;
+	if (mod_pub) { for (u32 i = 0; i < mod_pub_n; i++) free(mod_pub[i].v); free(mod_pub); mod_pub = NULL; }
+	suppress_use = 0; in_unsafe = 0; for_block_body = NONE; for_node_cur = NONE; write_ctx = 0;
+	call_args = NULL; call_nargs = 0; argbuf.n = 0; ctor_written = NONE; ctor_seeded = 0;
+	inline_edges.n = 0; fn_spans.n = 0;
+	error_hook = NULL;
 }

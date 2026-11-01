@@ -1,5 +1,5 @@
 /* The driver: load the modules a program imports, check them, generate code, link. */
-#include "sema.h"
+#include "load.h"
 #include "tinygen.h"
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -11,9 +11,6 @@
 #include <errno.h>
 #include <limits.h>
 
-VecModule mods;
-VecU32 module_init_order;
-
 int fmt_main(int argc, char **argv);
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
@@ -21,198 +18,7 @@ extern int gen_trace, gen_shadow, gen_trace_slots;
 extern int gen_arch, gen_os, gen_dwarf;
 
 static char exe_dir[4096];
-static char std_dir[4096];
-static char vendor_dir[4096];
 
-static char *read_file(const char *path, u32 *len) {
-	FILE *f = fopen(path, "rb");
-	if (!f) return NULL;
-	fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-	char *b = xrealloc(NULL, (size_t)n + 1);
-	if (fread(b, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(b); return NULL; }
-	b[n] = 0; fclose(f);
-	*len = (u32)n;
-	return b;
-}
-
-static char *dir_of(const char *p) {
-	const char *s = strrchr(p, '/');
-	if (!s) return xstrdup(".");
-	char *d = xrealloc(NULL, (size_t)(s - p) + 1); memcpy(d, p, (size_t)(s - p)); d[s - p] = 0;
-	return d;
-}
-
-/* The OS a build is for, which picks the files of a module: linux, macos, windows or wasm */
-#if defined(_WIN32)
-#define HOST_OS "windows"
-#elif defined(__APPLE__)
-#define HOST_OS "macos"
-#else
-#define HOST_OS "linux"
-#endif
-/* the OS whose files a module reads: the --target OS, or wasm, or pomar check --os */
-static const char *files_os = HOST_OS;
-
-/* name_linux, name_macos, name_windows, name_wasm, name_unix: the OS the suffix names, and the
-   length of name; NULL for a plain module name */
-static const char *os_suffix(const char *name, size_t len, size_t *base_len) {
-	static const char *oses[] = {"linux", "macos", "windows", "wasm", "unix"};
-	for (int i = 0; i < 5; i++) {
-		size_t l = strlen(oses[i]);
-		if (len > l + 1 && name[len - l - 1] == '_' && !memcmp(name + len - l, oses[i], l)) { *base_len = len - l - 1; return oses[i]; }
-	}
-	return NULL;
-}
-static int is_unix(const char *os) { return !strcmp(os, "linux") || !strcmp(os, "macos"); }
-static int os_matches(const char *os) { return !strcmp(os, files_os) || (!strcmp(os, "unix") && is_unix(files_os)); }
-
-static int ends_with(const char *s, const char *suf) { size_t a = strlen(s), b = strlen(suf); return a >= b && !strcmp(s + a - b, suf); }
-
-/* pomar test: the modules being tested read their _test files; the ones they import do not */
-static int test_load;
-
-/* one file of a module; -1 when it cannot be read */
-static int load_file(const char *path, StrId import_path, u32 unit, StrId name) {
-	Module m = {0};
-	m.src = read_file(path, &m.src_len);
-	if (!m.src) return -1;
-	m.path = xstrdup(path);
-	m.name = name;
-	m.import_path = import_path;
-	m.unit = unit;
-	{	/* a file straight in the std folder is std: only it may declare #builtin */
-		size_t sl = strlen(std_dir);
-		if (!strncmp(path, std_dir, sl) && path[sl] == '/' && !strchr(path + sl + 1, '/')) { m.is_std = 1; m.std_name = m.name; }
-	}
-	vpush(mods, m);
-	u32 mi = mods.n - 1;
-	if (mods.n > 65000) fatal("too many modules");
-	lex_module(mi);
-	parse_module(mi);
-	return (int)mi;
-}
-
-/* p with "." and "dir/.." taken out, in place: the one spelling a module is known by */
-static void norm_path(char *p) {
-	char *seg[512]; int n = 0, abs = p[0] == '/';
-	for (char *t = strtok(p + abs, "/"); t; t = strtok(NULL, "/")) {
-		if (!strcmp(t, ".")) continue;
-		if (!strcmp(t, "..") && n > 0 && strcmp(seg[n - 1], "..")) { n--; continue; }
-		if (!strcmp(t, "..") && abs) continue;
-		if (n == 512) fatal("path too deep");
-		seg[n++] = t;
-	}
-	char out[8192]; size_t o = 0;
-	if (abs) out[o++] = '/';
-	for (int i = 0; i < n; i++) o += (size_t)snprintf(out + o, sizeof out - o, "%s%s", i ? "/" : "", seg[i]);
-	if (!o) out[o++] = '.';
-	out[o] = 0;
-	memcpy(p, out, o + 1);
-}
-
-/* The module at prefix (a path without .pmr): prefix.pmr, then prefix_unix.pmr and prefix_<os>.pmr
-   for the target, and in a pomar test build prefix_test.pmr, prefix_unix_test.pmr and
-   prefix_<os>_test.pmr. Its files get consecutive indices; the first one is the module. A file that
-   is not .pmr is a module on its own. */
-static u32 load_module(const char *prefix, const char *exact, StrId import_path, u32 tok) {
-	char key[8192];
-	snprintf(key, sizeof key, "%s", exact ? exact : prefix);
-	norm_path(key);
-	for (u32 i = 0; i < mods.n; i++) if (mods.v[i].key && !strcmp(mods.v[i].key, key)) return i;
-	const char *base = strrchr(exact ? exact : prefix, '/'); base = base ? base + 1 : exact ? exact : prefix;
-	const char *dot = exact ? strrchr(base, '.') : NULL;
-	StrId name = intern(base, dot ? (u32)(dot - base) : (u32)strlen(base));
-	u32 unit = mods.n;
-	char path[8192];
-	if (exact) load_file(exact, import_path, unit, name);
-	else {
-		snprintf(path, sizeof path, "%s.pmr", prefix);
-		load_file(path, import_path, unit, name);
-		if (is_unix(files_os)) { snprintf(path, sizeof path, "%s_unix.pmr", prefix); load_file(path, import_path, unit, name); }
-		snprintf(path, sizeof path, "%s_%s.pmr", prefix, files_os);
-		load_file(path, import_path, unit, name);
-		if (test_load && mods.n > unit) {   /* a test build: the _test files join the module, after its other files */
-			for (int i = 0; i < 3; i++) {
-				if (i == 1 && !is_unix(files_os)) continue;
-				snprintf(path, sizeof path, i == 0 ? "%s_test.pmr" : i == 1 ? "%s_unix_test.pmr" : "%s_%s_test.pmr", prefix, files_os);
-				int f = load_file(path, import_path, unit, name);
-				if (f >= 0) mods.v[f].is_test = 1;
-			}
-		}
-	}
-	if (mods.n == unit) {
-		/* only on the way to the error: does the module have files for other OSes */
-		static const char *oses[] = {"linux", "macos", "windows", "wasm", "unix"};
-		int other = 0;
-		for (int i = 0; i < 5 && !exact; i++) { snprintf(path, sizeof path, "%s_%s.pmr", prefix, oses[i]); other |= access(path, R_OK) == 0; }
-		const char *b = strrchr(prefix, '/'); b = b ? b + 1 : prefix;
-		char msg[8192];
-		if (other) snprintf(msg, sizeof msg, "module %s has no file for %s: no %s.pmr%s%s%s or %s_%s.pmr", import_path != NONE ? str_of(import_path) : prefix,
-			files_os, b, is_unix(files_os) ? ", " : "", is_unix(files_os) ? b : "", is_unix(files_os) ? "_unix.pmr" : "", b, files_os);
-		else snprintf(msg, sizeof msg, "cannot read %s%s%s", tok != NONE ? "module " : "", exact ? exact : prefix, exact ? "" : ".pmr");
-		if (tok != NONE) error_at(tok, "%s", msg); else fprintf(stderr, "pomar: %s\n", msg);
-		exit(1);
-	}
-	mods.v[unit].key = xstrdup(key);
-	return unit;
-}
-
-/* follow imports breadth first; modules[0] is the main module */
-static void load_imports(const char *root_dir) {
-	for (u32 mi = 0; mi < mods.n; mi++) {
-		u32 root = mods.v[mi].root;
-		sema_tables_grow();
-		for (u32 i = 0; i < NB(root); i++) {
-			u32 n = extra.v[NA(root) + i];
-			if (NK(n) != N_IMPORT) continue;
-			const char *ip = str_of(NA(n));
-			const char *last = strrchr(ip, '/'); last = last ? last + 1 : ip;
-			size_t bl; const char *os = os_suffix(last, strlen(last), &bl);
-			if (os) {
-				error_at(NT(n), "%s is the %s file of module %.*s, import \"%.*s\"", last, os, (int)(last - ip + bl), ip, (int)(last - ip + bl), ip);
-				node_aux[n] = mi;   /* any module: checking stops before it matters */
-				continue;
-			}
-			if (ends_with(last, "_test")) {
-				int ml = (int)(last - ip + strlen(last) - 5);
-				error_at(NT(n), "%s is the test file of module %.*s, import \"%.*s\"", last, ml, ip, ml, ip);
-				node_aux[n] = mi;
-				continue;
-			}
-			char path[8192];
-			if (!strncmp(ip, "std/", 4)) snprintf(path, sizeof path, "%s/%s", std_dir, ip + 4);
-			else if (!strncmp(ip, "vendor/", 7)) snprintf(path, sizeof path, "%s/%s", vendor_dir, ip + 7);
-			else if (!strncmp(ip, "./", 2) || !strncmp(ip, "../", 3)) {
-				/* relative to the importing file's folder */
-				char *d = dir_of(mods.v[mi].path);
-				snprintf(path, sizeof path, "%s/%s", d, ip);
-				free(d);
-				norm_path(path);
-			}
-			else snprintf(path, sizeof path, "%s/%s", root_dir, ip);
-			u32 target = load_module(path, NULL, NA(n), NT(n));
-			sema_tables_grow();
-			node_aux[n] = target;
-		}
-	}
-}
-
-/* imports must not form a cycle */
-static int visit(u32 m, u8 *state, VecU32 *order) {
-	if (state[m] == 2) return 1;
-	if (state[m] == 1) { fprintf(stderr, "error: import cycle through %s\n", mods.v[m].path); n_errors++; return 0; }
-	state[m] = 1;
-	for (u32 f = m; f < mods.n && mods.v[f].unit == m; f++) {   /* the module's files, in order */
-		u32 root = mods.v[f].root;
-		for (u32 i = 0; i < NB(root); i++) {
-			u32 n = extra.v[NA(root) + i];
-			if (NK(n) == N_IMPORT && !visit(node_aux[n], state, order)) return 0;
-		}
-	}
-	state[m] = 2;
-	vpush(*order, m);
-	return 1;
-}
 static u32 total_lines(void) {
 	u32 n = 0;
 	for (u32 m = 0; m < mods.n; m++) for (u32 i = 0; i < mods.v[m].src_len; i++) n += mods.v[m].src[i] == '\n';
@@ -277,26 +83,6 @@ static Toolchain toolchain(const char *name) {
 
 /* the OS the program is built for: picks #library names and only = platforms */
 static const char *target_os;
-
-/* what std/build.pmr's #build("key") reads: set before any module is parsed */
-static int build_release, build_wasm;
-static tyg_arch build_arch;
-const char **build_flags;
-u32 n_build_flags;
-int build_value(const char *key, const char **str) {
-	static const char *oses[] = {"linux", "macos", "windows", "wasm"};
-	const char *os = build_wasm ? "wasm" : files_os;
-	if (!strcmp(key, "debug")) return !build_release;
-	if (!strcmp(key, "release")) return build_release;
-	if (!strcmp(key, "test")) return test_build;
-	for (int i = 0; i < 4; i++) if (!strcmp(key, oses[i])) return !strcmp(os, key);
-	if (!strcmp(key, "unix")) return is_unix(os);
-	if (!strcmp(key, "x64")) return !build_wasm && build_arch == TYG_ARCH_X64;
-	if (!strcmp(key, "arm64")) return !build_wasm && build_arch == TYG_ARCH_ARM64;
-	if (!strcmp(key, "os")) { *str = os; return 2; }
-	if (!strcmp(key, "arch")) { *str = build_wasm ? "wasm32" : build_arch == TYG_ARCH_ARM64 ? "arm64" : "x64"; return 2; }
-	return -1;
-}
 
 /* --target: what tinygen writes objects for. Not the host, so zig cc compiles the C and links. */
 typedef struct { const char *name, *os, *zig; tyg_arch arch; tyg_os tos; } Target;
@@ -753,7 +539,60 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 	return failed ? 1 : 0;
 }
 
+
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
+
+/* the front end: load the program, order its modules, check it; 0, or 1 after errors */
+static int front_end(const char *file, const char *root_dir, StrList *test_mods, int is_testcmd, int wasm_ffi, double *t1) {
+	if (load_root(file)) return 1;
+	for (u32 i = 1; i < test_mods->n; i++) load_module(test_mods->v[i], NULL, NONE, NONE);
+	test_load = 0;
+	load_prelude();
+	load_imports(root_dir);
+	*t1 = now_ms();
+	if (n_errors) return 1;
+	if (is_testcmd) {
+		int any = 0;
+		for (u32 m = 0; m < mods.n; m++) any |= mods.v[m].is_test;
+		if (!any) { load_fail("no _test.pmr file for %s", file); return 1; }
+	}
+	if (load_order()) return 1;
+	check_program();
+	if (wasm_ffi && !n_errors) check_wasm_ffi();
+	return n_errors != 0;
+}
+
+/* what POMAR_CHECK_TWICE compares: the sizes of the tables, a hash of their contents, the diagnostics */
+typedef struct { u32 n[10]; u64 h[4]; char *diags; } Snapshot;
+static u64 h64(u64 h, u64 x) { h ^= x; h *= 1099511628211ull; return h; }
+static Snapshot snapshot(void) {
+	Snapshot s = {{toks.n, nums.n, nodes.n, extra.n, types.n, tfields.n, decls.n, sigs.n, mods.n, fn_order.n}, {0}, NULL};
+	u64 h = 1469598103934665603ull;
+	for (u32 i = 0; i < nodes.n; i++) { h = h64(h, node_type[i]); h = h64(h, node_ref[i]); h = h64(h, node_conv[i]); h = h64(h, node_cfl[i]); h = h64(h, node_aux[i]); }
+	s.h[0] = h; h = 1469598103934665603ull;
+	for (u32 i = 0; i < types.n; i++) { Type *t = &types.v[i]; h = h64(h, t->kind); h = h64(h, t->flags); h = h64(h, t->count); h = h64(h, t->size);
+		h = h64(h, t->align); h = h64(h, t->a); h = h64(h, t->b); h = h64(h, t->fields); h = h64(h, t->decl); h = h64(h, t->name); h = h64(h, t->tag); h = h64(h, t->targs); }
+	s.h[1] = h; h = 1469598103934665603ull;
+	for (u32 i = 0; i < decls.n; i++) { Decl *d = &decls.v[i]; h = h64(h, d->kind); h = h64(h, d->flags); h = h64(h, d->mod); h = h64(h, d->name);
+		h = h64(h, d->node); h = h64(h, d->type); h = h64(h, d->aux); h = h64(h, d->aux2); h = h64(h, d->tok); }
+	s.h[2] = h; h = 1469598103934665603ull;
+	for (u32 i = 0; i < nodes.n; i++) { Node *n = &nodes.v[i]; h = h64(h, n->kind); h = h64(h, n->flags); h = h64(h, n->aux); h = h64(h, n->tok); h = h64(h, n->a); h = h64(h, n->b); }
+	for (u32 i = 0; i < extra.n; i++) h = h64(h, extra.v[i]);
+	s.h[3] = h;
+	size_t len = 1;
+	for (u32 i = 0; i < diags.n; i++) len += strlen(diags.v[i].msg) + 48;
+	s.diags = xcalloc(len);
+	for (u32 i = 0, o = 0; i < diags.n; i++) o += (u32)sprintf(s.diags + o, "%u %u %u %u %s\n", diags.v[i].kind, diags.v[i].file, diags.v[i].off, diags.v[i].len, diags.v[i].msg);
+	return s;
+}
+static const char *snapshot_diff(Snapshot *a, Snapshot *b) {
+	static const char *names[] = {"tokens", "numbers", "nodes", "extra", "types", "fields", "decls", "signatures", "modules", "functions"};
+	static const char *hnames[] = {"node tables", "types", "decls", "nodes"};
+	for (int i = 0; i < 10; i++) if (a->n[i] != b->n[i]) return names[i];
+	for (int i = 0; i < 4; i++) if (a->h[i] != b->h[i]) return hnames[i];
+	if (strcmp(a->diags, b->diags)) return "diagnostics";
+	return NULL;
+}
 
 static void usage(void) {
 	fprintf(stderr,
@@ -862,7 +701,7 @@ int main(int argc, char **argv) {
 		files_os = os_flag;
 	} else files_os = wasm ? "wasm" : target_os;
 	build_release = release; build_wasm = wasm;
-	build_arch = cross ? cross->arch : tyg_host_target().arch;
+	build_arch = (cross ? cross->arch : tyg_host_target().arch) == TYG_ARCH_ARM64 ? "arm64" : "x64";
 	struct stat sb;
 	StrList test_mods = {0};
 	const char *test_root = NULL;
@@ -881,51 +720,25 @@ int main(int argc, char **argv) {
 		} else file = find_main(file);
 	}
 
-	double t0 = now_ms();
+	double t0 = now_ms(), t1 = t0;
 	types_init();
 	char *root_dir = test_root ? xstrdup(test_root) : dir_of(file);
-	{	/* the main file is one file of its module: x_linux.pmr builds module x; x_test.pmr is x's in pomar test */
-		const char *b = strrchr(file, '/'); b = b ? b + 1 : file;
-		size_t fl = strlen(file), bl;
-		if (fl > 4 && !strcmp(file + fl - 4, ".pmr")) {
-			size_t nl = strlen(b) - 4;
-			int is_tf = nl > 5 && !memcmp(b + nl - 5, "_test", 5);
-			if (is_tf && !test_build) { fprintf(stderr, "pomar: %s is a test file: pomar test builds and runs it\n", file); return 1; }
-			if (is_tf) nl -= 5;
-			const char *os = os_suffix(b, nl, &bl);
-			if (os && !os_matches(os)) { fprintf(stderr, "pomar: %s is a file for %s, and this build is for %s\n", file, os, files_os); return 1; }
-			char prefix[8192]; snprintf(prefix, sizeof prefix, "%.*s", (int)(b - file + (os ? bl : nl)), file);
-			test_load = test_build;
-			load_module(prefix, NULL, NONE, NONE);
-		} else load_module(NULL, file, NONE, NONE);
-		for (u32 i = 1; i < test_mods.n; i++) load_module(test_mods.v[i], NULL, NONE, NONE);
-		test_load = 0;
+	/* POMAR_CHECK_TWICE=1 pomar check: the front end runs, starts over and runs again in this process,
+	   and the two runs must agree; the test that the library's reset leaves nothing behind */
+	int twice = is_check && getenv("POMAR_CHECK_TWICE");
+	if (twice) diag_collect = 1;
+	int bad = front_end(file, root_dir, &test_mods, is_testcmd, wasm && !is_check, &t1);
+	if (twice) {
+		Snapshot a = snapshot();
+		check_reset(); types_reset(); parse_reset(); lex_reset(); load_reset(); diag_reset();
+		bad = front_end(file, root_dir, &test_mods, is_testcmd, 0, &t1);
+		Snapshot b = snapshot();
+		for (u32 i = 0; i < diags.n; i++) diag_print(&diags.v[i]);
+		diag_collect = 0;
+		const char *what = snapshot_diff(&a, &b);
+		if (what) { fprintf(stderr, "pomar: POMAR_CHECK_TWICE: the second run differs in %s\n", what); return 3; }
 	}
-	{	/* the prelude: std/str.pmr, array.pmr, map.pmr and string.pmr declare Str, Array, Map and String and their functions, std/core.pmr the free ones; all are in every program */
-		static const struct { const char *file, *name; u32 *mod; } prelude[] = {
-			{"str", "std_str", &prelude_mod}, {"array", "std_array", &prelude_array_mod}, {"map", "std_map", &prelude_map_mod},
-			{"string", "std_string", &prelude_string_mod}, {"core", "std_core", &prelude_core_mod},
-		};
-		for (int i = 0; i < 5; i++) {
-			char path[8192]; snprintf(path, sizeof path, "%s/%s", std_dir, prelude[i].file);
-			*prelude[i].mod = load_module(path, NULL, NONE, NONE);
-			/* not named str, array, map: the symbols of a user's own module of that name must not collide */
-			mods.v[*prelude[i].mod].name = intern(prelude[i].name, (u32)strlen(prelude[i].name));
-		}
-	}
-	load_imports(root_dir);
-	double t1 = now_ms();
-	if (n_errors) return 1;
-	if (is_testcmd) {
-		int any = 0;
-		for (u32 m = 0; m < mods.n; m++) any |= mods.v[m].is_test;
-		if (!any) { fprintf(stderr, "pomar: no _test.pmr file for %s\n", file); return 1; }
-	}
-	u8 *state = xcalloc(mods.n);
-	for (u32 m = 0; m < mods.n; m++) if (mods.v[m].unit == m && !visit(m, state, &module_init_order)) break;
-	if (n_errors) return 1;
-	check_program();
-	if (wasm && !n_errors && !is_check) check_wasm_ffi();
+	if (bad) return 1;
 	for (u32 i = 0; i < n_build_flags && !n_errors; i++) {
 		StrId f = intern(build_flags[i], (u32)strlen(build_flags[i]));
 		u32 k = 0;

@@ -128,6 +128,13 @@ for f in $(find std examples vendor test/ok test/fmt -name '*.pmr' | sort); do
 	elif ! $POMAR fmt --stdin < "$tmp/fmt1.pmr" | cmp -s - "$tmp/fmt1.pmr"; then echo "FAIL pomar fmt $f: a second run changes it"; bad=1; fi
 done
 if [ $bad = 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
+# the library starts over between runs: a second front end run in one process equals the first
+sh test/check_twice.sh > "$tmp/twice.out" 2>&1
+sed '$d' "$tmp/twice.out"
+tr=$(tail -n 1 "$tmp/twice.out")
+tp=${tr%% passed*}
+tf=${tr#*, }; tf=${tf%% failed*}
+case "$tp$tf" in *[!0-9]*|"") echo "FAIL test/check_twice.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+tp)); fail=$((fail+tf)) ;; esac
 # release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
 sh test/release.sh > "$tmp/release.out" 2>&1
 sed '$d' "$tmp/release.out"

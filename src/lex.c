@@ -28,6 +28,8 @@ const char *tok_name(int k) {
 static StrId kw_ids[T_COUNT - T_KW_FIRST];
 static int kw_ready;
 
+void lex_reset(void) { toks.n = 0; tok_val.n = 0; nums.n = 0; }
+
 /* Tokens after which a newline does not end the statement. */
 static int continues(int k) {
 	switch (k) {
