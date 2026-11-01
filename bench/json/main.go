@@ -57,14 +57,19 @@ func main() {
 		fmt.Printf("%s parse %d\n%s encode %d\n", name, bp.Microseconds(), name, be.Microseconds())
 	}
 	data := read(dir + "/canada.json")
-	best := time.Hour
+	bd, be := time.Hour, time.Hour
 	for i := 0; i < runs; i++ {
 		t0 := time.Now()
 		var c Collection
 		if err := json.Unmarshal(data, &c); err != nil {
 			panic(err)
 		}
-		best = min(best, time.Since(t0))
+		d := time.Since(t0)
+		t1 := time.Now()
+		if _, err := json.Marshal(c); err != nil {
+			panic(err)
+		}
+		bd, be = min(bd, d), min(be, time.Since(t1))
 	}
-	fmt.Printf("canada typed_decode %d\n", best.Microseconds())
+	fmt.Printf("canada typed_decode %d\ncanada typed_encode %d\n", bd.Microseconds(), be.Microseconds())
 }

@@ -568,19 +568,19 @@ pub fn op_fmt(v: Value, w: *mut string::Writer) { string::put_str(mut w, encode(
 // Writes JSON text into a buffer of its own. Commas, colons and indentation are its business; yours is
 // the order: in an object a key, then its value.
 pub struct Writer {
-    out:       Array(u8),
+    out:       string::Writer,   // a Buffer: it grows by doubling, and takes whole runs of bytes at once
     indent:    int,
-    open:      Array(u8),   // the { and [ not yet closed
-    first:     bool,        // nothing written yet in the innermost open container
+    open:      Array(u8),        // the { and [ not yet closed
+    first:     bool,             // nothing written yet in the innermost open container
     after_key: bool,
-    done:      bool,        // the top-level value is written
+    done:      bool,             // the top-level value is written
 }
 
 // A Writer that indents by indent spaces a level, or writes everything on one line when it is 0.
 // Called as json::Writer.make(n).
 pub fn make(indent: int) -> Writer {
     return Writer(
-        out       = Array(u8).with_cap(64),
+        out       = string::Writer.Buffer(String.with_cap(256)),
         indent    = indent,
         open      = Array(u8).with_cap(8),
         first     = true,
@@ -593,7 +593,10 @@ pub fn make(indent: int) -> Writer {
 pub fn finish(w: *Writer) -> Str {
     if w.open.len() > 0 then panic("json::finish: ", w.open.len(), " not closed")
     if not w.done then panic("json::finish: nothing written")
-    return Str.from_bytes(w.out)
+    if w.out as string::Writer.{
+        Buffer { return w.out.value.as_str() }
+        else { panic("json::finish: no buffer") }
+    }
 }
 
 // Writes { , runs body, which writes the members, then writes }.
@@ -616,8 +619,7 @@ pub fn key(w: *mut Writer, k: Str) {
     if w.after_key then panic("json::key after a key: the first one has no value")
     separate(mut w)
     put_quoted(&mut w.out, k)
-    out_byte(mut w, c':')
-    if w.indent > 0 then out_byte(mut w, c' ')
+    emit(mut w, if w.indent > 0 then ": " else ":")
     set w.after_key = true
 }
 
@@ -635,7 +637,7 @@ pub fn null(w: *mut Writer) { raw(mut w, "null") }
 // Writes text, which must be JSON already, as one value. Nothing checks it.
 pub fn raw(w: *mut Writer, text: Str) {
     begin(mut w)
-    for b in text { out_byte(mut w, b) }
+    emit(mut w, text)
 }
 
 // A whole document: a Writer with indent, handed to body, and its text.
@@ -659,16 +661,21 @@ pub fn encode_indent[T](x: T, indent: int) -> Str {
     return finish(&w)
 }
 
-fn out_byte(w: *mut Writer, b: u8) { push_grow(&mut w.out, b) }
+fn emit(w: *mut Writer, s: Str) { string::put_str(&mut w.out, s) }
 
 fn newline(w: *mut Writer) {
-    out_byte(mut w, c'\n')
-    for _ in 0..(w.indent * w.open.len()) { out_byte(mut w, c' ') }
+    let spaces = "\n                                                                "
+    let mut n = w.indent * w.open.len()
+    emit(mut w, spaces.slice(0, 1 + min(n, 64)))
+    while n > 64 {
+        set n -= 64
+        emit(mut w, spaces.slice(1, 1 + min(n, 64)))
+    }
 }
 
 // Before a key or an element: the comma and the line break.
 fn separate(w: *mut Writer) {
-    if not w.first then out_byte(mut w, c',')
+    if not w.first then emit(mut w, ",")
     if w.indent > 0 then newline(mut w)
     set w.first = false
 }
@@ -690,7 +697,7 @@ fn begin(w: *mut Writer) {
 
 fn open(w: *mut Writer, c: u8) {
     begin(mut w)
-    out_byte(mut w, c)
+    emit(mut w, if c == c'{' then "{" else "[")
     push_grow(&mut w.open, c)
     set w.first = true
 }
@@ -700,7 +707,7 @@ fn close(w: *mut Writer, c: u8, end: u8) {
     let top = (&mut w.open).pop() orelse { panic("json: close with nothing open") }
     if top != c then panic("json: closing the wrong container")
     if (not w.first) and (w.indent > 0) then newline(mut w)
-    out_byte(mut w, end)
+    emit(mut w, if end == c'}' then "}" else "]")
     set w.first = false
 }
 
@@ -708,72 +715,52 @@ fn check_finite(x: f64) {
     if (x != x) or ((x - x) != 0.0) then panic("json: ", x, " is not a JSON number")
 }
 
-// s in quotes, escaped; bytes that are not UTF-8 become U+FFFD.
-fn put_quoted(out: *mut Array(u8), s: Str) {
-    push_grow(mut out, c'"')
+// s in quotes, escaped; bytes that are not UTF-8 become U+FFFD. Runs that need no escape go out whole.
+fn put_quoted(out: *mut string::Writer, s: Str) {
+    let hex = "0123456789abcdef"
+    string::put_str(mut out, "\"")
+    let mut run = 0   // the first byte not written yet
     let mut i = 0
     while i < s.len() {
         let c = s[i]
         if c >= 128 {
             let n = utf8_len(s, i)
-            if n == 0 {
-                push_utf8(mut out, 0xFFFD)
-                set i += 1
-            } else {
-                for k in i..(i + n) { push_grow(mut out, s[k]) }
+            if n > 0 {
                 set i += n
+                continue
             }
+        } else if (c >= 32) and (c != c'"') and (c != c'\\') {
+            set i += 1
             continue
         }
-        if (c == c'"') or (c == c'\\') {
-            push_grow(mut out, c'\\')
-            push_grow(mut out, c)
+        string::put_str(mut out, s.slice(run, i))
+        if c >= 128 {
+            string::put_str(mut out, "\xef\xbf\xbd")
+        } else if c == c'"' {
+            string::put_str(mut out, "\\\"")
+        } else if c == c'\\' {
+            string::put_str(mut out, "\\\\")
         } else if c == c'\n' {
-            push_grow(mut out, c'\\')
-            push_grow(mut out, c'n')
+            string::put_str(mut out, "\\n")
         } else if c == c'\r' {
-            push_grow(mut out, c'\\')
-            push_grow(mut out, c'r')
+            string::put_str(mut out, "\\r")
         } else if c == c'\t' {
-            push_grow(mut out, c'\\')
-            push_grow(mut out, c't')
-        } else if c < 32 {
-            let hex = "0123456789abcdef"
-            for b in "\\u00" { push_grow(mut out, b) }
-            push_grow(mut out, hex[int(c >> 4)])
-            push_grow(mut out, hex[int(c & 15)])
+            string::put_str(mut out, "\\t")
         } else {
-            push_grow(mut out, c)
+            string::put_str(mut out, "\\u00")
+            string::put_str(mut out, hex.slice(int(c >> 4), int(c >> 4) + 1))
+            string::put_str(mut out, hex.slice(int(c & 15), int(c & 15) + 1))
         }
         set i += 1
+        set run = i
     }
-    push_grow(mut out, c'"')
-}
-
-fn put_uint(w: *mut Writer, n: u64) {
-    let mut d = [20]u8(fill = 0)
-    let mut k = 0
-    let mut m = n
-    loop {
-        set d[k] = #cast(u8, 48 + (m % 10))
-        set m = m / 10
-        set k += 1
-        if m == 0 then break
-    }
-    while k > 0 {
-        set k -= 1
-        out_byte(mut w, d[k])
-    }
+    string::put_str(mut out, s.slice(run, s.len()))
+    string::put_str(mut out, "\"")
 }
 
 fn put_int(w: *mut Writer, n: int) {
     begin(mut w)
-    if n < 0 {
-        out_byte(mut w, c'-')
-        put_uint(mut w, #cast(u64, 0 - (n + 1)) + 1)   // n + 1 first: -MIN_INT does not fit an int
-    } else {
-        put_uint(mut w, #cast(u64, n))
-    }
+    core::write(&mut w.out, n)
 }
 
 pub fn op_to_json(x: bool, w: *mut Writer) { raw(mut w, if x then "true" else "false") }
@@ -787,18 +774,20 @@ pub fn op_to_json(x: u32, w: *mut Writer) { put_int(mut w, x) }
 
 pub fn op_to_json(x: u64, w: *mut Writer) {
     begin(mut w)
-    put_uint(mut w, x)
+    core::write(&mut w.out, x)
 }
 
 // NaN and the infinities are not JSON: they panic.
 pub fn op_to_json(x: f64, w: *mut Writer) {
     check_finite(x)
-    raw(mut w, fmt(x))
+    begin(mut w)
+    core::write(&mut w.out, x)
 }
 
 pub fn op_to_json(x: f32, w: *mut Writer) {
-    check_finite(x)
-    raw(mut w, fmt(x))
+    check_finite(f64(x))
+    begin(mut w)
+    core::write(&mut w.out, x)
 }
 
 pub fn op_to_json(x: Str, w: *mut Writer) {
