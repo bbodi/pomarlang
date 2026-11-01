@@ -1286,6 +1286,14 @@ static COLD const char *param_mut_hint(u32 d) {
 	return buf;
 }
 
+static StrId node_text(u32 n, int whole);
+/* the source text of an argument, for a hint that shows the fix: "write add(&mut inv)"; x when there is none */
+static COLD const char *arg_text(u32 n) {
+	if (NK(n) == N_MARK || NK(n) == N_ADDR) n = NA(n);
+	StrId t = node_text(n, 0);
+	return t == NONE ? "x" : str_of(t);
+}
+
 /* "did you mean": the closest name in scope of the wanted kind, for an unknown-name error */
 typedef struct { const char *want; u32 wl, best; StrId pick; } Near;
 static u32 edit_dist(const char *a, u32 al, const char *b, u32 bl, u32 cap) {
@@ -1328,14 +1336,38 @@ static void near_mod(Near *nr, u32 mod, int kind, int pub_only) {
 		near_try(nr, dd->name);
 	}
 }
-/* ", did you mean x?" or "" (a static buffer); mod is where the name was looked up */
-static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
+/* a search for name: 0 when the name is too short to guess at */
+static int near_begin(Near *nr, StrId name) {
+	nr->want = str_of(name); nr->wl = (u32)strlen(nr->want); nr->pick = NONE;
+	u32 cap = nr->wl / 3; if (cap > 2) cap = 2;   /* short names need a closer match, two letters none */
+	nr->best = cap + 1;
+	return cap != 0;
+}
+/* ", did you mean x?" or "" (a static buffer) */
+static COLD const char *near_end(Near *nr) {
 	static char buf[300];
-	Near nr = {str_of(name), 0, 0, NONE};
-	nr.wl = (u32)strlen(nr.want);
-	u32 cap = nr.wl / 3; if (cap > 2) cap = 2;   /* short names need a closer match, two letters none */
-	if (!cap) return "";
-	nr.best = cap + 1;
+	if (nr->pick == NONE) return "";
+	snprintf(buf, sizeof buf, ", did you mean %s?", str_of(nr->pick));
+	return buf;
+}
+/* the closest field name of struct t */
+static COLD const char *near_field(TypeId t, StrId name) {
+	Near nr;
+	if (types.v[t].kind != TY_STRUCT || !near_begin(&nr, name)) return "";
+	for (u32 i = 0; i < types.v[t].count; i++) near_try(&nr, tfields.v[types.v[t].fields + i].name);
+	return near_end(&nr);
+}
+/* the closest parameter name of signature sg */
+static COLD const char *near_param(u32 sg, StrId name) {
+	Near nr;
+	if (!near_begin(&nr, name)) return "";
+	for (u32 j = 0; j < sigs.v[sg].np; j++) near_try(&nr, sparams.v[sigs.v[sg].pstart + j].name);
+	return near_end(&nr);
+}
+/* mod is where the name was looked up */
+static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
+	Near nr;
+	if (!near_begin(&nr, name)) return "";
 	if (kind == NEAR_VALUE && mod == cur_mod) for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name != USE_NAME) near_try(&nr, locals.v[i].name);
 	near_mod(&nr, mod, kind, mod != cur_mod);
 	if (kind == NEAR_MODULE) {
@@ -1355,9 +1387,7 @@ static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
 		}
 		if (mod_has_use && mod_has_use[mod]) for (u32 i = 0; i < mod_uses.n; i++) if (mod_uses.v[i].owner == mod) near_mod(&nr, mod_uses.v[i].target, kind, 1);
 	}
-	if (nr.pick == NONE) return "";
-	snprintf(buf, sizeof buf, ", did you mean %s?", str_of(nr.pick));
-	return buf;
+	return near_end(&nr);
 }
 
 /* A name both in the module and in a module it uses is an error at the use, never a silent pick: so a
@@ -2205,7 +2235,7 @@ static TypeId check_field(u32 n) {
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
 		if (b->kind == TY_UNION) error_at(NT(n), "%s is a union; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
-		else error_at(NT(n), "%s has no field %s", type_str(bt), str_of(f));
+		else error_at(NT(n), "%s has no field %s%s", type_str(bt), str_of(f), near_field(bt, f));
 		return set_type(n, T_BAD_ID);
 	}
 	node_aux[n] = off;
@@ -2327,16 +2357,19 @@ static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
 			TypeId t = check_expr(NA(a), NONE);
 			set_type(a, t);
-			if (types.v[t].kind != TY_PTR || !types.v[t].b) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a *mut pointer, write &mut x", type_str(t)); return T_BAD_ID; }
+			if (types.v[t].kind != TY_PTR || !types.v[t].b) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a *mut pointer, write &mut %s", type_str(t), arg_text(a)); return T_BAD_ID; }
 			return types.v[t].a;
 		}
 		TypeId t = check_expr(a, NONE);
-		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, write %s(mut p, ...)", fname, type_str(types.v[t].a), fname);
-		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x, ...)", fname, type_str(t), fname);
+		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, write %s(mut %s, ...)", fname, type_str(types.v[t].a), fname, arg_text(a));
+		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut %s, ...)", fname, type_str(t), fname, arg_text(a));
 		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
 	}
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
-	if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { error_at(NT(a), "nothing to mutate"); }
+	if (NK(a) == N_ADDR && (NF(a) & F_MUT)) {   /* the place without the &mut, which would fail again on a let */
+		error_at(NT(a), "nothing to mutate: a value is passed, write %s", arg_text(a));
+		TypeId t = check_expr(NA(a), NONE); set_type(a, T_BAD_ID); return t;
+	}
 	TypeId t = check_expr(a, NONE);
 	if (types.v[t].kind == TY_PTR) return types.v[t].a;
 	node_cfl[a] |= C_ADDR;
@@ -2421,10 +2454,14 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		coerce(a, t, pt, NT(a));
 		return;
 	}
+	if (NK(a) == N_ADDR && (NF(a) & F_MUT) && !m) {   /* the place without the &mut, which would fail again on a let */
+		error_at(NT(a), "%s takes *%s, not *mut: write &%s", fname, ptee(P), arg_text(a));
+		check_expr(NA(a), NONE); set_type(a, T_BAD_ID);
+		return;
+	}
 	TypeId t = check_expr(a, NONE);
 	if (NK(a) == N_ADDR) {
-		if (m && !(NF(a) & F_MUT)) error_at(NT(a), "%s takes *mut %s, write &mut", fname, ptee(P));
-		else if (!m && (NF(a) & F_MUT)) error_at(NT(a), "nothing to mutate");
+		if (m && !(NF(a) & F_MUT)) { error_at(NT(a), "%s takes *mut %s, write &mut %s", fname, ptee(P), arg_text(a)); return; }
 		if (types.v[t].kind == TY_PTR && slice_conv(a, types.v[t].a, pt, fname)) return;
 		coerce(a, t, pt, NT(a));
 		return;
@@ -2443,7 +2480,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		coerce(a, t, pt, NT(a));
 		return;
 	}
-	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut x)", fname, ptee(P), fname); return; }
+	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut %s)", fname, ptee(P), fname, arg_text(a)); return; }
 	if (slice_conv(a, t, pt, fname)) {
 		node_cfl[a] |= C_ADDR;
 		if (!is_place(a)) node_cfl[a] |= C_TEMP;
@@ -2468,7 +2505,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 	u32 res[64]; u32 np = s.np > 64 ? 64 : s.np;
 	for (u32 i = 0; i < np; i++) res[i] = NONE;
 	u32 pos = 0;
-	int named_seen = 0;
+	int named_seen = 0, bad_name = 0;
 	for (u32 i = 0; i < call_nargs; i++) {
 		u32 a = call_args[i];
 		if (NK(a) == N_NAMED) {
@@ -2476,7 +2513,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 			StrId nm = TOKSTR(NT(a));
 			u32 j;
 			for (j = 0; j < np; j++) if (sparams.v[s.pstart + j].name == nm) break;
-			if (j == np) { error_at(NT(a), "%s has no parameter %s", fname, str_of(nm)); continue; }
+			if (j == np) { error_at(NT(a), "%s has no parameter %s%s", fname, str_of(nm), near_param(sig_id, nm)); bad_name = 1; continue; }
 			if (res[j] != NONE) { error_at(NT(a), "%s passed twice", str_of(nm)); continue; }
 			res[j] = NA(a);
 			continue;
@@ -2493,7 +2530,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (types.v[pt].kind == TY_BLOCK && j == np - 1 && block_from_for) { res[j] = for_block_body; continue; }
 		if (res[j] == NONE) {
 			if (sp->def != NONE) { res[j] = sp->def; continue; }
-			error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);
+			if (!bad_name) error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);   /* a misnamed one is the one missing */
 			continue;
 		}
 		u32 a = res[j];
@@ -2530,7 +2567,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		}
 		if (types.v[pt].kind == TY_PTR) { check_ptr_arg(a, pt, fname); continue; }
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
-		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value", fname, type_str(pt)); check_expr(a, NONE); continue; }
+		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value, write %s", fname, type_str(pt), arg_text(a)); check_expr(NA(a), NONE); set_type(a, T_BAD_ID); continue; }
 		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
 		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
 		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
@@ -3158,7 +3195,7 @@ static void check_fnptr_arg(u32 a, TField f) {
 	TypeId pt = f.type;
 	if (types.v[pt].kind == TY_PTR) { check_ptr_arg(a, pt, "the function"); return; }
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); return; }
-	if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value", type_str(pt)); check_expr(a, NONE); return; }
+	if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value, write %s", type_str(pt), arg_text(a)); check_expr(NA(a), NONE); set_type(a, T_BAD_ID); return; }
 	int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
 	if (f.offset && !marked && !(type_is_own(pt) && is_place(a)))
 		error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
@@ -3393,6 +3430,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	u32 res_small[64], *res = nf <= 64 ? res_small : xrealloc(NULL, nf * sizeof *res);   /* any number of fields */
 	for (u32 i = 0; i < nf; i++) res[i] = NONE;
 	int single = (types.v[t].flags & TF_VARIANT) && nf == 1 && tfields.v[types.v[t].fields].name == S_value;
+	int bad_name = 0;   /* a misnamed field is the one then missing: one error */
 	for (u32 i = 0; i < call_nargs; i++) {
 		u32 a = call_args[i];
 		if (NK(a) != N_NAMED) {
@@ -3401,13 +3439,13 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 			continue;
 		}
 		int idx = -1; tfield_type(t, TOKSTR(NT(a)), NULL, &idx);
-		if (idx < 0) { error_at(NT(a), "%s has no field %s", type_str(t), str_of(TOKSTR(NT(a)))); continue; }
+		if (idx < 0) { error_at(NT(a), "%s has no field %s%s", type_str(t), str_of(TOKSTR(NT(a))), near_field(t, TOKSTR(NT(a)))); bad_name = 1; continue; }
 		if (res[idx] != NONE) { error_at(NT(a), "field %s given twice", str_of(TOKSTR(NT(a)))); continue; }
 		res[idx] = NA(a);
 	}
 	for (u32 i = 0; i < nf; i++) {
 		TField f = tfields.v[types.v[t].fields + i];
-		if (res[i] == NONE) { error_at(NT(n), "%s literal is missing %s", type_str(t), str_of(f.name)); continue; }
+		if (res[i] == NONE) { if (!bad_name) error_at(NT(n), "%s literal is missing %s", type_str(t), str_of(f.name)); continue; }
 		TypeId vt = check_value(res[i], f.type, type_is_own(f.type) ? MV_MOVE : MV_BORROW);
 		check_launder(res[i], vt, NT(res[i]));
 	}
@@ -4817,7 +4855,9 @@ static TypeId check_bin(u32 n, TypeId exp) {
 			if (op_overloadable(ta)) {
 				const char *fn = op_fn_name(op);
 				if (fn && lookup_op(fn, ta) != NONE) return bin_by_call(n, fn, exp);
-				if (fn) { error_at(NT(n), "%s has no %s, write %s", type_str(ta), tok_name(op), fn); check_expr(b, NONE); return set_type(n, T_BAD_ID); }
+				if (fn && op == T_PLUS && (types.v[ta].kind == TY_STR || types.v[ta].kind == TY_STRING)) error_at(NT(n), "%s has no +: fmt(a, b) joins into a String, push_str(&mut s, b) appends", type_str(ta));
+				else if (fn) error_at(NT(n), "%s has no %s, write %s", type_str(ta), tok_name(op), fn);
+				if (fn) { check_expr(b, NONE); return set_type(n, T_BAD_ID); }
 			}
 		}
 		TypeId t = check_pair(a, ta, b, exp, NT(n));

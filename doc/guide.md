@@ -62,7 +62,9 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
 
 An unknown name gets the closest one in scope of its kind, `unknown type Playr, did you mean Player?`, also
 after a module name (`strings::contians`) and for the module name itself; two swapped letters are one edit.
-The first error of a line is the one to fix: a value whose type failed reports nothing further.
+The first error of a line is the one to fix: a value whose type failed reports nothing further, and an
+error shows the fix on the code as written, `write add(&mut inv)`. A write without `set` is reported and
+taken as `set`, so the type errors come in the same run.
 
 ## Operators
 
@@ -175,6 +177,7 @@ fn open(p: Str) -> File or IoError { ... return Permission ... return f }   // a
 fn check(x: int) -> Nothing or IoError { ... return ok() }                   // ok() and err(e) spell it out
 
 let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
+let n = read(&mut f) orelse e { close(own f); return e }   // with an own value in hand, every early return consumes it first
 let n = parse_int(s) orelse 0                // or a fallback value
 if let f = open(p) { ... } else e { ... }    // both arms continue
 let maybe: ?int = none

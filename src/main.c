@@ -244,7 +244,8 @@ static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 	struct stat sb;
 	if (stat(obj, &sb) == 0) return 0;
 	char cmd[16384];
-	snprintf(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.tmp' && mv '%s.tmp' '%s'", tc->cc, flags, src, obj, obj, obj);
+	/* the temp name carries the pid: two builds of the same source at once (test jobs in parallel) must not share it */
+	snprintf(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, flags, src, obj, (int)getpid(), obj, (int)getpid(), obj);
 	if (system(cmd) != 0) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
 	return 0;
 }
@@ -351,7 +352,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				else if (tc->msvc)
 					snprintf(cmd, sizeof cmd, "%s /nologo /c %s%s '%s' /Fo'%s'", tc->cc, release ? "/O2" : "/Od /Zi", flags, g.gl_pathv[f], obj);
 				else
-					snprintf(cmd, sizeof cmd, "%s -c %s -w%s '%s' -o '%s.tmp' && mv '%s.tmp' '%s'", tc->cc, release ? "-O2" : "-O0 -g", flags, g.gl_pathv[f], obj, obj, obj);
+					snprintf(cmd, sizeof cmd, "%s -c %s -w%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, release ? "-O2" : "-O0 -g", flags, g.gl_pathv[f], obj, (int)getpid(), obj, (int)getpid(), obj);
 				if (ncmd < 256) cmds[ncmd++] = xstrdup(cmd);
 			}
 			globfree(&g);
@@ -648,7 +649,7 @@ static int front_end(const char *file, const char *root_dir, StrList *test_mods,
 	load_prelude();
 	load_imports(root_dir);
 	*t1 = now_ms();
-	if (n_errors) return 1;
+	if (n_errors > n_repaired) return 1;   /* a repaired parse error still lets the checker report the rest */
 	if (is_testcmd) {
 		int any = 0;
 		for (u32 m = 0; m < mods.n; m++) any |= mods.v[m].is_test;

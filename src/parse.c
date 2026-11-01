@@ -863,7 +863,18 @@ static u32 parse_stmt(void) {
 		break;
 	}
 	u32 e = parse_expr();
-	if (at(T_EQ)) error_at(P, "assignment outside set");
+	int op = cur();
+	if (op == T_EQ || op == T_PLUSEQ || op == T_MINUSEQ || op == T_STAREQ || op == T_SLASHEQ) {
+		/* a write without set: reported, taken as set, and the checker runs in the same pass */
+		u32 opt = P;
+		adv();
+		u32 val = parse_expr();
+		Module *m = &mods.v[toks.v[t].mod];
+		u32 a = toks.v[t].off, b = toks.v[P - 1].off + tok_len(P - 1);
+		error_at(opt, "assignment needs set: write set %.*s", (int)(b - a), m->src + a);
+		n_repaired++;
+		return mkf(N_SET, t, e, val, 0, op);
+	}
 	return mk(N_EXPRSTMT, t, e, 0);
 }
 

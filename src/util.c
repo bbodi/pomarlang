@@ -83,6 +83,7 @@ StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
 
 /* ---- diagnostics ---- */
 int n_errors;
+int n_repaired;
 void (*error_hook)(void);
 int errors_quiet;
 
@@ -139,6 +140,7 @@ void diag_reset(void) {
 	for (u32 i = 0; i < diags.n; i++) free(diags.v[i].msg);
 	diags.n = 0;
 	n_errors = 0;
+	n_repaired = 0;
 }
 static __attribute__((cold, noinline)) void diag_push(int kind, u32 tok, const char *fmt, va_list ap) {
 	char buf[4096];
