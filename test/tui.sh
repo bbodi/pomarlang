@@ -6,7 +6,7 @@ POMAR="${POMAR:-./build/pomar}"
 if ! command -v python3 >/dev/null 2>&1 || [ "$(uname -s)" = Windows_NT ]; then echo "skipped: no python3"; echo "0 passed, 0 failed"; exit 0; fi
 tmp=$(mktemp -d)
 fail=0
-for name in glow groceries tasks spinners install fire compose; do
+for name in glow groceries tasks spinners install fire compose gallery; do
 	if ! $POMAR build examples/tui/$name.pmr --quiet -o "$tmp/$name" 2> "$tmp/err"; then
 		echo "FAIL examples/tui/$name.pmr: does not build"; sed 's/^/    /' "$tmp/err" | head -10; fail=$((fail+1))
 	fi
