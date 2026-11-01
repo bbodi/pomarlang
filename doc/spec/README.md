@@ -37,6 +37,13 @@ the call site, no implicit anything.
   conversions except: own-type variant to its union, error to its superset,
   lossless numeric widening, `T` to `?T`, `T` or `E` to `T or E` (errors.md, 3), and a
   function's name to its `*fn` type (functions.md, 9).
+- Every semantic event has a token you can grep for. `set` finds the writes,
+  `own` the hand-overs, `&mut` the mutable borrows, `op_add` the operator, and
+  `fn name` the one definition, because there is no overloading and no methods
+  (`x.f(y)` is `f(x, y)`). The operator and `index`/`each` functions are the one
+  exception: one per type, and grepping finds all of them. A new feature must
+  keep this true: nothing that changes state, ownership or which function runs
+  without a token at the place where it happens.
 
 ## Deferred
 

@@ -92,6 +92,7 @@ int lex_module(u32 mod);
 
 /* ---- diagnostics ---- */
 extern int n_errors;
+#define MAX_ERRORS 2000   /* every real error gets reported; this only stops a pass stuck repeating one */
 extern void (*error_hook)(void);   /* called after each error, for context notes */
 extern int errors_quiet;           /* count errors without printing them */
 void error_at(u32 tok, const char *fmt, ...);

@@ -10,6 +10,7 @@
 #include <glob.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 
 int fmt_main(int argc, char **argv);
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
@@ -549,9 +550,37 @@ static void find_test_modules(const char *dir, StrList *out) {
 	}
 }
 
+/* the running test, which the timer kills when it runs past --timeout */
+static volatile pid_t test_pid;
+static volatile sig_atomic_t test_timed_out;
+/* first SIGTERM, which a test binary answers by flushing its output; a second later SIGKILL */
+static void test_alarm(int sig) {
+	(void)sig;
+	if (test_pid <= 0) return;
+	if (test_timed_out) { kill(test_pid, SIGKILL); return; }
+	test_timed_out = 1;
+	kill(test_pid, SIGTERM);
+	struct itimerval grace = {{0, 0}, {1, 0}};
+	setitimer(ITIMER_REAL, &grace, NULL);
+}
+
+/* --timeout: 30s, 500ms, 2m, or bare seconds; 0 is no limit. -1 when it isn't one of those */
+static long parse_duration_ms(const char *s) {
+	char *end;
+	double v = strtod(s, &end);
+	if (end == s || v < 0) return -1;
+	if (!*end || !strcmp(end, "s")) return (long)(v * 1000);
+	if (!strcmp(end, "ms")) return (long)v;
+	if (!strcmp(end, "m")) return (long)(v * 60000);
+	return -1;
+}
+
 /* Runs each test in a process of its own, output captured. Go-style report; returns the exit code. */
-static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, const char *filter, int verbose) {
+static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, const char *filter, int verbose, long timeout_ms) {
 	u32 passed = 0, failed = 0;
+	struct sigaction sa; memset(&sa, 0, sizeof sa);
+	sa.sa_handler = test_alarm; sa.sa_flags = SA_RESTART;
+	sigaction(SIGALRM, &sa, NULL);
 	for (u32 t = 0; t < n; t++) {
 		if (filter && !strstr(ids[t], filter)) continue;
 		char tmpl[] = "/tmp/pomar-testout-XXXXXX";
@@ -567,8 +596,14 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 			dup2(fd, 1); dup2(fd, 2); close(fd);
 			exec_program(av, wasm, cross);
 		}
+		test_timed_out = 0; test_pid = pid;
+		struct itimerval it = {{0, 0}, {timeout_ms / 1000, (timeout_ms % 1000) * 1000}};
+		setitimer(ITIMER_REAL, &it, NULL);
 		int status = 0;
-		waitpid(pid, &status, 0);
+		while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+		struct itimerval off = {{0, 0}, {0, 0}};
+		setitimer(ITIMER_REAL, &off, NULL);
+		test_pid = 0;
 		double secs = (now_ms() - t0) / 1000.0;
 		off_t len = lseek(fd, 0, SEEK_END);
 		lseek(fd, 0, SEEK_SET);
@@ -578,6 +613,11 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 		close(fd); unlink(tmpl);
 		int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		if (ok) { passed++; printf("ok    %s\n", names[t]); }
+		else if (test_timed_out) {
+			failed++;
+			if (timeout_ms % 1000) printf("FAIL  %s  (timeout %ldms)\n", names[t], timeout_ms);
+			else printf("FAIL  %s  (timeout %lds)\n", names[t], timeout_ms / 1000);
+		}
 		else { failed++; printf("FAIL  %s  (%.2fs)\n", names[t], secs); }
 		if (!ok || verbose) {
 			for (char *line = out; *line;) {
@@ -587,7 +627,8 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 				line = nl + 1;
 			}
 		}
-		if (!ok && WIFSIGNALED(status)) printf("    killed by signal %d\n", WTERMSIG(status));
+		if (!ok && test_timed_out) {}
+		else if (!ok && WIFSIGNALED(status)) printf("    killed by signal %d\n", WTERMSIG(status));
 		else if (!ok && WEXITSTATUS(status) != 101) printf("    exit status %d\n", WEXITSTATUS(status));   /* 101 is a panic, which printed itself */
 		free(out);
 	}
@@ -665,7 +706,8 @@ static void usage(void) {
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"         --flag name    build::flag(\"name\") is true (std/build); repeatable\n"
 		"       pomar run file.pmr [-- args...]\n"
-		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [build flags]   run the test_ fns of the _test files\n"
+		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files\n"
+		"         --timeout d    a test running longer is killed and fails (default 10s; ms, s or m; 0 is no limit)\n"
 		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n"
 		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n");
 	exit(2);
@@ -687,13 +729,14 @@ int main(int argc, char **argv) {
 	const char *file = argv[2];
 	char project_name[PATH_MAX] = "";
 	const char *out = NULL;
-	int emit_c = 0, timing = 1, run_args = argc, wasm = 0, web = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
+	int emit_c = 0, timing = -1, run_args = argc, wasm = 0, web = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
 	char **preloads = xcalloc(sizeof(char *) * (size_t)argc); int npre = 0;
 	const char *os_flag = NULL;
 	const char *cc_name = getenv("CC");
 	const Target *tgt = NULL;
 	const char *run_filter = NULL;
 	int verbose = 0, list_only = 0;
+	long timeout_ms = -2;   /* -2: not given */
 	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -725,16 +768,22 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--os") && i + 1 < argc) os_flag = argv[++i];
 		else if (!strcmp(argv[i], "--run") && i + 1 < argc) run_filter = argv[++i];
 		else if (!strcmp(argv[i], "-v")) verbose = 1;
+		else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) {
+			timeout_ms = parse_duration_ms(argv[++i]);
+			if (timeout_ms < 0) { fprintf(stderr, "pomar: --timeout takes a duration like 30s, 500ms or 2m\n"); return 2; }
+		}
 		else if (!strcmp(argv[i], "--list")) list_only = 1;
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check"), is_testcmd = !strcmp(cmd, "test");
 	if (!is_run && !is_check && !is_testcmd && strcmp(cmd, "build")) usage();
-	if (!is_testcmd && (run_filter || verbose || list_only)) { fprintf(stderr, "pomar: --run, -v and --list are for pomar test\n"); return 2; }
+	if (!is_testcmd && (run_filter || verbose || list_only || timeout_ms != -2)) { fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n"); return 2; }
+	if (timeout_ms == -2) timeout_ms = 10000;
 	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
 	test_build = is_testcmd;
-	if (is_testcmd) timing = 0;   /* the report is the output; --time brings the build line back */
+	/* the phase timings: on a terminal, never in a pipe; for pomar test the report is the output. --time and --quiet decide */
+	if (timing < 0) timing = is_testcmd ? 0 : isatty(2);
 	if (npre && !web) { fprintf(stderr, "pomar: --preload is for --target web\n"); return 2; }
 	/* a --target that is this machine builds like no --target at all */
 	target_os = HOST_OS;
@@ -943,7 +992,7 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 	if (is_testcmd) {
-		int code = run_tests(exe, wasm, cross, test_ids, test_names, test_decls.n, run_filter, verbose);
+		int code = run_tests(exe, wasm, cross, test_ids, test_names, test_decls.n, run_filter, verbose, timeout_ms);
 		if (!out) remove(exe);
 		return code;
 	}

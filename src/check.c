@@ -154,6 +154,8 @@ static u32 block_uses;        /* use statements met in the function being checke
 static u32 use_floor;         /* block uses below this locals index belong to the function an instantiation interrupted */
 #define COLD __attribute__((cold, noinline))
 static COLD int use_lookup(u32 mod, StrId name, u32 tok);
+enum { NEAR_VALUE, NEAR_FN, NEAR_TYPE };
+static COLD const char *did_you_mean(StrId name, int kind, u32 mod);
 
 /* the module a qualifier names: an import alias of this module, else str, array, map, string
    or core, the prelude, which needs no import; NONE for neither */
@@ -294,7 +296,7 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 			return T_BAD_ID;
 		}
 	}
-	error_at(tok, "unknown type %s", str_of(first));
+	error_at(tok, "unknown type %s%s", str_of(first), did_you_mean(first, NEAR_TYPE, mod));
 	return T_BAD_ID;
 }
 /* While the type declarations are filled no layout is final: laying out a struct now would freeze it
@@ -1274,6 +1276,71 @@ static COLD int use_lookup(u32 mod, StrId name, u32 tok) {
 	return found;
 }
 
+/* "did you mean": the closest name in scope of the wanted kind, for an unknown-name error */
+typedef struct { const char *want; u32 wl, best; StrId pick; } Near;
+static u32 edit_dist(const char *a, u32 al, const char *b, u32 bl, u32 cap) {
+	u32 row[64];
+	if (al >= 64 || bl >= 64) return cap + 1;
+	for (u32 j = 0; j <= bl; j++) row[j] = j;
+	for (u32 i = 1; i <= al; i++) {
+		u32 diag = row[0], lo = row[0] = i;
+		for (u32 j = 1; j <= bl; j++) {
+			u32 up = row[j], v = diag + (a[i - 1] != b[j - 1]);
+			if (up + 1 < v) v = up + 1;
+			if (row[j - 1] + 1 < v) v = row[j - 1] + 1;
+			row[j] = v; diag = up;
+			if (v < lo) lo = v;
+		}
+		if (lo > cap) return cap + 1;   /* the row's minimum only grows */
+	}
+	return row[bl];
+}
+static void near_try(Near *nr, StrId cand) {
+	if (cand == NONE || is_op_name(cand)) return;
+	const char *s = str_of(cand);
+	u32 sl = (u32)strlen(s);
+	if (sl + 2 < nr->wl || nr->wl + 2 < sl) return;
+	u32 d = edit_dist(nr->want, nr->wl, s, sl, nr->best - 1);
+	if (d > 0 && d < nr->best) { nr->best = d; nr->pick = cand; }
+}
+static void near_mod(Near *nr, u32 mod, int kind, int pub_only) {
+	for (u32 d = 0; d < decls.n; d++) {
+		Decl *dd = &decls.v[d];
+		if (dd->mod != mod || (dd->flags & DF_INSTANCE) || (pub_only && !(dd->flags & DF_PUB))) continue;
+		int k = dd->kind;
+		if (kind == NEAR_TYPE ? k != D_TYPE : kind == NEAR_FN ? k != D_FN && k != D_EXTERN : k != D_FN && k != D_EXTERN && k != D_STATIC) continue;
+		if (module_lookup(mod, dd->name) != (int)d) continue;   /* only the module's own top-level names */
+		near_try(nr, dd->name);
+	}
+}
+/* ", did you mean x?" or "" (a static buffer); mod is where the name was looked up */
+static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
+	static char buf[300];
+	Near nr = {str_of(name), 0, 0, NONE};
+	nr.wl = (u32)strlen(nr.want);
+	u32 cap = nr.wl / 3; if (cap > 2) cap = 2;   /* short names need a closer match, two letters none */
+	if (!cap) return "";
+	nr.best = cap + 1;
+	if (kind == NEAR_VALUE && mod == cur_mod) for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name != USE_NAME) near_try(&nr, locals.v[i].name);
+	near_mod(&nr, mod, kind, mod != cur_mod);
+	if (mod == cur_mod) {
+		if (prelude_string_mod < mods.n) near_mod(&nr, prelude_string_mod, kind, 1);
+		if (kind == NEAR_TYPE) {
+			StrId bt[] = {S_Maybe, S_Str, S_String, S_Array, S_Slice, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc};
+			for (u32 i = 0; i < sizeof bt / sizeof *bt; i++) near_try(&nr, bt[i]);
+		} else for (int b = 1; b < BI_COUNT; b++) if (b != BI_MOVE_OUT) near_try(&nr, bi_ids[b]);
+		if (block_uses) for (u32 i = locals.n; i-- > use_floor;) {
+			if (locals.v[i].name != USE_NAME) continue;
+			Decl *u = &decls.v[locals.v[i].decl];
+			if (u->mod == mod) near_mod(&nr, u->aux, kind, 1);
+		}
+		if (mod_has_use && mod_has_use[mod]) for (u32 i = 0; i < mod_uses.n; i++) if (mod_uses.v[i].owner == mod) near_mod(&nr, mod_uses.v[i].target, kind, 1);
+	}
+	if (nr.pick == NONE) return "";
+	snprintf(buf, sizeof buf, ", did you mean %s?", str_of(nr.pick));
+	return buf;
+}
+
 /* A name both in the module and in a module it uses is an error at the use, never a silent pick: so a
    lookup tries the uses only after the module's own names missed. mod_pub lists each module's pub
    names, built at the first use. */
@@ -2028,7 +2095,7 @@ static COLD TypeId ident_missing(u32 n, TypeId exp) {
 	}
 	for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
 	int d = parsed_use ? use_lookup(cur_mod, name, NT(n)) : -1;
-	if (d < 0) { error_at(NT(n), "unknown name %s", str_of(name)); return set_type(n, T_BAD_ID); }
+	if (d < 0) { error_at(NT(n), "unknown name %s%s", str_of(name), did_you_mean(name, NEAR_VALUE, cur_mod)); return set_type(n, T_BAD_ID); }
 	node_ref[n] = (u32)d;
 	if (decls.v[d].kind == D_STATIC) return static_use(n, (u32)d, exp);
 	if (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) return fn_value(n, (u32)d);
@@ -2963,7 +3030,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	if (td < 0 && first == S_String && NA(tyname) == NONE && string_decl != NONE) { td = (int)string_decl; mod = prelude_string_mod; }
 	if (td < 0 || decls.v[td].kind != D_TYPE) {
 		if (NA(tyname) == NONE && is_builtin_type_name(first)) error_at(NT(tyname), "%s has no constructor functions", str_of(first));
-		else error_at(NT(tyname), "unknown type %s", str_of(first));
+		else error_at(NT(tyname), "unknown type %s%s", str_of(first), did_you_mean(first, NEAR_TYPE, mod));
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	if (nn > 1) { error_at(NT(tyname), "%s is a variant, it has no constructor functions", str_of(first)); check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
@@ -3200,7 +3267,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
-		error_at(NT(callee), "unknown function %s", str_of(name));
+		error_at(NT(callee), "unknown function %s%s", str_of(name), did_you_mean(name, NEAR_FN, cur_mod));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
 	}
@@ -3584,7 +3651,7 @@ static void acap_walk(ACaps *c, u32 n, u32 cond) {
 static u32 fmt_probe(TypeId t, u32 tok) {
 	int k = types.v[t].kind;
 	if (k == TY_BAD || k == TY_NOTHING || k == TY_NEVER || k == TY_NONE_LIT || k == TY_BLOCK || k == TY_TPARAM) return NONE;
-	if (n_errors > 40) return NONE;
+	if (n_errors > MAX_ERRORS - 10) return NONE;   /* a quiet probe must not reach the limit */
 	int q = errors_quiet, dc = diag_collect, ne = n_errors;
 	errors_quiet = 1; diag_collect = 0;
 	u32 op = fmt_decl_for(t, tok);

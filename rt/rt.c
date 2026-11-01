@@ -2282,9 +2282,13 @@ i64 rt_test_want(const char *name, i64 len) {
 }
 #else
 static int g_argc; static char **g_argv;
+/* pomar test's timeout sends a SIGTERM first, so what a hung test printed reaches the report */
+static void test_term(int sig) { (void)sig; oflush(); fflush(stdout); fflush(stderr); _exit(124); }   /* if stdio is mid-call and this blocks, the runner's SIGKILL follows */
 i64 rt_test_want(const char *name, i64 len) {
 	if (g_argc < 2) return 0;
-	return test_arg_is(g_argv[1], (i64)strlen(g_argv[1]), name, len);
+	i64 want = test_arg_is(g_argv[1], (i64)strlen(g_argv[1]), name, len);
+	if (want) signal(SIGTERM, test_term);
+	return want;
 }
 #endif
 

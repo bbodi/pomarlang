@@ -170,14 +170,14 @@ void error_at(u32 tok, const char *fmt, ...) {
 		va_list ap; va_start(ap, fmt); diag_push(DIAG_ERROR, tok, fmt, ap); va_end(ap);
 		if (error_hook) error_hook();
 		/* a guard against a pass that keeps reporting the same thing: the library stops, it never exits */
-		if (++n_errors > 2000 && diag_bail) longjmp(*diag_bail, 1);
+		if (++n_errors > MAX_ERRORS && diag_bail) longjmp(*diag_bail, 1);
 		return;
 	}
 	if (!errors_quiet) {
 		va_list ap; va_start(ap, fmt); vreport("error", tok, fmt, ap); va_end(ap);
 		if (error_hook) error_hook();
 	}
-	if (++n_errors > 50) { fprintf(stderr, "too many errors\n"); exit(1); }
+	if (++n_errors > MAX_ERRORS) { fprintf(stderr, "too many errors\n"); exit(1); }
 }
 void note_at(u32 tok, const char *fmt, ...) {
 	va_list ap; va_start(ap, fmt);
