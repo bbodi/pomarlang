@@ -1,0 +1,27 @@
+// ok() and err() allocate nothing: a Result of an inner value may stay in the arena block
+// or be consumed by a call there, like some().
+error Bad { code: int }
+
+fn count(own r: Array(int) or Bad) -> int {
+    let a = own r orelse e { return -e.code }
+    return a.len()
+}
+
+fn main() {
+    let mut n = 0
+    arena {
+        let mut t = Array(int).with_cap(2)
+        push(&mut t, 1)
+        let own r: Array(int) or Bad = ok(t)
+        set n += count(own r)
+        let mut u = Array(int).with_cap(3)
+        push(&mut u, 1)
+        push(&mut u, 2)
+        set n += count(own ok(u))
+        let own e: Array(int) or Bad = err(Bad(code = 5))
+        set n += count(own e)
+        let o: ?Array(int) = some(u)
+        if let v = o { set n += v.len() }
+    }
+    println("{}", n)
+}

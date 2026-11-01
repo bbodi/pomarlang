@@ -3611,7 +3611,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		}
 		TypeId want = bi == BI_OK ? types.v[exp].a : types.v[exp].b;
 		if (bi == BI_OK && want == T_NOTHING_ID) { if (cn != 0) error_at(NT(n), "ok() takes no value for Result(Nothing, E)"); }
-		else if (argc_is(n, 1, nm)) { TypeId vt = check_value(A[0], want, MV_MOVE); check_escape(A[0], vt, 0, NT(A[0])); }
+		else if (argc_is(n, 1, nm)) check_value(A[0], want, MV_MOVE);   /* as inner as its argument: set and return check the escape */
 		r = exp;
 		break;
 	}
