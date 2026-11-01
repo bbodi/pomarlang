@@ -1,0 +1,33 @@
+// print, println, eprintln, fmt and panic take values and print them one after another
+struct V2 { x: f64, y: f64 }
+fn op_fmt(v: V2, w: *mut Writer) {
+    put_str(mut w, "(")
+    put_str(mut w, fmt(v.x, ", ", v.y))   // a fmt inside an op_fmt has a Writer of its own
+    put_str(mut w, ")")
+}
+union Color { Red, Green }
+error NotFound
+fn main() {
+    let n = 42
+    let u: u8 = 200
+    let i: i32 = -7
+    let big: u64 = 18446744073709551615
+    println("hello ", n, " and ", 1 + 2, "!")
+    println()
+    print("no", " newline")
+    println()
+    println(3.5, " ", 0.1, " ", 1e22, " ", fixed(3.14159, 2), " ", fixed(2.0, 0), " ", true, " ", u, " ", i, " ", big)
+    println(hex(255), " ", hex(u), " ", hex(big), " ", hex(-1))
+    let f: f32 = 0.1
+    println(f, " ", fixed(f, 3))
+    let s = fmt("v = ", V2(x = 1.5, y = -2.0), " color ", Color.Green, " ", NotFound)
+    println(s, " len ", s.len())
+    let mut long = String.with_cap(8)
+    push_str(&mut long, "abcdefgh")
+    println(fmt(long, long, long, long, long, long, long, long, long, long, long, long, long).len())   // grew past 64
+    let t = fmt("{} {{}} ", n)                                                                         // braces mean nothing
+    println(t)
+    let p = fmt()
+    println(p.len(), " ", fmt("x").len())
+    eprintln("to stderr ", n)                                                                          // not in the .out
+}

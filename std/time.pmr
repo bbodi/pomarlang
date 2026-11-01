@@ -85,9 +85,9 @@ pub fn op_eq(a: Duration, b: Duration) -> bool { return a.n == b.n }
 
 pub fn op_cmp(a: Duration, b: Duration) -> int { return cmp(a.n, b.n) }
 
-// {} prints a Duration in the unit that fits, with up to three decimals and no trailing zeros:
+// A Duration prints in the unit that fits, with up to three decimals and no trailing zeros:
 // 830ns, 12.5us, 1.52ms, 2.001s, -4ms.
-pub fn op_fmt(d: Duration) -> Str {
+pub fn op_fmt(d: Duration, w: *mut Writer) {
     let neg = d.n < 0
     let n = if neg then 0 - d.n else d.n
     let mut out = String.with_cap(32)
@@ -102,7 +102,7 @@ pub fn op_fmt(d: Duration) -> Str {
     } else {
         scaled(&mut out, n, 1000000000, "s")
     }
-    return out.as_str()
+    put_str(mut w, out)
 }
 
 // whole units, then up to three decimals without the trailing zeros

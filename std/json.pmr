@@ -518,7 +518,7 @@ fn pointer_index(s: Str) -> int {
 // A number Value. NaN and the infinities are not JSON: they panic.
 pub fn number(x: f64) -> Value {
     check_finite(x)
-    return Value.Num(fmt("{}", x))
+    return Value.Num(fmt(x))
 }
 
 pub fn integer(n: int) -> Value { return Value.Num(fmt("{}", n)) }
@@ -560,8 +560,8 @@ pub fn append(v: *mut Value, x: Value) {
 pub fn new_object() -> Value { return Value.Obj(keys = Array(Str).with_cap(0), vals = Array(Value).with_cap(0)) }
 pub fn new_array() -> Value { return Value.Arr(Array(Value).with_cap(0)) }
 
-// {} prints a Value as compact JSON.
-pub fn op_fmt(v: Value) -> Str { return encode(v) }
+// A Value prints as compact JSON.
+pub fn op_fmt(v: Value, w: *mut string::Writer) { string::put_str(mut w, encode(v)) }
 
 // ---- writing ----
 
@@ -793,12 +793,12 @@ pub fn op_to_json(x: u64, w: *mut Writer) {
 // NaN and the infinities are not JSON: they panic.
 pub fn op_to_json(x: f64, w: *mut Writer) {
     check_finite(x)
-    raw(mut w, fmt("{}", x))
+    raw(mut w, fmt(x))
 }
 
 pub fn op_to_json(x: f32, w: *mut Writer) {
     check_finite(x)
-    raw(mut w, fmt("{}", x))
+    raw(mut w, fmt(x))
 }
 
 pub fn op_to_json(x: Str, w: *mut Writer) {

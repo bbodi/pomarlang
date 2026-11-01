@@ -281,6 +281,11 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 		nodes.v[n].a = intern_c(mod_shown(decls.v[d].mod));
 		return resolve_type_name(n, allow_variant);
 	}
+	/* the prelude's types, Writer and the formatters, need no module name */
+	if (NA(n) == NONE && prelude_string_mod < mods.n && mod != prelude_string_mod && (d = module_lookup(prelude_string_mod, first)) >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_PUB)) {
+		nodes.v[n].a = intern_c(mod_shown(prelude_string_mod));
+		return resolve_type_name(n, allow_variant);
+	}
 	/* a bare variant name: point at its union */
 	for (u32 d2 = 0; d2 < decls.n; d2++) {
 		if (decls.v[d2].kind != D_TYPE || decls.v[d2].mod != mod || types.v[decls.v[d2].type].kind != TY_UNION) continue;
@@ -3168,6 +3173,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return set_type(n, types.v[bt].b);
 		}
 		if (d < 0) d = module_lookup(cur_mod, name);
+		if (d < 0 && (d = module_lookup(prelude_string_mod, name)) >= 0 && (decls.v[d].flags & DF_BUILTIN)) d = -1;   /* the prelude's free functions: fixed, hex */
 		if (d < 0 && is_op_name(name) && call_nargs > 0) {
 			/* peeking checks the argument, and a call inside it gathers its own into argbuf: keep ours */
 			u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
@@ -3330,66 +3336,67 @@ static TypeId check_pair(u32 a, TypeId ta, u32 b, TypeId exp, u32 tok) {
 	return arith_unify(a, ta, b, tb, tok);
 }
 
-static int is_strlit(u32 n) { return NK(n) == N_STR; }
-
-static u32 count_placeholders(StrId s, u32 tok) {
-	const char *p = str_of(s); u32 len = str_len(s), c = 0;
-	for (u32 i = 0; i < len; i++) {
-		if (p[i] == '{') {
-			if (i + 1 < len && p[i + 1] == '{') { i++; continue; }
-			u32 j = i + 1;
-			while (j < len && p[j] != '}') j++;
-			if (j >= len) { error_at(tok, "unclosed { in format string"); return c; }
-			c++; i = j;
-		} else if (p[i] == '}' && i + 1 < len && p[i + 1] == '}') i++;
-	}
-	return c;
-}
-
-static int fmt_arg_ok(TypeId t) {
-	Type *ty = &types.v[t];
-	return type_is_num(t) || ty->kind == TY_BOOL || ty->kind == TY_STR || ty->kind == TY_STRING || ty->kind == TY_BAD || type_payloadless(t) || ty->kind == TY_PTR
-		|| (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0) || ty->kind == TY_ERRSET;
-}
-
 static int op_overloadable(TypeId t);
 static u32 lookup_op(const char *fn, TypeId ta);
 
-static TypeId check_fmt_args(u32 n, u32 *call_args, u32 call_nargs, u32 first) {
-	if (first >= call_nargs) { error_at(NT(n), "missing format string"); return T_BAD_ID; }
-	u32 pat = call_args[first];
-	if (!is_strlit(pat)) {
-		if (call_nargs - first == 1) {
-			TypeId t = check_value(pat, NONE, MV_BORROW);
-			if (types.v[t].kind != TY_STR && types.v[t].kind != TY_STRING && types.v[t].kind != TY_BAD) error_at(NT(pat), "expected a Str, found %s", type_str(t));
-			else coerce(pat, t, T_STR_ID, NT(pat));
-			return T_NOTHING_ID;
-		}
-		error_at(NT(pat), "the format must be a string literal");
-		return T_BAD_ID;
+/* ---- printing: print, println, eprintln, fmt and panic take values and write each through its op_fmt ---- */
+u32 pr_writer_type = NONE, pr_buffer_decl = NONE, pr_str_fmt = NONE;
+static StrId S_op_fmt;
+
+static void print_init(void) {
+	if (pr_writer_type != NONE) return;
+	S_op_fmt = intern_c("op_fmt");
+	int d = module_lookup(prelude_string_mod, intern_c("Writer"));
+	if (d >= 0) pr_writer_type = decls.v[d].type;
+	d = module_lookup(prelude_string_mod, intern_c("buffer"));
+	if (d >= 0) pr_buffer_decl = (u32)d;
+	d = module_lookup(prelude_string_mod, op_key(S_op_fmt, S_Str));
+	if (d >= 0) pr_str_fmt = (u32)d;
+}
+
+/* op_fmt(x: T, w: *mut Writer) with no result */
+static int op_fmt_shape_ok(u32 d) {
+	Sig *s = &sigs.v[decls.v[d].aux];
+	if (s->np != 2 || s->ret != T_NOTHING_ID) return 0;
+	TypeId w = sparams.v[s->pstart + 1].type;
+	return types.v[w].kind == TY_PTR && types.v[w].b && types.v[w].a == pr_writer_type;
+}
+
+/* the op_fmt that prints a value of type t: a prelude one for the builtin types, the type's own otherwise;
+   PR_NAME for a payload-less union, whose tag's name is printed; NONE after an error */
+static u32 fmt_decl_for(TypeId t, u32 tok) {
+	Type *ty = &types.v[t];
+	TypeId key = NONE;
+	if (ty->kind == TY_BAD) return NONE;
+	if (type_is_int(t)) key = type_is_signed(t) || ty->size < 8 ? T_INT_ID : T_U64_ID;
+	else if (ty->kind == TY_F64) key = T_F64_ID;
+	else if (ty->kind == TY_F32) key = T_F32_ID;
+	else if (ty->kind == TY_BOOL) key = T_BOOL_ID;
+	else if (ty->kind == TY_STR || ty->kind == TY_STRING) key = T_STR_ID;
+	else if (ty->kind == TY_PTR) { int d = module_lookup(prelude_string_mod, intern_c("Hex")); key = d >= 0 ? decls.v[d].type : NONE; }
+	if (key != NONE) {
+		int d = module_lookup(prelude_string_mod, op_key(S_op_fmt, type_nominal(key)));
+		if (d < 0) { error_at(tok, "the prelude has no op_fmt for %s", type_str(key)); return NONE; }
+		return (u32)d;
 	}
-	set_type(pat, T_STR_ID);
-	u32 c = count_placeholders(NA(pat), NT(pat));
-	if (c != call_nargs - first - 1) error_at(NT(n), "the format has %u placeholders but %u arguments follow", c, call_nargs - first - 1);
-	for (u32 i = first + 1; i < call_nargs; i++) {
+	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;   /* a variant value finds its union's */
+	if (d != NONE) {
+		if (!op_fmt_shape_ok(d)) { error_at(tok, "op_fmt for %s must be op_fmt(x: %s, w: *mut Writer) with no result", type_str(t), type_str(t)); return NONE; }
+		return d;
+	}
+	if (type_payloadless(t) || ty->kind == TY_ERRSET || (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0)) return PR_NAME;
+	error_at(tok, "%s cannot be formatted%s", type_str(t), op_overloadable(t) ? ", write op_fmt(x, w: *mut Writer)" : "");
+	return NONE;
+}
+
+/* ops gets the op_fmt of each argument; a nested print inside an argument has its own */
+static void check_print_args(u32 *call_args, u32 call_nargs, u32 *ops) {
+	print_init();
+	for (u32 i = 0; i < call_nargs; i++) {
 		u32 a = call_args[i];
 		TypeId t = check_value(a, NONE, MV_BORROW);
-		if (op_overloadable(t) && lookup_op("op_fmt", t) != NONE) {
-			/* {} on a type with an op_fmt prints what it gives: the argument becomes x.op_fmt() */
-			u32 recv = mk_node(NK(a), NF(a), NX(a), NT(a), NA(a), NB(a));
-			u32 rec = extra.n;
-			vpush(extra, 0);
-			NK(a) = N_DOTCALL; NF(a) = 0; NX(a) = 0; NT(a) = synth_tok(NT(a), "op_fmt"); NA(a) = recv; NB(a) = rec;
-			node_cfl[a] = C_USERIDX;
-			TypeId rt = check_value(a, NONE, MV_BORROW);
-			if (types.v[rt].kind != TY_STR && types.v[rt].kind != TY_STRING && types.v[rt].kind != TY_BAD)
-				error_at(NT(a), "op_fmt gives %s; it must give a Str or a String", type_str(rt));
-			continue;
-		}
-		if (fmt_arg_ok(t)) continue;
-		error_at(NT(a), "%s cannot be formatted%s", type_str(t), op_overloadable(t) ? ", write op_fmt" : "");
+		ops[i] = fmt_decl_for(t, NT(a));
 	}
-	return T_NOTHING_ID;
 }
 
 static TypeId float_arg(u32 a, TypeId exp) {
@@ -3420,8 +3427,9 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	in_unsafe = 0;
 	u32 *A;
 	u32 cn = call_nargs;
-	if (cn > 16) { error_at(NT(n), "more than 16 arguments to %s, a format string included, is not supported", nm); return set_type(n, T_BAD_ID); }
-	u32 local[16]; for (u32 i = 0; i < cn; i++) local[i] = call_args[i];
+	if (cn > 32) { error_at(NT(n), "more than 32 arguments to %s is not supported", nm); return set_type(n, T_BAD_ID); }
+	u32 local[32]; for (u32 i = 0; i < cn; i++) local[i] = call_args[i];
+	u32 print_ops[32]; int printing = 0;
 	A = local; call_args = local;
 	TypeId r = T_NOTHING_ID;
 	switch (bi) {
@@ -3589,11 +3597,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = bi == BI_PARSE_INT ? type_opt(T_INT_ID) : bi == BI_PARSE_FLOAT ? type_opt(T_F64_ID) : T_STR_ID;
 		break;
 	}
-	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: check_fmt_args(n, A, cn, 0); r = T_NOTHING_ID; break;
-	case BI_FMT: check_fmt_args(n, A, cn, 0); r = T_STRING_ID; break;
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: check_print_args(A, cn, print_ops); printing = 1; r = T_NOTHING_ID; break;
+	case BI_FMT: check_print_args(A, cn, print_ops); printing = 1; r = T_STRING_ID; break;
 	case BI_PANIC:
 		if (cn == 0) error_at(NT(n), "panic needs a message");
-		else check_fmt_args(n, A, cn, 0);
+		else { check_print_args(A, cn, print_ops); printing = 1; }
 		r = T_NEVER_ID;
 		break;
 	case BI_ASSERT:
@@ -3857,6 +3865,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	call_args = local; call_nargs = cn;
 	if (r == T_NEVER_ID) reach = 0;
 	TypeId res = store_args(n, r);
+	/* the op_fmt of each value follows the arguments in the record */
+	if (printing) for (u32 i = 0; i < cn; i++) vpush(extra, print_ops[i]);
 	call_args = argbuf.v;
 	return res;
 }
@@ -5428,6 +5438,16 @@ static COLD u8 *dead_mask(u32 nn, u32 nd) {
 	return dead;
 }
 
+/* a print call reaches the op_fmt of each of its values, and what makes its Writer */
+static void reach_print(u32 k, u32 bi, u8 *live, VecU32 *work) {
+	if (bi != BI_PRINT && bi != BI_PRINTLN && bi != BI_EPRINTLN && bi != BI_FMT && bi != BI_PANIC) return;
+	u32 rec = node_aux[k], cn = extra.v[rec], nd = decls.n;
+	for (u32 i = 0; i <= cn + 1; i++) {
+		u32 d = i < cn ? extra.v[rec + 1 + cn + i] : i == cn ? pr_str_fmt : (bi == BI_FMT || bi == BI_PANIC ? pr_buffer_decl : NONE);
+		if (d < nd && !live[d] && decls.v[d].kind == D_FN) { live[d] = 1; vpush(*work, d); }
+	}
+}
+
 void prune_fns(void) {
 	u32 nn = nodes.n, nd = decls.n;
 	/* each function's node intervals, as a list per decl: iv_head[d] is 1 + its first, 0 for none */
@@ -5460,7 +5480,8 @@ void prune_fns(void) {
 	/* the arms a build constant rules out reach nothing */
 	u8 *dead = dead_nodes.n ? dead_mask(nn, nd) : NULL;
 	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
-		if (r_ < nd && !live[r_] && !(node_cfl[k_] & C_BUILTIN) && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
+		if (node_cfl[k_] & C_BUILTIN) { if ((NK(k_) == N_CALL || NK(k_) == N_DOTCALL) && !(dead && dead[k_])) reach_print(k_, r_, live, &work); } \
+		else if (r_ < nd && !live[r_] && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
@@ -5568,6 +5589,7 @@ void check_reset(void) {
 	tables_n = 0;   /* sema_tables_grow fills the side tables again, in the memory they have */
 	main_decl = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
+	pr_writer_type = pr_buffer_decl = pr_str_fmt = NONE;
 	fn_order.n = 0; spawn_types.n = 0; static_order.n = 0;
 	if (mtab_cap) memset(mtab_v, 0xff, mtab_cap * sizeof *mtab_v);
 	mtab_n = 0;

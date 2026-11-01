@@ -201,6 +201,8 @@ extern int check_need_main;   /* the main module must have fn main: not for the 
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
+extern u32 pr_writer_type, pr_buffer_decl, pr_str_fmt;   /* std/string's Writer, buffer(cap) and op_fmt(Str): how printing is generated */
+#define PR_NAME 0x80000000u  /* in a print record: no op_fmt, the union tag's name is printed */
 void prune_fns(void);        /* drops the fns main and the tests never reach from fn_order */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

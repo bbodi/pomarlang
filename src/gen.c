@@ -2046,7 +2046,7 @@ static void gen_block(u32 n) {
  * Builtins
  * ====================================================================== */
 
-static __thread u32 bargs[16]; static __thread u32 bnargs;
+static __thread u32 bargs[32]; static __thread u32 bnargs;
 
 
 /* a Str value from an argument that is a Str, a String, or a pointer to one */
@@ -2056,107 +2056,74 @@ static tyg_addr str_arg(u32 a) {
 	return to_mem(gen_value(a), t);
 }
 
-static void put_name_switch(tyg_val tag, TypeId u) {
-	Type *ty = &types.v[u];
-	tyg_block done = tyg_block_new(P);
-	for (u32 i = 0; i < ty->count; i++) {
-		TField f = tfields.v[types.v[u].fields + i];
-		i64 tv = ty->kind == TY_ERRSET ? types.v[f.type].tag : i;
-		tyg_block yes = tyg_block_new(P), no = tyg_block_new(P);
-		tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, tv)), yes, no);
-		tyg_block_set(P, yes);
-		rtcall("rt_put_str", 'v', "pl", str_ptr(f.name), ic(str_len(f.name)));
-		tyg_jump(P, done);
-		tyg_block_set(P, no);
-	}
-	tyg_jump(P, done);
-	tyg_block_set(P, done);
+/* ---- printing: a Writer (std/string) on the stack, and each value's op_fmt called with it ---- */
+
+/* op_fmt(x, &w) for the declaration d */
+static void call_fmt(u32 d, GV x, TypeId pt, tyg_addr w) {
+	tyg_arg args[2]; int na = 0;
+	push_arg(args, &na, x, pt);
+	memset(&args[na], 0, sizeof args[na]); args[na++].val = tyg_addr_of(P, w);
+	tyg_call(P, sig_of(decls.v[d].aux), tyg_direct(dsym[d]), args, na, NULL, NULL);
 }
 
-static void gen_put_value(GV g, TypeId t, const char *spec, u32 speclen);
-static void gen_put(u32 a, const char *spec, u32 speclen) { gen_put_value(gen_value(a), vtype(a), spec, speclen); }
-static void gen_put_value(GV g, TypeId t, const char *spec, u32 speclen) {
+static void put_lit(StrId text, tyg_addr w) { call_fmt(pr_str_fmt, gen_strlit(text), T_STR_ID, w); }
+
+/* a value of type t into w through op (its op_fmt decl, or PR_NAME for a union tag's name) */
+static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 	Type *ty = &types.v[t];
-	int prec = -1, hex = 0;
-	if (speclen >= 2 && spec[0] == '.') prec = atoi(spec + 1);
-	if (speclen == 1 && spec[0] == 'x') hex = 1;
-	if (type_is_int(t)) {
-		tyg_val v = num_convert(g.v, t, type_is_signed(t) ? T_INT_ID : T_U64_ID);
-		if (hex) rtcall("rt_put_hex", 'v', "l", v);
-		else if (type_is_signed(t)) rtcall("rt_put_i64", 'v', "l", v);
-		else rtcall("rt_put_u64", 'v', "l", v);
-	} else if (type_is_float(t)) {
-		if (types.v[t].kind == TY_F32 && prec < 0) rtcall("rt_put_f32", 'v', "f", g.v);   /* the shortest digits of the f32 itself */
-		else rtcall("rt_put_f64", 'v', "dl", num_convert(g.v, t, T_F64_ID), ic(prec));
-	} else if (ty->kind == TY_BOOL) {
-		rtcall("rt_put_bool", 'v', "l", num_convert(g.v, T_U8_ID, T_U64_ID));
-	} else if (ty->kind == TY_STR || ty->kind == TY_STRING) {
-		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, g.a, 0), tyg_load(P, TYG_I64, addr_off(g.a, 8), 0));
-	} else if (ty->kind == TY_PTR) {
-		rtcall("rt_put_hex", 'v', "l", g.v);
-	} else if (ty->kind == TY_UNION || ty->kind == TY_ERRSET) {
-		put_name_switch(tyg_load(P, TYG_I32, g.a, 0), t);
-	} else if (ty->flags & (TF_ERROR | TF_VARIANT)) {
-		rtcall("rt_put_str", 'v', "pl", str_ptr(ty->name), ic(str_len(ty->name)));
-	}
-}
-
-/* The arguments of print/fmt/panic, evaluated into temps before the sink is chosen: an
-   argument may itself be a fmt (which switches the runtime's sink) or allocate a String
-   (which would land on the one being built). */
-typedef struct { u32 first, n; u32 args[16]; tyg_addr held[16]; TypeId held_t[16]; tyg_addr pat_s; } FmtPrep;
-
-static void fmt_eval(FmtPrep *fp, u32 first) {
-	/* nested builtins reuse bargs, so work on a copy */
-	fp->first = first; fp->n = bnargs;
-	memcpy(fp->args, bargs, sizeof fp->args);
-	u32 pat = fp->args[first];
-	if (NK(pat) != N_STR) { fp->pat_s = str_arg(pat); return; }
-	/* every argument is evaluated, left to right, before anything is printed, so a
-	   panicking argument never leaves half a line behind */
-	for (u32 k = first + 1; k < fp->n && k < 16; k++) {
-		fp->held_t[k] = vtype(fp->args[k]);
-		fp->held[k] = temp(fp->held_t[k]);
-		store(fp->held[k], gen_value(fp->args[k]), fp->held_t[k]);
-	}
-}
-
-static void fmt_emit(FmtPrep *fp) {
-	u32 first = fp->first, bnargs = fp->n;
-	u32 pat = fp->args[first];
-	if (NK(pat) != N_STR) {
-		tyg_addr s = fp->pat_s;
-		rtcall("rt_put_str", 'v', "pl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
+	if (op == NONE) return;
+	if (op == PR_NAME) {
+		if (ty->kind != TY_UNION && ty->kind != TY_ERRSET) { put_lit(ty->name, w); return; }   /* an error or variant struct */
+		tyg_val tag = tyg_load(P, TYG_I32, g.a, 0);
+		tyg_block done = tyg_block_new(P);
+		for (u32 i = 0; i < ty->count; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			i64 tv = ty->kind == TY_ERRSET ? types.v[f.type].tag : i;
+			tyg_block yes = tyg_block_new(P), no = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, tv)), yes, no);
+			tyg_block_set(P, yes);
+			put_lit(f.name, w);
+			tyg_jump(P, done);
+			tyg_block_set(P, no);
+		}
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
 		return;
 	}
-	StrId ps = NA(pat);
-	u32 len = str_len(ps);
-	char *p = xrealloc(NULL, len + 1);
-	memcpy(p, str_of(ps), len + 1);
-	tyg_addr *held = fp->held; TypeId *held_t = fp->held_t;
-	u32 argi = first + 1;
-	char buf[4096]; u32 bl = 0;
-#define FLUSH() do { if (bl) { StrId ss = intern(buf, bl); rtcall("rt_put_str", 'v', "pl", str_ptr(ss), ic(bl)); bl = 0; } } while (0)
-	for (u32 i = 0; i < len; i++) {
-		if (p[i] == '{' && i + 1 < len && p[i + 1] == '{') { if (bl < sizeof buf) buf[bl++] = '{'; i++; continue; }
-		if (p[i] == '}' && i + 1 < len && p[i + 1] == '}') { if (bl < sizeof buf) buf[bl++] = '}'; i++; continue; }
-		if (p[i] == '{') {
-			u32 j = i + 1;
-			while (j < len && p[j] != '}') j++;
-			FLUSH();
-			if (argi < bnargs && argi < 16) {
-				gen_put_value(load(held[argi], held_t[argi]), held_t[argi], p + i + 1, j - i - 1);
-				argi++;
-			}
-			i = j;
-			continue;
-		}
-		if (bl < sizeof buf) buf[bl++] = p[i];
-		if (bl == sizeof buf) FLUSH();
+	Sig *sg = &sigs.v[decls.v[op].aux];
+	TypeId pt = sparams.v[sg->pstart].type;
+	if (type_is_int(t) && t != pt) g = gv_val(num_convert(g.v, t, pt));
+	else if (ty->kind == TY_PTR) { tyg_addr h = temp(pt); tyg_store(P, TYG_I64, h, g.v, 0); g = gv_mem(h); }   /* Hex(v = p) */
+	/* a String is passed as the Str its first two words are */
+	call_fmt(op, g, pt, w);
+}
+
+/* print, println, eprintln, fmt and panic */
+static GV gen_print(u32 n, int bi, u32 *A, u32 na, u32 tok) {
+	u32 rec = node_aux[n];
+	tyg_addr w = temp(pr_writer_type);
+	if (bi == BI_FMT || bi == BI_PANIC) {
+		tyg_arg arg; memset(&arg, 0, sizeof arg); arg.val = ic(64);
+		tyg_call(P, sig_of(decls.v[pr_buffer_decl].aux), tyg_direct(dsym[pr_buffer_decl]), &arg, 1, NULL, &w);
+	} else tyg_store(P, TYG_I32, w, tyg_iconst(P, TYG_I32, bi == BI_EPRINTLN ? 2 : 1), 0);   /* Writer.Stdout, Writer.Stderr */
+	/* every argument is evaluated before anything is written, so a panicking one leaves no half line */
+	tyg_addr held[32]; TypeId ht[32];
+	for (u32 i = 0; i < na; i++) {
+		ht[i] = vtype(A[i]);
+		held[i] = temp(ht[i]);
+		store(held[i], gen_value(A[i]), ht[i]);
 	}
-	FLUSH();
-	free(p);
-#undef FLUSH
+	for (u32 i = 0; i < na; i++) put_value(load(held[i], ht[i]), ht[i], extra.v[rec + 1 + na + i], w);
+	if (bi == BI_PRINTLN || bi == BI_EPRINTLN) put_lit(intern_c("\n"), w);
+	u32 off = types.v[pr_writer_type].payload_off;
+	if (bi == BI_FMT) return gv_mem(addr_off(w, off));
+	if (bi == BI_PANIC) {
+		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, addr_off(w, off), 0), tyg_load(P, TYG_I64, addr_off(w, off + 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_unreachable(P);
+		return gv_val(0);
+	}
+	rtcall("rt_out_end", 'v', "");
+	return gv_val(0);
 }
 
 static const char *math_fn(int bi, int f32) {
@@ -2269,8 +2236,8 @@ static GV gen_sort(u32 *A, u32 na, u32 tok) {
 static GV gen_builtin(u32 n, int bi) {
 	u32 rec = node_aux[n];
 	bnargs = extra.v[rec];
-	for (u32 i = 0; i < bnargs && i < 16; i++) bargs[i] = extra.v[rec + 1 + i];
-	u32 A[16]; u32 na = bnargs; memcpy(A, bargs, sizeof A);
+	for (u32 i = 0; i < bnargs && i < 32; i++) bargs[i] = extra.v[rec + 1 + i];
+	u32 A[32]; u32 na = bnargs; memcpy(A, bargs, sizeof A);
 	TypeId rt = node_type[n];
 	u32 tok = NT(n);
 	switch (bi) {
@@ -2603,25 +2570,7 @@ static GV gen_builtin(u32 n, int bi) {
 		rtcall("rt_str_trim", 'v', "p", rp);
 		return gv_mem(r);
 	}
-	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: {
-		FmtPrep fp; fmt_eval(&fp, 0);
-		if (bi == BI_EPRINTLN) rtcall("rt_sink_stderr", 'v', "");
-		fmt_emit(&fp);
-		if (bi != BI_PRINT) rtcall("rt_put_str", 'v', "pl", cstr("\n"), ic(1));
-		rtcall("rt_sink_end", 'v', "");
-		return gv_val(0);
-	}
-	case BI_FMT: case BI_PANIC: {
-		FmtPrep fp; fmt_eval(&fp, 0);
-		tyg_addr s = temp(T_STRING_ID);
-		rtcall("rt_sink_string", 'v', "p", tyg_addr_of(P, s));
-		fmt_emit(&fp);
-		rtcall("rt_sink_end", 'v', "");
-		if (bi == BI_FMT) return gv_mem(s);
-		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
-		tyg_unreachable(P);
-		return gv_val(0);
-	}
+	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: case BI_FMT: case BI_PANIC: return gen_print(n, bi, A, na, tok);
 	case BI_ASSERT: {
 		tyg_val c = gen_value(A[0]).v;
 		tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);

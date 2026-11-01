@@ -392,62 +392,47 @@ static void owrite(const void *p, size_t n) {
 	memcpy(obuf + olen, p, n); olen += n;
 }
 
-/* A sink is stdout, stderr, or a String being built at the top of the current arena. */
-typedef struct { u64 ptr; i64 len, cap; } RtString;
-#define SPTR(s) ((u8 *)(uintptr_t)(s)->ptr)
-static TLS int sink_kind;          /* 0 stdout, 1 stderr, 2 string */
-static TLS RtString *sink_str;
-
 /* While threads run, each print call collects its text here and hands it over whole under
  * out_lock, so lines from different threads interleave but never mix. */
 static int threads_live;          /* threads spawned and not joined yet */
 #ifdef __wasm__
 static int multi(void) { return 0; }
-static void tput(const void *p, size_t n) { (void)p; (void)n; }
+static void tput(int fd, const void *p, size_t n) { (void)fd; (void)p; (void)n; }
 static void tflush(void) {}
 #else
 #include <pthread.h>
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
 static TLS char tbuf[4096];
 static TLS size_t tlen;
+static TLS int tfd = 1;           /* the stream the collected text is for */
 static int multi(void) { return __atomic_load_n(&threads_live, __ATOMIC_ACQUIRE) > 0; }
-static void temit(const void *p, size_t n) {
-	if (sink_kind == 0) owrite(p, n);
+static void temit(int fd, const void *p, size_t n) {
+	if (fd == 1) owrite(p, n);
 	else { oflush(); plat_write(2, p, n); }
 }
 static void tflush(void) {
 	if (!tlen) return;
 	pthread_mutex_lock(&out_lock);
-	temit(tbuf, tlen);
+	temit(tfd, tbuf, tlen);
 	pthread_mutex_unlock(&out_lock);
 	tlen = 0;
 }
-static void tput(const void *p, size_t n) {
+static void tput(int fd, const void *p, size_t n) {
+	if (fd != tfd) { tflush(); tfd = fd; }
 	if (tlen + n > sizeof tbuf) tflush();
-	if (n > sizeof tbuf) { pthread_mutex_lock(&out_lock); temit(p, n); pthread_mutex_unlock(&out_lock); return; }
+	if (n > sizeof tbuf) { pthread_mutex_lock(&out_lock); temit(fd, p, n); pthread_mutex_unlock(&out_lock); return; }
 	memcpy(tbuf + tlen, p, n); tlen += n;
 }
 #endif
 
-static void sink_write(const void *p, size_t n) {
-	if (sink_kind == 2) {
-		/* the string sits at the top of the arena and grows in place */
-		plat_commit(SPTR(sink_str) + sink_str->len, SPTR(sink_str) + sink_str->len + n);
-		memcpy(SPTR(sink_str) + sink_str->len, p, n);
-		sink_str->len += (i64)n;
-		A->bump[A->depth] = SPTR(sink_str) + sink_str->len;
-	} else if (multi()) tput(p, n);
-	else if (sink_kind == 0) owrite(p, n);
-	else { oflush(); plat_write(2, p, n); }
+/* text for stdout (1) or stderr (2), from std/string's Writer */
+void rt_out(i64 fd, const u8 *p, i64 n) {
+	if (multi()) tput((int)fd, p, (size_t)n);
+	else if (fd == 1) owrite(p, (size_t)n);
+	else { oflush(); plat_write(2, p, (size_t)n); }
 }
-void rt_sink_stdout(void) { sink_kind = 0; }
-void rt_sink_stderr(void) { sink_kind = 1; }
-void rt_sink_string(RtString *s) { sink_kind = 2; sink_str = s; s->ptr = (u64)(uintptr_t)A->bump[A->depth]; s->len = 0; s->cap = 0; }
-void rt_sink_end(void) {
-	if (sink_kind == 2) sink_str->cap = sink_str->len;
-	else tflush();
-	sink_kind = 0;
-}
+/* a print call is over: its text is handed over whole */
+void rt_out_end(void) { tflush(); }
 /* the first thread to panic or exit owns the output from then on; the others stop where they are */
 static void out_final(void) {
 #ifndef __wasm__
@@ -459,7 +444,7 @@ static void out_final(void) {
 #endif
 	if (multi()) {
 		pthread_mutex_lock(&out_lock);
-		if (tlen) { temit(tbuf, tlen); tlen = 0; }
+		if (tlen) { temit(tfd, tbuf, tlen); tlen = 0; }
 	}
 #endif
 	oflush();
@@ -594,18 +579,15 @@ i64 rt_fmt_f32(float v, u8 *b) {
 	return fmt_decimal(neg, d, k, (char *)b);
 }
 
-void rt_put_str(const u8 *p, i64 n) { sink_write(p, (size_t)n); }
-void rt_put_i64(i64 v) { char b[32]; sink_write(b, (size_t)fmt_i64(v, b)); }
-void rt_put_u64(u64 v) { char b[32]; sink_write(b, (size_t)fmt_u64(v, b)); }
-void rt_put_f64(double v, i64 prec) { u8 b[512]; sink_write(b, (size_t)rt_fmt_f64(v, prec, b)); }
-void rt_put_f32(float v) { u8 b[64]; sink_write(b, (size_t)rt_fmt_f32(v, b)); }
-void rt_put_bool(i64 v) { if (v) sink_write("true", 4); else sink_write("false", 5); }
-void rt_put_hex(u64 v) {
-	char b[24]; int n = 0; char t[20]; int k = 0;
+/* digits into b, for std/string's op_fmt of int and u64 */
+i64 rt_fmt_i64(i64 v, u8 *b) { return fmt_i64(v, (char *)b); }
+i64 rt_fmt_u64(u64 v, u8 *b) { return fmt_u64(v, (char *)b); }
+i64 rt_fmt_hex(u64 v, u8 *b) {
+	char t[20]; int k = 0, n = 0;
 	do { t[k++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
 	b[n++] = '0'; b[n++] = 'x';
-	while (k) b[n++] = t[--k];
-	sink_write(b, (size_t)n);
+	while (k) b[n++] = (u8)t[--k];
+	return n;
 }
 
 static void err_write(const char *s, size_t n) { plat_write(2, s, n); }
