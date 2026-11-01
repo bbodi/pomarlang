@@ -514,14 +514,16 @@ literal; a `--flag` no `build::flag` asks for is a warning. Code that only compi
 OS's file (see Modules): both arms of the `if` must compile everywhere. A block handed to an inline function
 whose only call of it sits in a dead arm is dead too, so the functions only that block calls are not compiled.
 
-`std/log` (`import "std/log"`) prints a level, the caller's file and line, and the message to stderr, the level
-in color when stderr is a terminal (not with `NO_COLOR` set or `TERM=dumb`):
+`std/log` (`import "std/log"`) prints the local time, a level, the caller's file and line, and the message to
+stderr, the level in color when stderr is a terminal (not with `NO_COLOR` set or `TERM=dumb`):
 
 ```
 log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: in --release the block is gone, and what only it calls
-log::info("listening")                             // INFO  main.pmr:8 listening
+log::info("listening")                             // 14:03:07.124 INFO  main.pmr:8 listening
 log::warn(fmt("retry {} of {}", i, max))           // WARN, in yellow
 log::fail(fmt("{} is gone", path))                 // ERROR, in red (error is a keyword)
+log::set_level(log::Level.Warn)                    // Debug Info Warn Error Off; LOG_LEVEL=warn does the same, this wins
+log::set_time(false)                               // no time: output that must not change between runs
 ```
 
 ## Testing
@@ -685,6 +687,8 @@ let took = time::now() - start                // Duration; or start.elapsed()
 println("{}", took)                           // 1.52ms: ns, us, ms or s, up to three decimals
 if took > time::from_ms(16) { }               // from_nanos from_us from_ms from_secs(f64); + - * k / k == < ...
 took.nanos()  took.us()  took.ms()  took.secs()
+time::unix_nanos()                            // the wall clock: ns since 1970 UTC; it jumps when the clock is set
+time::utc_offset()                            // seconds local time is ahead of UTC now: 3600 in Berlin in winter
 ```
 
 `std/process` (`import "std/process"`): run other programs, after Go's `exec.Cmd` and Rust's `Child`. No

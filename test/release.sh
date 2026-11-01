@@ -4,6 +4,7 @@
 # If test/release/<name>.aborts exists the program must exit nonzero instead (stdout
 # still compared), and every nonblank line of <name>.stderr must be in its stderr, and no
 # line of <name>.nostderr may be. Extra build flags (--stack-trace) go in <name>.flags.
+# No line of <name>.nobin may be in the program's file: code the build must leave out.
 # Prints failures, then a last line "N passed, M failed".
 cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"   # FLAGS and RUN as in run.sh
@@ -50,6 +51,14 @@ for f in test/release/*.pmr; do
 				echo "FAIL $f: stderr has: $unwanted"; bad=1
 			fi
 		done < "test/release/$name.nostderr"
+	fi
+	if [ -f "test/release/$name.nobin" ]; then
+		while IFS= read -r unwanted; do
+			case "$unwanted" in *[![:space:]]*) ;; *) continue ;; esac
+			if grep -aqF -- "$unwanted" "$tmp/$name"*; then
+				echo "FAIL $f: the program holds: $unwanted"; bad=1
+			fi
+		done < "test/release/$name.nobin"
 	fi
 	if [ $bad = 1 ]; then fail=$((fail+1)); continue; fi
 	pass=$((pass+1))

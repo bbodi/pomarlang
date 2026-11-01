@@ -2,6 +2,7 @@
 // An Instant is a point on the clock, a Duration a length of time; both hold whole nanoseconds, so the
 // difference of two Instants loses nothing, and a Duration prints itself in the unit that fits. The clock
 // is the one os::now reads (seconds, as an f64): use that for a plain number, this for arithmetic and output.
+// unix_nanos and utc_offset are the wall clock and the time zone, for dates and log lines.
 //
 //     let start = time::now()
 //     work()
@@ -15,6 +16,12 @@
 import "std/strings"
 
 #link("rt_now_ns") extern fn rt_now_ns() -> int
+
+// The wall clock: nanoseconds since 1970-01-01 UTC. Setting the system clock moves it; measure with now().
+pub fn unix_nanos() -> int { return wall_nanos() }
+
+// How many seconds local time is ahead of UTC right now: 3600 in Berlin in winter, -18000 in New York.
+pub fn utc_offset() -> int { return zone_offset() }
 
 // A point on the monotonic clock. Only the difference of two means anything; it is not a date.
 pub struct Instant { n: int }

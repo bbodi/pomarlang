@@ -171,6 +171,8 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 		host_arg_len(i) { return BigInt(args[Number(i)].length); },
 		host_arg_copy(i, dst) { u8().set(args[Number(i)], Number(dst)); },
 		host_now() { return io.now(); },
+		host_wall_ms() { return Date.now(); },
+		host_utc_offset() { return BigInt(-new Date().getTimezoneOffset() * 60); },
 		host_web_detach() { if (io.detach) throw new Detach(); return 0n; },
 		sqrt: Math.sqrt, sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin, acos: Math.acos,
 		atan: Math.atan, atan2: Math.atan2, floor: Math.floor, ceil: Math.ceil, round: Math.round,

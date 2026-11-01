@@ -3,36 +3,81 @@
 //     log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: --release drops it, block and all
 //     log::info("listening")
 //     log::warn(fmt("retry {} of {}", i, max))
-//     log::fail(fmt("{} is gone", path))           // error is a keyword
+//     log::fail(fmt("{} is gone", path))                 // error is a keyword
 //
-// prints
+// prints the local time, the level, the caller's file and line, and the message:
 //
-//     DEBUG main.pmr:12 frame 3 took 4ms
-//     INFO  main.pmr:13 listening
+//     14:03:07.123 DEBUG main.pmr:12 frame 3 took 4ms
+//     14:03:07.124 INFO  main.pmr:13 listening
 //
-// with the level in color and the place dim. Color is off when stderr is a file or a pipe, and when
-// NO_COLOR is set (no-color.org) or TERM is dumb. debug takes a block so that in --release nothing of it
-// is left: not the message, not the functions only it calls.
+// with the level in color and the rest of the prefix dim. Color is off when stderr is a file or a pipe,
+// and when NO_COLOR is set (no-color.org) or TERM is dumb. debug takes a block so that in --release
+// nothing of it is left: not the message, not the functions only it calls.
+//
+// The level shown is chosen when the program runs: LOG_LEVEL=debug, info, warn, error or off in the
+// environment, or set_level, which wins. Lower levels print nothing; the default shows them all.
 
 import "std/build"
 import "std/os"
+import "std/strings"
+import "std/time"
 
-// A message only a debug build prints. The block makes the text; in --release it never runs.
+// How much to print: a level shows itself and everything more severe. Off shows nothing.
+pub union Level { Debug, Info, Warn, Error, Off }
+
+// A message only a debug build prints. The block makes the text; in --release it never runs, and
+// below the level it is not called.
 pub fn debug(msg: #block() -> Str, loc: SourceLoc = #here) {
-    if build::DEBUG then put("DEBUG", "36", msg(), loc)
+    if build::DEBUG {
+        if shown(0) then put(0, msg(), loc)
+    }
 }
 
 // A message every build prints.
-pub fn info(msg: Str, loc: SourceLoc = #here) { put("INFO ", "32", msg, loc) }
+pub fn info(msg: Str, loc: SourceLoc = #here) { if shown(1) then put(1, msg, loc) }
 
 // Something wrong that the program goes on from.
-pub fn warn(msg: Str, loc: SourceLoc = #here) { put("WARN ", "33", msg, loc) }
+pub fn warn(msg: Str, loc: SourceLoc = #here) { if shown(2) then put(2, msg, loc) }
 
 // Something failed.
-pub fn fail(msg: Str, loc: SourceLoc = #here) { put("ERROR", "1;31", msg, loc) }
+pub fn fail(msg: Str, loc: SourceLoc = #here) { if shown(3) then put(3, msg, loc) }
 
-// 0 not asked yet, 1 color, 2 plain
-static mut color_state = 0
+// Shows `level` and above from now on, whatever LOG_LEVEL says.
+pub fn set_level(level: Level) { set min_rank = rank(level) }
+
+// Whether lines start with the time (on at first). Off for output that must not change between runs.
+pub fn set_time(on: bool) { set time_on = on }
+
+static NAMES  = ["DEBUG", "INFO ", "WARN ", "ERROR"]
+static LEVELS = ["DEBUG", "INFO", "WARN", "ERROR", "OFF"]   // LOG_LEVEL's words, in any case
+static COLORS = ["36", "32", "33", "1;31"]                  // cyan, green, yellow, bold red
+
+static mut min_rank    = -1   // -1: LOG_LEVEL not read yet
+static mut time_on     = true
+static mut color_state = 0    // 0 not asked yet, 1 color, 2 plain
+
+fn rank(level: Level) -> int {
+    if level as Level.{
+        Debug then { return 0 }
+        Info  then { return 1 }
+        Warn  then { return 2 }
+        Error then { return 3 }
+        Off   then { return 4 }
+    }
+}
+
+fn shown(r: int) -> bool {
+    if min_rank < 0 {
+        set min_rank = 0
+        if let v = os::getenv("LOG_LEVEL") {
+            let u = strings::to_upper(v)
+            for i in 0..5 {
+                if LEVELS[i] == u then set min_rank = i
+            }
+        }
+    }
+    return r >= min_rank
+}
 
 fn color() -> bool {
     if color_state == 0 {
@@ -45,10 +90,41 @@ fn color() -> bool {
     return color_state == 1
 }
 
-fn put(level: Str, sgr: Str, msg: Str, loc: SourceLoc) {
+// hh:mm:ss.mmm in local time, and a space; nothing with the time off
+fn stamp() -> String {
+    if not time_on then return fmt("")
+    let ms = (time::unix_nanos() / 1000000) + (time::utc_offset() * 1000)
+    let day = ((ms % 86400000) + 86400000) % 86400000
+    let h = day / 3600000
+    let m = (day / 60000) % 60
+    let s = (day / 1000) % 60
+    return fmt(
+        "{}{}:{}{}:{}{}.{}{}{} ",
+        h / 10,
+        h % 10,
+        m / 10,
+        m % 10,
+        s / 10,
+        s % 10,
+        (day % 1000) / 100,
+        (day % 100) / 10,
+        day % 10,
+    )
+}
+
+fn put(r: int, msg: Str, loc: SourceLoc) {
+    let t = stamp()
     if color() {
-        eprintln("\x1b[{}m{}\x1b[0m \x1b[2m{}:{}\x1b[0m {}", sgr, level, loc.file, loc.line, msg)
+        eprintln(
+            "\x1b[2m{}\x1b[0m\x1b[{}m{}\x1b[0m \x1b[2m{}:{}\x1b[0m {}",
+            t,
+            COLORS[r],
+            NAMES[r],
+            loc.file,
+            loc.line,
+            msg,
+        )
     } else {
-        eprintln("{} {}:{} {}", level, loc.file, loc.line, msg)
+        eprintln("{}{} {}:{} {}", t, NAMES[r], loc.file, loc.line, msg)
     }
 }
