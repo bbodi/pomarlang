@@ -89,6 +89,10 @@ TypeId tfield_type(TypeId st, StrId name, u32 *offset, int *index);
 
 /* pomar test: the build has no fn main to run; the entry runs the test_ functions of the _test files */
 extern int test_build;
+extern const char **build_flags;   /* --flag names, for build::flag */
+extern u32 n_build_flags;
+extern VecU32 build_flags_asked;
+int build_flag_call(u32 n);   /* a checked build::flag("name") call: 1 when --flag name was given */   /* the names build::flag calls ask for, StrIds: a --flag none asks for is a warning */
 extern VecU32 test_decls;
 
 /* ---- declarations ---- */
@@ -156,6 +160,7 @@ enum {
 	BI_WEB_RUN,
 	/* std/thread.pmr */
 	BI_THREAD_SPAWN, BI_THREAD_JOIN, BI_CHAN_MAKE, BI_CHAN_SEND, BI_CHAN_RECV, BI_CHAN_TRY_RECV, BI_CHAN_CLOSE, BI_CHAN_LEN, BI_CHAN_EACH,
+	BI_BUILD_FLAG,   /* build::flag("name"): a constant */
 	BI_COUNT
 };
 extern const char *bi_names[];
@@ -179,6 +184,8 @@ enum {
 	C_FNADDR = 1 << 21, /* an identifier naming a function, used as a value: its address */
 	C_FNCALL = 1 << 22, /* a call through a *fn value: the callee is NA(n), aux = the argument record */
 	C_FOLD = 1 << 20, /* an untyped constant expression folded to one value: aux = index into nums */
+	C_IF_THEN = 1 << 23, /* an if on a build constant (std/build) that is true: only the then-arm is made */
+	C_IF_ELSE = 1 << 24, /* ... that is false: only the else-arm */
 };
 extern u32 *node_type;    /* type of the expression */
 extern u32 *node_ref;     /* resolved decl, or builtin id */

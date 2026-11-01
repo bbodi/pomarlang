@@ -41,6 +41,7 @@ const char *bi_names[] = {
 	"mem::used", "mem::peak", "mem::allocs", "mem::depth",
 	"#web_run",
 	"#thread_spawn", "#thread_join", "#chan_make", "#chan_send", "#chan_recv", "#chan_try_recv", "#chan_close", "#chan_len", "#chan_each",
+	"#build_flag",
 };
 static StrId bi_ids[BI_COUNT];
 static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
@@ -372,6 +373,65 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 	return t;
 }
 
+/* ---- build constants (std/build) ---- */
+VecU32 build_flags_asked;
+static int flag_on(StrId f) {
+	for (u32 i = 0; i < n_build_flags; i++) if (!strcmp(build_flags[i], str_of(f))) return 1;
+	return 0;
+}
+/* a checked build::flag("name") call: its value */
+int build_flag_call(u32 n) {
+	u32 a = NK(n) == N_DOTCALL ? NA(n) : extra.v[NB(n)] ? extra.v[NB(n) + 1] : NONE;
+	return a != NONE && NK(a) == N_STR && flag_on(NA(a));
+}
+
+/* A compile-time bool: true, false, a non-mut static whose initializer is one (std/build's are), a
+   build::flag("name") call, or those joined by not, and, or. 1 or 0, or -1 when n is not one. A checked
+   name goes by its node_ref; an unchecked one (a fixed array's length) is looked up in module m. Only the
+   left side of and/or may decide alone: `f() and false` still calls f. */
+static COLD int const_bool(u32 m, u32 n, int depth) {
+	switch (NK(n)) {
+	case N_BOOL: return NX(n) != 0;
+	case N_IDENT: case N_QUAL: {
+		if (depth >= 8 || (node_cfl[n] & C_BUILTIN)) return -1;
+		int d = (int)node_ref[n];
+		if (node_ref[n] == NONE) {
+			u32 dm = m;
+			if (NK(n) == N_QUAL && (dm = qual_module(m, NA(n))) == NONE) return -1;
+			StrId name = NK(n) == N_QUAL ? NB(n) : NA(n);
+			d = module_lookup(dm, name);
+			if (d < 0 && parsed_use) d = NK(n) == N_IDENT ? use_lookup(m, name, NONE) : -1;
+		}
+		if (d < 0 || decls.v[d].kind != D_STATIC || (NF(decls.v[d].node) & F_MUT)) return -1;
+		return const_bool(decls.v[d].mod, NA(decls.v[d].node), depth + 1);
+	}
+	case N_UN: {
+		if (NX(n) != T_NOT) return -1;
+		int v = const_bool(m, NA(n), depth);
+		return v < 0 ? -1 : !v;
+	}
+	case N_BIN: {
+		if (NX(n) != T_AND && NX(n) != T_OR) return -1;
+		int a = const_bool(m, NA(n), depth);
+		if (a < 0) return -1;
+		return a == (NX(n) == T_OR) ? a : const_bool(m, NB(n), depth);
+	}
+	case N_CALL: {
+		if (node_cfl[n] & C_BUILTIN) return node_ref[n] == BI_BUILD_FLAG ? build_flag_call(n) : -1;
+		u32 c = NA(n), rec = NB(n);
+		if (node_ref[c] != NONE || NK(c) != N_QUAL || extra.v[rec] != 1 || NK(extra.v[rec + 1]) != N_STR) return -1;
+		u32 dm = qual_module(m, NA(c));
+		if (dm == NONE || !mods.v[dm].is_std || strcmp(str_of(mods.v[dm].std_name), "build") || strcmp(str_of(NB(c)), "flag")) return -1;
+		return flag_on(NA(extra.v[rec + 1]));
+	}
+	}
+	return -1;
+}
+
+/* the node ranges of if-arms a build constant rules out: prune_fns reaches no function from them */
+static VecU32 dead_nodes;   /* lo, hi pairs */
+static int have_build;      /* the program imports std/build: only then does an if fold, so others pay nothing */
+
 /* A compile-time integer: a literal, an ALL_CAPS constant (a non-mut static whose initializer is one, here
    or in module m's imports), or those joined by + - * / % << >> & | ^ and unary -. Returns 0 when n is not
    one, with *bad at the offending node. */
@@ -394,6 +454,12 @@ static int const_int(u32 m, u32 n, int depth, i64 *out, u32 *bad) {
 		if (d < 0 || decls.v[d].kind != D_STATIC || (NF(decls.v[d].node) & F_MUT)) return 0;
 		if (depth == 0) visible((u32)d, NT(n));
 		return const_int(decls.v[d].mod, NA(decls.v[d].node), depth + 1, out, bad);
+	}
+	case N_IF: {   /* if build::WASM then 1024 else 65536 */
+		u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+		int c = const_bool(m, NA(n), depth);
+		if (c < 0 || els == NONE) return 0;
+		return const_int(m, c ? then : els, depth, out, bad);
 	}
 	case N_UN: {
 		i64 v;
@@ -541,12 +607,12 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 /* ---- collection ---- */
 
 /* the std files that declare builtins, by name */
-enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_OTHER };
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_BUILD, SK_OTHER };
 static int std_kind(u32 mi) {
 	if (!mods.v[mi].is_std) return SK_NONE;
-	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread"};
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread", "build"};
 	const char *n = str_of(mods.v[mi].std_name);
-	for (int i = 0; i < 9; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	for (int i = 0; i < 10; i++) if (!strcmp(n, names[i])) return SK_STR + i;
 	return SK_OTHER;
 }
 
@@ -582,6 +648,7 @@ static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
 	if (sk == SK_WEB) return !strcmp(nm, "run") ? BI_WEB_RUN : 0;
+	if (sk == SK_BUILD) { have_build = 1; return !strcmp(nm, "flag") ? BI_BUILD_FLAG : 0; }   /* std/build is loaded */
 	if (sk == SK_THREAD) {
 		static const struct { const char *n; int bi; } th[] = {
 			{"spawn", BI_THREAD_SPAWN}, {"join", BI_THREAD_JOIN}, {"make", BI_CHAN_MAKE}, {"send", BI_CHAN_SEND}, {"recv", BI_CHAN_RECV},
@@ -3575,6 +3642,20 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = T_BOOL_ID;
 		break;
 	}
+	case BI_BUILD_FLAG: {
+		/* a constant; the name is a literal, so every flag the program asks for is known */
+		if (!argc_is(n, 1, "build::flag")) return set_type(n, T_BAD_ID);
+		check_value(A[0], T_STR_ID, MV_BORROW);
+		if (NK(A[0]) != N_STR) error_at(NT(A[0]), "build::flag takes a string literal, the name given to --flag");
+		else {
+			StrId f = NA(A[0]);
+			u32 k = 0;
+			while (k < build_flags_asked.n && build_flags_asked.v[k] != f) k++;
+			if (k == build_flags_asked.n) vpush(build_flags_asked, f);
+		}
+		r = T_BOOL_ID;
+		break;
+	}
 	case BI_MEM_USED: case BI_MEM_PEAK: case BI_MEM_ALLOCS: case BI_MEM_DEPTH: {
 		/* the arena counters: no arguments, an int, no mark */
 		if (!argc_is(n, 0, nm)) return set_type(n, T_BAD_ID);
@@ -3775,9 +3856,35 @@ static int is_untyped(u32 b) {
 	return is_lit(b);
 }
 
+/* an if-arm a build constant rules out: the nodes checking it makes are dead too */
+static COLD TypeId check_dead_arm(u32 arm, TypeId exp, int as_value) {
+	u32 lo = nodes.n;
+	TypeId t = check_branch(arm, exp, as_value);
+	if (nodes.n > lo) { vpush(dead_nodes, lo); vpush(dead_nodes, nodes.n); }
+	return t;
+}
+#define check_arm(arm, dead, exp, as_value) ((arm) == (dead) ? check_dead_arm(arm, exp, as_value) : check_branch(arm, exp, as_value))
+
+/* An if on a build constant: gen makes only the live arm, and the dead arm's parsed nodes reach no function.
+   The parser makes a node after its children, cond then then then else, so they are one run. Returns the
+   dead arm, or NONE. */
+static COLD u32 fold_if(u32 n) {
+	u32 c = NA(n), then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+	int k = NK(c);
+	if (!(k == N_QUAL || k == N_BOOL || (k == N_UN && NX(c) == T_NOT) || (k == N_BIN && (NX(c) == T_AND || NX(c) == T_OR)) ||
+		(k == N_IDENT && node_ref[c] < decls.n && decls.v[node_ref[c]].kind == D_STATIC) || (k == N_CALL && node_ref[c] == BI_BUILD_FLAG && (node_cfl[c] & C_BUILTIN)))) return NONE;
+	int fold = const_bool(cur_mod, c, 0);
+	if (fold < 0) return NONE;
+	node_cfl[n] |= fold ? C_IF_THEN : C_IF_ELSE;
+	u32 dead = fold ? els : then;
+	if (dead != NONE) { vpush(dead_nodes, fold ? then + 1 : NA(n) + 1); vpush(dead_nodes, dead + 1); }
+	return dead;
+}
+
 static TypeId check_if(u32 n, TypeId exp, int as_value) {
 	check_value(NA(n), T_BOOL_ID, MV_BORROW);
 	u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+	u32 dead = have_build ? fold_if(n) : NONE;   /* on a build constant both arms are still checked */
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
 	Acc acc = {0};
@@ -3787,17 +3894,17 @@ static TypeId check_if(u32 n, TypeId exp, int as_value) {
 	int swap = free_ty && is_untyped(then) && !is_untyped(els);
 	TypeId tt, te = T_NOTHING_ID;
 	if (!swap) {
-		tt = check_branch(then, exp, as_value);
+		tt = check_arm(then, dead, exp, as_value);
 		acc_add(&acc, limit, NT(n), "the then-branch");
 		snap_restore(s0); reach = r0;
-		if (els != NONE) te = check_branch(els, free_ty && is_untyped(els) && !is_untyped(then) && type_is_num(tt) ? tt : exp, as_value);
+		if (els != NONE) te = check_arm(els, dead, free_ty && is_untyped(els) && !is_untyped(then) && type_is_num(tt) ? tt : exp, as_value);
 		else if (as_value) error_at(NT(n), "if used as a value needs an else");
 		acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), els != NONE ? "the else-branch" : "the missing else");
 	} else {
-		te = check_branch(els, exp, as_value);
+		te = check_arm(els, dead, exp, as_value);
 		acc_add(&acc, limit, NT(els), "the else-branch");
 		snap_restore(s0); reach = r0;
-		tt = check_branch(then, type_is_num(te) ? te : exp, as_value);
+		tt = check_arm(then, dead, type_is_num(te) ? te : exp, as_value);
 		acc_add(&acc, limit, NT(n), "the then-branch");
 	}
 	snap_free(&s0);
@@ -5194,8 +5301,14 @@ void prune_fns(void) {
 	#undef ADD_IV
 	u8 *live = xcalloc(nd + 1);
 	VecU32 work = {0};
+	/* the arms a build constant rules out reach nothing */
+	u8 *dead = NULL;
+	if (dead_nodes.n) {
+		dead = xcalloc(nn + 1);
+		for (u32 i = 0; i + 1 < dead_nodes.n; i += 2) if (dead_nodes.v[i] < dead_nodes.v[i + 1] && dead_nodes.v[i + 1] <= nn) memset(dead + dead_nodes.v[i], 1, dead_nodes.v[i + 1] - dead_nodes.v[i]);
+	}
 	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
-		if (r_ < nd && !live[r_] && !(node_cfl[k_] & C_BUILTIN) && decls.v[r_].kind == D_FN) { live[r_] = 1; vpush(work, r_); } } while (0)
+		if (r_ < nd && !live[r_] && !(node_cfl[k_] & C_BUILTIN) && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
@@ -5208,7 +5321,7 @@ void prune_fns(void) {
 	u32 o = 0;
 	for (u32 i = 0; i < fn_order.n; i++) if (live[fn_order.v[i]]) fn_order.v[o++] = fn_order.v[i];
 	fn_order.n = o;
-	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v);
+	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v); free(dead);
 }
 
 void check_program(void) {

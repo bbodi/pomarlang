@@ -735,7 +735,7 @@ static u32 f_primary(void) {
 			return endc(m);
 		}
 		if (!strcmp(d, "#sizeof")) { put(eat()); put(eatk(T_LPAREN)); put(f_type()); put(eatk(T_RPAREN)); return endc(m); }
-		if (!strcmp(d, "#embed")) { put(eat()); put(eatk(T_LPAREN)); put(eatk(T_STR)); put(eatk(T_RPAREN)); return endc(m); }
+		if (!strcmp(d, "#embed") || !strcmp(d, "#build")) { put(eat()); put(eatk(T_LPAREN)); put(eatk(T_STR)); put(eatk(T_RPAREN)); return endc(m); }
 		if (!strcmp(d, "#here")) return eat();
 		if (!strcmp(d, "#unsafe")) { put(eat()); put(sp()); put(f_unary()); return endc(m); }
 		fail();

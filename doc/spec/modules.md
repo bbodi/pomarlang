@@ -92,6 +92,43 @@ reads the files of its `--target`.
 Any file name ending in one of the suffixes is a file for that OS:
 `net_unix.pmr` is the unix file of module `net`, never a module of its own.
 
+## 1c. Build constants
+
+`std/build` holds what one build is, as constants the compiler sets:
+`DEBUG`, `RELEASE`, `TEST` (a `pomar test` build), the OS (`LINUX`, `MACOS`,
+`WINDOWS`, `WASM`, `UNIX`), the processor (`CPU_X64`, `CPU_ARM64`), and the
+names `OS` and `ARCH` as `Str`. The OS is the one section 1b reads files for.
+`build::flag("name")` is true when the build was given `--flag name`.
+
+```
+import "std/build"
+
+if build::DEBUG { println("frame {} took {}ms", n, ms) }
+static VERBOSE = build::DEBUG and build::flag("verbose")
+static BUF = if build::WASM then 1024 else 65536   // sizes a [BUF]u8
+```
+
+An `if` whose condition is one of these, a non-mut static made of them, or
+those joined by `not`, `and` and `or`, keeps one arm. The other arm is
+checked like any code, so it cannot rot in the builds that skip it, but no
+code is made for it, and a function only it calls is not compiled. The
+conditions have no effects, so nothing is lost. Only the left side of `and`
+and `or` decides alone: `f() and false` still calls `f`.
+
+This is not C's `#if`. Every file is one program in every build: a field,
+a declaration or code that only compiles on one OS goes in that OS's file
+(1b). A debug-only log line is a function with a block, which costs nothing
+in `--release`:
+
+```
+fn log(body: #block()) { if build::DEBUG then body() }
+log({ println("pos {} {}", x, y) })
+```
+
+A flag is on or off; a value belongs in the program's arguments. The name
+is a string literal, so the compiler knows every flag a program asks for,
+and a `--flag` nothing asks for is a warning, which catches typos.
+
 ## 2. Qualified names
 
 An imported name is qualified with `::`, unless a `use` (2a) brings its
@@ -215,6 +252,9 @@ may call functions. There is no other init hook.
 | `module lib/sys has no file for linux: no sys.pmr, sys_unix.pmr or sys_linux.pmr` | 1b |
 | `family already declared in lib/sys.pmr` | 1b |
 | `tool_windows.pmr is a file for windows, and this build is for linux` | 1b |
+| `build::flag takes a string literal, the name given to --flag` | 1c |
+| `#build is for std/build.pmr: import "std/build" and use build::DEBUG, build::OS, ...` | 1c |
+| `pomar: warning: --flag fast, and no build::flag("fast") asks for it` | 1c |
 | `push is not declared here, write array::push`   | 2 |
 | `no rename for *mut Pool in this module or net/pool` | 3 |
 | `pub fn parse uses private type Lexer`     | 4       |

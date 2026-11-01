@@ -1,0 +1,51 @@
+// std/build: constants of the build, and an if on them keeps one arm
+import "std/build"
+
+static BUF         = if build::WASM then 16 else 64
+static mut table   = [BUF]u8(fill = 0)
+static CHATTY      = build::DEBUG and build::flag("chatty")
+static NOT_RELEASE = not build::RELEASE
+
+fn debug_only() -> int { return 7 }
+fn release_only() -> int { return 9 }
+
+// a log line that costs nothing in --release
+fn log(body: #block()) { if build::DEBUG then body() }
+
+// an arm that returns: the checker sees both arms in every build
+fn pick() -> int {
+    if build::DEBUG { return 1 }
+    return 2
+}
+
+fn main() {
+    println("debug {} release {} test {}", build::DEBUG, build::RELEASE, build::TEST)
+    if build::DEBUG {
+        println("debug arm {}", debug_only())
+    } else {
+        println("release arm {}", release_only())
+    }
+    let mut oses = 0
+    if build::LINUX then set oses += 1
+    if build::MACOS then set oses += 1
+    if build::WINDOWS then set oses += 1
+    if build::WASM then set oses += 1
+    println("one os {}", oses == 1)
+    let named = (eq(build::OS, "linux") and build::LINUX) or
+        (eq(build::OS, "macos") and build::MACOS) or
+        (eq(build::OS, "windows") and build::WINDOWS) or
+        (eq(build::OS, "wasm") and build::WASM)
+    println("os named {}", named)
+    println("unix {}", build::UNIX == (build::LINUX or build::MACOS))
+    let arch = if build::WASM then eq(build::ARCH, "wasm32") and not build::CPU_X64 and not build::CPU_ARM64
+        else (eq(build::ARCH, "x64") and build::CPU_X64) or (eq(build::ARCH, "arm64") and build::CPU_ARM64)
+    println("arch {}", arch)
+    println("buf sized {}", len(&table) == (if build::WASM then 16 else 64))
+    println("flags {} {}", build::flag("chatty"), CHATTY)
+    if NOT_RELEASE and not build::flag("chatty") { println("own constants fold") }
+    let n = if build::RELEASE then 10 else 20
+    println("if value {}", n)
+    println("pick {}", pick())
+    log({ println("logged {}", debug_only()) })
+    if false { println("never") }
+}

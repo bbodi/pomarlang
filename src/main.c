@@ -278,6 +278,26 @@ static Toolchain toolchain(const char *name) {
 /* the OS the program is built for: picks #library names and only = platforms */
 static const char *target_os;
 
+/* what std/build.pmr's #build("key") reads: set before any module is parsed */
+static int build_release, build_wasm;
+static tyg_arch build_arch;
+const char **build_flags;
+u32 n_build_flags;
+int build_value(const char *key, const char **str) {
+	static const char *oses[] = {"linux", "macos", "windows", "wasm"};
+	const char *os = build_wasm ? "wasm" : files_os;
+	if (!strcmp(key, "debug")) return !build_release;
+	if (!strcmp(key, "release")) return build_release;
+	if (!strcmp(key, "test")) return test_build;
+	for (int i = 0; i < 4; i++) if (!strcmp(key, oses[i])) return !strcmp(os, key);
+	if (!strcmp(key, "unix")) return is_unix(os);
+	if (!strcmp(key, "x64")) return !build_wasm && build_arch == TYG_ARCH_X64;
+	if (!strcmp(key, "arm64")) return !build_wasm && build_arch == TYG_ARCH_ARM64;
+	if (!strcmp(key, "os")) { *str = os; return 2; }
+	if (!strcmp(key, "arch")) { *str = build_wasm ? "wasm32" : build_arch == TYG_ARCH_ARM64 ? "arm64" : "x64"; return 2; }
+	return -1;
+}
+
 /* --target: what tinygen writes objects for. Not the host, so zig cc compiles the C and links. */
 typedef struct { const char *name, *os, *zig; tyg_arch arch; tyg_os tos; } Target;
 static const Target targets[] = {
@@ -737,7 +757,7 @@ static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return 
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--flag name] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
 		"         --stack-trace  panics print the call chain (the default in debug builds; free until a panic on native, a few instructions per call on wasm)\n"
 		"         --no-stack-trace  no call chain (the default with --release)\n"
@@ -748,6 +768,7 @@ static void usage(void) {
 		"                        windows-x64: built and linked by zig cc when it is not this machine\n"
 		"         --target web   -o names a folder: name.wasm, pomar.js, index.html (default name-web)\n"
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
+		"         --flag name    build::flag(\"name\") is true (std/build); repeatable\n"
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [build flags]   run the test_ fns of the _test files\n"
 		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n"
@@ -805,6 +826,7 @@ int main(int argc, char **argv) {
 			tgt = &targets[k];
 		}
 		else if (!strcmp(argv[i], "--preload") && i + 1 < argc) preloads[npre++] = argv[++i];
+		else if (!strcmp(argv[i], "--flag") && i + 1 < argc) { build_flags = xrealloc(build_flags, sizeof(char *) * (n_build_flags + 1)); build_flags[n_build_flags++] = argv[++i]; }
 		else if (!strcmp(argv[i], "--os") && i + 1 < argc) os_flag = argv[++i];
 		else if (!strcmp(argv[i], "--run") && i + 1 < argc) run_filter = argv[++i];
 		else if (!strcmp(argv[i], "-v")) verbose = 1;
@@ -839,6 +861,8 @@ int main(int argc, char **argv) {
 		}
 		files_os = os_flag;
 	} else files_os = wasm ? "wasm" : target_os;
+	build_release = release; build_wasm = wasm;
+	build_arch = cross ? cross->arch : tyg_host_target().arch;
 	struct stat sb;
 	StrList test_mods = {0};
 	const char *test_root = NULL;
@@ -902,6 +926,12 @@ int main(int argc, char **argv) {
 	if (n_errors) return 1;
 	check_program();
 	if (wasm && !n_errors && !is_check) check_wasm_ffi();
+	for (u32 i = 0; i < n_build_flags && !n_errors; i++) {
+		StrId f = intern(build_flags[i], (u32)strlen(build_flags[i]));
+		u32 k = 0;
+		while (k < build_flags_asked.n && build_flags_asked.v[k] != f) k++;
+		if (k == build_flags_asked.n) fprintf(stderr, "pomar: warning: --flag %s, and no build::flag(\"%s\") asks for it\n", build_flags[i], build_flags[i]);
+	}
 	double t2 = now_ms();
 	if (n_errors) return 1;
 	/* the tests: "module.test_name" is what the binary is asked for; the name shown drops the module unless another test has the same name */

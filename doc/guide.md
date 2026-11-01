@@ -19,6 +19,7 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar build file.pmr --cc           # debug, but objects from the C compiler instead of tinygen
 ./build/pomar build file.pmr --cc=clang     # pick the C compiler (default: $CC, else cc)
 ./build/pomar build file.pmr --emit-c       # also keep the generated C file
+./build/pomar build file.pmr --flag profile # build::flag("profile") is true, see Build constants
 make wasm                             # also builds the wasm32 runtime
 ./build/pomar run file.pmr --target wasm   # wasm32, run under node
 ./build/pomar build file.pmr --target wasm -o prog.wasm
@@ -492,6 +493,25 @@ names and imports, so `sys.pmr` calls a private `fn family()` that each OS file 
 `import "lib/sys_windows"` is an error; `pomar check file.pmr --os windows` checks another OS's files. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`.
+
+## Build constants
+
+`import "std/build"` gives the build as constants: `build::DEBUG`, `RELEASE`, `TEST`, `LINUX`, `MACOS`, `WINDOWS`,
+`WASM`, `UNIX`, `CPU_X64`, `CPU_ARM64`, and `OS` and `ARCH` as `Str` for printing. An `if` on them keeps one arm:
+the other is still checked, but no code is made for it and the functions only it calls are not compiled.
+
+```
+if build::DEBUG { println("frame {} took {}ms", n, ms) }   // nothing in --release
+println("{} {}", build::OS, build::ARCH)                     // linux x64
+static VERBOSE = build::DEBUG and build::flag("verbose")   // your own constant: an if on it folds too
+static BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
+fn log(body: #block()) { if build::DEBUG then body() }      // log({ println("hit {}", x) }) is free in --release
+if build::flag("profile") { set frames += 1 }               // pomar build . --flag profile
+```
+
+Conditions fold through `not`, `and`, `or` and non-mut statics. A flag is on or off and its name is a string
+literal; a `--flag` no `build::flag` asks for is a warning. Code that only compiles on one OS still goes in that
+OS's file (see Modules): both arms of the `if` must compile everywhere.
 
 ## Testing
 

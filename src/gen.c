@@ -1455,8 +1455,17 @@ static GV gen_if(u32 n, int as_value) {
 	TypeId rt = node_type[n];
 	int val = as_value && has_value_type(rt);
 	tyg_addr res; if (val) res = temp(rt);
-	tyg_val c = gen_value(NA(n)).v;
 	u32 then = extra.v[NB(n)], els = extra.v[NB(n) + 1];
+	if (node_cfl[n] & (C_IF_THEN | C_IF_ELSE)) {   /* a build constant: only the live arm, the condition has no effects */
+		u32 arm = (node_cfl[n] & C_IF_THEN) ? then : els;
+		tyg_block jb = tyg_block_new(P);
+		if (arm != NONE) gen_branch(arm, val ? &res : NULL, rt);
+		if (!terminated()) tyg_jump(P, jb);
+		tyg_block_set(P, jb);
+		if (val) return load(res, rt);
+		return gv_val(0);
+	}
+	tyg_val c = gen_value(NA(n)).v;
 	tyg_block tb = tyg_block_new(P), eb = tyg_block_new(P), jb = tyg_block_new(P);
 	tyg_branch(P, c, tb, eb);
 	tyg_block_set(P, tb);
@@ -2915,6 +2924,7 @@ static GV gen_builtin(u32 n, int bi) {
 	case BI_MEM_PEAK: return gv_val(rtcall("rt_mem_peak", 'l', ""));
 	case BI_MEM_ALLOCS: return gv_val(rtcall("rt_mem_allocs", 'l', ""));
 	case BI_MEM_DEPTH: return gv_val(rtcall("rt_mem_depth", 'l', ""));
+	case BI_BUILD_FLAG: return gv_val(tyg_iconst(P, TYG_I8, build_flag_call(n)));
 	case BI_MOVE_OUT: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_addr r = temp(rt);

@@ -395,6 +395,23 @@ static u32 parse_embed(u32 t) {
 	return mk(N_EMBED, t, id, 0);
 }
 
+/* #build("key"): one fact about this build, a bool or Str literal. Only std/build.pmr's statics use it. */
+int build_value(const char *key, const char **str);   /* main.c: 0 or 1, 2 for a Str in *str, -1 for no such key */
+static u32 parse_build(u32 t) {
+	expect(T_LPAREN, "(");
+	if (!at(T_STR)) { error_at(P, "#build takes a string literal"); return mk(N_BOOL, t, 0, 0); }
+	const char *key = str_of(TOKSTR(P));
+	adv();
+	expect(T_RPAREN, ")");
+	if (parse_no_embed) return mk(N_BOOL, t, 0, 0);   /* pomar fmt: any file, nothing is built */
+	if (!mods.v[mod_id].is_std) { error_at(t, "#build is for std/build.pmr: import \"std/build\" and use build::DEBUG, build::OS, ..."); return mk(N_BOOL, t, 0, 0); }
+	const char *s = NULL;
+	int v = build_value(key, &s);
+	if (v < 0) { error_at(t, "#build has no key %s", key); return mk(N_BOOL, t, 0, 0); }
+	if (v == 2) return mk(N_STR, t, intern(s, (u32)strlen(s)), 0);
+	return mkf(N_BOOL, t, 0, 0, 0, v);
+}
+
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -495,6 +512,7 @@ static u32 parse_primary(void) {
 		if (!strcmp(d, "#sizeof")) { expect(T_LPAREN, "("); u32 ty = parse_type(); expect(T_RPAREN, ")"); return mk(N_SIZEOF, t, ty, 0); }
 		if (!strcmp(d, "#embed")) return parse_embed(t);
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
+		if (!strcmp(d, "#build")) return parse_build(t);
 		if (!strcmp(d, "#unsafe")) { u32 e = parse_unary(); return mk(N_UNSAFE, t, e, 0); }
 		error_at(t, "unknown directive %s", d);
 		return mk(N_BOOL, t, 0, 0);
