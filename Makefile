@@ -44,9 +44,12 @@ asan: all build/pomar_asan
 test: all
 	./test/run.sh
 
+quick: all
+	sh test/quick.sh
+
 clean:
 	rm -rf build
 
 lib: build/libpomarc.a
 
-.PHONY: all test clean wasm asan lib
+.PHONY: all test quick clean wasm asan lib

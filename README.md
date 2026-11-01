@@ -19,9 +19,16 @@ fn main() {
 ```
 make            # build/pomar and build/rt.o; tinygen is read from ~/dev/misc/tinygen
 make wasm       # also the wasm32 runtime (needs clang with the wasm32 target)
-make test       # the test suite
+make quick      # the fast suite, a few seconds: run this while developing
+make test       # the full suite, minutes: only once, at the very end of a task
 TINYGEN=/path/to/tinygen make
 ```
+
+While working on a change, run `make quick` (test/quick.sh): every test/ok program, test/err
+file, project and fmt check, in parallel, in a few seconds. The full suite, `make test`
+(test/run.sh), adds release, wasm, web, tui, ABI and fuzz runs and takes minutes: run it once,
+at the very end of a task, and when several agents work at once, leave it to the one that
+coordinates them.
 
 ## Use
 
