@@ -226,9 +226,36 @@ For a call `f(x)` with no `&mut x`, no `mut x`, and no `own x`:
 nothing reachable from `x` is changed by the call, through any number of
 pointers and fields, anywhere down the call tree.
 
-The ways around it are `#cast` from `*T` to `*mut T`, which is greppable,
-and globals: a callee may `set` a global without the call site showing it.
-Globals are left as is for now.
+The only ways around it are marked, and greppable: `#cast` from `*T` to
+`*mut T`, and `#unsafe` writes to a global.
+
+### Globals
+
+A `let` at the top of a module is a global. Like any `let` it is read-only,
+deeply. A global that changes is declared `#unsafe let mut`, and every write
+to it is marked as well:
+
+```
+#unsafe let mut hits = 0
+#unsafe let mut log = Array(Str).with_cap(64)
+
+fn record(s: Str) {
+    #unsafe set hits += 1          // set, +=, a field, an element: #unsafe set
+    push(#unsafe &mut log, s)      // its address for a *mut parameter: #unsafe &mut
+    println(hits)                  // a read needs no mark
+}
+```
+
+Outside the mark a global `let mut` reads like a `let`: deep read-only, so a
+`*mut` field read from it is a `*T` and gives no way to write. The mark sits
+on the write, where a reader of the function sees it; a caller of `record`
+does not, and that is the hole `#unsafe` names. A pointer taken with
+`#unsafe &mut` writes without further marks, like any `*mut`.
+
+Most state has a better home: a struct made in `main` and passed by `*mut`
+(`web::run` hands one to every frame), or a global `let` computed once at
+startup (`let TABLE = build_table()`). `#unsafe let mut` is for what has
+none, such as what a C callback without a user pointer reaches.
 
 ## 7. Errors
 
@@ -246,6 +273,14 @@ Globals are left as is for now.
 | `x is not a pointer, write &mut x`             | 4       |
 | `nothing to mutate`                            | 4       |
 | `*T does not convert to *mut T`                | 3       |
+| `hits is a global, write #unsafe set`          | 6       |
+| `log is a global, write #unsafe &mut`          | 6       |
+| `#unsafe set marks a write to a global let mut` | 6      |
+| `#unsafe &mut marks a write to a global let mut` | 6     |
+| `LIMIT is a global let, it does not change`    | 6       |
+| `a global that changes is marked: write #unsafe let mut` | 6 |
+| `#unsafe marks a global let mut, and this let does not change` | 6 |
+| `static is gone: a global is let x = v, or #unsafe let mut x = v when it changes` | 6 |
 
 ## 8. Implementation
 

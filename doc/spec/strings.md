@@ -55,7 +55,7 @@ literal as written.
 ### Embedded files
 
 ```
-static FONT = #embed("data/font.ttf")   // Str, the file's bytes
+let FONT = #embed("data/font.ttf")      // Str, the file's bytes
 let t = #embed("note.txt")              // allowed wherever a literal is, except as a format
 ```
 

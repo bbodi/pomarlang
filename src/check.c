@@ -520,7 +520,7 @@ static i64 fixed_len(u32 m, u32 n) {
 	i64 v; u32 bad;
 	if (!const_int(m, n, 0, &v, &bad)) {
 		if ((NK(bad) == N_IDENT || NK(bad) == N_QUAL) && NK(n) == NK(bad)) error_at(NT(bad), "%s is not an integer constant", str_of(NK(bad) == N_QUAL ? NB(bad) : NA(bad)));
-		else error_at(NT(bad), "the length of a fixed array is an integer literal or an ALL_CAPS constant (a static made of those)");
+		else error_at(NT(bad), "the length of a fixed array is an integer literal or an ALL_CAPS constant (a global let made of those)");
 		return -1;
 	}
 	if (v > 0x7fffffffll) { error_at(NT(n), "the length %lld is too large", (long long)v); return -1; }
@@ -1421,6 +1421,7 @@ enum { MV_BORROW, MV_MOVE, MV_RET };
 
 static int suppress_use;
 static int in_unsafe;
+static int global_ok;   /* checking the place of #unsafe set or #unsafe &mut: a global let mut is writable */
 static u32 for_block_body = NONE;   /* body supplied by a for loop to the call being checked */
 static u32 for_node_cur = NONE;
 
@@ -1498,7 +1499,7 @@ static int writable(u32 n) {
 		u32 d = node_ref[n];
 		if (d == NONE) return 0;
 		if (node_cfl[n] & C_NARROW_PTR) return types.v[node_type[n]].b != 0;
-		return (decls.v[d].flags & DF_MUT) != 0;
+		return (decls.v[d].flags & DF_MUT) != 0 && !(node_cfl[n] & C_RO);
 	}
 	case N_FIELDX:
 		if (node_cfl[n] & C_NARROW_PTR) return types.v[node_type[n]].b != 0;
@@ -1513,6 +1514,15 @@ static int writable(u32 n) {
 	case N_DEREF: return types.v[node_type[NA(n)]].b != 0;
 	}
 	return 0;
+}
+
+/* the global let mut a place starts from, through fields, elements and pointers; NONE if none */
+static u32 global_root(u32 n) {
+	while (NK(n) == N_FIELDX || NK(n) == N_INDEX || NK(n) == N_DEREF) n = NA(n);
+	if (NK(n) != N_IDENT && NK(n) != N_QUAL) return NONE;
+	u32 d = node_ref[n];
+	if (d == NONE || d >= decls.n || (node_cfl[n] & C_BUILTIN) || decls.v[d].kind != D_STATIC || !(decls.v[d].flags & DF_MUT)) return NONE;
+	return d;
 }
 
 /* the ownership path a place names; exact = the place is the path itself */
@@ -2079,7 +2089,8 @@ static TypeId static_use(u32 n, u32 d, TypeId exp) {
 			return set_type(n, want);
 		}
 	}
-	if (dd->flags & DF_RO) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+	if ((dd->flags & DF_RO) || !global_ok) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
+	else node_cfl[n] &= ~C_RO;   /* a peek may have checked it unmarked first */
 	set_type(n, t);
 	narrow_lookup(n);
 	return node_type[n];
@@ -4812,7 +4823,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		if (m == NONE) { t = set_type(n, T_BAD_ID); break; }
 		int d = module_lookup(m, NB(n));
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN)) { visible((u32)d, NT(n)); t = fn_value(n, (u32)d); break; }
-		if (d < 0 || decls.v[d].kind != D_STATIC) { error_at(NT(n), "%s has no static %s", str_of(NA(n)), str_of(NB(n))); t = set_type(n, T_BAD_ID); break; }
+		if (d < 0 || decls.v[d].kind != D_STATIC) { error_at(NT(n), "%s has no global %s", str_of(NA(n)), str_of(NB(n))); t = set_type(n, T_BAD_ID); break; }
 		visible((u32)d, NT(n));
 		t = static_use(n, (u32)d, exp);
 		break;
@@ -4829,11 +4840,18 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	}
 	case N_ADDR: {
 		u32 in = NA(n);
-		int m = (NF(n) & F_MUT) != 0;
+		int m = (NF(n) & F_MUT) != 0, marked = (NF(n) & F_UNSAFEFN) != 0;
 		write_ctx = m;
+		int gsave = global_ok;
+		global_ok = marked || gsave;
 		TypeId it = check_expr(in, NONE);
+		global_ok = gsave;
 		write_ctx = 0;
-		if (!is_place(in)) {
+		u32 g = m && is_place(in) ? global_root(in) : NONE;
+		if (marked && g == NONE) error_at(NT(n), "#unsafe &mut marks a write to a global let mut");
+		if (!marked && g != NONE && !(node_cfl[n] & C_USERIDX)) error_at(NT(n), "%s is a global, write #unsafe &mut", str_of(decls.v[g].name));
+		else if (!marked && g != NONE) error_at(NT(n), "%s is a global, write #unsafe set", str_of(decls.v[g].name));
+		else if (!is_place(in)) {
 			if (m) error_at(NT(n), "cannot take &mut of a temporary");
 			node_cfl[n] |= C_TEMP;
 			if (type_is_own(it) && reach) error_at(NT(n), "result not consumed");
@@ -4863,7 +4881,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 			else if (is_place(in)) {
 				u32 d = NK(in) == N_IDENT ? node_ref[in] : NONE;
 				if (d != NONE && (decls.v[d].flags & DF_BORROW)) error_at(NT(n), "%s is borrowed here and cannot be consumed; match with own", str_of(decls.v[d].name));
-				else if (d != NONE && decls.v[d].kind == D_STATIC) error_at(NT(n), "a static cannot be consumed");
+				else if (d != NONE && decls.v[d].kind == D_STATIC) error_at(NT(n), "a global cannot be consumed");
 				else if (node_cfl[in] & C_NARROW) error_at(NT(n), "cannot consume a narrowed view; match with own");
 				else error_at(NT(n), "cannot consume through *mut, use replace, pop or swap_remove");
 			}
@@ -5027,22 +5045,28 @@ static void check_set(u32 n) {
 	int op = NX(n);
 	suppress_use = 1;
 	write_ctx = 1;
+	int marked = (NF(n) & F_UNSAFEFN) != 0;
+	global_ok = marked;
 	TypeId pt = check_expr(place, NONE);
+	global_ok = 0;
 	write_ctx = 0;
 	suppress_use = 0;
 	if (!is_place(place)) { error_at(NT(place), "cannot assign to this"); check_expr(val, NONE); return; }
-	if (!writable(place)) {
+	u32 g = global_root(place);
+	if (marked && g == NONE) error_at(NT(n), "#unsafe set marks a write to a global let mut");
+	if (!marked && g != NONE) error_at(NT(n), "%s is a global, write #unsafe set", str_of(decls.v[g].name));
+	else if (!writable(place)) {
 		u32 root = place_root(place);
 		if (root != NONE && root < decls.n) {
 			u32 d = root;
 			StrId nm = decls.v[d].name;
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(nm));
-			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is not static mut", str_of(nm));
+			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is a global let, it does not change", str_of(nm));
 			else error_at(NT(place), "%s is not let mut", str_of(nm));
 		} else if (0) {
 			u32 d = node_ref[place];
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(NA(place)));
-			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is not static mut", str_of(NA(place)));
+			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is a global let, it does not change", str_of(NA(place)));
 			else error_at(NT(place), "%s is not let mut", str_of(NA(place)));
 		} else if (node_cfl[place] & C_RO) {
 			/* name the binding the pointer was read from, and the mark it needs */
@@ -5553,7 +5577,7 @@ static void check_fn(u32 d) {
 static TypeId static_type(u32 d) {
 	Decl *dd = &decls.v[d];
 	if (dd->flags & DF_CHECKED) return dd->type;
-	if (dd->flags & DF_BUSY) { error_at(dd->tok, "static %s depends on itself", str_of(dd->name)); return T_BAD_ID; }
+	if (dd->flags & DF_BUSY) { error_at(dd->tok, "global %s depends on itself", str_of(dd->name)); return T_BAD_ID; }
 	decls.v[d].flags |= DF_BUSY;
 	u32 save_mod = cur_mod; int save_reach = reach; Sig *save_sig = fsig; TypeId save_ret = fret;
 	u32 save_locals = locals.n, save_floor = use_floor;
@@ -5564,7 +5588,7 @@ static TypeId static_type(u32 d) {
 	TypeId t = check_value(NA(n), dt, MV_MOVE);
 	dd = &decls.v[d];   /* checking the initializer may have grown decls */
 	if (dt == NONE) { dt = decay(t); if (dt != t) coerce(NA(n), t, dt, dd->tok); }
-	if (type_is_own(dt)) error_at(dd->tok, "a static cannot be own: nothing could consume it");
+	if (type_is_own(dt)) error_at(dd->tok, "a global cannot be own: nothing could consume it");
 	if (types.v[dt].kind == TY_NONE_LIT) { error_at(dd->tok, "cannot infer the type of none"); dt = T_BAD_ID; }
 	cur_mod = save_mod; reach = save_reach; fsig = save_sig; fret = save_ret; locals.n = save_locals; use_floor = save_floor;
 	decls.v[d].type = dt;

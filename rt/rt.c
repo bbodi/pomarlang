@@ -1323,7 +1323,7 @@ static void depth_panic(int dv, int dd, int is_static, const char *file, i64 lin
 	n += fmt_i64(dv, b + n);
 	memcpy(b + n, " stored into depth ", 19); n += 19;
 	n += fmt_i64(dd, b + n);
-	if (is_static) { memcpy(b + n, " (a static)", 11); n += 11; }
+	if (is_static) { memcpy(b + n, " (a global)", 11); n += 11; }
 	memcpy(b + n, ", use copy", 10); n += 10;
 	rt_panic(b, n, file, line);
 }
@@ -1334,10 +1334,13 @@ static void thread_escape_panic(const char *file, i64 line) {
 /* v: the memory a value points at; dest: an address inside the place it is stored into. Depths
  * compare within one thread's slot; a thread's own memory stored into another thread's memory
  * outlives the thread. Memory of another thread stored into the caller's is older: it passes. */
+static void *web_state;   /* web::run's state, handed to every frame; it counts as depth 0 like a static */
+static i64 web_state_n;
 void rt_depth_check(const void *v, const void *dest, const char *file, i64 line) {
 	int rv = addr_region((uintptr_t)v);
 	if (rv <= 0) return;
 	int rd = addr_region((uintptr_t)dest);
+	if (rd < 0 && (const u8 *)dest >= (u8 *)web_state && (const u8 *)dest < (u8 *)web_state + web_state_n) rd = 0;
 	if (rd < 0) return;
 	if (rv / MAX_DEPTH != rd / MAX_DEPTH) { if (rv / MAX_DEPTH == A->slot) thread_escape_panic(file, line); return; }
 	if (rv % MAX_DEPTH > rd % MAX_DEPTH) depth_panic(rv % MAX_DEPTH, rd % MAX_DEPTH, 0, file, line);
@@ -1947,14 +1950,14 @@ i64 rt_str_cmp(const u8 *a, const u8 *b) {
 /* ======================================================================
  * std/web: the frame loop and the input events
  * ====================================================================== */
-typedef u8 (*WebFrame)(double dt);
+typedef u8 (*WebFrame)(void *state, double dt);
 /* one frame in an arena of its own, so what it allocates is gone before the next one */
 static struct { double ms; i64 bytes, allocs; } web_last;   /* web::frame(): the frame that ran last */
 static u8 web_call(WebFrame f, double dt) {
 	i64 allocs0 = A->allocs;
 	double t0 = rt_now();
 	rt_arena_push();
-	u8 go = f(dt);
+	u8 go = f(web_state, dt);
 	web_last.bytes = rt_mem_used();
 	rt_arena_pop();
 	web_last.allocs = A->allocs - allocs0;
@@ -1990,8 +1993,9 @@ static WebFrame web_frame;
 /* A browser must not block: its host throws out of host_web_detach, leaving main's frames and
  * the arena depth as they are, and calls pmr_web_frame on every animation frame. Under node it
  * returns 0 and the loop runs here. */
-void rt_web_run(void *f) {
+void rt_web_run(void *f, void *state, i64 n) {
 	web_frame = (WebFrame)f;
+	web_state = state; web_state_n = n;
 	oflush();
 	if (!host_web_detach()) web_loop(web_frame);
 }
@@ -2000,7 +2004,7 @@ __attribute__((export_name("pmr_web_frame"))) int32_t pmr_web_frame(double dt) {
 i64 rt_web_poll(WebEvent *out) { (void)out; return 0; }
 i64 rt_web_canvas_w(void) { return 0; }
 i64 rt_web_canvas_h(void) { return 0; }
-void rt_web_run(void *f) { web_loop((WebFrame)f); }
+void rt_web_run(void *f, void *state, i64 n) { web_state = state; web_state_n = n; web_loop((WebFrame)f); }
 #endif
 
 /* ======================================================================

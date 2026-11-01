@@ -67,7 +67,7 @@ NUM = {"Uint8": "u8", "Sint8": "i8", "Uint16": "u16", "Sint16": "i16", "Uint32":
 SIZE = {"u8": 1, "i8": 1, "bool": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "f32": 4,
         "u64": 8, "i64": 8, "f64": 8, "usize": 8, "isize": 8}
 KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct union
-error import pub static extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64
+error import pub extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64
 u8 u16 u32 u64 f32 f64 bool none some ok err copy forget panic fmt len min max""".split())
 
 def strip_comments(s):
@@ -419,7 +419,7 @@ def main():
     w("// ---- Constants: enums and #defines, C prefix SDL_ removed (SDLK_ becomes KEYCODE_).")
     for pn in sorted(cp, key=lambda k: (cp[k][1], k)) if False else sorted(cp):
         ty, v = cp[pn]
-        w("pub static %s: %s = %s" % (pn, ty, "-%d" % -v if v < 0 else hex(v) if v > 255 else v))
+        w("pub let %s: %s = %s" % (pn, ty, "-%d" % -v if v < 0 else hex(v) if v > 255 else v))
     w("")
     w("// ---- Strings: hint names (for set_hint) and property names (for properties).")
     seen = set()
@@ -427,7 +427,7 @@ def main():
         pn = n[4:]
         if pn in seen: continue
         seen.add(pn)
-        w('pub static %s: Str = "%s"' % (pn, strs[n]))
+        w('pub let %s: Str = "%s"' % (pn, strs[n]))
     w("")
     w("// ---- Structs, C layout.")
     w("")

@@ -531,7 +531,12 @@ static u32 parse_primary(void) {
 		if (!strcmp(d, "#embed")) return parse_embed(t);
 		if (!strcmp(d, "#here")) return mk(N_HERE, t, 0, 0);
 		if (!strcmp(d, "#build")) return parse_build(t);
-		if (!strcmp(d, "#unsafe")) { u32 e = parse_unary(); return mk(N_UNSAFE, t, e, 0); }
+		if (!strcmp(d, "#unsafe")) {
+			u32 e = parse_unary();
+			/* #unsafe &mut g: the mark rides on the &mut, so the call-site rules still see an &mut */
+			if (NK(e) == N_ADDR && (NF(e) & F_MUT)) { nodes.v[e].flags |= F_UNSAFEFN; return e; }
+			return mk(N_UNSAFE, t, e, 0);
+		}
 		error_at(t, "unknown directive %s", d);
 		return mk(N_BOOL, t, 0, 0);
 	}
@@ -694,7 +699,7 @@ __attribute__((cold, noinline)) static u32 parse_use(void) {
 
 static u32 parse_then_body(void) {
 	if (at(T_LBRACE)) return parse_block();
-	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET)) return parse_stmt();
+	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET) || (at(T_DIRECTIVE) && K(P + 1) == T_SET)) return parse_stmt();
 	return parse_expr();
 }
 
@@ -822,6 +827,13 @@ static u32 parse_stmt(void) {
 		u32 init = parse_expr();
 		return mkf(N_LET, name, init, ty, fl, 0);
 	}
+	case T_DIRECTIVE:   /* #unsafe set g = v: a write to a global let mut */
+		if (K(P + 1) != T_SET || strcmp(str_of(TOKSTR(P)), "#unsafe")) break;
+		adv(); {
+		u32 s = parse_stmt();
+		if (s != NONE && NK(s) == N_SET) nodes.v[s].flags |= F_UNSAFEFN;
+		return s;
+	}
 	case T_SET: {
 		adv();
 		u32 place = parse_unary();
@@ -923,7 +935,7 @@ static u32 parse_decl(void) {
 	}
 	if (at(T_OWN) && (K(P + 1) == T_STRUCT || K(P + 1) == T_UNION || K(P + 1) == T_ERROR)) { adv(); fl |= F_OWN; }
 	u32 t = P;
-	if (unsafefn && !at(T_FN)) error_at(P, "#unsafe before a declaration marks a fn: #unsafe fn name(...)");
+	if (unsafefn && !at(T_FN) && !at(T_LET)) error_at(P, "#unsafe before a declaration marks a fn or a global let mut: #unsafe fn name(...)");
 	if (builtinfn && !at(T_FN) && !at(T_STRUCT)) error_at(P, "#builtin before a declaration marks a fn or a struct: #builtin fn name(...)");
 	switch (cur()) {
 	case T_FN: {
@@ -991,9 +1003,12 @@ static u32 parse_decl(void) {
 		if (at(T_LBRACE)) parse_fields(&s, &c, 0);
 		return mkf(N_ERROR, name, s, c, fl, 0);
 	}
-	case T_STATIC: {
+	case T_LET: {   /* a global: let x = v, #unsafe let mut x = v */
 		adv();
 		int m = accept(T_MUT) ? F_MUT : 0;
+		if (m && !unsafefn) error_at(t, "a global that changes is marked: write #unsafe let mut");
+		if (!m && unsafefn) error_at(t, "#unsafe marks a global let mut, and this let does not change");
+		if (m) m |= F_UNSAFEFN;
 		u32 name = expect_value_name();
 		u32 ty = NONE;
 		if (accept(T_COLON)) ty = parse_type();
@@ -1024,7 +1039,9 @@ static u32 parse_decl(void) {
 		if (fl & F_PUB) error_at(t, "use is never pub: it brings names into this module, it does not export them");
 		return parse_use();
 	}
-	error_at(P, "expected a declaration, found %s", tok_name(cur()));
+	if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "static") && K(P + 1) == T_IDENT)
+		error_at(P, "static is gone: a global is let x = v, or #unsafe let mut x = v when it changes");
+	else error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	while (!at(T_NL) && !at(T_EOF)) adv();
 	return NONE;
 }

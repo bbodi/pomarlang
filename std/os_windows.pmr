@@ -43,7 +43,7 @@
 #link("_close") extern fn c_close(fd: i32) -> i32
 
 // The OS the program was built for: linux, macos, windows or wasm.
-pub static NAME: Str = "windows"
+pub let NAME: Str = "windows"
 
 // the UCRT's struct _stat64; one layout for x64 and arm64
 struct Stat64 {
@@ -59,20 +59,20 @@ struct Stat64 {
     mtime: int,
     ctime: int,
 }
-static S_IFDIR: u16 = 0x4000
+let S_IFDIR: u16 = 0x4000
 
-static SEEK_SET: i32    = 0
-static SEEK_END: i32    = 2
-static O_BINARY: i32    = 32768
-static O_RDONLY: i32    = 0
-static O_WRONLY: i32    = 1
-static O_APPEND: i32    = 8
-static O_NOINHERIT: i32 = 128
-static O_CREAT: i32     = 256
-static O_TRUNC: i32     = 512
-static SH_DENYNO: i32   = 64
-static S_IREAD: i32     = 256
-static S_IWRITE: i32    = 128
+let SEEK_SET: i32    = 0
+let SEEK_END: i32    = 2
+let O_BINARY: i32    = 32768
+let O_RDONLY: i32    = 0
+let O_WRONLY: i32    = 1
+let O_APPEND: i32    = 8
+let O_NOINHERIT: i32 = 128
+let O_CREAT: i32     = 256
+let O_TRUNC: i32     = 512
+let SH_DENYNO: i32   = 64
+let S_IREAD: i32     = 256
+let S_IWRITE: i32    = 128
 
 fn arg_count() -> int { return #unsafe rt_argc() }
 
@@ -81,7 +81,7 @@ fn arg(i: int) -> Str {
     return #unsafe Str.from_ptr(p, #unsafe rt_strlen(p))
 }
 
-static CP_UTF8: u32 = 65001
+let CP_UTF8: u32 = 65001
 
 // a UTF-16 string with a nul after it, for the wide C calls
 fn wide(s: Str) -> Array(u8) {
@@ -324,7 +324,7 @@ fn fh_open(path: Str, mode: int) -> int {
 }
 
 // _read and _write take an unsigned int count
-static IO_MAX = 1073741824
+let IO_MAX = 1073741824
 
 fn fh_read(h: int, buf: *mut u8, n: int) -> int { return int(#unsafe c_read(i32(h), mut buf, u32(min(n, IO_MAX)))) }
 
@@ -370,8 +370,8 @@ fn fs_symlink(target: Str, link: Str) -> bool {
 
 fn fh_sync(h: int) -> bool { return (#unsafe rt_fsync(h)) != 0 }
 
-static O_EXCL: i32 = 1024
-static EEXIST: i32 = 17
+let O_EXCL: i32 = 1024
+let EEXIST: i32 = 17
 
 // a new file to write, only when nothing is at path: the descriptor, -2 when something is there, -1 on failure
 fn fh_create_new(path: Str) -> int {

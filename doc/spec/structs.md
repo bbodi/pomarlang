@@ -57,10 +57,10 @@ type. They cannot be `own`, and cannot be matched by name in a union.
 
 `[N]T` is `N` values of `T` stored inline, a plain value like a struct: it is
 copied by assignment, passed and returned by value, and allocates nothing.
-It works as a local, a field, a union payload, a static and a parameter.
-`N` is an integer literal or an ALL_CAPS constant: a non-mut `static` whose
+It works as a local, a field, a union payload, a global and a parameter.
+`N` is an integer literal or an ALL_CAPS constant: a global `let` whose
 initializer is an integer literal, another such constant, or arithmetic on
-those (`static VOLUME = WIDTH * HEIGHT * DEPTH`), here or in an imported module
+those (`let VOLUME = WIDTH * HEIGHT * DEPTH`), here or in an imported module
 (`[world::CHUNK]u8`), and must be greater than 0. The count is written as one
 name or number; `[WIDTH * 2]u8` is not a type, name the product.
 `[8][8]Cell` is 8 rows of 8 cells; a pointer is `*[32]u8`, taken with `&a`
@@ -82,9 +82,9 @@ the end is a compile error. Elements must not be own types. A
 struct holding only numbers and `[N]T` of them is plain data: the arena depth
 check skips it, while a `[N]Str` is checked element by element. There is no
 `==` on arrays; write a function. Big arrays are locals on the machine stack:
-keep them small, or put them in a `static` or a struct in an arena. A `static`
+keep them small, or put them in a global or a struct in an arena. A global
 `[N]T` of numbers whose every element is a literal (or a negated one, or a
-folded constant) is data in the program, read-only unless `static mut`: it
+folded constant) is data in the program, read-only unless `#unsafe let mut`: it
 costs nothing at startup and little to compile, so a generated table belongs
 in one. Any other initializer runs before `main`.
 
@@ -105,4 +105,4 @@ in one. Any other initializer runs before `main`.
 | `[2]File can't hold own type File`        | 4       |
 | `index 3 is out of range for [3]int`      | 4       |
 | `Point has no ==, write op_eq`            | 1       |
-| `the length of a fixed array is an integer literal or an ALL_CAPS constant (a static made of those)` | 4 |
+| `the length of a fixed array is an integer literal or an ALL_CAPS constant (a global let made of those)` | 4 |

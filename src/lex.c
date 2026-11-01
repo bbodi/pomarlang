@@ -10,7 +10,7 @@ VecU64 nums;
 static const char *kw_names[] = {
 	"fn", "let", "mut", "set", "own", "if", "then", "else", "as", "loop", "while",
 	"for", "in", "break", "continue", "return", "struct", "union", "error", "import", "pub",
-	"static", "extern", "arena", "and", "or", "not", "orelse", "true", "false",
+	"extern", "arena", "and", "or", "not", "orelse", "true", "false",
 	"int", "uint", "usize", "isize", "i8", "i16", "i32", "i64",
 	"u8", "u16", "u32", "u64", "f32", "f64", "bool",
 };

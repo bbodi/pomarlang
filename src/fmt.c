@@ -892,7 +892,7 @@ static int else_after_block(void) {
 
 static u32 f_then_body(void) {
 	if (at(T_LBRACE)) return f_block();
-	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET)) return f_stmt();
+	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET) || (at(T_DIRECTIVE) && K(P + 1) == T_SET)) return f_stmt();
 	return f_expr();
 }
 
@@ -1055,6 +1055,10 @@ static u32 f_stmt(void) {
 		put(sp()); put(eatk(T_EQ)); put(sp());
 		put(f_expr());
 		return endc(m);
+	case T_DIRECTIVE:   /* #unsafe set */
+		if (K(P + 1) != T_SET) break;
+		put(eat()); put(sp());
+		/* fall through */
 	case T_SET:
 		put(eat()); put(sp());
 		put(f_unary());
@@ -1168,12 +1172,12 @@ static u32 f_decl(void) {
 			}
 		} else if (at(T_LBRACE)) { put(sp()); put(f_fields()); }
 		return endc(m);
-	case T_STATIC:
+	case T_LET:
 		put(eat()); put(sp());
 		if (at(T_MUT)) { put(eat()); put(sp()); }
 		put(eatk(T_IDENT));
 		if (at(T_COLON)) { put(eat()); put(sp()); put(f_type()); }
-		put(txt("\x01"));   /* consecutive statics line up their = */
+		put(txt("\x01"));   /* consecutive globals line up their = */
 		put(sp()); put(eatk(T_EQ)); put(sp());
 		put(f_expr());
 		return endc(m);

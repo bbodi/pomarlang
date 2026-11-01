@@ -1,24 +1,24 @@
 // web::run natively (and under node, test/wasm.sh): frames until one returns false, each in an
-// arena of its own; no events, no canvas.
+// arena of its own; no events, no canvas. The state lasts from frame to frame.
 import "std/web"
 
-static mut count = 0
-static mut names = Array(Str).with_cap(8)
+struct Run { count: int, names: Array(Str) }
 
-fn frame(dt: f64) -> bool {
+fn frame(r: *mut Run, dt: f64) -> bool {
     if dt < 0.0 then panic("negative dt")
     if let e = web::poll_event() { panic("an event natively") }
     // allocated in the frame's arena: kept only through copy
-    let name = fmt("frame ", count)
-    push(&mut names, copy(name))
-    set count += 1
-    return count < 5
+    let name = fmt("frame ", r.count)
+    push(&mut r.names, copy(name))
+    set r.count += 1
+    return r.count < 5
 }
 
 fn main() {
     let s = web::canvas_size()
     println("canvas ", s.w, "x", s.h, ", now >= 0: ", web::now() >= 0.0)
-    web::run(frame)
-    println(count, " frames")
-    for n in names { println(n) }
+    let mut r = Run(count = 0, names = Array(Str).with_cap(8))
+    web::run(&mut r, frame)
+    println(r.count, " frames")
+    for n in r.names { println(n) }
 }

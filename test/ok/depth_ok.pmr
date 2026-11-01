@@ -1,25 +1,25 @@
 // No false alarms: storing into statics and outer places is fine when the value is as old as the place.
 struct Holder { items: Array(int), label: Str }
 
-static mut cache  = Array(int).with_cap(4)
-static mut holder = Holder(items = Array(int).with_cap(0), label = "")
-static mut names  = Array(Str).with_cap(4)
+#unsafe let mut cache  = Array(int).with_cap(4)
+#unsafe let mut holder = Holder(items = Array(int).with_cap(0), label = "")
+#unsafe let mut names  = Array(Str).with_cap(4)
 
 // allocates in the caller's arena, which is depth 0 here
 fn remember() {
     let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 7)
-    set cache = tmp
-    set holder = Holder(items = tmp, label = fmt("l", 1))
-    push(&mut names, fmt("n", 1))
+    #unsafe set cache = tmp
+    #unsafe set holder = Holder(items = tmp, label = fmt("l", 1))
+    push(#unsafe &mut names, fmt("n", 1))
 }
 
 // copy() goes to the enclosing arena, so the static may keep it
 fn remember_copy() {
     let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 9)
-    set cache = copy(tmp)
-    push(&mut names, copy(fmt("c", 2)))
+    #unsafe set cache = copy(tmp)
+    push(#unsafe &mut names, copy(fmt("c", 2)))
 }
 
 fn main() {

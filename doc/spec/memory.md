@@ -191,10 +191,10 @@ outside an `arena` block: each iteration bumps the global arena and nothing
 moves it back. Two fixes, both local: wrap the loop body in `arena { }`, or
 create the container once outside the loop and `clear` it each round.
 
-A frame loop is the same loop written for you: `web::run(frame)` (`std/web`) runs every call
+A frame loop is the same loop written for you: `web::run(&mut state, frame)` (`std/web`) runs every call
 of `frame` in an `arena` block of its own, natively, under node and in a browser, where the
 page calls it once per animation frame after `main` has handed over. A frame's allocations are
-gone before the next frame, and what lasts lives in statics, so the escape rule's runtime half,
+gone before the next frame, and what lasts lives in the state, so the escape rule's runtime half,
 the depth check, catches a frame that keeps its own memory without `copy`. In a browser `main`
 never resumes: its frames and its arena depth stay as they were at the call, so a frame sees the
 same depth as natively.
@@ -241,7 +241,7 @@ containers never go stale.
 `&x` of a local, a parameter or a pattern binding points into the function's
 stack frame, and so do `&x.field` and `&a[i]` of a local `[N]T`. Such a
 pointer may sit in other locals and be passed to calls. It cannot be
-returned, stored through a pointer or into a static, or pushed into a
+returned, stored through a pointer or into a global, or pushed into a
 container: `this points into a local variable, which ends with the function`.
 The check is lexical and runs at compile time. A local that took such a
 pointer, by `let` or `set`, carries it on. A call whose result holds a `*T`
@@ -262,20 +262,20 @@ it, points into the frame as much as the `Slice` does:
 - a local that was `let` or `set` from a view carries it on, so do fields of a local struct;
 - any call that receives a view, as an argument, receiver or inside a struct literal, and returns something
   that holds memory, returns a view. `copy(v)` and `fmt(...)` make fresh memory and do not;
-- it cannot be returned, stored through a pointer, into a static or pushed into a container:
+- it cannot be returned, stored through a pointer, into a global or pushed into a container:
   `this is a view of a local array, which ends with the function`.
 
 A pointer to a local `Array` or `Str` header is not a view: `name_of(&names, 3)` returns a `Str` into the
 header's arena buffer, and stays allowed, and so is the `Slice` of a local `Array`, whose buffer is in the arena
-too. A slice is a pointer for the depth check as well: storing one cut from an inner arena's array into a static
-panics like an `Array` does. A fixed array behind a pointer parameter, a static array and the
+too. A slice is a pointer for the depth check as well: storing one cut from an inner arena's array into a global
+panics like an `Array` does. A fixed array behind a pointer parameter, a global array and the
 elements of an `Array(T)` are not in the frame, so `Str.from_bytes(e.text.slice(0, e.n))` with `e: *Event` is
 fine. The check is lexical and per function: a callee that stores a view it was handed is not seen.
 
 ### The depth check (debug builds)
 
 The escape rule is lexical, so it cannot see through a call: a function that
-stores an `Array` into a static does not know it was called inside an `arena`
+stores an `Array` into a global does not know it was called inside an `arena`
 block. A debug build checks the store instead.
 
 The depth of any pointer is computable from its address. Native: `(addr -
@@ -286,24 +286,24 @@ literal, a local on the machine stack) has no depth and is ignored.
 
 On every store of a value that holds memory (a pointer, `Array`, `String`,
 `Str`, `Map`, or a struct, union, `?T`, `T or E` containing one, field by
-field) into a place that lives in the image or is a static, the generated
-code checks that the value is not deeper than the place. A static counts as
-depth 0. A value built from plain data, such as a struct of numbers, is not
+field) into a place that lives in the image or is a global, the generated
+code checks that the value is not deeper than the place. A global counts as
+depth 0, and so does the state `web::run` hands its frames. A value built from plain data, such as a struct of numbers, is not
 checked. The stores checked are `set` to a place behind a pointer, a field
-of one, an index, or a static; `push`, `insert_at`, `put` (key and value),
+of one, an index, or a global; `push`, `insert_at`, `put` (key and value),
 and `replace`. Stores into plain locals are not checked: the lexical rule
 covers them. So is a store through a pointer to a local, or through a
-pointer to a static, whose address is outside the image.
+pointer to a global, whose address is outside the image.
 
 ```
-static mut cache = Array(int).with_cap(4)
-fn remember() { let mut t = Array(int).with_cap(4); set cache = t }
+#unsafe let mut cache = Array(int).with_cap(4)
+fn remember() { let mut t = Array(int).with_cap(4); #unsafe set cache = t }
 arena { remember() }
-// panic: value from arena depth 1 stored into depth 0 (a static), use copy
+// panic: value from arena depth 1 stored into depth 0 (a global), use copy
 ```
 
 Each thread has arenas of its own (threads chapter). A thread's own memory stored into memory of
-another thread, or into a static, panics: `value from a thread's arena stored outside it: the
+another thread, or into a global, panics: `value from a thread's arena stored outside it: the
 arena ends with the thread`. Memory of another thread stored into the thread's own is older, and
 passes. Within one thread's memory the depths compare as above.
 
@@ -319,11 +319,11 @@ Allocation still returns zeroed memory (`Array(T).with_len(n)`, `Map` and `Pool`
 rely on it): memory that was poisoned is zeroed when it is handed out.
 Release builds zero at the end of the block as before.
 
-## 7. Statics
+## 7. Globals
 
-`static x = v` and `static mut x = v` declare a global. Its storage is in
-the image's static area, allocated at program start, and the initializer's
-allocations go to the global arena.
+`let x = v` and `#unsafe let mut x = v` at the top of a module declare a global. Its storage is
+in the image's static area, allocated at program start, and the initializer's allocations go to
+the global arena.
 
 ## 8. Errors
 
@@ -337,7 +337,7 @@ allocations go to the global arena.
 | `no slice of own elements`                       | 4a      |
 | `upload takes *mut [u8], a Str is read-only`     | 4a      |
 | `this is a view of a local array, which ends with the function` | 6 |
-| `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a static)` after the depth for a static) | 6 |
+| `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a global)` after the depth for a global) | 6 |
 | `value from a thread's arena stored outside it: the arena ends with the thread` (debug panic) | 6 |
 
 ## 9. Implementation

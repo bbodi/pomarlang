@@ -150,6 +150,7 @@ strings chapter.
 | `#bitcast(T, v)`   | reinterpret bits, same size only                 |
 | `#unsafe forget(own x)` | marks an own value consumed and does nothing |
 | `#unsafe f(…)`     | calls an `extern` or an `#unsafe fn`             |
+| `#unsafe set g = v`, `#unsafe &mut g` | writes a global `#unsafe let mut` (mutation chapter, 6) |
 | `#unsafe Array(T).from_ptr(p, n)` | an `Array(T)` over C memory         |
 | `#unsafe Str.from_cstr(p, maxlen)` | a `Str` up to the nul in C memory   |
 | `#unsafe mem::move_out(p)` | the `T` at a `*mut T`, moved out bit for bit |
@@ -160,7 +161,7 @@ strings chapter.
 | `mem::is_null(p)` | is `p` the null pointer (safe, no mark) |
 
 Grepping for `#cast`, `#bitcast`, `forget`, `move_out`, and `#unsafe` finds every line
-the checker does not vouch for. There is no inline C and no inline
+the checker does not vouch for, every write to a global included (mutation chapter, section 6). There is no inline C and no inline
 assembly.
 
 `mem::move_out(p)` is a builtin in the `mem::` namespace, which needs no

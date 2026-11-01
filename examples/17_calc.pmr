@@ -13,9 +13,7 @@ error CalcError { msg: Str }
 
 union Token { Num: f64, Name { at: int, n: int }, Op: u8, End }
 
-struct Parser { line: Str, tokens: Array(Token), pos: int }
-
-static mut vars = Map(Str, f64).with_cap(64)
+struct Parser { line: Str, tokens: Array(Token), pos: int, vars: *Map(Str, f64) }
 
 fn fail(msg: Str) -> CalcError { return CalcError(msg = msg) }
 
@@ -148,7 +146,7 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
         Num  { return ok(t.value) }
         Name {
             let key = name_of(p, t)
-            let v = get(vars, key) orelse {
+            let v = get(p.vars, key) orelse {
                 return err(fail(fmt("unknown variable '", key, "'")))
             }
             return ok(v)
@@ -163,8 +161,8 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
 }
 
 // One line: `name = expr` or `expr`. Every deep failure comes back here.
-fn evaluate(line: Str) -> f64 or CalcError {
-    let mut p = Parser(line = line, tokens = Array(Token).with_cap(line.len() + 2), pos = 0)
+fn evaluate(vars: *mut Map(Str, f64), line: Str) -> f64 or CalcError {
+    let mut p = Parser(line = line, tokens = Array(Token).with_cap(line.len() + 2), pos = 0, vars = vars)
     tokenize(&mut p) orelse e { return err(e) }
     // An assignment is a name followed by '='.
     if p.tokens.len() > 2 {
@@ -174,7 +172,7 @@ fn evaluate(line: Str) -> f64 or CalcError {
                 set p.pos = 2
                 let v = parse_expr(&mut p) orelse e { return err(e) }
                 if not peek_end(&p) then return err(fail("trailing input"))
-                put(&mut vars, name_of(&p, t0), v)
+                put(mut vars, name_of(&p, t0), v)
                 return ok(v)
             }
         }
@@ -185,6 +183,7 @@ fn evaluate(line: Str) -> f64 or CalcError {
 }
 
 fn main() {
+    let mut vars = Map(Str, f64).with_cap(64)
     put(&mut vars, "pi", 3.141592653589793)
     put(&mut vars, "e", 2.718281828459045)
     println("calc: expressions, `name = expr`, `quit`")
@@ -194,7 +193,7 @@ fn main() {
         let t = trim(line)
         if t.len() == 0 then continue
         if t.eq("quit") then break
-        if let v = evaluate(line) {
+        if let v = evaluate(&mut vars, line) {
             // Trim trailing zeros and a dangling point, so 3 prints as 3.
             let s = fmt(fixed(v, 6))
             let mut end = s.len()

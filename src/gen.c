@@ -2985,7 +2985,7 @@ static GV gen_builtin(u32 n, int bi) {
 	case BI_CHAN_LEN: return gv_val(rtcall("rt_chan_len", 'l', "p", gen_value(A[0]).v));
 	case BI_WEB_RUN:
 		trace_line(tok);   /* the frames run inside this call */
-		rtcall("rt_web_run", 'v', "p", gen_value(A[0]).v);
+		rtcall("rt_web_run", 'v', "ppl", gen_value(A[1]).v, gen_value(A[0]).v, ic(tsize(types.v[node_type[A[0]]].a)));
 		return gv_val(0);
 	case BI_MEM_IS_NULL: {
 		tyg_val p = gen_value(A[0]).v;

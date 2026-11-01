@@ -35,9 +35,9 @@ which is the whole mechanism for logging and asserts.
 `f(x)` looks for `f` in this order, and the first one found is the call:
 
 1. a local: a `#block` parameter, or a local holding a `*fn`;
-2. a function or `*fn` static of the current module;
+2. a function or `*fn` global of the current module;
 3. a builtin (`print`, `min`, `push`, ...);
-4. a `pub` function or `*fn` static of a module brought in by `use` (modules chapter, 2a).
+4. a `pub` function or `*fn` global of a module brought in by `use` (modules chapter, 2a).
 
 ```
 import "std/math"
@@ -235,8 +235,8 @@ f32 f64`. `usize` exists for FFI only.
 - Mixed arithmetic widens to the wider operand: `u8 + int` is `int`.
 - A shift takes the type of its left operand; the count may be any
   integer. `1 << d` with `d: u8` is an `int`.
-- A `static` declared without a type from a number literal, or from literals,
-  other such statics and arithmetic on them, is an untyped constant like the
+- A global `let` declared without a type from a number literal, or from literals,
+  other such globals and arithmetic on them, is an untyped constant like the
   literal itself: it takes the type its use asks for and is folded there, so
   `math::PI` is an `f32` where an `f32` is wanted, and `WIDTH * HEIGHT` is a
   fixed array's length (structs chapter, 4). Used with no type around it, it
@@ -322,14 +322,14 @@ is a statement. There is no other expression form of `if`, and no ternary.
 inline (no `#block` parameter), not generic, not `extern` and not `#unsafe`.
 A function's name used as a value is its address, bare or qualified, and
 converts to the `*fn` type of its signature. The type is a scalar: it sits
-in locals, fields, arrays, statics and optionals, copies freely, compares
+in locals, fields, arrays, globals and optionals, copies freely, compares
 with `==`, and holds no memory for the arena rules.
 
 ```
 fn double(x: int) -> int { return x * 2 }
 fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
 struct Op { name: Str, run: *fn(int) -> int }
-static TABLE: Array(Op) = [Op(name = "double", run = double), Op(name = "square", run = square)]
+let TABLE: Array(Op) = [Op(name = "double", run = double), Op(name = "square", run = square)]
 
 let f: *fn(int) -> int = double
 apply(square, 7)

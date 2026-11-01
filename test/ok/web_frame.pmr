@@ -1,12 +1,13 @@
 // web::frame(): what the last frame cost, natively as in a browser
 import "std/web"
-static mut frames = 0
-fn frame(dt: f64) -> bool {
-    if frames > 0 {
+struct Frames { frames: int }
+
+fn frame(st: *mut Frames, dt: f64) -> bool {
+    if st.frames > 0 {
         let f = web::frame()
         println(
             "frame ",
-            frames,
+            st.frames,
             ": ",
             f.allocs,
             " allocations, at least 300 bytes ",
@@ -17,12 +18,13 @@ fn frame(dt: f64) -> bool {
     }
     let a = Array(u8).with_cap(100)
     let b = Array(u8).with_cap(200)
-    set frames += 1
-    return frames < 3
+    set st.frames += 1
+    return st.frames < 3
 }
 fn main() {
     let z = web::frame()
     println("before: ", z.ms, " ", z.bytes, " ", z.allocs)
-    web::run(frame)
+    let mut st = Frames(frames = 0)
+    web::run(&mut st, frame)
     println("last: ", web::frame().allocs, " allocations")
 }

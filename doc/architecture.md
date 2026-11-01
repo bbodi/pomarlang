@@ -184,7 +184,7 @@ other IR.
 | `Array`, `Map`, `String`    | inline address arithmetic plus a bounds check and `tyg_trap` |
 | `panic`                     | call `rt_panic`, then `tyg_unreachable`        |
 | `extern`                    | `tyg_symbol(TYG_SYM_FOREIGN)`, same `tyg_call` |
-| `static`                    | `tyg_data` in `DATA` or `BSS`, initialised by a generated `mod_init` proc |
+| a global `let`             | `tyg_data` in `DATA` or `BSS`, initialised by a generated `mod_init` proc |
 
 Value layout: a struct is a `tyg_type_record` with natural offsets; a
 union is a record with a tag at 0 and the payload at the aligned offset,

@@ -10,7 +10,7 @@ hdr = open(os.path.join(inc, "raylib.h")).read()
 rmh = open(os.path.join(inc, "raymath.h")).read()
 
 KEYWORDS = {"fn", "let", "mut", "set", "own", "if", "then", "else", "as", "loop", "while", "for", "in",
-            "break", "continue", "return", "struct", "union", "error", "import", "pub", "static", "extern",
+            "break", "continue", "return", "struct", "union", "error", "import", "pub", "extern",
             "arena", "and", "or", "not", "orelse", "true", "false", "int", "uint", "usize", "isize", "i8",
             "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "bool", "none", "some", "ok", "err",
             "copy", "forget", "panic", "fmt", "len", "mem"}
@@ -248,9 +248,9 @@ def gen_main():
     w('#library("raylib")')
     w("")
     w("// Pi and the factors from degrees to radians and back.")
-    w("pub static PI: f32 = 3.14159265358979323846")
-    w("pub static DEG2RAD: f32 = 0.017453292519943295")
-    w("pub static RAD2DEG: f32 = 57.29577951308232")
+    w("pub let PI: f32 = 3.14159265358979323846")
+    w("pub let DEG2RAD: f32 = 0.017453292519943295")
+    w("pub let RAD2DEG: f32 = 57.29577951308232")
     w("")
     for n, f in struct_out:
         w("// " + STRUCT_DOC[n])
@@ -266,11 +266,11 @@ def gen_main():
                 w("")
             w("// " + ENUM_DOC[group])
             last = group
-        w("pub static %s: %s = %s" % (n, ty, v))
+        w("pub let %s: %s = %s" % (n, ty, v))
     w("")
     w("// raylib's predefined colors.")
     for n, (r, g, b, a) in colors:
-        w("pub static %s: Color = Color(r = %s, g = %s, b = %s, a = %s)" % (n, r, g, b, a))
+        w("pub let %s: Color = Color(r = %s, g = %s, b = %s, a = %s)" % (n, r, g, b, a))
     w("")
     skipped = []
     wrapped = []
@@ -331,7 +331,7 @@ def gen_math():
     w('import "vendor/raylib"')
     w("")
     w("// The tolerance of raymath's float comparisons.")
-    w("pub static EPSILON: f32 = 0.000001")
+    w("pub let EPSILON: f32 = 0.000001")
     w("")
     g = []
     gw = g.append

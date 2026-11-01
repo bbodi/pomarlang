@@ -67,8 +67,9 @@ that writes through its argument declares it `own` and is spawned with `own`:
 `fn render(own b: Band)`, `thread::spawn(render, own Band(y0 = y, px = &mut img))`. Taking it as
 `*mut T` works too: `thread::spawn(fill, &mut slots[i])`.
 
-Two threads writing the same memory at the same time is a race the checker does not see, as are
-`static mut` globals shared between threads. `thread::atomic_add`, `atomic_load` and
+Two threads writing the same memory at the same time is a race the checker does not see. A global
+two threads write is `#unsafe let mut`, and each write to it is marked `#unsafe`; otherwise threads
+share memory only through what spawn hands them. `thread::atomic_add`, `atomic_load` and
 `atomic_store` work on an `int` that several threads touch.
 
 ## 3. Arenas and the result
@@ -84,7 +85,7 @@ memory, C memory) stays where it is. A raw `*T` is kept as it is, and one that p
 thread's arena panics at `join`: `the thread's result points into the thread's own arena, which
 ends at join`.
 
-In a debug build, storing the thread's own memory into memory of the caller, or into a static,
+In a debug build, storing the thread's own memory into memory of the caller, or into a global,
 panics where it happens: `value from a thread's arena stored outside it: the arena ends with the
 thread` (the depth check, memory chapter section 6). Memory of the caller stored into the thread's
 is older, and passes.

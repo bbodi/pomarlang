@@ -20,7 +20,7 @@ constructor, by `.CamelCase` a nested type, by `.{` a match table.
 **Keywords.**
 ```
 fn let mut set own if then else as loop while for in break continue return
-struct union error import pub static extern arena and or not orelse
+struct union error import pub extern arena and or not orelse
 true false
 int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
 ```
@@ -55,7 +55,7 @@ module      = { NL } { import NL } { ( decl | use ) NL }
 import      = "import" string [ "as" snake ]
 use         = "use" snake { "," snake }
 decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
-            | static_decl | extern_decl )
+            | global_decl | extern_decl )
 ```
 
 ## 3. Declarations
@@ -70,7 +70,8 @@ field       = snake ":" type          (* "pub" only on a struct declaration's fi
 union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
 variant     = Camel [ ":" type | "{" NL { field NL } "}" ]
 error_decl  = [ "own" ] "error" Camel [ "{" NL { field NL } "}" | "=" Camel { "|" Camel } ]
-static_decl = "static" [ "mut" ] snake "=" expr
+global_decl = "let" snake [ ":" type ] "=" expr
+            | "#unsafe" "let" "mut" snake [ ":" type ] "=" expr
 extern_decl = [ "#link" "(" string ")" ] "extern" "fn" snake "(" [ params ] ")" [ "->" type ]
 ```
 
@@ -86,7 +87,7 @@ fn_type     = "*" "fn" "(" [ fn_param { "," fn_param } ] ")" [ "->" type ]   // 
 fn_param    = [ "own" ] [ snake ":" ] type          // the name is documentation
 slice_type  = "[" type "]"                          // *[int] is *Slice(int), *mut [u8] is *mut Slice(u8)
 fixed_type  = "[" count "]" type_one                // [64]int, [8][8]Cell, *[32]u8
-count       = integer | ALL_CAPS | snake "::" ALL_CAPS   // the constant may be a static made of literals and arithmetic
+count       = integer | ALL_CAPS | snake "::" ALL_CAPS   // the constant may be a global let made of literals and arithmetic
 named_type  = [ "?" ] Camel { "." Camel } [ "(" type_args ")" ]
             | "#block" "(" [ params ] ")" [ "->" type ]
 type_args   = type { "," type }
@@ -107,7 +108,7 @@ stmt        = let_stmt | set_stmt | if_stmt | loop_stmt | while_stmt
             | "return" [ expr ] | label stmt | use | expr
 let_stmt    = "let" [ "mut" ] snake [ ":" type ] "=" expr
             | "let" [ "mut" ] snake "=" "own" expr
-set_stmt    = "set" place ( "=" | "+=" | "-=" | "*=" | "/=" ) [ "own" ] expr
+set_stmt    = [ "#unsafe" ] "set" place ( "=" | "+=" | "-=" | "*=" | "/=" ) [ "own" ] expr
 if_stmt     = "if" cond block [ "else" ( if_stmt | block ) ]
             | "if" "let" snake "=" [ "own" ] expr block [ "else" [ snake ] block ]
             | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
@@ -164,7 +165,7 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
   `#unsafe Array(u8).from_ptr(p, n)`, `Array(int).with_cap(8)`, `String.with_cap(64)`. `Name(`
   followed by a name and `=` is a struct literal; `Array(T, cap = n)`, the old constructor,
   starts with a type and is an error that names the function to write.
-- `snake "::" snake` is a module-qualified function or static. A function's
+- `snake "::" snake` is a module-qualified function or global. A function's
   name, bare or qualified, used where a value goes is its address, of type
   `*fn(...)` (functions.md, 9). `snake "::" Camel` is a module-qualified type
   and lives in `type`.

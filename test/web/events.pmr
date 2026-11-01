@@ -4,8 +4,6 @@ import "std/os"
 
 #link("test_lib_len") extern fn test_lib_len(p: *u8, n: int) -> int
 
-static mut frame_no = 0
-
 fn show(e: web::Event) {
     if e as web::Event.{
         Key         { println("key ", e.code, " down ", e.down, " mods ", e.mods) }
@@ -31,22 +29,24 @@ fn show(e: web::Event) {
     }
 }
 
-fn frame(dt: f64) -> bool {
-    set frame_no += 1
+struct Frames { frame_no: int }
+
+fn frame(st: *mut Frames, dt: f64) -> bool {
+    set st.frame_no += 1
     let mut n = 0
     loop {
         let e = web::poll_event() orelse break
-        if frame_no < 3 then show(e)
+        if st.frame_no < 3 then show(e)
         set n += 1
     }
     let s = web::canvas_size()
-    println("frame ", frame_no, " dt ", fixed(dt, 3), ": ", n, " events, canvas ", s.w, "x", s.h)
-    if frame_no == 3 {
+    println("frame ", st.frame_no, " dt ", fixed(dt, 3), ": ", n, " events, canvas ", s.w, "x", s.h)
+    if st.frame_no == 3 {
         // what main wrote to the file is still there
         let b = os::read_file("data/written.txt") orelse panic("lost the written file")
         println("written: ", Str.from_bytes(b))
     }
-    return frame_no < 4
+    return st.frame_no < 4
 }
 
 fn main() {
@@ -62,5 +62,6 @@ fn main() {
         println("missing file: not found")
     }
     os::write_file("data/written.txt", "kept") orelse panic("cannot write")
-    web::run(frame)
+    let mut st = Frames(frame_no = 0)
+    web::run(&mut st, frame)
 }

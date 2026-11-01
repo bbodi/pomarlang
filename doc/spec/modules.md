@@ -84,7 +84,7 @@ own: `import "lib/sys_windows"` is an error, and so is building
 when it looks for `fn main`, so `main_linux.pmr` and `main_windows.pmr` may
 both declare it.
 
-Statics initialise in file order: the shared file, then `_unix`, then the
+Globals initialise in file order: the shared file, then `_unix`, then the
 OS file.
 
 `#library`, `#framework` and `#c_source` in an OS file apply on that OS only,
@@ -110,11 +110,11 @@ names `OS` and `ARCH` as `Str`. The OS is the one section 1b reads files for.
 import "std/build"
 
 if build::DEBUG { println("frame ", n, " took ", ms, "ms") }
-static VERBOSE = build::DEBUG and build::flag("verbose")
-static BUF = if build::WASM then 1024 else 65536   // sizes a [BUF]u8
+let VERBOSE = build::DEBUG and build::flag("verbose")
+let BUF = if build::WASM then 1024 else 65536   // sizes a [BUF]u8
 ```
 
-An `if` whose condition is one of these, a non-mut static made of them, or
+An `if` whose condition is one of these, a global `let` made of them, or
 those joined by `not`, `and` and `or`, keeps one arm. The other arm is
 checked like any code, so it cannot rot in the builds that skip it, but no
 code is made for it, and a function only it calls is not compiled. The
@@ -181,7 +181,7 @@ written in one place.
 
 - **Scope.** At the top level a `use` covers the whole module, every file of it
   (1b), as imports do. In a block it covers the rest of that block.
-- **What comes in.** The module's `pub` functions, types and statics. Not its
+- **What comes in.** The module's `pub` functions, types and globals. Not its
   private names, and not its own imports: uses are not transitive either.
 - **Never `pub`.** A module that imports this one gets nothing from its uses
   (`use is never pub`).
@@ -231,16 +231,17 @@ chapter, 3b): `geom::Vec2.zero()`, `pool::Pool(Ship).make(8)`.
 ## 4. `pub`
 
 A declaration is private to its module unless marked `pub`: functions,
-types, statics, errors. A `pub` function may not mention a private type in
+types, globals, errors. A `pub` function may not mention a private type in
 its signature. The fields of a struct are private too: `pub` before a field makes it
 public (structs chapter). The error is `name is private to module ships`, with the
 module's import name.
 
-## 5. Statics and init
+## 5. Globals and init
 
-Statics are initialised in declaration order within a module, and modules
-are initialised in dependency order, imports first. A static initializer
-may call functions. There is no other init hook.
+A `let` at the top of a module is a global, read-only; `#unsafe let mut` is one that changes
+(mutation chapter, section 6). Globals are initialised in declaration order within a module, and
+modules are initialised in dependency order, imports first. A global's initializer may call
+functions, so `let TABLE = build_table()` is computed once at startup and read-only after. There is no other init hook.
 
 ## 6. Compilation
 

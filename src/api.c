@@ -374,7 +374,7 @@ PStr pc_decl_signature(i64 d) {
 i64 pc_found_count(void) { return found.n; }
 i64 pc_found(i64 i) { return i >= 0 && i < found.n ? found.v[i] : -1; }
 
-/* the declarations at the top of a module (all its files): functions, types, statics, imports */
+/* the declarations at the top of a module (all its files): functions, types, globals, imports */
 i64 pc_module_decls(i64 m) {
 	found.n = 0;
 	if (m < 0 || m >= mods.n) return 0;

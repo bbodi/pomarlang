@@ -8,114 +8,116 @@
 
 struct Node { val: int, prev: int, next: int }
 
-static HEAD           = 0
-static mut pool       = Array(Node).with_cap(64)
-static mut free_slots = Array(int).with_cap(64)
+// The nodes and the slots that came free, passed to every function that touches them.
+struct List { pool: Array(Node), free_slots: Array(int) }
+
+let HEAD = 0
 
 // Takes a free slot if there is one, else pushes a new one.
-fn alloc(n: Node) -> int {
-    if let slot = pop(&mut free_slots) {
-        set pool[slot] = n
+fn alloc(l: *mut List, n: Node) -> int {
+    if let slot = pop(&mut l.free_slots) {
+        set l.pool[slot] = n
         return slot
     }
-    push(&mut pool, n)
-    return pool.len() - 1
+    push(&mut l.pool, n)
+    return l.pool.len() - 1
 }
 
 // Inserts a node holding v after p, and returns its slot.
-fn insert_after(p: int, v: int) -> int {
-    let n = alloc(Node(val = v, prev = p, next = pool[p].next))
-    set pool[pool[n].next].prev = n
-    set pool[p].next = n
+fn insert_after(l: *mut List, p: int, v: int) -> int {
+    let n = alloc(mut l, Node(val = v, prev = p, next = l.pool[p].next))
+    set l.pool[l.pool[n].next].prev = n
+    set l.pool[p].next = n
     return n
 }
 
 // Unlinks n and frees its slot. The node keeps its bytes, but the slot is
 // reused next.
-fn remove(n: int) {
-    set pool[pool[n].prev].next = pool[n].next
-    set pool[pool[n].next].prev = pool[n].prev
-    push(&mut free_slots, n)
+fn remove(l: *mut List, n: int) {
+    set l.pool[l.pool[n].prev].next = l.pool[n].next
+    set l.pool[l.pool[n].next].prev = l.pool[n].prev
+    push(&mut l.free_slots, n)
 }
 
-fn push_front(v: int) -> int { return insert_after(HEAD, v) }
-fn push_back(v: int) -> int { return insert_after(pool[HEAD].prev, v) }
+fn push_front(l: *mut List, v: int) -> int { return insert_after(mut l, HEAD, v) }
+fn push_back(l: *mut List, v: int) -> int { return insert_after(mut l, l.pool[HEAD].prev, v) }
 fn is_end(n: int) -> bool { return n == HEAD }
 
-fn pop_front() -> int {
-    let n = pool[HEAD].next
+fn pop_front(l: *mut List) -> int {
+    let n = l.pool[HEAD].next
     assert(not is_end(n))
-    let v = pool[n].val
-    remove(n)
+    let v = l.pool[n].val
+    remove(mut l, n)
     return v
 }
 
 // Visits every node, front to back.
-fn each_node(body: #block(n: int)) {
-    let mut n = pool[HEAD].next
+fn each_node(l: *List, body: #block(n: int)) {
+    let mut n = l.pool[HEAD].next
     while not is_end(n) {
-        let next = pool[n].next   // read before body, which may remove n
+        let next = l.pool[n].next   // read before body, which may remove n
         body(n)
         set n = next
     }
 }
 
-fn show(label: Str) {
+fn show(l: *List, label: Str) {
     let mut line = String.with_cap(256)
     push_str(&mut line, label)
     push_str(&mut line, ":")
-    for n in each_node() { push_str(&mut line, fmt(" ", pool[n].val)) }
-    println(line, "   (", pool.len(), " slots)")
+    for n in each_node(l) { push_str(&mut line, fmt(" ", l.pool[n].val)) }
+    println(line, "   (", l.pool.len(), " slots)")
 }
 
 fn main() {
     // The sentinel: slot 0.
-    push(&mut pool, Node(val = 0, prev = 0, next = 0))
-    for i in 1..6 { push_back(i * 10) }
-    push_front(5)
-    show("built")
+    let mut list = List(pool = Array(Node).with_cap(64), free_slots = Array(int).with_cap(64))
+    push(&mut list.pool, Node(val = 0, prev = 0, next = 0))
+    for i in 1..6 { push_back(&mut list, i * 10) }
+    push_front(&mut list, 5)
+    show(list, "built")
 
     // Removal while iterating is fine: the iteration reads the next link
     // before handing the node over.
-    for n in each_node() {
-        if (pool[n].val % 20) == 0 then remove(n)
+    for n in each_node(list) {
+        if (list.pool[n].val % 20) == 0 then remove(&mut list, n)
     }
-    show("evens removed")
+    show(list, "evens removed")
 
     // Freed slots come back: three inserts, no growth.
-    push_back(7)
-    push_back(8)
-    push_back(9)
-    show("three more")
+    push_back(&mut list, 7)
+    push_back(&mut list, 8)
+    push_back(&mut list, 9)
+    show(list, "three more")
 
-    let first = pop_front()
-    let second = pop_front()
+    let first = pop_front(&mut list)
+    let second = pop_front(&mut list)
     println("popped ", first, " and ", second)
-    show("after pops")
+    show(list, "after pops")
 
     // Move-to-front, the operation an LRU cache is made of: unlink and
-    // relink, without touching the pool's length.
-    let mut n = pool[HEAD].next
+    // relink, without touching the list.pool's length.
+    let mut n = list.pool[HEAD].next
     while not is_end(n) {
-        let next = pool[n].next
-        if pool[n].val == 9 {
-            set pool[pool[n].prev].next = pool[n].next
-            set pool[pool[n].next].prev = pool[n].prev
-            set pool[n].prev = HEAD
-            set pool[n].next = pool[HEAD].next
-            set pool[pool[n].next].prev = n
-            set pool[HEAD].next = n
+        let next = list.pool[n].next
+        if list.pool[n].val == 9 {
+            set list.pool[list.pool[n].prev].next = list.pool[n].next
+            set list.pool[list.pool[n].next].prev = list.pool[n].prev
+            set list.pool[n].prev = HEAD
+            set list.pool[n].next = list.pool[HEAD].next
+            set list.pool[list.pool[n].next].prev = n
+            set list.pool[HEAD].next = n
         }
         set n = next
     }
-    show("9 moved to front")
+    show(list, "9 moved to front")
 
     // Walk backwards through the prev links.
     let mut back = String.with_cap(256)
-    let mut b = pool[HEAD].prev
+    let mut b = list.pool[HEAD].prev
     while not is_end(b) {
-        push_str(&mut back, fmt(" ", pool[b].val))
-        set b = pool[b].prev
+        push_str(&mut back, fmt(" ", list.pool[b].val))
+        set b = list.pool[b].prev
     }
     println("backwards:", back)
     // (This sample's nodes hold 8-byte links; the text matches the Goose output.)

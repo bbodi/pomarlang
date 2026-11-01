@@ -41,7 +41,7 @@ SCALARS = {
 HANDLES = {"GLsync": "*u8"}       # opaque pointers by value
 CALLBACKS = {"GLDEBUGPROC"}       # no function pointers in pomarlang: C glue only
 KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct union error
-import pub static extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64
+import pub extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64
 f32 f64 bool""".split())
 
 # WebGL2 is GLES 3.0 without these, plus a few desktop calls it has under its own name
@@ -133,7 +133,7 @@ def main():
 
     # --- hand-written names win
     base_src = without_module_doc(open(os.path.join(HERE, "base.pmr")).read())
-    taken_consts = set(re.findall(r"^pub static (\w+)", base_src, re.M))
+    taken_consts = set(re.findall(r"^pub let (\w+)", base_src, re.M))
     taken_fns = set(re.findall(r"extern fn (\w+)", base_src))
     base_links = set(re.findall(r'#link\("(gl\w+)"\)', base_src))
     base_src = re.sub(r'#link\("(gl\w+)"\)', r'#link("pomar_\1")', base_src)
@@ -194,7 +194,7 @@ def main():
     out.append(base_src.rstrip())
     out.append("")
     out.append(f"// --- constants: {len(consts)} more from gl.xml")
-    for n, t, v in consts: out.append(f"pub static {n}: {t} = {v}")
+    for n, t, v in consts: out.append(f"pub let {n}: {t} = {v}")
     out.append("")
     out.append(f"// --- functions: {len(fns)} more from gl.xml")
     out.extend(fns)

@@ -96,10 +96,15 @@ let x = 1                 // read-only, deeply: nothing reachable through x can 
 let mut y = 2             // writable
 set y = y + 1             // every write is a set
 set y += 1                // += -= *= /=
-static LIMIT = 10         // module constant; made of literals it is untyped, like them: an f32 where one is wanted
-static AREA = LIMIT * 4   // also a constant: it sizes a fixed array, [AREA]u8
-static mut counter = 0    // module variable
+let LIMIT = 10            // at the top of a module, a global; made of literals it is untyped, like them
+let AREA = LIMIT * 4      // also a constant: it sizes a fixed array, [AREA]u8
+#unsafe let mut hits = 0  // a global that changes; every write says so: #unsafe set hits += 1
 ```
+
+A global `let` is read-only like any `let`. One that changes is `#unsafe let mut`, and each write
+to it is marked too: `#unsafe set hits += 1`, `push(#unsafe &mut log, x)`. Reads need no mark. So a
+call with no `&mut` changes nothing, globals included, and grepping `#unsafe` finds every global
+write. Prefer state in a struct passed by `*mut`; the mark is for what has no other home.
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable, whatever its type,
@@ -177,8 +182,8 @@ set grid[2][3] = Cell.Wall    // bounds-checked, also in --release; needs let mu
 for x in a { }                // for i, x in a; for mut p in &mut a: *mut T
 fn f(p: *[32]u8) -> int { return len(p) }        // len is the constant N
 fn g(p: *[u8]) -> int { return len(p) }          // no number: a slice, which a [N]u8 passes to too (see Slices)
-static SIZE = 16              // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
-static CELLS = SIZE * SIZE    // a constant made of constants is one too
+let SIZE = 16                 // N: an integer literal or an ALL_CAPS constant, also mod::SIZE
+let CELLS = SIZE * SIZE       // a constant made of constants is one too
 struct Board { cells: [CELLS]int }
 ```
 
@@ -244,9 +249,9 @@ current block, the most it held, allocations so far on this thread, the depth), 
 an import; `web::frame()` gives the last frame's `ms`, `bytes` and `allocs`. For time per function use
 `perf record -g` on the native binary, which keeps frame pointers and symbols.
 
-Debug builds also check, at run time, every store of memory into a static or
-an outer place: a function that puts an inner arena's `Array` into a static
-panics with `value from arena depth 1 stored into depth 0 (a static), use
+Debug builds also check, at run time, every store of memory into a global or
+an outer place: a function that puts an inner arena's `Array` into a global
+panics with `value from arena depth 1 stored into depth 0 (a global), use
 copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
 A pointer into a local, like `&x` or `&x.field`, can be passed to calls and
@@ -362,7 +367,7 @@ let d = #unsafe Str.from_cstr(p, 256) // up to the first nul, looking at 256 byt
 ### Embedding files
 
 ```
-static FONT = #embed("data/font.ttf")   // Str of the file's bytes, in read-only data
+let FONT = #embed("data/font.ttf")      // Str of the file's bytes, in read-only data
 let cfg = #embed("../cfg/default.txt")  // also fine in a function
 ```
 
@@ -430,7 +435,7 @@ s.push(9)                           // error: Slice has no push
   its own header, so writing `len` there leaves the source alone; element writes reach the shared buffer.
   By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
 - **A slice is a pointer.** One cut from a local `[N]T` cannot be returned or stored longer than the function, a slice of
-  inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a static or
+  inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a global or
   an outer place like any pointer. `Slice(T)` does not print, like `Array`.
 - Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `copy` gives an `Array`.
 
@@ -463,13 +468,13 @@ twice({ set n += 1 })                          // no parameters, no =>
 
 `*fn(params) -> R` is the address of a plain function (not inline, generic, extern or `#unsafe`). A
 function's name is the value; the parameter names in the type are optional. It is a scalar: keep it
-in a local, a field, an array or a static, compare it with `==`, call it with positional arguments.
+in a local, a field, an array or a global, compare it with `==`, call it with positional arguments.
 
 ```
 fn double(x: int) -> int { return x * 2 }
 fn apply(f: *fn(int) -> int, x: int) -> int { return f(x) }
 struct Op { name: Str, run: *fn(x: int) -> int }
-static OPS: Array(Op) = [Op(name = "double", run = double)]
+let OPS: Array(Op) = [Op(name = "double", run = double)]
 
 let f: *fn(int) -> int = double
 println(f(21), " ", apply(double, 4))
@@ -507,13 +512,13 @@ the other is still checked, but no code is made for it and the functions only it
 ```
 if build::DEBUG { println("frame ", n, " took ", ms, "ms") }   // nothing in --release
 println(build::OS, " ", build::ARCH)                     // linux x64
-static VERBOSE = build::DEBUG and build::flag("verbose")   // your own constant: an if on it folds too
-static BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
+let VERBOSE = build::DEBUG and build::flag("verbose")   // your own constant: an if on it folds too
+let BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
 fn trace(body: #block()) { if build::DEBUG then body() }    // trace({ dump(x) }) is free in --release, dump too
 if build::flag("profile") { set frames += 1 }               // pomar build . --flag profile
 ```
 
-Conditions fold through `not`, `and`, `or` and non-mut statics. A flag is on or off and its name is a string
+Conditions fold through `not`, `and`, `or` and global `let`s. A flag is on or off and its name is a string
 literal; a `--flag` no `build::flag` asks for is a warning. Code that only compiles on one OS still goes in that
 OS's file (see Modules): both arms of the `if` must compile everywhere. A block handed to an inline function
 whose only call of it sits in a dead arm is dead too, so the functions only that block calls are not compiled.
@@ -905,24 +910,29 @@ A browser must not block, so a program that animates hands its frame function to
 
 ```
 import "std/web"
-static mut x = 0.0
-fn frame(dt: f64) -> bool {                // dt: seconds since the last frame, 0 the first time
+struct Game { x: f64 }
+fn frame(g: *mut Game, dt: f64) -> bool {  // dt: seconds since the last frame, 0 the first time
     loop {
         let e = web::poll_event() orelse break
         if e as web::Event.Key { if e.code == web::KEY_ESCAPE then return false }   // false: stop
     }
-    set x += dt * 10.0
+    set g.x += dt * 10.0
     return true
 }
-fn main() { web::run(frame) }              // nothing after it: in a browser it never returns
+fn main() {
+    let mut g = Game(x = 0.0)
+    web::run(&mut g, frame)                // nothing after it: in a browser it never returns
+}
 ```
 
-- `web::run(frame)` takes a `*fn(f64) -> bool`, a name or any value of the type. In a browser it
+- `web::run(&mut state, frame)` takes the state and a `*fn(*mut S, f64) -> bool`, a name or any
+  value of the type, and hands the state to every frame. In a browser it
   returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
   false. Natively and under `--target wasm` it loops right there, back to back, and returns.
 - Every call of `frame` is its own `arena { }` block: what it allocates is gone before the next
-  frame. Lasting state lives in statics; `copy` a frame's allocation to keep it there (a debug
-  build panics with `use copy` otherwise).
+  frame. Lasting state lives in the state; `copy` a frame's allocation to keep it there (a debug
+  build panics with `use copy` otherwise). The browser keeps `main`'s frame, so a local of `main`
+  is a fine state.
 - `web::poll_event() -> ?web::Event`, a union: `Key { code, down, mods }` (the browser's keyCode,
   `web::KEY_LEFT` and friends, `web::MOD_SHIFT` bits), `MouseMove { x, y }`, `MouseButton { button,
   down, x, y }`, `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`.
@@ -1038,7 +1048,7 @@ comments, so a formatting bug can only refuse a file, never change a program.
   statement a line, and `;` go. In an `if` with an `else` every block is expanded, and `else` follows the `}`.
 - Arrays written as rows keep their rows, and columns of numbers line up to the right.
 - Lined up: trailing comments in a run of lines at one indentation (3 spaces after the longest code), the types of
-  fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive statics, and
+  fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive globals, and
   the `then` of match arms.
 - `//` is followed by a space.
 

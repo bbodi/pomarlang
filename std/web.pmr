@@ -10,39 +10,40 @@
 #link("rt_web_frame_bytes") extern fn rt_web_frame_bytes() -> int
 #link("rt_web_frame_allocs") extern fn rt_web_frame_allocs() -> int
 
-// Calls frame(dt) once per frame until it returns false, dt the seconds since the previous frame.
-// dt is 0 the first time. Call it as web::run(frame), with a function's name or any *fn(f64) -> bool.
-// Each call runs in an arena block of its own, so what a frame allocates is gone before the next one;
-// state that lasts goes in statics, and an allocation kept there needs copy into an outer arena first
+// Calls frame(state, dt) once per frame until it returns false, dt the seconds since the previous frame.
+// dt is 0 the first time. Call it as web::run(&mut game, frame), with a function's name or any
+// *fn(*mut S, f64) -> bool. The state is what lasts from frame to frame; a local of main is fine, the
+// browser keeps main's frame. Each call runs in an arena block of its own, so what a frame allocates is
+// gone before the next one; an allocation kept in the state needs copy into an outer arena first
 // (the depth check says so in a debug build).
 // Natively and under node it loops here and returns when frame returns false. In a browser it
 // never returns: the page calls frame on every animation frame, and the program ends when frame
 // returns false. So write nothing after it.
-pub #builtin fn run(frame: *fn(f64) -> bool)
+pub #builtin fn run[S](state: *mut S, frame: *fn(*mut S, f64) -> bool)
 
 // Where a touch is: just down, moving, or lifted.
 pub union TouchPhase { Start, Move, End }
 
 // Modifier key bits, or-ed together in an Event.Key's mods.
-pub static MOD_SHIFT = 1
-pub static MOD_CTRL  = 2
-pub static MOD_ALT   = 4
-pub static MOD_META  = 8
+pub let MOD_SHIFT = 1
+pub let MOD_CTRL  = 2
+pub let MOD_ALT   = 4
+pub let MOD_META  = 8
 
 // Key codes for Event.Key's code, the browser's keyCode values.
 // Letters and digits are their uppercase ASCII code.
-pub static KEY_BACKSPACE = 8
-pub static KEY_TAB       = 9
-pub static KEY_ENTER     = 13
-pub static KEY_SHIFT     = 16
-pub static KEY_CTRL      = 17
-pub static KEY_ALT       = 18
-pub static KEY_ESCAPE    = 27
-pub static KEY_SPACE     = 32
-pub static KEY_LEFT      = 37
-pub static KEY_UP        = 38
-pub static KEY_RIGHT     = 39
-pub static KEY_DOWN      = 40
+pub let KEY_BACKSPACE = 8
+pub let KEY_TAB       = 9
+pub let KEY_ENTER     = 13
+pub let KEY_SHIFT     = 16
+pub let KEY_CTRL      = 17
+pub let KEY_ALT       = 18
+pub let KEY_ESCAPE    = 27
+pub let KEY_SPACE     = 32
+pub let KEY_LEFT      = 37
+pub let KEY_UP        = 38
+pub let KEY_RIGHT     = 39
+pub let KEY_DOWN      = 40
 
 // An input event of the page, from poll_event.
 pub union Event {

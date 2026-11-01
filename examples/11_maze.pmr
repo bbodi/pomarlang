@@ -4,18 +4,35 @@
 // indexed by y * W + x, the BFS queue an array with a read head, and the
 // priority queue an array used as a binary heap, with sift loops written out.
 
-static MAZE = "####################\n#S.....#...........#\n#.####.#.#########.#\n#.#....#.#.......#.#\n#.#.####.#.#####.#.#\n#.#....~~~~~.....#.#\n#.####.~~~~~.#####.#\n#......~~~~~.......#\n#.#####.####.#####.#\n#..................#\n#.#########.####.#E#\n####################"
+let MAZE = "####################\n#S.....#...........#\n#.####.#.#########.#\n#.#....#.#.......#.#\n#.#.####.#.#####.#.#\n#.#....~~~~~.....#.#\n#.####.~~~~~.#####.#\n#......~~~~~.......#\n#.#####.####.#####.#\n#..................#\n#.#########.####.#E#\n####################"
 
 struct Entry { cost: i32, at: i32 }   // heap entries: cost first
 
-// Grid state, filled in by main and read by the searches.
-static mut grid   = Array(u8).with_cap(1024)
-static mut WIDTH  = 0
-static mut HEIGHT = 0
+// The grid, built from MAZE once at startup and only read after that.
+struct Maze { cells: Array(u8), width: int, height: int }
 
-fn at(x: int, y: int) -> u8 { return grid[(y * WIDTH) + x] }
+let maze = parse_maze(MAZE)
+
+// Rows of the literal become the grid; the width is the first row's.
+fn parse_maze(text: Str) -> Maze {
+    let mut m = Maze(cells = Array(u8).with_cap(1024), width = 0, height = 0)
+    let mut row_start = 0
+    for i in 0..(text.len() + 1) {
+        if (i == text.len()) or (text.as_bytes()[i] == c'\n') {
+            let row = text.slice(row_start, i)
+            if m.width == 0 then set m.width = row.len()
+            assert(row.len() == m.width)
+            for b in row.as_bytes() { push(&mut m.cells, b) }
+            set m.height += 1
+            set row_start = i + 1
+        }
+    }
+    return m
+}
+
+fn at(x: int, y: int) -> u8 { return maze.cells[(y * maze.width) + x] }
 fn passable(x: int, y: int) -> bool {
-    return (x >= 0) and (y >= 0) and (x < WIDTH) and (y < HEIGHT) and (at(x, y) != c'#')
+    return (x >= 0) and (y >= 0) and (x < maze.width) and (y < maze.height) and (at(x, y) != c'#')
 }
 fn step_cost(x: int, y: int) -> i32 {
     if at(x, y) == c'~' then return 3
@@ -23,7 +40,7 @@ fn step_cost(x: int, y: int) -> i32 {
 }
 
 fn find_char(c: u8) -> int {
-    for i, g in grid {
+    for i, g in maze.cells {
         if g == c then return i
     }
     panic("maze has no such cell")
@@ -32,7 +49,7 @@ fn find_char(c: u8) -> int {
 // Breadth-first: every edge costs one, so the first visit is the shortest.
 // `parent` records how each cell was reached, for drawing the path.
 fn bfs(start: int, goal: int, parent: *mut [i32]) -> int {
-    let mut queue = Array(i32).with_cap(grid.len())
+    let mut queue = Array(i32).with_cap(maze.cells.len())
     push(&mut queue, #cast(i32, start))
     set parent[start] = #cast(i32, start)
     let mut head = 0
@@ -42,7 +59,7 @@ fn bfs(start: int, goal: int, parent: *mut [i32]) -> int {
         if i == goal then break
         for d in 0..4 {
             let n = neighbour(i, d)
-            if passable(n % WIDTH, n / WIDTH) and (parent[n] < 0) {
+            if passable(n % maze.width, n / maze.width) and (parent[n] < 0) {
                 set parent[n] = #cast(i32, i)
                 push(&mut queue, #cast(i32, n))
             }
@@ -62,8 +79,8 @@ fn bfs(start: int, goal: int, parent: *mut [i32]) -> int {
 fn neighbour(i: int, d: int) -> int {
     if d == 0 then return i - 1
     if d == 1 then return i + 1
-    if d == 2 then return i - WIDTH
-    return i + WIDTH
+    if d == 2 then return i - maze.width
+    return i + maze.width
 }
 
 // The heap: smaller cost goes first. Sifting follows the usual
@@ -114,7 +131,7 @@ fn heap_pop(h: *mut Array(Entry)) -> Entry {
 // Dijkstra: pop the cheapest frontier cell, relax its neighbours. Stale
 // heap entries (a cell reached again more cheaply) are skipped when popped.
 fn dijkstra(start: int, goal: int, parent: *mut [i32]) -> i32 {
-    let mut dist = Array(i32).with_len(grid.len())
+    let mut dist = Array(i32).with_len(maze.cells.len())
     for k in 0..dist.len() { set dist[k] = 1000000 }
     let mut heap = Array(Entry).with_cap(4096)
     set dist[start] = 0
@@ -127,8 +144,8 @@ fn dijkstra(start: int, goal: int, parent: *mut [i32]) -> i32 {
         if i == goal then break
         for d in 0..4 {
             let n = neighbour(i, d)
-            if not passable(n % WIDTH, n / WIDTH) then continue
-            let c = e.cost + step_cost(n % WIDTH, n / WIDTH)
+            if not passable(n % maze.width, n / maze.width) then continue
+            let c = e.cost + step_cost(n % maze.width, n / maze.width)
             if c < dist[n] {
                 set dist[n] = c
                 set parent[n] = #cast(i32, i)
@@ -144,59 +161,47 @@ fn path_cost(parent: *[i32], start: int, goal: int) -> i32 {
     let mut cost: i32 = 0
     let mut i = goal
     while i != start {
-        set cost += step_cost(i % WIDTH, i / WIDTH)
+        set cost += step_cost(i % maze.width, i / maze.width)
         set i = int(parent[i])
     }
     return cost
 }
 
-// The maze with the found path drawn onto a copy of the grid.
+// The maze with the found path drawn onto a copy of the maze.cells.
 fn show(parent: *[i32], start: int, goal: int) {
-    let mut pic = Array(u8).with_cap(grid.len())
-    for g in grid { push(&mut pic, g) }
+    let mut pic = Array(u8).with_cap(maze.cells.len())
+    for g in maze.cells { push(&mut pic, g) }
     let mut i = goal
     while i != start {
         set i = int(parent[i])
         if i != start {
-            if grid[i] == c'~' then set pic[i] = c'o' else set pic[i] = c'*'
+            if maze.cells[i] == c'~' then set pic[i] = c'o' else set pic[i] = c'*'
         }
     }
-    for y in 0..HEIGHT {
-        let row = Str.from_bytes(pic.slice(y * WIDTH, (y + 1) * WIDTH))
+    for y in 0..maze.height {
+        let row = Str.from_bytes(pic.slice(y * maze.width, (y + 1) * maze.width))
         println(row)
     }
 }
 
 fn main() {
-    // Rows of the literal become the grid; the width is the first row's.
-    let mut row_start = 0
-    for i in 0..(MAZE.len() + 1) {
-        if (i == MAZE.len()) or (MAZE.as_bytes()[i] == c'\n') {
-            let row = MAZE.slice(row_start, i)
-            if WIDTH == 0 then set WIDTH = row.len()
-            assert(row.len() == WIDTH)
-            for b in row.as_bytes() { push(&mut grid, b) }
-            set HEIGHT += 1
-            set row_start = i + 1
-        }
-    }
     let start = find_char(c'S')
     let goal = find_char(c'E')
     println(
-        WIDTH,
+        maze.width,
         "x",
-        HEIGHT,
+        maze.height,
         " maze, start at ",
-        start % WIDTH,
+        start % maze.width,
         ",",
-        start / WIDTH,
+        start / maze.width,
         " goal at ",
-        goal % WIDTH,
+        goal % maze.width,
         ",",
-        goal / WIDTH,
+        goal / maze.width,
     )
 
-    let mut parent = Array(i32).with_len(grid.len())
+    let mut parent = Array(i32).with_len(maze.cells.len())
     for k in 0..parent.len() { set parent[k] = -1 }
     let steps = bfs(start, goal, &mut parent)
     println("BFS: ", steps, " steps, cost ", path_cost(&parent, start, goal), " with water at 3")
