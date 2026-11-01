@@ -1451,6 +1451,8 @@ pub fn text(f: *mut Frame, r: Rect, s: Str, st: Style = style(), wrap: bool = fa
 
 // The lines of s at width w (-1: no wrapping), as text draws them.
 fn lines_of(s: Str, w: int, body: #block(line: Str)) {
+    // nothing fits in no width
+    if w == 0 then return
     for para in split_byte(s, c'\n') {
         if (w < 0) or (str_width(para) <= w) {
             body(para)
@@ -1468,8 +1470,12 @@ fn lines_of(s: Str, w: int, body: #block(line: Str)) {
                 if last_space > start {
                     body(para.slice(start, last_space))
                     set at = last_space + 1
-                } else {
+                } else if at > start {
                     body(para.slice(start, at))
+                } else {
+                    // a character wider than the line: alone on it, cut at the edge, or the loop would not move
+                    body(para.slice(at, at + d.n))
+                    set at += d.n
                 }
                 // spaces at the break go
                 while (at < para.len()) and (para.as_bytes()[at] == c' ') { set at += 1 }
@@ -2550,15 +2556,8 @@ pub fn log_make(cap: int) -> Log {
 // cost: the copy outside the arenas (the C heap); the dropped line is freed
 pub fn log_push(l: *mut Log, line: Str) {
     let slot = l.total % l.cap
-    let old = l.lines[slot]
-    if old.len() > 0 then sys_free(old.ptr())
-    if line.len() == 0 {
-        set l.lines[slot] = ""
-    } else {
-        let mut buf = bytes(line.len())
-        for i in 0..line.len() { set buf[i] = line.as_bytes()[i] }
-        set l.lines[slot] = Str.from_bytes(buf)
-    }
+    heap_free(l.lines[slot])
+    set l.lines[slot] = heap_copy(line)
     set l.total += 1
 }
 
@@ -2566,9 +2565,12 @@ pub fn log_push(l: *mut Log, line: Str) {
 pub fn log_len(l: *Log) -> int { return min(l.total, l.cap) }
 
 // Line i, the oldest being 0.
-// Valid until the log is pushed to or closed. i past the end wraps around to other lines.
-// panics: i is below 0 by more than the lines dropped so far
-pub fn log_get(l: *Log, i: int) -> Str { return l.lines[((l.total - log_len(l)) + i) % l.cap] }
+// Valid until the log is pushed to or closed.
+// panics: i is below 0 or not below log_len(l)
+pub fn log_get(l: *Log, i: int) -> Str {
+    if (i < 0) or (i >= log_len(l)) then panic("log_get: index ", i, " out of range for ", log_len(l), " lines")
+    return l.lines[((l.total - log_len(l)) + i) % l.cap]
+}
 
 // Drops every line.
 pub fn log_clear(l: *mut Log) {
@@ -3639,36 +3641,36 @@ fn parent_of(nodes: *[Node], i: int) -> int {
 // fine to pass in; the listing is read when the folder changes (or file_refresh), and file_close gives its memory
 // back.
 pub struct FileState {
-    dir: String,
-    // the entries, one a line: "../", then folders with a trailing "/", then files. Memory outside the arenas.
+    // the folder, the extension and the entries (one a line: "../", then folders with a trailing "/", then files),
+    // all outside the arenas, so the state may outlive the arena it was made in
+    dir:        Str,
+    ext:        Str,
     listing:    Str,
     pub list:   ListState,
-    pub ext:    Str,
     pub hidden: bool,
 }
 
-// A picker in folder dir (up to 1000 bytes) showing the files that end in ext (".pmr"; "" shows all).
-// Names that start with a dot are hidden unless hidden is set. ext must outlive the state: a literal is fine.
-// cost: 1000 bytes for the path in the current arena; the listing outside the arenas (the C heap)
+// A picker in folder dir showing the files that end in ext (".pmr"; "" shows all).
+// Names that start with a dot are hidden unless hidden is set. dir and ext are copied: a frame's strings are fine.
+// cost: the path, ext and listing outside the arenas (the C heap), until file_close
 pub fn file_state(dir: Str, ext: Str = "", hidden: bool = false) -> FileState {
-    let mut state = FileState(
-        dir     = String.with_cap(1000),
-        listing = "",
-        list    = list_state(),
-        ext     = ext,
-        hidden  = hidden,
-    )
+    let mut state = FileState(dir = "", ext = heap_copy(ext), listing = "", list = list_state(), hidden = hidden)
     file_go(&mut state, dir)
     return state
 }
 
 // The folder the picker is in.
-pub fn file_dir(state: *FileState) -> Str { return state.dir.as_str() }
+pub fn file_dir(state: *FileState) -> Str { return state.dir }
+
+// The extension files must have, "" for any.
+pub fn file_ext(state: *FileState) -> Str { return state.ext }
 
 // Moves the picker to folder dir and reads it.
 pub fn file_go(state: *mut FileState, dir: Str) {
-    (&mut state.dir).clear()
-    (&mut state.dir).push_str(utf8::truncate(path::clean(dir), 1000))
+    // copied before the old one goes: dir may point into it
+    let now = heap_copy(path::clean(dir))
+    heap_free(state.dir)
+    set state.dir = now
     set state.list = list_state()
     file_refresh(mut state)
 }
@@ -3676,7 +3678,7 @@ pub fn file_go(state: *mut FileState, dir: Str) {
 // Reads the folder again, for a program that knows files came or went.
 // The selection stays where it is.
 pub fn file_refresh(state: *mut FileState) {
-    let dir = state.dir.as_str()
+    let dir = state.dir
     let mut out = String.with_cap(256)
     if path::clean(dir) != "/" then (&mut out).push_str("../\n")
     // a folder that cannot be read still lets the picker go up
@@ -3715,7 +3717,21 @@ fn has_newline(s: Str) -> bool {
 // Gives the listing's memory back.
 pub fn file_close(state: *mut FileState) {
     file_forget(mut state)
+    heap_free(state.dir)
+    heap_free(state.ext)
+    set state.dir = ""
+    set state.ext = ""
 }
+
+// s copied outside the arenas, "" for an empty one; heap_free gives it back
+fn heap_copy(s: Str) -> Str {
+    if s.len() == 0 then return ""
+    let mut buf = bytes(s.len())
+    for i in 0..s.len() { set buf[i] = s.as_bytes()[i] }
+    return Str.from_bytes(buf)
+}
+
+fn heap_free(s: Str) { if s.len() > 0 then sys_free(s.ptr()) }
 
 fn file_forget(state: *mut FileState) {
     if state.listing.len() > 0 then sys_free(state.listing.ptr())
@@ -3732,7 +3748,7 @@ fn file_above(dir: Str) -> Str { return path::clean(path::join(dir, "..")) }
 pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
     if (r.h < 2) or (r.w <= 0) then return none
     let parts = rows(r, [Size.Len(1), Size.Fill(1)])
-    text(mut f, parts[0], state.dir.as_str(), st = style().bold())
+    text(mut f, parts[0], state.dir, st = style().bold())
     let mut n = 0
     for part in split_byte(state.listing, c'\n') { if part.len() > 0 then set n += 1 }
     let mut names = Array(Str).with_cap(max(n, 1))
@@ -3743,7 +3759,7 @@ pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
     let mut open_it = entered
     if focused {
         if pressed(mut f, Key.Left) or pressed(mut f, Key.H) or pressed(mut f, Key.Backspace) {
-            file_go(mut state, file_above(state.dir.as_str()))
+            file_go(mut state, file_above(state.dir))
             again(mut f)
             return none
         }
@@ -3752,17 +3768,17 @@ pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
     if not open_it then return none
     let name = names[clamp(state.list.sel, 0, n - 1)]
     if name == "../" {
-        file_go(mut state, file_above(state.dir.as_str()))
+        file_go(mut state, file_above(state.dir))
         again(mut f)
         return none
     }
     // folders end in "/"
     if name.ends_with("/") {
-        file_go(mut state, path::join(state.dir.as_str(), name.slice(0, name.len() - 1)))
+        file_go(mut state, path::join(state.dir, name.slice(0, name.len() - 1)))
         again(mut f)
         return none
     }
-    return some(path::join(state.dir.as_str(), name))
+    return some(path::join(state.dir, name))
 }
 
 // ---- calendar ----

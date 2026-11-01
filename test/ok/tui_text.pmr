@@ -133,6 +133,19 @@ fn main() {
     long_words()
     layout()
     widths()
+    narrow()
+}
+
+// no width, or a character wider than the line: no hang, nothing past the edge
+fn narrow() {
+    let own t = tui::headless(4, 3)
+    let mut f = tui::frame(&mut t)
+    let none = tui::text(&mut f, tui::Rect(x = 0, y = 0, w = 0, h = 3), "a few words", wrap = true)
+    let wide = tui::text(&mut f, tui::Rect(x = 0, y = 0, w = 1, h = 3), "日本x", wrap = true)
+    tui::show(&mut f)
+    println("== narrow: ", none, " rows in no width, ", wide, " in one cell")
+    println(tui::dump(&t))
+    tui::close(own t)
 }
 
 fn none_spans() -> Array(tui::Span) {
