@@ -1,0 +1,134 @@
+// std/tui/calendar on a headless terminal: the date helpers, and the month driven by keys and clicks
+import "std/tui"
+import "std/tui/calendar"
+
+fn text(d: calendar::Date) -> Str { return fmt(d.year, "-", d.month, "-", d.day) }
+
+fn dates() {
+    let known = [
+        calendar::date(1970, 1, 1),
+        calendar::date(1900, 1, 1),
+        calendar::date(2000, 2, 29),
+        calendar::date(2024, 2, 29),
+        calendar::date(2026, 11, 1),
+        calendar::date(1969, 12, 31),
+        calendar::date(1, 1, 1),
+    ]
+    for d in known {
+        let n = calendar::to_days(d)
+        println(text(d), " day ", n, " weekday ", calendar::weekday(d), " back ", text(calendar::from_days(n)))
+    }
+    // every day of 1999 to 2101 goes there and back
+    let mut bad = 0
+    for n in -25000..40000 {
+        if calendar::to_days(calendar::from_days(n)) != n then set bad += 1
+    }
+    println("round trip failures: ", bad)
+    println(
+        "leap: ",
+        calendar::is_leap(1900),
+        " ",
+        calendar::is_leap(2000),
+        " ",
+        calendar::is_leap(2024),
+        " ",
+        calendar::is_leap(2026),
+    )
+    println(
+        "days: ",
+        calendar::days_in_month(2024, 2),
+        " ",
+        calendar::days_in_month(2026, 2),
+        " ",
+        calendar::days_in_month(2026, 4),
+        " ",
+        calendar::days_in_month(2026, 12),
+    )
+    println("jan 31 + 1 month: ", text(calendar::add_months(calendar::date(2026, 1, 31), 1)))
+    println("jan 31 + 1 month, leap: ", text(calendar::add_months(calendar::date(2024, 1, 31), 1)))
+    println("jan 15 - 2 months: ", text(calendar::add_months(calendar::date(2026, 1, 15), -2)))
+    println("dec 15 + 14 months: ", text(calendar::add_months(calendar::date(2026, 12, 15), 14)))
+    println("mar 1 - 1 day: ", text(calendar::add_days(calendar::date(2024, 3, 1), -1)))
+    println(
+        "unix 0: ",
+        text(calendar::from_unix(0)),
+        ", -1: ",
+        text(calendar::from_unix(-1)),
+        ", 1.8e9: ",
+        text(calendar::from_unix(1800000000)),
+    )
+    let t = calendar::today()
+    println(
+        "today is a real date: ",
+        (t.year > 2000) and (t.month >= 1) and (t.month <= 12) and (t.day >= 1) and (t.day <= 31),
+    )
+}
+
+fn step(
+    label: Str,
+    t: *mut tui::Terminal,
+    keys: Str,
+    st: *mut calendar::CalendarState,
+    today: calendar::Date,
+    monday: bool,
+) {
+    tui::feed(mut t, keys)
+    let mut hit = false
+    let mut n = 0
+    loop {
+        let mut f = tui::frame(mut t)
+        if n > 0 {
+            if let ev = f.event {} else {
+                break
+            }
+        }
+        set hit = calendar::calendar(&mut f, f.area, mut st, today, monday_first = monday)
+        tui::show(&mut f)
+        set n += 1
+    }
+    println("-- ", label, ": ", text(st.sel), if hit then ", enter" else "")
+    println(tui::dump(t))
+}
+
+fn month() {
+    let own t = tui::headless(26, 9)
+    let today = calendar::date(2026, 11, 1)
+    let mut st = calendar::CalendarState(sel = calendar::date(2026, 11, 18))
+    println("== month")
+    step("start", &mut t, "", &mut st, today, false)
+    step("right right", &mut t, "ll", &mut st, today, false)
+    step("down", &mut t, "\x1b[B", &mut st, today, false)
+    step("up up", &mut t, "kk", &mut st, today, false)
+    step("left into the month before", &mut t, "hhhhhhhhhhhhhhhhhh", &mut st, today, false)
+    step("pgdn", &mut t, "\x1b[6~", &mut st, today, false)
+    step("pgup pgup", &mut t, "\x1b[5~\x1b[5~", &mut st, today, false)
+    step("t", &mut t, "t", &mut st, today, false)
+    step("enter", &mut t, "\r", &mut st, today, false)
+    // a click on 24 (fourth week, x 9..10) and on the arrows
+    step("click 24", &mut t, "\x1b[<0;10;6M", &mut st, today, false)
+    step("click >", &mut t, "\x1b[<0;23;1M", &mut st, today, false)
+    step("click <", &mut t, "\x1b[<0;4;1M\x1b[<0;4;1M", &mut st, today, false)
+    tui::close(own t)
+}
+
+fn weeks() {
+    let own t = tui::headless(26, 9)
+    let today = calendar::date(2027, 2, 14)
+    println("== weeks start on monday")
+    // Feb 2027 starts on a Monday and has 28 days: four rows when weeks start on Monday
+    let mut st = calendar::CalendarState(sel = today)
+    step("monday first", &mut t, "", &mut st, today, true)
+    step("sunday first", &mut t, "", &mut st, today, false)
+    // a leap February, and a month that needs six rows
+    let mut leap = calendar::CalendarState(sel = calendar::date(2024, 2, 29))
+    step("2024", &mut t, "", &mut leap, today, false)
+    let mut six = calendar::CalendarState(sel = calendar::date(2026, 8, 31))
+    step("august 2026", &mut t, "", &mut six, today, false)
+    tui::close(own t)
+}
+
+fn main() {
+    dates()
+    month()
+    weeks()
+}

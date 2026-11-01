@@ -1,0 +1,182 @@
+// calendar: a month calendar on std/tui, after ratatui's Monthly, and the date helpers it needs.
+// `import "std/tui/calendar"`.
+//
+//     let mut cal = calendar::CalendarState(sel = calendar::today())
+//     if calendar::calendar(&mut f, r, &mut cal, calendar::today()) { open_day(cal.sel) }   // enter on a day
+//
+// Dates are the proleptic Gregorian calendar, with no time zone: today() uses the local one.
+import "std/tui"
+import "std/time"
+
+// A day: month 1 to 12, day 1 to 31.
+pub struct Date { pub year: int, pub month: int, pub day: int }
+
+pub fn date(year: int, month: int, day: int) -> Date { return Date(year = year, month = month, day = day) }
+
+pub fn op_eq(a: Date, b: Date) -> bool { return (a.year == b.year) and (a.month == b.month) and (a.day == b.day) }
+
+// Is year a leap year?
+pub fn is_leap(year: int) -> bool { return ((year % 4) == 0) and (((year % 100) != 0) or ((year % 400) == 0)) }
+
+// How many days month (1 to 12) of year has.
+pub fn days_in_month(year: int, month: int) -> int {
+    if month == 2 then return if is_leap(year) then 29 else 28
+    return if (month == 4) or (month == 6) or (month == 9) or (month == 11) then 30 else 31
+}
+
+// Days since 1970-01-01 (negative before it), for any date.
+pub fn to_days(d: Date) -> int {
+    let y = if d.month <= 2 then d.year - 1 else d.year
+    let era = (if y >= 0 then y else y - 399) / 400
+    let yoe = y - (era * 400)
+    let doy = (((153 * (if d.month > 2 then d.month - 3 else d.month + 9)) + 2) / 5) + (d.day - 1)
+    let doe = ((yoe * 365) + (yoe / 4) + doy) - (yoe / 100)
+    return ((era * 146097) + doe) - 719468
+}
+
+// The date n days after 1970-01-01.
+pub fn from_days(n: int) -> Date {
+    let z = n + 719468
+    let era = (if z >= 0 then z else z - 146096) / 146097
+    let doe = z - (era * 146097)
+    let yoe = ((doe + (doe / 36524)) - ((doe / 1460) + (doe / 146096))) / 365
+    let doy = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100))
+    let mp = ((5 * doy) + 2) / 153
+    let day = (doy - (((153 * mp) + 2) / 5)) + 1
+    let month = if mp < 10 then mp + 3 else mp - 9
+    let year = yoe + (era * 400) + (if month <= 2 then 1 else 0)
+    return Date(year = year, month = month, day = day)
+}
+
+// The day of the week: 0 is Sunday, 6 Saturday.
+pub fn weekday(d: Date) -> int {
+    let w = (to_days(d) + 4) % 7
+    return if w < 0 then w + 7 else w
+}
+
+// d moved n days (negative: back).
+pub fn add_days(d: Date, n: int) -> Date { return from_days(to_days(d) + n) }
+
+// d moved n months, the day cut to the new month's length: Jan 31 plus one month is Feb 28 or 29.
+pub fn add_months(d: Date, n: int) -> Date {
+    let m = (d.year * 12) + (d.month - 1) + n
+    let year = (if m >= 0 then m else m - 11) / 12
+    let month = (m - (year * 12)) + 1
+    return Date(year = year, month = month, day = min(d.day, days_in_month(year, month)))
+}
+
+// The date n seconds after 1970-01-01 UTC.
+pub fn from_unix(secs: int) -> Date {
+    let days = (if secs >= 0 then secs else secs - 86399) / 86400
+    return from_days(days)
+}
+
+// Today's date by the local clock.
+pub fn today() -> Date { return from_unix((time::unix_nanos() / 1000000000) + time::utc_offset()) }
+
+// "January" to "December" for month 1 to 12.
+pub fn month_name(month: int) -> Str {
+    let names = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ]
+    return names[clamp(month, 1, 12) - 1]
+}
+
+// ---- the widget ----
+
+// The selected day, whose month is the one shown.
+pub struct CalendarState { pub sel: Date }
+
+// A month in r: a header with the month and year between ‹ and ›, the weekday names and the days, 20 cells wide
+// and up to 8 rows, in the middle of r. The day today is in accent, the selected one reversed. Focused: the
+// arrows (h j k l) move the selection by a day or a week, pgup and pgdown by a month, t goes to today, enter
+// says true. A click selects a day, a click on ‹ or › changes the month. With monday_first, weeks start on Monday.
+pub fn calendar(
+    f: *mut tui::Frame,
+    r: tui::Rect,
+    st: *mut CalendarState,
+    today: Date,
+    monday_first: bool = false,
+    accent: u32 = tui::hex(0xEE6FF8),
+) -> bool {
+    let focused = tui::focusable(mut f, r)
+    let mut hit = false
+    if focused {
+        if tui::pressed(mut f, tui::Key.Left) or tui::pressed(mut f, tui::Key.H) {
+            set st.sel = add_days(st.sel, -1)
+        } else if tui::pressed(mut f, tui::Key.Right) or tui::pressed(mut f, tui::Key.L) {
+            set st.sel = add_days(st.sel, 1)
+        } else if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) {
+            set st.sel = add_days(st.sel, -7)
+        } else if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) {
+            set st.sel = add_days(st.sel, 7)
+        } else if tui::pressed(mut f, tui::Key.PageUp) {
+            set st.sel = add_months(st.sel, -1)
+        } else if tui::pressed(mut f, tui::Key.PageDown) {
+            set st.sel = add_months(st.sel, 1)
+        } else if tui::pressed(mut f, tui::Key.T) {
+            set st.sel = today
+        } else if tui::pressed(mut f, tui::Key.Enter) {
+            set hit = true
+        }
+    }
+    let w = 20
+    let ox = r.x + max((r.w - w) / 2, 0)
+    // the first cell of the month, counted from the week's first day
+    let mut lead = (weekday(date(st.sel.year, st.sel.month, 1)) + (if monday_first then 6 else 0)) % 7
+    let mut days = days_in_month(st.sel.year, st.sel.month)
+    let prev = tui::Rect(x = ox, y = r.y, w = 1, h = 1)
+    let next = tui::Rect(x = (ox + w) - 1, y = r.y, w = 1, h = 1)
+    if tui::clicked(mut f, prev) {
+        set st.sel = add_months(st.sel, -1)
+    } else if tui::clicked(mut f, next) {
+        set st.sel = add_months(st.sel, 1)
+    } else {
+        for d in 1..(days + 1) {
+            let cell = tui::Rect(
+                x = ox + ((((lead + d) - 1) % 7) * 3),
+                y = r.y + 2 + (((lead + d) - 1) / 7),
+                w = 2,
+                h = 1,
+            )
+            if tui::clicked(mut f, cell) then set st.sel = date(st.sel.year, st.sel.month, d)
+        }
+    }
+    // a click may have moved the month
+    set lead = (weekday(date(st.sel.year, st.sel.month, 1)) + (if monday_first then 6 else 0)) % 7
+    set days = days_in_month(st.sel.year, st.sel.month)
+    tui::put(mut f, prev.x, r.y, "‹", st = tui::style().fg(accent))
+    tui::put(mut f, next.x, r.y, "›", st = tui::style().fg(accent))
+    let title = fmt(month_name(st.sel.month), " ", st.sel.year)
+    tui::text(
+        mut f,
+        tui::Rect(x = ox + 2, y = r.y, w = w - 4, h = 1),
+        title,
+        st    = tui::style().fg(accent).bold(),
+        align = tui::Align.Center,
+    )
+    let names = if monday_first then ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        else ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    for i in 0..7 { tui::put(mut f, ox + (i * 3), r.y + 1, names[i], st = tui::style().dim()) }
+    for d in 1..(days + 1) {
+        let at = (lead + d) - 1
+        let cell = tui::Rect(x = ox + ((at % 7) * 3), y = r.y + 2 + (at / 7), w = 2, h = 1)
+        let day = date(st.sel.year, st.sel.month, d)
+        let mut look = tui::style()
+        if day == today then set look = tui::style().fg(accent).bold().underline()
+        if day == st.sel then set look = if focused then look.reverse().bold() else look.reverse()
+        tui::text(mut f, cell, fmt(d), st = look, align = tui::Align.Right)
+    }
+    return hit
+}
