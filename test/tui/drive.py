@@ -133,8 +133,8 @@ class Demo:
 # "same" against the screen before the step, ("has", text), ("lacks", text), "exits" (status 0, terminal given back).
 XTERM_J, KITTY_J, KITTY_J_ALT, KITTY_J_UP = b"j", b"\x1b[106u", b"\x1b[106:74u", b"\x1b[106;1:3u"
 DEMOS = {
-    "glow": (["doc/guide.md"], [
-        (None, ("has", "Glow")),
+    "markdown": (["doc/guide.md"], [
+        (None, ("has", "Markdown")),
         (None, ("has", " 0% ")),
         (XTERM_J, "changed"),
         (KITTY_J, "changed"),
@@ -174,7 +174,7 @@ DEMOS = {
     "spinners": ([], [
         (None, ("has", "MiniDot")),
         (None, "changed"),
-        (("size", 60, 20), ("has", "Bubbles")),
+        (("size", 60, 20), ("has", "Spinners")),
         (b"\x1b[113;1:3u", None),
         (b"\x1b[27u", "exits"),
     ]),
@@ -206,7 +206,7 @@ DEMOS = {
         (b"3", ("has", "▾ pomarlang")),
         (b"\t", None),
         (b"h", ("lacks", "▾ std")),
-        (b"l", ("has", "bubbles.pmr")),
+        (b"l", ("has", "spinners.pmr")),
         (b"4", ("has", ".pmr files")),
         (b"5", ("has", "Su Mo Tu We Th Fr Sa")),
         (b"\x1b[6~", "changed"),
