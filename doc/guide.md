@@ -710,22 +710,41 @@ let own l = net::listen("127.0.0.1", 0) orelse e { ... }   // port 0: the OS pic
 let own c = net::accept(&l) orelse e { ... }   // several threads may accept on one l
 ```
 
-`std/http` (`import "std/http"`): HTTP/1.1 on `std/net`, plain `http://` only. The client opens one connection
-per request and follows no redirects; a 404 is a `Response`, not an error. Errors: `HttpError = NetError |
-BadUrl{url, why} | BadMessage{why}`. Bodies come with Content-Length or chunked and go out with Content-Length.
+`std/http` (`import "std/http"`): HTTP/1.1 on `std/net`, `http://` and `https://` (through `std/tls`). The client
+opens one connection per request and follows no redirects; a 404 is a `Response`, not an error. Errors: `HttpError =
+TlsError | BadUrl{url, why} | BadMessage{why}`. Bodies come with Content-Length or chunked and go out with
+Content-Length.
 
 ```
-let r = http::get("http://localhost:8080/x") orelse e { ... }   // r.status r.headers r.body
+let r = http::get("https://example.com/x") orelse e { ... }   // r.status r.headers r.body
 http::post(url, "application/json", body)  http::send("PUT", url, [http::Header(name = "X-A", value = "1")], body)
 http::header(r.headers, "content-type")        // ?Str, any case
 fn hello(r: *http::Request) -> http::Response { // r.method r.path r.query r.version r.headers r.body
     return http::text(200, "hi")                // also html(status, s), bytes(status, type, b), add_header(&mut resp, n, v)
 }
 http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // workers = 8 threads, keep-alive; returns only if it cannot listen
+http::serve("0.0.0.0", 443, hello, tls = some(id))     // https, id a tls::Identity
 http::serve_on(&l, hello, workers = 2)         // on your own listener; never returns
-let own x = http::next(&l) orelse e { return }  // or one request at a time, in your loop: a bad one got a 400
-http::respond(own x, resp)                     // and the connection closes
+fn answer(l: *net::Listener) {                 // or one request at a time, in a loop that calls this in an arena { }
+    let own x = http::next(l) orelse e { return }   // a bad request got a 400; next(l, tls = some(id)) for https
+    http::respond(own x, http::text(200, "hi"))     // and the connection closes
+}
 http::query_value(r.query, "q")  http::decode(s)  http::encode(s)  http::status_text(404)
+```
+
+`std/tls` (`import "std/tls"`): TLS 1.2 with BearSSL (no 1.3), vendored in `std/c/bearssl`. A client always checks
+the chain against `Roots` and the certificate's name against the host; there is no switch to turn that off, and an IP
+address is refused because BearSSL checks names only. `system_roots()` reads `SSL_CERT_FILE` if set, else the system
+bundle (the ROOT store on windows), once per program. `Conn` wraps a `net::Conn` and is own. Errors: `TlsError =
+NetError | TlsFailed{reason}`, the reason in words ("certificate is for another name"). No TLS under wasm.
+
+```
+let own c = tls::connect("example.com", 443) orelse e { ... }        // dial plus the handshake, system roots
+let own c = tls::client(own raw, "example.com", roots) orelse e { ... }   // on a net::Conn you dialled
+tls::write(&mut c, data)  tls::read(&mut c, &mut buf)  tls::read_all(&mut c)  tls::set_timeout(&mut c, 5.0)  tls::close(own c)
+let roots = tls::roots_from_pem(ca_pem) orelse e { ... }   // tls::system_roots(); tls::len(roots)
+let id = tls::identity(cert_pem, key_pem) orelse e { ... } // chain leaf first, RSA or EC key; once, shared by threads
+let own c = tls::server(own raw, id) orelse e { ... }      // the handshake; set a timeout on raw first
 ```
 
 `std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.

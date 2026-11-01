@@ -1,6 +1,6 @@
-// HTTP/1.1 over std/net: a client and a server. `import "std/http"`.
+// HTTP/1.1 over std/net, and HTTPS over std/tls: a client and a server. `import "std/http"`.
 //
-//     let r = http::get("http://example.com/") orelse e { ... }
+//     let r = http::get("https://example.com/") orelse e { ... }
 //     println("{} {}", r.status, Str.from_bytes(r.body))
 //     let r = http::post("http://localhost:8080/api", "application/json", body) orelse e { ... }
 //     let r = http::send("PUT", url, [http::Header(name = "X-Token", value = t)], body) orelse e { ... }
@@ -10,8 +10,10 @@
 //         return http::text(404, "no such page")
 //     }
 //     http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // threads answer, it never returns
+//     http::serve("0.0.0.0", 443, hello, tls = some(id)) orelse e { ... }   // https: id from tls::identity
 //
-// Or one request at a time, in a loop of your own:
+// Or one request at a time, in a loop of your own. The request is taken in a function of its own:
+// inside an arena block, an own value holding memory cannot be handed to respond.
 //
 //     fn answer(l: *net::Listener) {
 //         let own x = http::next(l) orelse e { return }   // a 400 went out already
@@ -23,9 +25,9 @@
 //         arena { answer(&l) }   // what a request allocates ends here
 //     }
 //
-// The client sends one request per connection, http:// only (no TLS), and follows no redirects.
-// It waits CLIENT_TIMEOUT seconds at most for each read and write. A status of 404 or 500 is a
-// Response, not an error.
+// The client sends one request per connection and follows no redirects. An https:// URL is checked
+// against tls::system_roots (SSL_CERT_FILE, else the system's CAs). It waits CLIENT_TIMEOUT seconds at
+// most for each read and write. A status of 404 or 500 is a Response, not an error.
 //
 // serve runs the handler on `workers` threads, each in an arena block per request, and keeps
 // connections alive between requests; a connection idle for IDLE_TIMEOUT seconds is closed. A
