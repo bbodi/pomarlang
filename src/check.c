@@ -3149,6 +3149,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 	}
 	u32 callee = NA(n);
 	gather_args(n, NONE);
+	if (NX(n) == CALL_ISTR) { node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_FMT; in_unsafe = mark; return check_builtin(n, BI_FMT, exp); }   /* "a ${x}" */
 	if (NK(callee) == N_TYPEREF) return check_constructor(n, callee, exp);
 	if (NK(callee) == N_IDENT) {
 		StrId name = NA(callee);
@@ -3420,6 +3421,22 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	if (cn > 32) { error_at(NT(n), "more than 32 arguments to %s is not supported", nm); return set_type(n, T_BAD_ID); }
 	u32 local[32]; for (u32 i = 0; i < cn; i++) local[i] = call_args[i];
 	u32 print_ops[32]; int printing = 0;
+	if (bi == BI_PRINT || bi == BI_PRINTLN || bi == BI_EPRINTLN || bi == BI_FMT || bi == BI_PANIC) {
+		/* an interpolated string among the values is spliced in: println("x = ${x}") builds no String */
+		u32 flat[32], fn_ = 0; int grew = 0;
+		for (u32 i = 0; i < cn; i++) {
+			u32 a = local[i];
+			if (NK(a) == N_CALL && NX(a) == CALL_ISTR) {
+				u32 rec = NB(a), na = extra.v[rec];
+				for (u32 j = 0; j < na; j++) { if (fn_ < 32) flat[fn_] = extra.v[rec + 1 + j]; fn_++; }
+				grew = 1;
+			} else { if (fn_ < 32) flat[fn_] = a; fn_++; }
+		}
+		if (grew) {
+			if (fn_ > 32) { error_at(NT(n), "more than 32 values to %s, the pieces of its strings included, is not supported", nm); return set_type(n, T_BAD_ID); }
+			cn = fn_; memcpy(local, flat, cn * sizeof *local);
+		}
+	}
 	A = local; call_args = local;
 	TypeId r = T_NOTHING_ID;
 	switch (bi) {

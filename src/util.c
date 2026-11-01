@@ -122,6 +122,10 @@ u32 tok_len(u32 tok) {
 		while (i < end && s[i] != q && s[i] != '\n') i += s[i] == '\\' ? 2 : 1;
 		return (i < end && s[i] == q ? i + 1 : i) - t.off;
 	}
+	if (t.kind == T_STR_HEAD || t.kind == T_STR_MID || t.kind == T_STR_TAIL) {   /* from " or } to the next ${ or the closing " */
+		for (i++; i < end && s[i] != '"' && s[i] != '\n'; i += s[i] == '\\' ? 2 : 1) if (s[i] == '$' && i + 1 < end && s[i + 1] == '{') return i - t.off;
+		return (i < end && s[i] == '"' ? i + 1 : i) - t.off;
+	}
 	/* anything else ends at the next token, a comment or a space */
 	while (i < end && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' && !(s[i] == '/' && i + 1 < end && s[i + 1] == '/')) i++;
 	return i > t.off ? i - t.off : 1;

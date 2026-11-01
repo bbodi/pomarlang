@@ -1,0 +1,21 @@
+// "a ${x} b" is fmt("a ", x, " b"): a String in the current arena, usable wherever a Str is
+struct P { x: int, y: int }
+fn op_fmt(p: P, w: *mut Writer) { put_str(mut w, "P${p.x},${p.y}") }
+fn greet(who: Str) -> String { return fmt("hello ${who}") }
+fn main() {
+    let n = 42
+    let name = "bob"
+    println("hello ${name}, n = ${n}, sum ${1 + 2}")    // a print splices the pieces in
+    let s = "took ${fixed(1.25, 1)}ms id ${hex(255)}"   // a String
+    println(s, " ", s.len())
+    println("${n}", " ", "${n}".len())
+    println("nested ${fmt("<${n}>")} and ${"inner ${name}"}")
+    println("escaped \${n} and $n and ${"$"}")
+    assert(n == 42, "n is ${n}")
+    println(P(x = 1, y = 2), " ", "${P(x = 3, y = 4)}", " ", greet(name))
+    let parts = ["a", "b"]
+    println("map ${parts[0]}${parts[1]} ${if n > 1 then "big" else "small"}")
+    println("""raw ${n}""")
+    let t = "${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}${n}"
+    println(t.len())
+}

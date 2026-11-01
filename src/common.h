@@ -40,6 +40,7 @@ u32 str_len(StrId id);
 /* ---- tokens ---- */
 enum {
 	T_EOF, T_NL, T_IDENT, T_TIDENT, T_INT, T_FLOAT, T_STR, T_CHAR, T_DIRECTIVE,
+	T_STR_HEAD, T_STR_MID, T_STR_TAIL,   /* the pieces of "a ${x} b ${y} c": head "a ", mid " b ", tail " c" */
 	/* punctuation */
 	T_LPAREN, T_RPAREN, T_LBRACK, T_RBRACK, T_LBRACE, T_RBRACE, T_COMMA, T_DOT, T_COLON,
 	T_COLONCOLON, T_SEMI, T_FATARROW, T_ARROW, T_PLUS, T_MINUS, T_STAR, T_SLASH, T_PERCENT,

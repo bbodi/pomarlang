@@ -53,7 +53,9 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
 - A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
   also separates statements.
 - `//` comments only.
-- `"""..."""` is a raw string: verbatim, no escapes, may span lines (the
+- `"hello ${name}, ${n + 1} left"` is a `String` built from its pieces, usable wherever a `Str` is:
+  `log::warn("retry ${i}")`, `assert(ok, "got ${n}")`. Only `${` is special; `\${` writes it.
+- `"""..."""` is a raw string: verbatim, no escapes, no `${`, may span lines (the
   newline right after the opening quotes is dropped). Shaders are written so.
 
 ## Operators
@@ -263,7 +265,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
-| Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond, msg)` |
+| Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond, msg)` |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |

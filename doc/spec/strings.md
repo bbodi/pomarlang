@@ -32,9 +32,25 @@ let bad = 'a'          // syntax error: write c'a' for a byte or "a" for a Str
 `c'…'` must be one byte; `c'é'` is the error `not a single byte`. A code
 point literal is a later addition, and so is a code point type.
 
-Escapes in both: `\n \t \r \0 \\ \" \' \xNN`. A string also takes `\uXXXX` and
+Escapes in both: `\n \t \r \0 \\ \" \' \$ \xNN`. A string also takes `\uXXXX` and
 `\UXXXXXXXX`, as Go writes them: the code point, stored as UTF-8. A surrogate or a value past
 U+10FFFF is an error. In `c'…'` they must stay below 128, since it holds one byte.
+
+### Interpolation
+
+```
+let s = "hello ${name}, ${n + 1} left"      // String: fmt("hello ", name, ", ", n + 1, " left")
+log::warn("retry ${i} of ${max}")            // anywhere a Str or String is wanted
+assert(ok, "got ${n} for ${name}")           // built only when the assertion fails
+println("took ${fixed(ms, 1)}ms")            // a print splices the pieces in: no String is built
+```
+
+`${expr}` in a `"..."` literal holds any expression, nested strings included; the literal is then
+`fmt(...)` of its text pieces and expressions, a `String` in the current arena (section 5). Only
+`${` is special: `$1`, `$HOME` and `$` alone are plain text, and `\${` writes the two characters. A raw
+`"""..."""` string never interpolates. `${}` is the error `empty ${} in a string`; a `${` not closed on
+its line is `a ${ in a string is not closed on its line`. `pomar fmt` leaves the inside of such a
+literal as written.
 
 ### Embedded files
 

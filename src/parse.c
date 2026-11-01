@@ -70,6 +70,7 @@ static u32 xput(u32 v) { vpush(extra, v); return extra.n - 1; }
 
 static u32 parse_type(void);
 static u32 parse_expr(void);
+static u32 call_node(int kind, u32 tok, u32 callee, u32 args_start, u32 argc, const u32 *targs, u32 ntargs);
 static u32 parse_block(void);
 static u32 parse_stmt(void);
 static int redo_as_use(void);
@@ -419,6 +420,23 @@ static u32 parse_primary(void) {
 	case T_FLOAT: adv(); return mk(N_FLOAT, t, TOKSTR(t), 0);
 	case T_CHAR: adv(); return mk(N_CHAR, t, TOKSTR(t), 0);
 	case T_STR: adv(); return mk(N_STR, t, TOKSTR(t), 0);
+	case T_STR_HEAD: {
+		/* "a ${x} b" is fmt("a ", x, " b"): the pieces and the expressions as the arguments, empty pieces dropped */
+		u32 mark = list_begin();
+		for (;;) {
+			u32 p = adv();
+			if (str_len(TOKSTR(p))) vpush(scratch, mk(N_STR, p, TOKSTR(p), 0));
+			if (K(p) == T_STR_TAIL) break;
+			if (at(T_STR_MID) || at(T_STR_TAIL)) { error_at(P, "empty ${} in a string"); continue; }
+			vpush(scratch, parse_expr());
+			if (!at(T_STR_MID) && !at(T_STR_TAIL)) { error_at(P, "expected } to close the ${ in the string"); break; }
+		}
+		u32 c; u32 s = list_end(mark, &c);
+		u32 callee = mk(N_IDENT, t, intern_c("fmt"), 0);
+		u32 n = call_node(N_CALL, t, callee, s, c, NULL, 0);
+		nodes.v[n].aux = CALL_ISTR;
+		return n;
+	}
 	case T_TRUE: adv(); return mkf(N_BOOL, t, 0, 0, 0, 1);
 	case T_FALSE: adv(); return mkf(N_BOOL, t, 0, 0, 0, 0);
 	case T_IDENT:

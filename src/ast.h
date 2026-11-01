@@ -83,6 +83,7 @@ enum {
 
 enum { F_OWN = 1, F_MUT = 2, F_PACKED = 4, F_PUB = 8, F_HASFIELDS = 16, F_INLINE = 32, F_TARGS = 64, F_UNSAFEFN = 128 /* N_FN: declared #unsafe fn */ };
 enum { MARK_OWN = 1, MARK_MUT = 2 };
+#define CALL_ISTR 1   /* aux of an N_CALL the parser made from "a ${x}": the fmt builtin, whatever fmt names here */
 /* a binding token written as `mut name` in a for, a block, or if let */
 #define MUT_BIT 0x80000000u
 enum { ORELSE_EXPR, ORELSE_BLOCK };

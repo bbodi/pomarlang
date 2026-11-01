@@ -648,7 +648,7 @@ i64 pc_tokens(i64 f) {
 		i64 mods_ = 0;
 		int sem = SEM_NONE;
 		if (k.kind == T_IDENT || k.kind == T_TIDENT) sem = ident_sem(t, &mods_, is_field);
-		else if (k.kind == T_STR || k.kind == T_CHAR) sem = SEM_STRING;
+		else if (k.kind == T_STR || k.kind == T_CHAR || k.kind == T_STR_HEAD || k.kind == T_STR_MID || k.kind == T_STR_TAIL) sem = SEM_STRING;
 		else if (k.kind == T_INT || k.kind == T_FLOAT) sem = SEM_NUMBER;
 		else if (k.kind == T_DIRECTIVE) sem = SEM_DIRECTIVE;
 		else if (k.kind >= T_INT_T && k.kind <= T_BOOL_T) { sem = SEM_TYPE; mods_ |= SM_STD; }

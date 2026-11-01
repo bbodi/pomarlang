@@ -15,7 +15,7 @@ static const char *kw_names[] = {
 	"u8", "u16", "u32", "u64", "f32", "f64", "bool",
 };
 static const char *punct_names[] = {
-	"end of file", "newline", "name", "type name", "integer", "float", "string", "byte", "directive",
+	"end of file", "newline", "name", "type name", "integer", "float", "string", "byte", "directive", "string", "string", "string",
 	"(", ")", "[", "]", "{", "}", ",", ".", ":", "::", ";", "=>", "->", "+", "-", "*", "/", "%",
 	"==", "!=", "<", "<=", ">", ">=", "=", "+=", "-=", "*=", "/=", "&", "|", "^", "<<", ">>", "..", "?", "~",
 };
@@ -68,7 +68,7 @@ static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx, int *cp) {
 	switch (c) {
 	case 'u': case 'U': { int v = decode_code_point(s, i, n, tokidx, c == 'u' ? 4 : 8); *cp = v >= 0; return v >= 0 ? v : 0; }
 	case 'n': return '\n'; case 't': return '\t'; case 'r': return '\r'; case '0': return 0;
-	case '\\': return '\\'; case '"': return '"'; case '\'': return '\'';
+	case '\\': return '\\'; case '"': return '"'; case '\'': return '\''; case '$': return '$';
 	case 'x': {
 		int v = 0;
 		for (int k = 0; k < 2 && *i < n; k++) {
@@ -105,7 +105,8 @@ int lex_module(u32 mi) {
 	Module *m = &mods.v[mi];
 	const char *s = m->src;
 	u32 n = m->src_len, i = 0;
-	char stack[256]; int sp = 0;  /* open brackets */
+	char stack[256]; int sp = 0;  /* open brackets; '$' is an open ${ in a string */
+	u32 piece_from = 0; int piece_head = 0;   /* the string piece being scanned: where it starts, and whether it opened the literal */
 	m->tok_first = toks.n;
 	int last = T_NL;
 	VEC(char) sb = {0};
@@ -113,6 +114,7 @@ int lex_module(u32 mi) {
 	while (i < n) {
 		char c = s[i];
 		if (c == '\n') {
+			if (sp && stack[sp - 1] == '$') { Tok t_ = {T_STR, 0, (uint16_t)mi, i}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "a ${ in a string is not closed on its line"); toks.n--; tok_val.n--; sp--; }
 			if (!continues(last) && (sp == 0 || stack[sp - 1] == '{')) EMIT(T_NL, i, 0);
 			i++; continue;
 		}
@@ -206,10 +208,19 @@ int lex_module(u32 mi) {
 		}
 		if (c == '"') {
 			i++;
+			piece_from = start; piece_head = 1;
+		scan_string:
 			sb.n = 0;
 			u32 tk = toks.n;
 			while (i < n && s[i] != '"') {
 				if (s[i] == '\n') break;
+				if (s[i] == '$' && i + 1 < n && s[i + 1] == '{') {
+					/* "a ${x} b": the text so far is a piece, the expression is lexed as code until the } closes it */
+					EMIT(piece_head ? T_STR_HEAD : T_STR_MID, piece_from, intern(sb.v ? sb.v : "", sb.n));
+					if (sp < 255) stack[sp++] = '$';
+					i += 2;
+					goto next_token;
+				}
 				if (s[i] == '\\') {
 					i++; int cp; int e = decode_escape(s, &i, n, tk ? tk - 1 : 0, &cp);
 					if (!cp || e < 0x80) vpush(sb, (char)e);
@@ -223,7 +234,7 @@ int lex_module(u32 mi) {
 			}
 			if (i >= n || s[i] != '"') { Tok t_ = {T_STR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "unterminated string"); toks.n--; tok_val.n--; }
 			i++;
-			EMIT(T_STR, start, intern(sb.v ? sb.v : "", sb.n));
+			EMIT(piece_head ? T_STR : T_STR_TAIL, piece_from, intern(sb.v ? sb.v : "", sb.n));
 			continue;
 		}
 		if (c == '\'') {
@@ -249,6 +260,7 @@ int lex_module(u32 mi) {
 		case ')': k = T_RPAREN; if (sp) sp--; break;
 		case ']': k = T_RBRACK; if (sp) sp--; break;
 		case '}':
+			if (sp && stack[sp - 1] == '$') { sp--; piece_from = i; piece_head = 0; i++; goto scan_string; }   /* back into the string */
 			k = T_RBRACE; if (sp) sp--;
 			if (last != T_NL && last != T_LBRACE && last != T_SEMI) EMIT(T_NL, i, 0);
 			break;
@@ -277,6 +289,7 @@ int lex_module(u32 mi) {
 			continue;
 		}
 		EMIT(k, start, 0);
+	next_token:;
 	}
 	if (last != T_NL) EMIT(T_NL, n, 0);
 	EMIT(T_EOF, n, 0);

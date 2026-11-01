@@ -30,7 +30,9 @@ builtin functions, not keywords. `use` is not a keyword either: it starts a
 
 **Literals.** Integer `123`, `0xff`, `0o755`, `0b1010`, with `_` separators. Float
 `1.0`, `1e9`, always with a digit on both sides of the dot. String
-`"…"` with escapes `\n \t \r \0 \\ \" \' \xNN \uXXXX \UXXXXXXXX`. Byte `c'a'`, one token. Range
+`"…"` with escapes `\n \t \r \0 \\ \" \' \$ \xNN \uXXXX \UXXXXXXXX`; `${expr}` inside one makes it
+`fmt(...)` of its pieces, lexed as a head piece, the expression's tokens and a middle or tail piece
+(strings chapter, 2). Byte `c'a'`, one token. Range
 `a..b` is an operator, so `1..2` lexes as `1`, `..`, `2`.
 
 **Comments.** `//` to end of line. No block comments.

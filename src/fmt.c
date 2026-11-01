@@ -113,6 +113,9 @@ static u32 tok_end(const char *s, u32 n, u32 i) {
 		p = o + 1;
 		while (p < n && s[p] != '"' && s[p] != '\n') p += s[p] == '\\' ? 2 : 1;
 		return p + 1 <= n ? p + 1 : n;
+	case T_STR_HEAD: case T_STR_MID: case T_STR_TAIL:   /* from " or } to the next ${ or the closing " */
+		for (p = o + 1; p < n && s[p] != '"' && s[p] != '\n'; p += s[p] == '\\' ? 2 : 1) if (s[p] == '$' && p + 1 < n && s[p + 1] == '{') return p;
+		return p + 1 <= n ? p + 1 : n;
 	case T_CHAR:
 		p = o + 2;
 		if (p < n && s[p] == '\\') { p += 2; if (s[p - 1] == 'x') p += 2; } else p++;
@@ -688,6 +691,20 @@ static u32 f_primary(void) {
 	switch (K(P)) {
 	case T_INT: case T_FLOAT: case T_CHAR: case T_STR: case T_TRUE: case T_FALSE:
 		return eat();
+	case T_STR_HEAD: {
+		/* "a ${x} b": the whole literal verbatim, through the tail piece that closes it */
+		u32 i = P, j = P, depth = 0;
+		for (;; j++) {
+			int k = K(j);
+			if (k == T_STR_HEAD) depth++;
+			else if (k == T_STR_TAIL && --depth == 0) break;
+			else if (k == T_EOF) fail();
+		}
+		u32 l = lead(i, 0), t = trail(j);
+		u32 o = toks.v[i].off, e = tok_end(S, SN, j);
+		P = j + 1;
+		return CAT(l, txtn(S + o, e - o), t);
+	}
 	case T_IDENT:
 		put(eat());
 		if (at(T_COLONCOLON)) {
