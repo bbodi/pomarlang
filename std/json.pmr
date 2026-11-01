@@ -1,0 +1,1050 @@
+// json: JSON as RFC 8259 has it, read into a Value tree or straight into your types, and written from either.
+// `import "std/json"`.
+//
+//     let v = json::parse(text) orelse e { panic("{} at byte {}", e.why, e.at) }
+//     v.get("name")  v.at(0)  v.len()  v.kind()  v.pointer("/users/0/id")      // ?Value, int, Str
+//     v.as_str()  v.as_int()  v.as_f64()  v.as_bool()  v.is_null()               // ?T: none on another kind
+//     for x in json::items(&v) { }  for k, x in json::members(&v) { }
+//     json::put(&mut v, "k", json::number(1.5))  json::append(&mut v, json::Value.Null)
+//     println("{}", v)                                                          // compact JSON
+//
+//     let s = json::encode(p)  json::encode_indent(p, 2)       // any type with an op_to_json, see below
+//     let p = json::decode[Point](text) orelse e { ... }       // any type with an op_from_json; JsonError
+//
+// The writer nests with blocks, so every { and [ is closed by the code's own shape:
+//
+//     let mut w = json::Writer.make(2)                         // indent 2; 0 for compact
+//     json::object(&mut w, {
+//         json::field(&mut w, "id", 7)                         // key and value: anything with an op_to_json
+//         json::key(&mut w, "tags")
+//         json::array(&mut w, { for t in tags { json::write(&mut w, t) } })
+//     })
+//     let text = json::finish(&w)                              // panics while a { or [ is open
+//
+// A type takes part by declaring two pub functions in its own module, found the way op_fmt is:
+//
+//     pub fn op_to_json(p: Point, w: *mut json::Writer) {
+//         json::object(mut w, { json::field(mut w, "x", p.x); json::field(mut w, "y", p.y) })
+//     }
+//     pub fn op_from_json(out: *mut Point, v: *json::Value) -> Nothing or json::Mismatch {
+//         json::read(v, "x", &mut out.x) orelse e { return err(e) }
+//         json::read(v, "y", &mut out.y) orelse e { return err(e) }
+//         return ok()
+//     }
+//
+// This module has both for bool, every integer type, f32, f64, Str, String, Value, ?T, Array(T) and
+// Map(Str, V). A missing key reads as null, so a ?T field may be left out; keys nobody reads are ignored.
+// decode starts every value from zeroed memory, so only plain types decode.
+//
+// Parsing is strict: one value with only whitespace around it, no comments, no trailing commas, no NaN,
+// UTF-8 text with no control characters inside strings, at most MAX_DEPTH nested arrays and objects. Two
+// things RFC 8259 leaves open: a lone \uD800-style surrogate becomes U+FFFD (as Go), and an object may repeat
+// a key, the last one winning in get and read. Numbers stay as the text they were, so an id past 2^53 keeps
+// every digit: as_int reads integers exactly, as_f64 reads any number.
+//
+// Memory: a Value and everything in it is in the current arena. Strings without escapes, keys too, are
+// slices of the parsed text, so keep the text alive as long as the Value. The writer grows its buffer by
+// doubling; the result is that buffer.
+
+// How deep arrays and objects may nest: deeper text is a BadJson, not a stack overflow.
+pub static MAX_DEPTH = 512
+
+// Text that is not JSON: the byte offset where it went wrong, and why.
+pub error BadJson { at: int, why: Str }
+
+// JSON that does not fit the type it is read into: where, as a path like users[2].name, and why.
+pub error Mismatch { path: Str, why: Str }
+
+pub error JsonError = BadJson | Mismatch
+
+// A JSON value. A number keeps its text, as written in the document or by number and integer.
+pub union Value {
+    Null,
+    Bool: bool,
+    Num:  Str,
+    Text: Str,
+    Arr:  Array(Value),
+    Obj { keys: Array(Str), vals: Array(Value) },
+}
+
+// ---- parsing ----
+
+struct Parser {
+    text:  Str,
+    pos:   int,
+    depth: int,
+    vals:  Array(Value),   // the items of the containers being parsed, innermost last
+    keys:  Array(Str),
+}
+
+// The value the whole of text holds.
+pub fn parse(text: Str) -> Value or BadJson {
+    let mut p = Parser(
+        text  = text,
+        pos   = 0,
+        depth = 0,
+        vals  = Array(Value).with_cap(16),
+        keys  = Array(Str).with_cap(16),
+    )
+    let v = parse_value(&mut p) orelse e { return err(e) }
+    skip_space(&mut p)
+    if p.pos < text.len() then return err(fail(&p, p.pos, "unexpected text after the value"))
+    return v
+}
+
+fn fail(p: *Parser, at: int, why: Str) -> BadJson { return BadJson(at = at, why = why) }
+
+fn skip_space(p: *mut Parser) {
+    while p.pos < p.text.len() {
+        let c = p.text[p.pos]
+        if (c != c' ') and (c != c'\n') and (c != c'\r') and (c != c'\t') then break
+        set p.pos += 1
+    }
+}
+
+fn parse_value(p: *mut Parser) -> Value or BadJson {
+    skip_space(mut p)
+    if p.pos >= p.text.len() then return err(fail(p, p.pos, "unexpected end of input"))
+    let c = p.text[p.pos]
+    if c == c'{' then return parse_object(mut p)
+    if c == c'[' then return parse_array(mut p)
+    if c == c'"' {
+        let s = parse_string(mut p) orelse e { return err(e) }
+        return Value.Text(s)
+    }
+    if c == c't' then return parse_word(mut p, "true", Value.Bool(true))
+    if c == c'f' then return parse_word(mut p, "false", Value.Bool(false))
+    if c == c'n' then return parse_word(mut p, "null", Value.Null)
+    if (c == c'-') or is_digit(c) then return parse_number(mut p)
+    return err(fail(p, p.pos, "expected a value"))
+}
+
+fn parse_word(p: *mut Parser, word: Str, v: Value) -> Value or BadJson {
+    let end = p.pos + word.len()
+    if (end > p.text.len()) or (p.text.slice(p.pos, end) != word) then return err(fail(p, p.pos, "expected a value"))
+    set p.pos = end
+    return v
+}
+
+fn is_digit(c: u8) -> bool { return (c >= c'0') and (c <= c'9') }
+
+// -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
+fn parse_number(p: *mut Parser) -> Value or BadJson {
+    let t = p.text
+    let start = p.pos
+    let mut i = start
+    if t[i] == c'-' then set i += 1
+    if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit"))
+    if t[i] == c'0' {
+        set i += 1
+    } else {
+        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+    }
+    if (i < t.len()) and (t[i] == c'.') {
+        set i += 1
+        if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit after the ."))
+        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+    }
+    if (i < t.len()) and ((t[i] == c'e') or (t[i] == c'E')) {
+        set i += 1
+        if (i < t.len()) and ((t[i] == c'+') or (t[i] == c'-')) then set i += 1
+        if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit in the exponent"))
+        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+    }
+    set p.pos = i
+    return Value.Num(t.slice(start, i))
+}
+
+fn enter(p: *mut Parser) -> Nothing or BadJson {
+    if p.depth >= MAX_DEPTH then return err(fail(p, p.pos, "nested too deep"))
+    set p.depth += 1
+    set p.pos += 1
+    skip_space(mut p)
+    return ok()
+}
+
+// After an item: true at the closing byte, false at a comma, both stepped over.
+fn item_end(p: *mut Parser, close: u8, what: Str) -> bool or BadJson {
+    skip_space(mut p)
+    if p.pos >= p.text.len() then return err(fail(p, p.pos, fmt("unclosed {}", what)))
+    let c = p.text[p.pos]
+    set p.pos += 1
+    if c == close then return true
+    if c == c',' then return false
+    let mut s = String.with_cap(1)
+    push(&mut s, close)
+    return err(fail(p, p.pos - 1, fmt("expected , or {} in {}", s, what)))
+}
+
+fn parse_array(p: *mut Parser) -> Value or BadJson {
+    enter(mut p) orelse e { return err(e) }
+    let base = p.vals.len()
+    if (p.pos < p.text.len()) and (p.text[p.pos] == c']') {
+        set p.pos += 1
+    } else {
+        loop {
+            let v = parse_value(mut p) orelse e { return err(e) }
+            push_grow(&mut p.vals, v)
+            let done = item_end(mut p, c']', "an array") orelse e { return err(e) }
+            if done then break
+        }
+    }
+    set p.depth -= 1
+    return Value.Arr(take_from(&mut p.vals, base))
+}
+
+fn parse_object(p: *mut Parser) -> Value or BadJson {
+    enter(mut p) orelse e { return err(e) }
+    let base = p.vals.len()
+    let kbase = p.keys.len()
+    if (p.pos < p.text.len()) and (p.text[p.pos] == c'}') {
+        set p.pos += 1
+    } else {
+        loop {
+            skip_space(mut p)
+            if (p.pos >= p.text.len()) or (p.text[p.pos] != c'"') then return err(fail(p, p.pos, "expected a key"))
+            let k = parse_string(mut p) orelse e { return err(e) }
+            skip_space(mut p)
+            if (p.pos >= p.text.len()) or (p.text[p.pos] != c':') then return err(
+                fail(p, p.pos, "expected : after the key"),
+            )
+            set p.pos += 1
+            let v = parse_value(mut p) orelse e { return err(e) }
+            push_grow(&mut p.keys, k)
+            push_grow(&mut p.vals, v)
+            let done = item_end(mut p, c'}', "an object") orelse e { return err(e) }
+            if done then break
+        }
+    }
+    set p.depth -= 1
+    let keys = take_from(&mut p.keys, kbase)
+    return Value.Obj(keys = keys, vals = take_from(&mut p.vals, base))
+}
+
+// push, doubling the capacity when full
+fn push_grow[T](a: *mut Array(T), x: T) {
+    if a.len() == a.cap() then (mut a).grow(max(8, a.cap() * 2))
+    (mut a).push(x)
+}
+
+// The elements from base on, moved to an Array of their own that is exactly their size.
+fn take_from[T](a: *mut Array(T), base: int) -> Array(T) {
+    let mut out = Array(T).with_cap(a.len() - base)
+    for i in base..a.len() { (&mut out).push(a[i]) }
+    (mut a).resize(base)
+    return out
+}
+
+// At the opening quote. A string with no escapes is a slice of the text.
+fn parse_string(p: *mut Parser) -> Str or BadJson {
+    let t = p.text
+    let start = p.pos + 1
+    let mut i = start
+    loop {
+        if i >= t.len() then return err(fail(p, start - 1, "unclosed string"))
+        let c = t[i]
+        if c == c'"' {
+            set p.pos = i + 1
+            return t.slice(start, i)
+        }
+        if c == c'\\' then break
+        if c < 32 then return err(fail(p, i, "control character in a string"))
+        if c < 128 {
+            set i += 1
+        } else {
+            let n = utf8_len(t, i)
+            if n == 0 then return err(fail(p, i, "invalid UTF-8"))
+            set i += n
+        }
+    }
+    let mut out = Array(u8).with_cap((i - start) + 16)
+    for k in start..i { push_grow(&mut out, t[k]) }
+    loop {
+        if i >= t.len() then return err(fail(p, start - 1, "unclosed string"))
+        let c = t[i]
+        if c == c'"' then break
+        if c == c'\\' {
+            if (i + 1) >= t.len() then return err(fail(p, start - 1, "unclosed string"))
+            let e = t[i + 1]
+            set i += 2
+            if (e == c'"') or (e == c'\\') or (e == c'/') {
+                push_grow(&mut out, e)
+            } else if e == c'b' {
+                push_grow(&mut out, 8)
+            } else if e == c'f' {
+                push_grow(&mut out, 12)
+            } else if e == c'n' {
+                push_grow(&mut out, c'\n')
+            } else if e == c'r' {
+                push_grow(&mut out, c'\r')
+            } else if e == c't' {
+                push_grow(&mut out, c'\t')
+            } else if e == c'u' {
+                let mut cp = hex4(t, i)
+                if cp < 0 then return err(fail(p, i - 2, "bad \\u escape"))
+                set i += 4
+                if (cp >= 0xD800) and (cp <= 0xDBFF) {
+                    // a high surrogate pairs with a \u low one right after it
+                    let lo = if ((i + 6) <= t.len()) and (t[i] == c'\\') and (t[i + 1] == c'u') then hex4(t, i + 2)
+                        else -1
+                    if (lo >= 0xDC00) and (lo <= 0xDFFF) {
+                        set cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                        set i += 6
+                    } else {
+                        set cp = 0xFFFD
+                    }
+                } else if (cp >= 0xDC00) and (cp <= 0xDFFF) {
+                    set cp = 0xFFFD
+                }
+                push_utf8(&mut out, cp)
+            } else {
+                return err(fail(p, i - 2, "bad escape"))
+            }
+        } else if c < 32 {
+            return err(fail(p, i, "control character in a string"))
+        } else if c < 128 {
+            push_grow(&mut out, c)
+            set i += 1
+        } else {
+            let n = utf8_len(t, i)
+            if n == 0 then return err(fail(p, i, "invalid UTF-8"))
+            for k in i..(i + n) { push_grow(&mut out, t[k]) }
+            set i += n
+        }
+    }
+    set p.pos = i + 1
+    return Str.from_bytes(out)
+}
+
+// The value of 4 hex digits at i, or -1.
+fn hex4(t: Str, i: int) -> int {
+    if (i + 4) > t.len() then return -1
+    let mut v = 0
+    for k in i..(i + 4) {
+        let c = t[k]
+        let mut d = -1
+        if (c >= c'0') and (c <= c'9') {
+            set d = int(c - c'0')
+        } else if (c >= c'a') and (c <= c'f') {
+            set d = int(c - c'a') + 10
+        } else if (c >= c'A') and (c <= c'F') {
+            set d = int(c - c'A') + 10
+        }
+        if d < 0 then return -1
+        set v = (v * 16) + d
+    }
+    return v
+}
+
+// The length of the UTF-8 sequence at i, a byte of 128 or more; 0 when it is not valid UTF-8 (overlong,
+// a surrogate, past U+10FFFF, cut short).
+fn utf8_len(t: Str, i: int) -> int {
+    let b = int(t[i])
+    let mut n = 0
+    if (b >= 0xC2) and (b <= 0xDF) {
+        set n = 2
+    } else if (b >= 0xE0) and (b <= 0xEF) {
+        set n = 3
+    } else if (b >= 0xF0) and (b <= 0xF4) {
+        set n = 4
+    } else {
+        return 0
+    }
+    if (i + n) > t.len() then return 0
+    let mut cp = b & (0x7F >> n)
+    for k in (i + 1)..(i + n) {
+        let d = int(t[k])
+        if (d & 0xC0) != 0x80 then return 0
+        set cp = (cp << 6) | (d & 0x3F)
+    }
+    if (n == 3) and ((cp < 0x800) or ((cp >= 0xD800) and (cp <= 0xDFFF))) then return 0
+    if (n == 4) and ((cp < 0x10000) or (cp > 0x10FFFF)) then return 0
+    return n
+}
+
+fn push_utf8(out: *mut Array(u8), cp: int) {
+    if cp < 0x80 {
+        push_grow(mut out, #cast(u8, cp))
+    } else if cp < 0x800 {
+        push_grow(mut out, #cast(u8, 0xC0 | (cp >> 6)))
+        push_grow(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
+    } else if cp < 0x10000 {
+        push_grow(mut out, #cast(u8, 0xE0 | (cp >> 12)))
+        push_grow(mut out, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
+        push_grow(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
+    } else {
+        push_grow(mut out, #cast(u8, 0xF0 | (cp >> 18)))
+        push_grow(mut out, #cast(u8, 0x80 | ((cp >> 12) & 0x3F)))
+        push_grow(mut out, #cast(u8, 0x80 | ((cp >> 6) & 0x3F)))
+        push_grow(mut out, #cast(u8, 0x80 | (cp & 0x3F)))
+    }
+}
+
+// ---- reading a Value ----
+
+// "null", "bool", "number", "string", "array" or "object".
+pub fn kind(v: *Value) -> Str {
+    if v as Value.{
+        Null then return "null"
+        Bool then return "bool"
+        Num  then return "number"
+        Text then return "string"
+        Arr  then return "array"
+        Obj  then return "object"
+    }
+}
+
+pub fn is_null(v: *Value) -> bool {
+    if v as Value.Null { return true }
+    return false
+}
+
+// The member named key of an object, the last one when the key repeats; none for another kind.
+pub fn get(v: *Value, key: Str) -> ?Value {
+    if v as Value.Obj {
+        let mut i = v.keys.len() - 1
+        while i >= 0 {
+            if v.keys[i] == key then return some(v.vals[i])
+            set i -= 1
+        }
+    }
+    return none
+}
+
+// Element i of an array; none past the end or for another kind.
+pub fn at(v: *Value, i: int) -> ?Value {
+    if v as Value.Arr {
+        if (i >= 0) and (i < v.value.len()) then return some(v.value[i])
+    }
+    return none
+}
+
+// The number of elements of an array or members of an object; 0 for any other kind.
+pub fn len(v: *Value) -> int {
+    if v as Value.Arr { return v.value.len() }
+    if v as Value.Obj { return v.keys.len() }
+    return 0
+}
+
+pub fn as_bool(v: *Value) -> ?bool {
+    if v as Value.Bool { return some(v.value) }
+    return none
+}
+
+// A number written as an integer that fits in an int; none for 1.0, 1e3 or 2^63.
+pub fn as_int(v: *Value) -> ?int {
+    if v as Value.Num { return parse_int(v.value) }
+    return none
+}
+
+// Any number, the nearest f64; none for another kind.
+pub fn as_f64(v: *Value) -> ?f64 {
+    if v as Value.Num { return parse_float(v.value) }
+    return none
+}
+
+pub fn as_str(v: *Value) -> ?Str {
+    if v as Value.Text { return some(v.value) }
+    return none
+}
+
+// The elements of an array, in order; nothing for another kind.
+pub fn items(v: *Value, body: #block(x: Value)) {
+    if v as Value.Arr {
+        for x in v.value { body(x) }
+    }
+}
+
+// The members of an object, in the order of the text; nothing for another kind.
+pub fn members(v: *Value, body: #block(key: Str, x: Value)) {
+    if v as Value.Obj {
+        for i in 0..v.keys.len() { body(v.keys[i], v.vals[i]) }
+    }
+}
+
+// The value an RFC 6901 JSON Pointer names: "" is v itself, "/a/0/b" is member a, element 0, member b, and
+// ~1 and ~0 in a name stand for / and ~.
+pub fn pointer(v: *Value, ptr: Str) -> ?Value {
+    let mut cur = *v
+    let mut i = 0
+    if ptr.len() == 0 then return some(cur)
+    if ptr[0] != c'/' then return none
+    while i < ptr.len() {
+        let start = i + 1
+        let mut end = start
+        while (end < ptr.len()) and (ptr[end] != c'/') { set end += 1 }
+        let tok = unescape_pointer(ptr.slice(start, end))
+        set i = end
+        let next = if kind(&cur) == "array" then at(&cur, pointer_index(tok)) else get(&cur, tok)
+        set cur = next orelse { return none }
+    }
+    return some(cur)
+}
+
+fn unescape_pointer(s: Str) -> Str {
+    if (s.find("~") orelse -1) < 0 then return s
+    let mut out = Array(u8).with_cap(s.len())
+    let mut i = 0
+    while i < s.len() {
+        let c = s[i]
+        if (c == c'~') and ((i + 1) < s.len()) and (s[i + 1] == c'1') {
+            push_grow(&mut out, c'/')
+            set i += 2
+        } else if (c == c'~') and ((i + 1) < s.len()) and (s[i + 1] == c'0') {
+            push_grow(&mut out, c'~')
+            set i += 2
+        } else {
+            push_grow(&mut out, c)
+            set i += 1
+        }
+    }
+    return Str.from_bytes(out)
+}
+
+// An array index as a pointer writes it: digits, no sign, no leading zero; -1 otherwise.
+fn pointer_index(s: Str) -> int {
+    if (s.len() == 0) or (s.len() > 18) then return -1
+    if (s.len() > 1) and (s[0] == c'0') then return -1
+    let mut n = 0
+    for c in s {
+        if not is_digit(c) then return -1
+        set n = (n * 10) + int(c - c'0')
+    }
+    return n
+}
+
+// ---- building a Value ----
+
+// A number Value. NaN and the infinities are not JSON: they panic.
+pub fn number(x: f64) -> Value {
+    check_finite(x)
+    return Value.Num(fmt("{}", x))
+}
+
+pub fn integer(n: int) -> Value { return Value.Num(fmt("{}", n)) }
+
+// x as a Value, through its op_to_json.
+pub fn to_value[T](x: T) -> Value {
+    return parse(encode(x)) orelse e { panic("json::to_value: op_to_json wrote bad JSON: {} at {}", e.why, e.at) }
+}
+
+// Sets member key of an object, replacing the last one of that name or adding it at the end. Panics when
+// v is not an object.
+pub fn put(v: *mut Value, key: Str, x: Value) {
+    if mut v as Value.Obj {
+        let mut i = v.keys.len() - 1
+        while i >= 0 {
+            if v.keys[i] == key {
+                set v.vals[i] = x
+                return
+            }
+            set i -= 1
+        }
+        push_grow(&mut v.keys, key)
+        push_grow(&mut v.vals, x)
+        return
+    }
+    panic("json::put on {}", kind(v))
+}
+
+// Adds x at the end of an array. Panics when v is not an array.
+pub fn append(v: *mut Value, x: Value) {
+    if mut v as Value.Arr {
+        push_grow(&mut v.value, x)
+        return
+    }
+    panic("json::append on {}", kind(v))
+}
+
+// A new empty object or array, for put and append.
+pub fn new_object() -> Value { return Value.Obj(keys = Array(Str).with_cap(0), vals = Array(Value).with_cap(0)) }
+pub fn new_array() -> Value { return Value.Arr(Array(Value).with_cap(0)) }
+
+// {} prints a Value as compact JSON.
+pub fn op_fmt(v: Value) -> Str { return encode(v) }
+
+// ---- writing ----
+
+// Writes JSON text into a buffer of its own. Commas, colons and indentation are its business; yours is
+// the order: in an object a key, then its value.
+pub struct Writer {
+    out:       Array(u8),
+    indent:    int,
+    open:      Array(u8),   // the { and [ not yet closed
+    first:     bool,        // nothing written yet in the innermost open container
+    after_key: bool,
+    done:      bool,        // the top-level value is written
+}
+
+// A Writer that indents by indent spaces a level, or writes everything on one line when it is 0.
+// Called as json::Writer.make(n).
+pub fn make(indent: int) -> Writer {
+    return Writer(
+        out       = Array(u8).with_cap(64),
+        indent    = indent,
+        open      = Array(u8).with_cap(8),
+        first     = true,
+        after_key = false,
+        done      = false,
+    )
+}
+
+// The text written. Panics while a { or [ is open, after a key with no value, or when nothing was written.
+pub fn finish(w: *Writer) -> Str {
+    if w.open.len() > 0 then panic("json::finish: {} not closed", w.open.len())
+    if not w.done then panic("json::finish: nothing written")
+    return Str.from_bytes(w.out)
+}
+
+// Writes { , runs body, which writes the members, then writes }.
+pub fn object(w: *mut Writer, body: #block()) {
+    open(mut w, c'{')
+    body()
+    close(mut w, c'{', c'}')
+}
+
+// Writes [ , runs body, which writes the elements, then writes ].
+pub fn array(w: *mut Writer, body: #block()) {
+    open(mut w, c'[')
+    body()
+    close(mut w, c'[', c']')
+}
+
+// The next member's key, in an object. Its value comes next.
+pub fn key(w: *mut Writer, k: Str) {
+    if (w.open.len() == 0) or (w.open[w.open.len() - 1] != c'{') then panic("json::key outside an object")
+    if w.after_key then panic("json::key after a key: the first one has no value")
+    separate(mut w)
+    put_quoted(&mut w.out, k)
+    out_byte(mut w, c':')
+    if w.indent > 0 then out_byte(mut w, c' ')
+    set w.after_key = true
+}
+
+// A member: key, then x.
+pub fn field[T](w: *mut Writer, k: Str, x: T) {
+    key(mut w, k)
+    x.op_to_json(mut w)
+}
+
+// Writes x, through its op_to_json.
+pub fn write[T](w: *mut Writer, x: T) { x.op_to_json(mut w) }
+
+pub fn null(w: *mut Writer) { raw(mut w, "null") }
+
+// Writes text, which must be JSON already, as one value. Nothing checks it.
+pub fn raw(w: *mut Writer, text: Str) {
+    begin(mut w)
+    for b in text { out_byte(mut w, b) }
+}
+
+// A whole document: a Writer with indent, handed to body, and its text.
+pub fn build(indent: int, body: #block(w: *mut Writer)) -> Str {
+    let mut w = make(indent)
+    body(&mut w)
+    return finish(&w)
+}
+
+// x as compact JSON.
+pub fn encode[T](x: T) -> Str {
+    let mut w = make(0)
+    x.op_to_json(&mut w)
+    return finish(&w)
+}
+
+// x as JSON indented by indent spaces a level.
+pub fn encode_indent[T](x: T, indent: int) -> Str {
+    let mut w = make(indent)
+    x.op_to_json(&mut w)
+    return finish(&w)
+}
+
+fn out_byte(w: *mut Writer, b: u8) { push_grow(&mut w.out, b) }
+
+fn newline(w: *mut Writer) {
+    out_byte(mut w, c'\n')
+    for _ in 0..(w.indent * w.open.len()) { out_byte(mut w, c' ') }
+}
+
+// Before a key or an element: the comma and the line break.
+fn separate(w: *mut Writer) {
+    if not w.first then out_byte(mut w, c',')
+    if w.indent > 0 then newline(mut w)
+    set w.first = false
+}
+
+// Before any value: checks it may come here.
+fn begin(w: *mut Writer) {
+    if w.after_key {
+        set w.after_key = false
+        return
+    }
+    if w.open.len() == 0 {
+        if w.done then panic("json: a second value at the top level")
+        set w.done = true
+        return
+    }
+    if w.open[w.open.len() - 1] == c'{' then panic("json: a value in an object needs a key first")
+    separate(mut w)
+}
+
+fn open(w: *mut Writer, c: u8) {
+    begin(mut w)
+    out_byte(mut w, c)
+    push_grow(&mut w.open, c)
+    set w.first = true
+}
+
+fn close(w: *mut Writer, c: u8, end: u8) {
+    if w.after_key then panic("json: a key with no value")
+    let top = (&mut w.open).pop() orelse { panic("json: close with nothing open") }
+    if top != c then panic("json: closing the wrong container")
+    if (not w.first) and (w.indent > 0) then newline(mut w)
+    out_byte(mut w, end)
+    set w.first = false
+}
+
+fn check_finite(x: f64) {
+    if (x != x) or ((x - x) != 0.0) then panic("json: {} is not a JSON number", x)
+}
+
+// s in quotes, escaped; bytes that are not UTF-8 become U+FFFD.
+fn put_quoted(out: *mut Array(u8), s: Str) {
+    push_grow(mut out, c'"')
+    let mut i = 0
+    while i < s.len() {
+        let c = s[i]
+        if c >= 128 {
+            let n = utf8_len(s, i)
+            if n == 0 {
+                push_utf8(mut out, 0xFFFD)
+                set i += 1
+            } else {
+                for k in i..(i + n) { push_grow(mut out, s[k]) }
+                set i += n
+            }
+            continue
+        }
+        if (c == c'"') or (c == c'\\') {
+            push_grow(mut out, c'\\')
+            push_grow(mut out, c)
+        } else if c == c'\n' {
+            push_grow(mut out, c'\\')
+            push_grow(mut out, c'n')
+        } else if c == c'\r' {
+            push_grow(mut out, c'\\')
+            push_grow(mut out, c'r')
+        } else if c == c'\t' {
+            push_grow(mut out, c'\\')
+            push_grow(mut out, c't')
+        } else if c < 32 {
+            let hex = "0123456789abcdef"
+            for b in "\\u00" { push_grow(mut out, b) }
+            push_grow(mut out, hex[int(c >> 4)])
+            push_grow(mut out, hex[int(c & 15)])
+        } else {
+            push_grow(mut out, c)
+        }
+        set i += 1
+    }
+    push_grow(mut out, c'"')
+}
+
+fn put_uint(w: *mut Writer, n: u64) {
+    let mut d = [20]u8(fill = 0)
+    let mut k = 0
+    let mut m = n
+    loop {
+        set d[k] = #cast(u8, 48 + (m % 10))
+        set m = m / 10
+        set k += 1
+        if m == 0 then break
+    }
+    while k > 0 {
+        set k -= 1
+        out_byte(mut w, d[k])
+    }
+}
+
+fn put_int(w: *mut Writer, n: int) {
+    begin(mut w)
+    if n < 0 {
+        out_byte(mut w, c'-')
+        put_uint(mut w, #cast(u64, 0 - (n + 1)) + 1)   // n + 1 first: -MIN_INT does not fit an int
+    } else {
+        put_uint(mut w, #cast(u64, n))
+    }
+}
+
+pub fn op_to_json(x: bool, w: *mut Writer) { raw(mut w, if x then "true" else "false") }
+pub fn op_to_json(x: int, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: i32, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: i16, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: i8, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: u8, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: u16, w: *mut Writer) { put_int(mut w, x) }
+pub fn op_to_json(x: u32, w: *mut Writer) { put_int(mut w, x) }
+
+pub fn op_to_json(x: u64, w: *mut Writer) {
+    begin(mut w)
+    put_uint(mut w, x)
+}
+
+// NaN and the infinities are not JSON: they panic.
+pub fn op_to_json(x: f64, w: *mut Writer) {
+    check_finite(x)
+    raw(mut w, fmt("{}", x))
+}
+
+pub fn op_to_json(x: f32, w: *mut Writer) {
+    check_finite(x)
+    raw(mut w, fmt("{}", x))
+}
+
+pub fn op_to_json(x: Str, w: *mut Writer) {
+    begin(mut w)
+    put_quoted(&mut w.out, x)
+}
+
+pub fn op_to_json(x: String, w: *mut Writer) {
+    begin(mut w)
+    put_quoted(&mut w.out, x.as_str())
+}
+
+// none is null.
+pub fn op_to_json[T](x: ?T, w: *mut Writer) {
+    if let v = x {
+        v.op_to_json(mut w)
+    } else {
+        null(mut w)
+    }
+}
+
+pub fn op_to_json[T](x: Array(T), w: *mut Writer) {
+    array(mut w, {
+        for v in x { v.op_to_json(mut w) }
+    })
+}
+
+pub fn op_to_json[T](x: Slice(T), w: *mut Writer) {
+    array(mut w, {
+        for v in x { v.op_to_json(mut w) }
+    })
+}
+
+// An object, its keys in the map's order, which is not sorted.
+pub fn op_to_json[V](x: Map(Str, V), w: *mut Writer) {
+    object(mut w, {
+        for k, v in x { field(mut w, k, v) }
+    })
+}
+
+pub fn op_to_json(x: Value, w: *mut Writer) {
+    if x as Value.{
+        Null then null(mut w)
+        Bool then raw(mut w, if x.value then "true" else "false")
+        Num  then raw(mut w, x.value)
+        Text then x.value.op_to_json(mut w)
+        Arr  then array(mut w, { for v in x.value { v.op_to_json(mut w) } })
+        Obj  then object(mut w, { for i in 0..x.keys.len() { field(mut w, x.keys[i], x.vals[i]) } })
+    }
+}
+
+// ---- decoding ----
+
+// The value text holds, read into a T through its op_from_json.
+pub fn decode[T](text: Str) -> T or JsonError {
+    let v = parse(text) orelse e { return err(e) }
+    let x = from_value[T](&v) orelse e { return err(e) }
+    return x
+}
+
+// v read into a T through its op_from_json.
+pub fn from_value[T](v: *Value) -> T or Mismatch {
+    let mut a = Array(T).with_len(1)   // a zeroed T for op_from_json to fill
+    (&mut a[0]).op_from_json(v) orelse e { return err(e) }
+    return a[0]
+}
+
+// Member key of the object v, read into out. A missing key reads as null: fine for a ?T, a Mismatch
+// "missing" for anything else. The error's path starts with key.
+pub fn read[T](v: *Value, key: Str, out: *mut T) -> Nothing or Mismatch {
+    if kind(v) != "object" then return err(wrong("an object", v))
+    let x = get(v, key) orelse {
+        let null_: Value = Value.Null
+        (mut out).op_from_json(&null_) orelse e { return err(Mismatch(path = key, why = "missing")) }
+        return ok()
+    }
+    (mut out).op_from_json(&x) orelse e { return err(Mismatch(path = join_path(key, e.path), why = e.why)) }
+    return ok()
+}
+
+fn join_path(head: Str, rest: Str) -> Str {
+    if rest.len() == 0 then return head
+    if rest[0] == c'[' then return fmt("{}{}", head, rest)
+    return fmt("{}.{}", head, rest)
+}
+
+fn wrong(want: Str, v: *Value) -> Mismatch {
+    return Mismatch(path = "", why = fmt("expected {}, found {}", want, kind(v)))
+}
+
+fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
+    if v as Value.Num {
+        let n = parse_int(v.value) orelse {
+            return err(Mismatch(path = "", why = fmt("{} is not an integer that fits", v.value)))
+        }
+        if (n < lo) or (n > hi) then return err(Mismatch(path = "", why = fmt("{} is out of range", n)))
+        return n
+    }
+    return err(wrong("an integer", v))
+}
+
+pub fn op_from_json(out: *mut int, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, -9223372036854775807 - 1, 9223372036854775807) orelse e { return err(e) }
+    set *out = n
+    return ok()
+}
+
+pub fn op_from_json(out: *mut i32, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, -2147483648, 2147483647) orelse e { return err(e) }
+    set *out = #cast(i32, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut i16, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, -32768, 32767) orelse e { return err(e) }
+    set *out = #cast(i16, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut i8, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, -128, 127) orelse e { return err(e) }
+    set *out = #cast(i8, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut u8, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, 0, 255) orelse e { return err(e) }
+    set *out = #cast(u8, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut u16, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, 0, 65535) orelse e { return err(e) }
+    set *out = #cast(u16, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut u32, v: *Value) -> Nothing or Mismatch {
+    let n = read_int(v, 0, 4294967295) orelse e { return err(e) }
+    set *out = #cast(u32, n)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
+    if v as Value.Num {
+        let s = v.value
+        let mut n: u64 = 0
+        let max: u64 = 18446744073709551615
+        for c in s {
+            if not is_digit(c) then return err(Mismatch(path = "", why = fmt("{} is not an integer that fits", s)))
+            let d = #cast(u64, c - c'0')
+            if n > ((max - d) / 10) then return err(Mismatch(path = "", why = fmt("{} is out of range", s)))
+            set n = (n * 10) + d
+        }
+        set *out = n
+        return ok()
+    }
+    return err(wrong("an integer", v))
+}
+
+pub fn op_from_json(out: *mut f64, v: *Value) -> Nothing or Mismatch {
+    if v as Value.Num {
+        let x = parse_float(v.value) orelse {
+            return err(Mismatch(path = "", why = fmt("{} is not a number", v.value)))
+        }
+        set *out = x
+        return ok()
+    }
+    return err(wrong("a number", v))
+}
+
+pub fn op_from_json(out: *mut f32, v: *Value) -> Nothing or Mismatch {
+    let mut x = 0.0
+    op_from_json(&mut x, v) orelse e { return err(e) }
+    set *out = #cast(f32, x)
+    return ok()
+}
+
+pub fn op_from_json(out: *mut bool, v: *Value) -> Nothing or Mismatch {
+    if v as Value.Bool {
+        set *out = v.value
+        return ok()
+    }
+    return err(wrong("a bool", v))
+}
+
+pub fn op_from_json(out: *mut Str, v: *Value) -> Nothing or Mismatch {
+    if v as Value.Text {
+        set *out = v.value
+        return ok()
+    }
+    return err(wrong("a string", v))
+}
+
+pub fn op_from_json(out: *mut String, v: *Value) -> Nothing or Mismatch {
+    if v as Value.Text {
+        let mut s = String.with_cap(v.value.len())
+        (&mut s).push_str(v.value)
+        set *out = s
+        return ok()
+    }
+    return err(wrong("a string", v))
+}
+
+pub fn op_from_json(out: *mut Value, v: *Value) -> Nothing or Mismatch {
+    set *out = *v
+    return ok()
+}
+
+// null is none.
+pub fn op_from_json[T](out: *mut ?T, v: *Value) -> Nothing or Mismatch {
+    if is_null(v) {
+        set *out = none
+        return ok()
+    }
+    let x = from_value[T](v) orelse e { return err(e) }
+    set *out = some(x)
+    return ok()
+}
+
+pub fn op_from_json[T](out: *mut Array(T), v: *Value) -> Nothing or Mismatch {
+    if v as Value.Arr {
+        let n = v.value.len()
+        let mut a = Array(T).with_len(n)
+        for i in 0..n {
+            (&mut a[i]).op_from_json(v.value.at(i)) orelse e {
+                return err(Mismatch(path = join_path(fmt("[{}]", i), e.path), why = e.why))
+            }
+        }
+        set *out = a
+        return ok()
+    }
+    return err(wrong("an array", v))
+}
+
+pub fn op_from_json[V](out: *mut Map(Str, V), v: *Value) -> Nothing or Mismatch {
+    if v as Value.Obj {
+        let mut m = Map(Str, V).with_cap(v.keys.len())
+        for i in 0..v.keys.len() {
+            let x = from_value[V](v.vals.at(i)) orelse e {
+                return err(Mismatch(path = join_path(v.keys[i], e.path), why = e.why))
+            }
+            (&mut m).put(v.keys[i], x)
+        }
+        set *out = m
+        return ok()
+    }
+    return err(wrong("an object", v))
+}

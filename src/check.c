@@ -109,6 +109,7 @@ static StrId type_nominal(TypeId t) {
 	case TY_ARRAY: return intern_c("Array");
 	case TY_SLICE: return intern_c("Slice");
 	case TY_MAP: return intern_c("Map");
+	case TY_OPT: return intern_c("Maybe");
 	default: return types.v[t].name;
 	}
 }
@@ -118,6 +119,8 @@ static StrId op_decl_key(u32 fn_node, StrId name) {
 	if (extra.v[rec + 1] == 0) return name;
 	u32 tn = NA(extra.v[extra.v[rec]]);
 	while (NK(tn) == N_TY_PTR) tn = NA(tn);
+	if (NK(tn) == N_TY_NUM) return op_key(name, types.v[num_type_of_kw(NX(tn))].name);   /* i64 and int are one type */
+	if (NK(tn) == N_TY_OPT) return op_key(name, intern_c("Maybe"));
 	if (NK(tn) != N_TY_NAME) return name;
 	return op_key(name, extra.v[NB(tn) + 1]);
 }
@@ -2700,7 +2703,9 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	node_ref[n] = d;
 	u32 fb = for_block_body; u32 fnode = for_node_cur;
 	for_node_cur = NONE;
-	node_aux[n] = check_args(n, decls.v[d].aux, fname, from_for && s->is_inline);
+	/* not node_aux[n] = check_args(...): checking a block can add nodes and move node_aux */
+	u32 args_rec = check_args(n, decls.v[d].aux, fname, from_for && s->is_inline);
+	node_aux[n] = args_rec;
 	for_block_body = fb; (void)fnode;
 	TypeId rt = sigs.v[decls.v[d].aux].ret;
 	if (types.v[rt].kind == TY_NEVER) reach = 0;

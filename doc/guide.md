@@ -596,6 +596,30 @@ re.group(&caps, s, 1)  re.groups()  re.group_index("k")  // ?Str, int, ?int
 re.replace_all(s, "$2=${k} $$")  regex::quote(s)  re.literal_prefix()   // Prefix { lit, complete }
 ```
 
+`std/json` (`import "std/json"`): RFC 8259, strict (JSONTestSuite's y_ files parse, its n_ files do not). A `Value`
+tree, a writer that nests with blocks, and `encode`/`decode` for any type with an `op_to_json`/`op_from_json`
+(found like `op_fmt`; bool, every number type, `Str`, `String`, `Value`, `?T`, `Array(T)` and `Map(Str, V)` have
+them). Numbers keep their text, so big ids keep every digit. Unescaped strings are slices of the parsed text.
+
+```
+let v = json::parse(text) orelse e { return err(e) }     // BadJson { at, why }; MAX_DEPTH nesting
+v.get("k")  v.at(0)  v.pointer("/a/0")  -> ?Value      v.len()  v.kind()  v.is_null()
+v.as_str()  v.as_int()  v.as_f64()  v.as_bool()         // ?T; as_int only for integer text that fits
+for x in json::items(&v) { }  for k, x in json::members(&v) { }
+json::put(&mut obj, "k", json::number(1.5))  json::append(&mut arr, json::integer(3))  json::new_object()
+println("{}", v)  json::encode(x)  json::encode_indent(x, 2)
+let mut w = json::Writer.make(2)                        // 0: compact
+json::object(&mut w, { json::field(&mut w, "id", 7); json::key(&mut w, "xs"); json::array(&mut w, { ... }) })
+json::write(&mut w, x)  json::null(&mut w)  json::raw(&mut w, text)  json::finish(&w)   // finish panics while open
+json::build(2, { mut w => ... })                        // a Writer, handed to the block, and its text
+pub fn op_to_json(p: Point, w: *mut json::Writer) { json::object(mut w, { json::field(mut w, "x", p.x) }) }
+pub fn op_from_json(out: *mut Point, v: *json::Value) -> Nothing or json::Mismatch {
+    json::read(v, "x", &mut out.x) orelse e { return err(e) }   // missing key: none for ?T, else Mismatch
+    return ok()
+}
+let p = json::decode[Point](text) orelse e { ... }      // JsonError = BadJson | Mismatch { path, why }
+```
+
 `std/bin` (`import "std/bin"`, Go's encoding/binary) reads and writes numbers in bytes, no allocation. Reads take `*[u8]`
 and puts `*mut [u8]`, so an `Array(u8)`, a `[N]u8` and a slice all work; appends grow an `Array(u8)`.
 Out-of-range offsets panic: `bin::u32le: offset 10 + 4 past length 12`.

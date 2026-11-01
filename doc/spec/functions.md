@@ -189,6 +189,12 @@ let c = (a + b) * 2.0              // op_mul(op_add(a, b), 2.0)
   `op_add` per type, told apart by the type of the first parameter, so one
   file holds `Vec2`, `Vec3` and their operators. `a.op_add(b)` and
   `op_add(a, b)` find the same function.
+- Any `op_` name works this way, not only the operators: a library calls
+  `x.op_to_json(w)` in a generic function, and each instance finds the
+  function for its `T`, in the library's module or, `pub`, in the module that
+  declares `T`. The first parameter may be a number type, `?T`, `Array(T)` or
+  `Map(K, V)` too, one function each (`std/json` declares them for every
+  number type).
 - The prelude gives `Str` its `op_eq`, so `s == "abc"` works (a `String`
   passes as a `Str`), and `std/pool` gives `Handle` one. Nothing else is
   defined by itself; a type without the function is the error `Vec2 has no
