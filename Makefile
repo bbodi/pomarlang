@@ -28,12 +28,12 @@ build/libpomarc.a: $(LIBSRC) src/*.h
 	cd build/lib && $(CC) $(CFLAGS) -c $(addprefix ../../,$(LIBSRC))
 	ar rcs $@ $(addprefix build/lib/,$(notdir $(LIBSRC:.c=.o)))
 
-build/rt.o: rt/rt.c
+build/rt.o: rt/rt.c rt/pow10.h
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -g -fno-omit-frame-pointer -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
 
 # the wasm32 runtime, for --target wasm (needs clang with the wasm32 target)
-build/rt_wasm.o: rt/rt.c rt/wasm/include/*.h
+build/rt_wasm.o: rt/rt.c rt/pow10.h rt/wasm/include/*.h
 	@mkdir -p build
 	clang --target=wasm32 -O2 -ffreestanding -nostdlibinc -Irt/wasm/include -c rt/rt.c -o $@
 

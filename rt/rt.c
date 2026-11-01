@@ -219,12 +219,90 @@ static int fmt_f64(double v, i64 prec, char *b) {
 	if (!has && n < 60) { b[n++] = '.'; b[n++] = '0'; }
 	return n;
 }
+#include "pow10.h"
+
+/* Eisel-Lemire: w * 10^e10 correctly rounded, w != 0. 0 when it cannot be sure (then strtod decides). */
+static int eisel_lemire(u64 w, i64 e10, int neg, double *out) {
+	if (e10 < POW10_MIN || e10 > POW10_MAX) return 0;
+	int clz = __builtin_clzll(w);
+	w <<= clz;
+	u64 exp2 = (u64)(((217706 * e10) >> 16) + 64 + 1023) - (u64)clz;   /* 217706/2^16 is log2(10) */
+	const unsigned long long *p = pow10_128[e10 - POW10_MIN];
+	unsigned __int128 x = (unsigned __int128)w * p[0];
+	u64 hi = (u64)(x >> 64), lo = (u64)x;
+	/* the table is rounded down, so the true product is below x + w: widen when that can carry into the bits kept */
+	if ((hi & 0x1FF) == 0x1FF && lo + w < w) {
+		unsigned __int128 y = (unsigned __int128)w * p[1];
+		u64 yhi = (u64)(y >> 64), ylo = (u64)y;
+		u64 mhi = hi, mlo = lo + yhi;
+		if (mlo < lo) mhi++;
+		if ((mhi & 0x1FF) == 0x1FF && mlo + 1 == 0 && ylo + w < w) return 0;
+		hi = mhi; lo = mlo;
+	}
+	u64 msb = hi >> 63;
+	u64 mant = hi >> (msb + 9);
+	exp2 -= 1 ^ msb;
+	if (lo == 0 && (hi & 0x1FF) == 0 && (mant & 3) == 1) return 0;   /* exactly halfway: ties need the full digits */
+	mant += mant & 1;
+	mant >>= 1;
+	if (mant >> 53) { mant >>= 1; exp2++; }
+	if (exp2 - 1 >= 0x7FF - 1) return 0;   /* subnormal, infinite: strtod's job */
+	u64 bits = exp2 << 52 | (mant & 0x000FFFFFFFFFFFFFULL) | (neg ? 1ULL << 63 : 0);
+	memcpy(out, &bits, 8);
+	return 1;
+}
+
+/* [+-]digits[.digits][(e|E)[+-]digits] with at most 19 significant digits: 1 and the value, else 0 */
+static int parse_f64_fast(const u8 *s, i64 n, double *out) {
+	static const double p10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+		1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+	i64 i = 0, e10 = 0, ndig = 0;
+	int neg = 0, nd = 0;   /* nd: significant digits in w */
+	u64 w = 0;
+	if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
+	for (; i < n && s[i] >= '0' && s[i] <= '9'; i++, ndig++) {
+		if (nd < 19) { w = w * 10 + (u64)(s[i] - '0'); nd += w != 0; }
+		else if (s[i] != '0') return 0;
+		else e10++;
+	}
+	if (i < n && s[i] == '.') {
+		for (i++; i < n && s[i] >= '0' && s[i] <= '9'; i++, ndig++) {
+			if (nd < 19) { w = w * 10 + (u64)(s[i] - '0'); nd += w != 0; e10--; }
+			else if (s[i] != '0') return 0;
+		}
+	}
+	if (!ndig) return 0;
+	if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+		int eneg = 0;
+		i++;
+		if (i < n && (s[i] == '+' || s[i] == '-')) eneg = s[i++] == '-';
+		if (i >= n || s[i] < '0' || s[i] > '9') return 0;
+		i64 x = 0;
+		for (; i < n && s[i] >= '0' && s[i] <= '9'; i++) if (x < 100000) x = x * 10 + (s[i] - '0');
+		e10 += eneg ? -x : x;
+	}
+	if (i != n) return 0;
+	if (w == 0) { *out = neg ? -0.0 : 0.0; return 1; }
+	/* Clinger: w and 10^|e10| are exact doubles, so one rounding gives the right answer */
+	if (w <= 1ULL << 53 && e10 >= -22 && e10 <= 22) {
+		double d = e10 < 0 ? (double)w / p10[-e10] : (double)w * p10[e10];
+		*out = neg ? -d : d;
+		return 1;
+	}
+	return eisel_lemire(w, e10, neg, out);
+}
+
 i64 rt_parse_float(const u8 *s, i64 n, double *out) {
-	char b[128];
-	if (n <= 0 || n >= (i64)sizeof b) return 0;
+	if (n <= 0) return 0;
+	if (parse_f64_fast(s, n, out)) return 1;
+	/* the rest: more digits, subnormals, overflow, hex, inf, nan */
+	char sb[128], *b = n < (i64)sizeof sb ? sb : malloc((size_t)n + 1);
+	if (!b) return 0;
 	memcpy(b, s, (size_t)n); b[n] = 0;
 	char *end; double d = strtod(b, &end);
-	if (end != b + n) return 0;
+	int ok = end == b + n;
+	if (b != sb) free(b);
+	if (!ok) return 0;
 	*out = d; return 1;
 }
 #endif
