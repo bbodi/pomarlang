@@ -112,6 +112,10 @@ call with no `&mut` changes nothing, globals included, and `grep -n "#unsafe set
 every global write (a bare `#unsafe` also finds the C calls). Prefer state in a struct passed by `*mut`;
 the mark is for what has no other home.
 
+Globals are initialised before `main`, imports first, then in declaration order, and an initializer may
+call functions: `let TABLE = build_table()`. A function it calls that reads a global declared below reads
+it too early; a debug build panics there and names the global, so move that one up.
+
 Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable, whatever its type,
 and the caller always writes `own`: `fn render(own b: Band)`, `render(own b)`. A builder step
