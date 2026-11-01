@@ -51,6 +51,9 @@ void pc_set_vendor_dir(const u8 *p, i64 n) { snprintf(vendor_dir, sizeof vendor_
 void pc_set_os(const u8 *p, i64 n) { files_os = str_of(intern((const char *)p, (u32)n)); }
 /* 1: a test build, the _test files join their modules */
 void pc_set_test(i64 on) { test_build = on != 0; }
+/* the folder imports are found in, "" for the root file's own */
+static char import_dir[8192];
+void pc_set_import_dir(const u8 *p, i64 n) { snprintf(import_dir, sizeof import_dir, "%.*s", (int)n, (const char *)p); }
 void pc_overlay(const u8 *path, i64 pn, const u8 *text, i64 tn) { char *p = cstr(path, pn); load_overlay(p, (const char *)text, (u32)tn); free(p); }
 /* the text an overlay gives path; none without one */
 PStr pc_overlay_text(const u8 *path, i64 pn) {
@@ -78,7 +81,8 @@ i64 pc_load(const u8 *root, i64 n) {
 	if (!ready) { types_init(); ready = 1; } else pc_reset();
 	diag_collect = 1; load_lenient = 1; check_need_main = 0;
 	char *file = cstr(root, n);
-	char *d = dir_of(file); snprintf(root_dir, sizeof root_dir, "%s", d); free(d);
+	if (import_dir[0]) snprintf(root_dir, sizeof root_dir, "%s", import_dir);
+	else { char *d = dir_of(file); snprintf(root_dir, sizeof root_dir, "%s", d); free(d); }
 	jmp_buf jb; diag_bail = &jb;
 	if (!setjmp(jb) && !load_root(file)) {
 		test_load = 0;

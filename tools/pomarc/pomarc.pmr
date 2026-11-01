@@ -76,6 +76,7 @@ fn text(s: CStr) -> Str {
 #link("pc_set_vendor_dir") extern fn c_set_vendor_dir(p: *u8, n: int)
 #link("pc_set_os") extern fn c_set_os(p: *u8, n: int)
 #link("pc_set_test") extern fn c_set_test(on: int)
+#link("pc_set_import_dir") extern fn c_set_import_dir(p: *u8, n: int)
 #link("pc_overlay") extern fn c_overlay(path: *u8, pn: int, text: *u8, tn: int)
 #link("pc_overlay_drop") extern fn c_overlay_drop(path: *u8, pn: int)
 #link("pc_load") extern fn c_load(root: *u8, n: int) -> int
@@ -145,6 +146,8 @@ pub fn set_vendor_dir(dir: Str) { #unsafe c_set_vendor_dir(dir.ptr(), dir.len())
 pub fn set_os(os: Str) { #unsafe c_set_os(os.ptr(), os.len()) }
 // a test build: _test files join their modules
 pub fn set_test(on: bool) { #unsafe c_set_test(if on then 1 else 0) }
+// the folder imports are found in, as pomar test dir has it; "" for the root file's own
+pub fn set_import_dir(dir: Str) { #unsafe c_set_import_dir(dir.ptr(), dir.len()) }
 // text that stands for the file at path, an editor's unsaved buffer, until dropped
 pub fn overlay(path: Str, text: Str) { #unsafe c_overlay(path.ptr(), path.len(), text.ptr(), text.len()) }
 // the text of path's overlay, until it changes; none without one

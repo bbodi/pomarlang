@@ -512,6 +512,9 @@ names go by their looks. Edits arrive as ranges and are applied to the overlay's
 
 A file is checked from its project's main file, found as `pomar build dir` finds it (`main.pmr`, or the
 folder's one file with `fn main`) in the file's folder or the ones above, up to a `.git` or a workspace
-folder, and kept when loading it reaches the file. So references and rename see a module's users, and
-an edit to a module shows the errors it causes in the files that import it. Test files, files for another
-OS, std's and files with their own `main` are their own roots.
+folder, the topmost first, and kept when loading it reaches the file. So references and rename see a
+module's users, and an edit to a module shows the errors it causes in the files that import it; a module
+with a `pub fn main` that a bigger program calls is checked from that program. A file no main reaches is
+its own root, and so are test files, but their imports are found from the project's folder, as `pomar
+test dir` finds them (`pc_set_import_dir`): a test from the main that reaches its module, any other file
+from the topmost main. Files for another OS and std's are their own roots.
