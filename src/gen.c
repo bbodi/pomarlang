@@ -558,7 +558,42 @@ static tyg_addr ident_addr(u32 n) {
 	return store_addr(dstore[d]);
 }
 
+/* an assert's parts being kept (C_CAPTURE): their slots, and a flag each that says the part ran */
+typedef struct { u32 n; const u32 *node; tyg_addr *slot; tyg_local *ran; } ACapGen;
+static __thread ACapGen *acap_cur;
+static __attribute__((cold, noinline)) void acap_keep(u32 n, GV g, const tyg_addr *place) {
+	ACapGen *c = acap_cur;
+	if (!c || terminated() || g.dead) return;
+	for (u32 i = 0; i < c->n; i++) {
+		if (c->node[i] != n) continue;
+		TypeId t = node_type[n];
+		if (place) { if (tsize(t)) tyg_copy(P, c->slot[i], *place, tsize(t)); }
+		else store(c->slot[i], g, t);
+		tyg_store(P, TYG_I8, tyg_at_local(c->ran[i], 0), tyg_iconst(P, TYG_I8, 1), 0);
+		return;
+	}
+}
+
+/* a part generated a second time, inside its own capture: kept once */
+static __thread u32 acap_inside = NONE;
+static __attribute__((cold, noinline)) tyg_addr gen_place_kept(u32 n) {
+	u32 outer = acap_inside; acap_inside = n;
+	tyg_addr a = gen_place(n);
+	acap_inside = outer;
+	GV g; memset(&g, 0, sizeof g);
+	acap_keep(n, g, &a);
+	return a;
+}
+static __attribute__((cold, noinline)) GV gen_expr_kept(u32 n) {
+	u32 outer = acap_inside; acap_inside = n;
+	GV g = gen_expr(n);
+	acap_inside = outer;
+	acap_keep(n, g, NULL);
+	return g;
+}
+
 static tyg_addr gen_place(u32 n) {
+	if ((node_cfl[n] & C_CAPTURE) && n != acap_inside) return gen_place_kept(n);
 	switch (NK(n)) {
 	case N_IDENT: case N_QUAL: {
 		tyg_addr a = ident_addr(n);
@@ -925,10 +960,13 @@ static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
 }
 
 static GV gen_expr(u32 n) {
-	if (node_cfl[n] & C_FOLD) {
-		TypeId t = node_type[n];
-		if (type_is_float(t)) { double d; memcpy(&d, &nums.v[node_aux[n]], 8); return gv_val(tyg_fconst(P, sc(t), d)); }
-		return gv_val(tyg_iconst(P, sc(t), (i64)nums.v[node_aux[n]]));
+	if (node_cfl[n] & (C_FOLD | C_CAPTURE)) {
+		if ((node_cfl[n] & C_CAPTURE) && n != acap_inside) return gen_expr_kept(n);
+		if (node_cfl[n] & C_FOLD) {
+			TypeId t = node_type[n];
+			if (type_is_float(t)) { double d; memcpy(&d, &nums.v[node_aux[n]], 8); return gv_val(tyg_fconst(P, sc(t), d)); }
+			return gv_val(tyg_iconst(P, sc(t), (i64)nums.v[node_aux[n]]));
+		}
 	}
 	switch (NK(n)) {
 	case N_INT: {
@@ -2123,6 +2161,81 @@ static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 	call_fmt(op, g, sparams.v[sg->pstart].type, w);
 }
 
+static void put_cstr(const char *a, const char *b, tyg_addr w) {
+	char buf[512];
+	int k = snprintf(buf, sizeof buf, "%s%s", a, b);
+	put_lit(intern(buf, k < (int)sizeof buf ? (u32)k : (u32)sizeof buf - 1), w);
+}
+/* assert(cond) and assert(cond, msg): the parts check.c's assert_record lists are kept as the condition
+   runs, and a failure writes each one that ran, a Str in quotes, below the message */
+static __attribute__((noinline)) GV gen_assert(u32 n, u32 *A, u32 na, u32 tok) {
+	u32 rec = node_aux[n] + 1 + na;
+	StrId ctext = extra.v[rec];
+	u32 nc = extra.v[rec + 1];
+	u32 *part = xrealloc(NULL, (4 * nc + 1) * sizeof *part), *node = xrealloc(NULL, (nc + 1) * sizeof *node);
+	memcpy(part, &extra.v[rec + 2], 4 * nc * sizeof *part);
+	tyg_addr *slot = xrealloc(NULL, (nc + 1) * sizeof *slot);
+	tyg_local *ran = xrealloc(NULL, (nc + 1) * sizeof *ran);
+	for (u32 i = 0; i < nc; i++) {
+		node[i] = part[4 * i];
+		slot[i] = temp(node_type[node[i]]);
+		ran[i] = tyg_local_new(P, 1, 1);
+		tyg_store(P, TYG_I8, tyg_at_local(ran[i], 0), tyg_iconst(P, TYG_I8, 0), 0);
+	}
+	ACapGen c = {nc, node, slot, ran}, *outer = acap_cur;
+	acap_cur = nc ? &c : NULL;
+	tyg_val cv = gen_value(A[0]).v;
+	acap_cur = outer;
+	tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+	tyg_branch(P, cv, good, bad);
+	tyg_block_set(P, bad);
+	const char *ct = ctext != NONE ? str_of(ctext) : "";
+	if (nc == 0) {
+		if (na == 2) {
+			tyg_addr m = str_arg(A[1]);
+			rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
+			tyg_unreachable(P);
+		} else {
+			char buf[512];
+			snprintf(buf, sizeof buf, "assertion failed: %s", ct);
+			panic_at(tok, buf);
+		}
+	} else {
+		/* Writer.Buffer(String.with_cap(128)) */
+		tyg_addr w = temp(pr_writer_type);
+		u32 off = types.v[pr_writer_type].payload_off;
+		tyg_store(P, TYG_I32, w, tyg_iconst(P, TYG_I32, 0), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off), rtcall("rt_alloc", 'p', "ll", ic(128), ic(1)), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off + 8), ic(0), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off + 16), ic(128), 0);
+		if (na == 2) {
+			tyg_addr m = str_arg(A[1]);
+			rtcall("rt_w_bytes", 'v', "ppl", tyg_addr_of(P, w), tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0));
+		} else put_cstr("assertion failed: ", ct, w);
+		for (u32 i = 0; i < nc; i++) {
+			TypeId t = node_type[node[i]];
+			u32 op = part[4 * i + 1];
+			const char *text = str_of(part[4 * i + 3]);
+			tyg_block yes = tyg_block_new(P), no = tyg_block_new(P), next = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_NE, tyg_load(P, TYG_I8, tyg_at_local(ran[i], 0), 0), tyg_iconst(P, TYG_I8, 0)), yes, no);
+			tyg_block_set(P, yes);
+			put_cstr("\n  ", text, w);
+			put_lit(intern_c(" = "), w);
+			put_value(load(slot[i], t), t, op == (PR_BI | PR_STR) ? PR_BI | PR_QSTR : op, w);
+			tyg_jump(P, next);
+			tyg_block_set(P, no);
+			if (part[4 * i + 2]) { put_cstr("\n  ", text, w); put_lit(intern_c(": not evaluated"), w); }   /* an and/or skipped it */
+			tyg_jump(P, next);
+			tyg_block_set(P, next);
+		}
+		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, addr_off(w, off), 0), tyg_load(P, TYG_I64, addr_off(w, off + 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
+		tyg_unreachable(P);
+	}
+	tyg_block_set(P, good);
+	free(part); free(node); free(slot); free(ran);
+	return gv_val(0);
+}
+
 /* print, println, eprintln, fmt and panic */
 static GV gen_print(u32 n, int bi, u32 *A, u32 na, u32 tok) {
 	u32 rec = node_aux[n];
@@ -2604,19 +2717,7 @@ static GV gen_builtin(u32 n, int bi) {
 		put_value(load(h, t), t, extra.v[node_aux[n] + 1 + 2 + 1], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(wl, 0), 0), 0));
 		return gv_val(0);
 	}
-	case BI_ASSERT: {
-		tyg_val c = gen_value(A[0]).v;
-		tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
-		tyg_branch(P, c, good, bad);
-		tyg_block_set(P, bad);
-		if (na == 2) {
-			tyg_addr m = str_arg(A[1]);
-			rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
-			tyg_unreachable(P);
-		} else panic_at(tok, "assertion failed");
-		tyg_block_set(P, good);
-		return gv_val(0);
-	}
+	case BI_ASSERT: return gen_assert(n, A, na, tok);
 	case BI_COPY: {
 		GV v = gen_value(A[0]);
 		TypeId t = vtype(A[0]);

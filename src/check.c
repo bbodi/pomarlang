@@ -3450,6 +3450,189 @@ static void check_print_args(u32 *call_args, u32 call_nargs, u32 *ops) {
 	}
 }
 
+/* ---- power assert: a failing assert shows the value of each named part of its condition ----
+   The record after an assert's arguments: [condition text, n, then per part: node, op_fmt, conditional, text].
+   A part is an operand of a comparison, a name, a field, a call or an index; conditional when an and/or
+   may skip it. Each part's node gets C_CAPTURE, and gen keeps its value as it is computed. */
+#define ACAP_MAX 32
+typedef struct { u32 node, op, cond, text; } ACap;
+typedef struct { ACap v[ACAP_MAX]; u32 n; u32 root; } ACaps;
+
+static int tok_real(u32 t) { return t < toks.n && t >= mods.v[toks.v[t].mod].tok_first && t < mods.v[toks.v[t].mod].tok_end; }
+static void span_tok(u32 t, u32 *lo, u32 *hi) {
+	if (!tok_real(t)) return;   /* the checker's own tokens, from a rewrite */
+	if (*lo == NONE || t < *lo) *lo = t;
+	if (*hi == NONE || t > *hi) *hi = t;
+}
+/* the first and last token of the expression n, for the kinds a condition holds */
+static void span_of(u32 n, u32 *lo, u32 *hi) {
+	if (n == NONE) return;
+	span_tok(NT(n), lo, hi);
+	switch (NK(n)) {
+	case N_FIELDX: case N_UN: case N_MARK: case N_ADDR: case N_DEREF: case N_NAMED: case N_UNSAFE: span_of(NA(n), lo, hi); break;
+	case N_ORELSE: span_of(NA(n), lo, hi); if (extra.v[NB(n)] == ORELSE_EXPR) span_of(extra.v[NB(n) + 2], lo, hi); break;
+	case N_INDEX: case N_BIN: span_of(NA(n), lo, hi); span_of(NB(n), lo, hi); break;
+	case N_CAST: span_of(NB(n), lo, hi); break;
+	case N_CALL: case N_DOTCALL: {
+		span_of(NA(n), lo, hi);
+		u32 rec = NB(n), na = extra.v[rec];
+		for (u32 i = 0; i < na; i++) if (NK(extra.v[rec + 1 + i]) != N_BLOCKEXPR) span_of(extra.v[rec + 1 + i], lo, hi);   /* a block's braces stay out */
+		break;
+	}
+	}
+}
+static int tk_open(u32 t) { int k = toks.v[t].kind; return k == T_LPAREN || k == T_LBRACK; }
+static int tk_close(u32 t) { int k = toks.v[t].kind; return k == T_RPAREN || k == T_RBRACK; }
+/* the source text of n: its tokens, widened to the brackets they leave open; whole: up to the
+   comma or bracket that ends the argument n is */
+static StrId node_text(u32 n, int whole) {
+	u32 lo = NONE, hi = NONE;
+	span_of(n, &lo, &hi);
+	if (lo == NONE) return NONE;
+	Module *m = &mods.v[toks.v[lo].mod];
+	int depth = 0, unopened = 0;
+	for (u32 t = lo; t <= hi; t++) {
+		if (tk_open(t)) depth++;
+		else if (tk_close(t)) { if (depth) depth--; else unopened++; }
+	}
+	while (unopened && lo > m->tok_first) { lo--; if (tk_close(lo)) unopened++; else if (tk_open(lo)) unopened--; }
+	/* a call without arguments has no token inside its parentheses */
+	if (!depth && (NK(n) == N_CALL || NK(n) == N_DOTCALL) && hi + 1 < m->tok_end && toks.v[hi + 1].kind == T_LPAREN) { hi++; depth++; }
+	while (depth && hi + 1 < m->tok_end) { hi++; if (tk_open(hi)) depth++; else if (tk_close(hi)) depth--; }
+	if (whole) {
+		depth = tk_open(lo);
+		for (hi = lo; hi + 1 < m->tok_end; hi++) {
+			u32 t = hi + 1;
+			if (tk_open(t)) depth++;
+			else if (tk_close(t)) { if (!depth) break; depth--; }
+			else if (!depth && toks.v[t].kind == T_COMMA) break;
+		}
+	}
+	u32 a = toks.v[lo].off, b = toks.v[hi].off + tok_len(hi);
+	if (b <= a || b > m->src_len) return NONE;
+	/* a condition over several lines reads as one: a line break and the indent after it are one space */
+	char small[256], *buf = b - a < sizeof small ? small : xrealloc(NULL, b - a);
+	u32 k = 0;
+	for (u32 i = a; i < b; i++) {
+		char ch = m->src[i];
+		if (ch == '\n' || ch == '\r') {
+			while (k && (buf[k - 1] == ' ' || buf[k - 1] == '\t')) k--;
+			while (i + 1 < b && (m->src[i + 1] == ' ' || m->src[i + 1] == '\t' || m->src[i + 1] == '\n' || m->src[i + 1] == '\r')) i++;
+			if (k && buf[k - 1] != '(' && buf[k - 1] != '[') buf[k++] = ' ';
+			continue;
+		}
+		buf[k++] = ch;
+	}
+	if (k && buf[k - 1] == ' ') k--;
+	StrId r = intern(buf, k);
+	if (buf != small) free(buf);
+	return r;
+}
+
+static int is_cmp_op(int op) { return op == T_EQEQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE; }
+static int is_oprewrite(u32 n) { return NK(n) == N_DOTCALL && (node_cfl[n] & C_USERIDX); }
+static void acap_add(ACaps *c, u32 n, u32 cond) {
+	if (n == NONE || n == c->root || c->n == ACAP_MAX) return;
+	switch (NK(n)) {
+	case N_INT: case N_FLOAT: case N_STR: case N_EMBED: case N_CHAR: case N_BOOL: case N_BLOCKEXPR: case N_TYPEREF: return;
+	case N_ORELSE: if (extra.v[NB(n)] != ORELSE_EXPR) return; break;
+	}
+	if ((node_cfl[n] & C_FOLD) && NK(n) != N_IDENT && NK(n) != N_QUAL) return;
+	for (u32 i = 0; i < c->n; i++) if (c->v[i].node == n) return;
+	c->v[c->n++] = (ACap){n, NONE, cond, NONE};
+}
+/* the operands of each comparison, seen through and, or and not */
+static void acap_sides(ACaps *c, u32 n, u32 cond) {
+	if (NK(n) == N_BIN && (NX(n) == T_AND || NX(n) == T_OR)) { acap_sides(c, NA(n), cond); acap_sides(c, NB(n), 1); return; }
+	if (NK(n) == N_UN && NX(n) == T_NOT) { acap_sides(c, NA(n), cond); return; }
+	if (NK(n) == N_BIN && is_cmp_op(NX(n))) {
+		if (is_oprewrite(NA(n))) n = NA(n);   /* a < b on a type with op_cmp: op_cmp(a, b) < 0 */
+		else { acap_add(c, NA(n), cond); acap_add(c, NB(n), cond); return; }
+	}
+	if (is_oprewrite(n)) {   /* a == b on a type with op_eq */
+		u32 rec = NB(n);
+		acap_add(c, NA(n), cond);
+		if (extra.v[rec]) acap_add(c, extra.v[rec + 1], cond);
+	}
+}
+/* a name followed by fields: shown whole, not piece by piece */
+static int is_path(u32 n) { while (NK(n) == N_FIELDX) n = NA(n); return NK(n) == N_IDENT || NK(n) == N_QUAL; }
+static void acap_walk(ACaps *c, u32 n, u32 cond) {
+	if (n == NONE) return;
+	if (node_cfl[n] & C_FOLD) { acap_add(c, n, cond); return; }
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: if (!(node_cfl[n] & (C_FNADDR | C_BUILTIN))) acap_add(c, n, cond); return;
+	case N_FIELDX: acap_add(c, n, cond); if (!is_path(NA(n))) acap_walk(c, NA(n), cond); return;
+	case N_INDEX: acap_add(c, n, cond); acap_walk(c, NA(n), cond); acap_walk(c, NB(n), cond); return;
+	case N_DEREF: acap_add(c, n, cond); if (node_cfl[n] & C_USERIDX) acap_walk(c, NA(n), cond); return;
+	case N_CALL: case N_DOTCALL: {
+		/* fmt calls made from "a ${x}" and the checker's operator calls show their pieces only */
+		if (!(NK(n) == N_CALL && NX(n) == CALL_ISTR) && !is_oprewrite(n) && !(node_cfl[n] & C_FNCALL)) acap_add(c, n, cond);
+		if (NK(n) == N_DOTCALL) acap_walk(c, NA(n), cond);
+		u32 rec = NB(n), na = extra.v[rec];
+		for (u32 i = 0; i < na; i++) acap_walk(c, extra.v[rec + 1 + i], cond);
+		return;
+	}
+	case N_BIN: acap_walk(c, NA(n), cond); acap_walk(c, NB(n), cond || NX(n) == T_AND || NX(n) == T_OR); return;
+	case N_UN: case N_NAMED: case N_UNSAFE: case N_ORELSE: acap_walk(c, NA(n), cond); return;
+	case N_CAST: acap_walk(c, NB(n), cond); return;
+	case N_MARK: if (!(NX(n) & MARK_OWN)) acap_walk(c, NA(n), cond); return;   /* a moved value is gone */
+	case N_ADDR: if (!(NF(n) & F_MUT)) acap_walk(c, NA(n), cond); return;     /* and a lent one may change */
+	}
+}
+/* fmt_decl_for without its errors: NONE when t does not print */
+static u32 fmt_probe(TypeId t, u32 tok) {
+	int k = types.v[t].kind;
+	if (k == TY_BAD || k == TY_NOTHING || k == TY_NEVER || k == TY_NONE_LIT || k == TY_BLOCK || k == TY_TPARAM) return NONE;
+	if (n_errors > 40) return NONE;
+	int q = errors_quiet, dc = diag_collect, ne = n_errors;
+	errors_quiet = 1; diag_collect = 0;
+	u32 op = fmt_decl_for(t, tok);
+	if (n_errors != ne) op = NONE;
+	errors_quiet = q; diag_collect = dc; n_errors = ne;
+	return op;
+}
+/* assert(cond) and assert(cond, msg): store_args, then the record; store_args itself stays with its one caller */
+static u32 *assert_record(u32 cond);
+static __attribute__((noinline)) TypeId check_assert(u32 n, const u32 *args, u32 nargs) {
+	check_value(args[0], T_BOOL_ID, MV_BORROW);
+	if (nargs == 2) check_value(args[1], T_STR_ID, MV_BORROW);
+	u32 *rec = assert_record(args[0]);
+	node_aux[n] = extra.n;
+	vpush(extra, nargs);
+	for (u32 i = 0; i < nargs; i++) vpush(extra, args[i]);
+	for (u32 i = 0; i < 2 + 4 * rec[1]; i++) vpush(extra, rec[i]);
+	free(rec);
+	return set_type(n, T_NOTHING_ID);
+}
+/* the record that follows the assert's arguments, built before them, pushed after */
+static __attribute__((cold, noinline)) u32 *assert_record(u32 cond) {
+	print_init();
+	ACaps *c = xcalloc(sizeof *c);
+	c->root = cond;
+	acap_sides(c, cond, 0);
+	acap_walk(c, cond, 0);
+	StrId ctext = node_text(cond, 1);
+	u32 *r = xrealloc(NULL, (2 + 4 * c->n) * sizeof *r), k = 0;
+	r[0] = ctext;
+	for (u32 i = 0; i < c->n && pr_writer_type != NONE; i++) {
+		ACap a = c->v[i];
+		a.text = node_text(a.node, 0);
+		if (a.text == NONE || a.text == ctext) continue;
+		int dup = 0;
+		for (u32 j = 0; j < k; j++) if (r[2 + 4 * j + 3] == a.text) dup = 1;
+		if (dup) continue;
+		a.op = fmt_probe(node_type[a.node], NT(a.node));
+		if (a.op == NONE) continue;
+		node_cfl[a.node] |= C_CAPTURE;
+		r[2 + 4 * k] = a.node; r[2 + 4 * k + 1] = a.op; r[2 + 4 * k + 2] = a.cond; r[2 + 4 * k + 3] = a.text;
+		k++;
+	}
+	r[1] = k;
+	free(c);
+	return r;
+}
+
 static TypeId float_arg(u32 a, TypeId exp) {
 	TypeId t = check_value(a, lit_target(exp) != NONE && type_is_float(lit_target(exp)) ? lit_target(exp) : (is_lit(a) ? T_F64_ID : NONE), MV_BORROW);
 	if (type_is_int(t)) { coerce(a, t, T_F64_ID, NT(a)); return T_F64_ID; }
@@ -3686,9 +3869,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		break;
 	case BI_ASSERT:
 		if (cn < 1 || cn > 2) { error_at(NT(n), "assert(cond) or assert(cond, msg)"); break; }
-		check_value(A[0], T_BOOL_ID, MV_BORROW);
-		if (cn == 2) check_value(A[1], T_STR_ID, MV_BORROW);
-		break;
+		return check_assert(n, A, cn);
 	case BI_COPY: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId t = check_value(A[0], NONE, MV_BORROW);
@@ -5535,6 +5716,11 @@ static void reach_op(u32 d, u8 *live, VecU32 *work) {
 
 /* a print call reaches the op_fmt of each of its values */
 static void reach_print(u32 k, u32 bi, u8 *live, VecU32 *work) {
+	if (bi == BI_ASSERT) {   /* the op_fmt of each part its failure shows, see assert_record */
+		u32 rec = node_aux[k], a = rec + 1 + extra.v[rec], nc = extra.v[a + 1];
+		for (u32 i = 0; i < nc; i++) reach_op(extra.v[a + 2 + 4 * i + 1], live, work);
+		return;
+	}
 	if (bi != BI_PRINT && bi != BI_PRINTLN && bi != BI_EPRINTLN && bi != BI_FMT && bi != BI_PANIC && bi != BI_WRITE) return;
 	u32 rec = node_aux[k], cn = extra.v[rec];
 	for (u32 i = 0; i < cn; i++) reach_op(extra.v[rec + 1 + cn + i], live, work);
