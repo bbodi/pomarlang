@@ -11,7 +11,7 @@ for name in glow groceries tasks spinners install fire compose; do
 		echo "FAIL examples/tui/$name.pmr: does not build"; sed 's/^/    /' "$tmp/err" | head -10; fail=$((fail+1))
 	fi
 done
-python3 test/tui/drive.py "$tmp" > "$tmp/out" 2>&1
+python3 -B test/tui/drive.py "$tmp" > "$tmp/out" 2>&1
 sed '$d' "$tmp/out"
 last=$(tail -n 1 "$tmp/out")
 p=${last%% passed*}; f=${last#*, }; f=${f%% failed*}
