@@ -1583,11 +1583,34 @@ i64 rt_is_link(const u8 *path) {
 	return lstat((const char *)path, &st) == 0 && S_ISLNK(st.st_mode);
 #endif
 }
-/* where the link at path points, as written in it: its length (retry when above cap), or -1. Not on Windows. */
+/* where the link at path points, as written in it: its length (retry when above cap), or -1. On Windows also a junction. */
 i64 rt_read_link(const u8 *path, u8 *buf, i64 cap) {
 #ifdef _WIN32
-	(void)path; (void)buf; (void)cap;
-	return -1;
+	RT_WPATH(w, path);
+	HANDLE h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING,
+		FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, 0);
+	if (h == INVALID_HANDLE_VALUE) return -1;
+	DWORD rb[16384 / 4], got = 0;   /* MAXIMUM_REPARSE_DATA_BUFFER_SIZE */
+	BOOL ok = DeviceIoControl(h, 0x000900A8 /* FSCTL_GET_REPARSE_POINT */, 0, 0, rb, sizeof rb, &got, 0);
+	CloseHandle(h);
+	if (!ok || got < 16) return -1;
+	/* REPARSE_DATA_BUFFER: tag, sizes, then substitute and print name offset/length in bytes, then the names */
+	const u8 *r = (const u8 *)rb, *names;
+	const USHORT *f = (const USHORT *)(r + 8);
+	if (rb[0] == 0xA000000C) names = r + 20;        /* IO_REPARSE_TAG_SYMLINK: a flags word before the names */
+	else if (rb[0] == 0xA0000003) names = r + 16;   /* IO_REPARSE_TAG_MOUNT_POINT, a junction */
+	else return -1;
+	USHORT off = f[2], len = f[3];
+	if (len == 0) { off = f[0]; len = f[1]; }   /* no print name: the NT path, \??\C:\... */
+	if (names + off + len > r + got) return -1;
+	const wchar_t *t = (const wchar_t *)(names + off);
+	int tn = len / 2;
+	if (tn >= 4 && t[0] == L'\\' && t[1] == L'?' && t[2] == L'?' && t[3] == L'\\') { t += 4; tn -= 4; }
+	if (tn == 0) return 0;
+	int n = WideCharToMultiByte(CP_UTF8, 0, t, tn, 0, 0, 0, 0);
+	if (n <= 0) return -1;
+	if (n <= cap) WideCharToMultiByte(CP_UTF8, 0, t, tn, (char *)buf, (int)cap, 0, 0);
+	return n;
 #else
 	ssize_t n = readlink((const char *)path, (char *)buf, (size_t)cap);
 	return n < 0 ? -1 : n == cap ? cap + 1 : n;   /* readlink truncates silently: a full buffer may be cut */

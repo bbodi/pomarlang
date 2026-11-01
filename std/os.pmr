@@ -197,7 +197,8 @@ pub fn chmod(path: Str, mode: int) -> Nothing or FsError {
 // Whether path is a symbolic link itself; on Windows any reparse point, junctions too.
 pub fn is_symlink(path: Str) -> bool { return fs_is_link(path) }
 
-// Where the link at path points, as written in the link, in the current arena. Not on Windows or wasm.
+// Where the link at path points, as written in the link, in the current arena; on Windows a junction too.
+// Fails on wasm.
 pub fn read_link(path: Str) -> Str or FsError {
     let t = fs_read_link(path) orelse {
         if path_kind(path, false) == 0 then return err(NotFound(path = path))
