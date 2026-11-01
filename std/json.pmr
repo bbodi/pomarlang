@@ -115,7 +115,11 @@ fn parse_value(p: *mut Parser) -> Value or BadJson {
     if c == c't' then return parse_word(mut p, "true", Value.Bool(true))
     if c == c'f' then return parse_word(mut p, "false", Value.Bool(false))
     if c == c'n' then return parse_word(mut p, "null", Value.Null)
-    if (c == c'-') or is_digit(c) then return parse_number(mut p)
+    if (c == c'-') or is_digit(c) {
+        let start = p.pos
+        scan_number(mut p) orelse e { return err(e) }
+        return Value.Num(p.text.slice(start, p.pos))
+    }
     return err(fail(p, p.pos, "expected a value"))
 }
 
@@ -128,8 +132,9 @@ fn parse_word(p: *mut Parser, word: Str, v: Value) -> Value or BadJson {
 
 fn is_digit(c: u8) -> bool { return (c >= c'0') and (c <= c'9') }
 
-// -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?
-fn parse_number(p: *mut Parser) -> Value or BadJson {
+// Steps over -?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?. Not a Value or BadJson: a Value is big, and
+// building one here and copying it out cost more than the scan.
+fn scan_number(p: *mut Parser) -> Nothing or BadJson {
     let t = p.text
     let start = p.pos
     let mut i = start
@@ -152,7 +157,7 @@ fn parse_number(p: *mut Parser) -> Value or BadJson {
         while (i < t.len()) and is_digit(t[i]) { set i += 1 }
     }
     set p.pos = i
-    return Value.Num(t.slice(start, i))
+    return ok()
 }
 
 fn enter(p: *mut Parser) -> Nothing or BadJson {
