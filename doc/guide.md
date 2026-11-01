@@ -588,7 +588,8 @@ let u = bin::uvarint(b, at)  // u.value, u.n: bytes used, 0 = cut short, negativ
 bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   // LEB128, zigzag for varint
 ```
 
-`std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map). `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (see Builtins, Str, Array and Map): in every program, never imported, and
+`str::find(s, x)` or `array::len(a)` name them as written, for when a function of your own module has the same name. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,

@@ -130,7 +130,7 @@ static u32 new_decl(int kind, u32 mod, StrId name, u32 node, u32 tok) {
 
 /* ---- names ---- */
 static StrId S_Maybe, S_Str, S_String, S_Array, S_Slice, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc, S_value, S_none,
-	S_main, S_ptr, S_len, S_cap, S_file, S_line;
+	S_main, S_ptr, S_len, S_cap, S_file, S_line, S_str, S_array, S_map, S_string, S_core;   /* the prelude's qualifiers */
 static u32 cur_mod;
 static u32 next_error_tag = 1;
 
@@ -149,11 +149,23 @@ static u32 use_floor;         /* block uses below this locals index belong to th
 #define COLD __attribute__((cold, noinline))
 static COLD int use_lookup(u32 mod, StrId name, u32 tok);
 
+/* the module a qualifier names: an import alias of this module, else str, array, map, string
+   or core, the prelude, which needs no import; NONE for neither */
+static u32 qual_module(u32 mod, StrId name) {
+	int d = module_lookup(mod, name);
+	if (d >= 0) return decls.v[d].kind == D_IMPORT ? decls.v[d].aux : NONE;
+	if (name == S_str) return prelude_mod;
+	if (name == S_array) return prelude_array_mod;
+	if (name == S_map) return prelude_map_mod;
+	if (name == S_string) return prelude_string_mod;
+	if (name == S_core) return prelude_core_mod;
+	return NONE;
+}
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
-	int d = module_lookup(mod, name);
-	if (d < 0 || decls.v[d].kind != D_IMPORT) { error_at(tok, "%s is not an imported module", str_of(name)); return NONE; }
-	return decls.v[d].aux;
+	u32 m = qual_module(mod, name);
+	if (m == NONE) error_at(tok, "%s is not an imported module", str_of(name));
+	return m;
 }
 
 /* a module as the current module names it: its import alias, or for the prelude,
@@ -638,6 +650,10 @@ static void collect_module(u32 fi) {
 		if (kind == D_IMPORT) {
 			/* the driver resolved the module index into node_aux */
 			u32 target = node_aux[n];
+			if (target == prelude_mod || target == prelude_array_mod || target == prelude_map_mod || target == prelude_string_mod || target == prelude_core_mod) {
+				error_at(NT(n), "%s is the prelude, in every program: write %s::name with no import", str_of(NA(n)), str_of(mods.v[target].std_name));
+				continue;
+			}
 			StrId alias = NB(n) != NONE ? NB(n) : mods.v[target].name;
 			int prev = module_lookup(mi, alias);
 			/* another file of the module imports it too: imports are the module's */
@@ -2305,19 +2321,24 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp);
 static TypeId ctor_written = NONE;   /* the type of the constructor call being checked: with_cap and with_len build it */
 static TypeId check_constructor(u32 n, u32 tyref, TypeId exp);
 
+static int fn_takes_type(u32 d, TypeId t);
+
+/* a function of this module wins a dot-call only if it takes the receiver's type: regex::find(*Regex)
+   does not hide str::find(Str). The receiver type's own module is next; a local function taking
+   something else is still the last resort, so its argument error names it. */
 static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 	if (is_op_name(name)) name = op_key(name, type_nominal(recv_t));
-	int d = module_lookup(cur_mod, name);
-	if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN)) return (u32)d;
 	TypeId t = recv_t;
 	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
 	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
-	if (types.v[t].decl != NONE) {
+	int local = module_lookup(cur_mod, name);
+	if (local >= 0 && decls.v[local].kind != D_FN && decls.v[local].kind != D_EXTERN) local = -1;
+	if (types.v[t].decl != NONE && !(local >= 0 && fn_takes_type((u32)local, t))) {
 		u32 m = decls.v[types.v[t].decl].mod;
-		d = module_lookup(m, name);
+		int d = module_lookup(m, name);
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
-	return NONE;
+	return local >= 0 ? (u32)local : NONE;
 }
 
 /* index, index_mut, each, each_mut are found like a dot-call finds a function, but a function in
@@ -2578,7 +2599,7 @@ static u32 generic_type_decl(u32 tyname) {
 	u32 rec = NB(tyname);
 	if (extra.v[rec + 1 + extra.v[rec]] != 0) return NONE;   /* has type arguments */
 	u32 mod = cur_mod;
-	if (NA(tyname) != NONE) { int m = module_lookup(cur_mod, NA(tyname)); if (m < 0 || decls.v[m].kind != D_IMPORT) return NONE; mod = decls.v[m].aux; }
+	if (NA(tyname) != NONE && (mod = qual_module(cur_mod, NA(tyname))) == NONE) return NONE;
 	int d = module_lookup(mod, extra.v[rec + 1]);
 	if (d >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_GENERIC)) return (u32)d;
 	return d < 0 && parsed_use ? generic_type_used(tyname) : NONE;
@@ -4706,8 +4727,8 @@ static void check_for(u32 n) {
 		if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && (decls.v[fd].flags & DF_BUILTIN)) bdecl = fd; }
 		else if (used >= 0) { if (decls.v[used].kind == D_FN && (decls.v[used].flags & DF_BUILTIN)) bdecl = (u32)used; }
 		else if (NK(NA(iter)) == N_QUAL) {
-			int m = module_lookup(cur_mod, NA(NA(iter)));
-			if (m >= 0 && decls.v[m].kind == D_IMPORT) { int fd = module_lookup(decls.v[m].aux, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
+			u32 m = qual_module(cur_mod, NA(NA(iter)));
+			if (m != NONE) { int fd = module_lookup(m, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
 		}
 		if (bdecl != NONE && decls.v[bdecl].aux2 == BI_POOL_FREE) kind = FK_POOL_FREE;
 		else if (!builtin_name) user = 1;
@@ -5134,12 +5155,69 @@ static void collect_tests(u32 nd) {
 	}
 }
 
+/* ---- the functions the program reaches ----
+   Only the functions main (or the tests) can reach are generated: an import costs what it is used for.
+   A function's nodes are the ones parsed for it, after the module's previous declaration, and the ones
+   made while it was checked; every call and every fn value is a node whose node_ref is the fn. A node
+   no function owns (a static's initializer, a default argument) counts as reached. The code generator
+   calls this first; pomar check never does. POMAR_KEEP_ALL=1 generates everything. */
+typedef struct { u32 d, lo, hi; } NodeSpan;
+static VEC(NodeSpan) fn_spans;
+static void push_span(u32 d, u32 lo, u32 hi) { NodeSpan sp = {d, lo, hi}; vpush(fn_spans, sp); }
+
+void prune_fns(void) {
+	u32 nn = nodes.n, nd = decls.n;
+	/* each function's node intervals, as a list per decl: iv_head[d] is 1 + its first, 0 for none */
+	typedef struct { u32 lo, hi, next; } Iv;
+	VEC(Iv) ivs = {0};
+	u32 *iv_head = xcalloc(sizeof(u32) * (nd + 1));
+	u8 *owned = xcalloc(nn + 1);
+	#define ADD_IV(d_, lo_, hi_) do { Iv iv_ = {(lo_), (hi_), iv_head[d_]}; vpush(ivs, iv_); iv_head[d_] = ivs.n; \
+		memset(owned + iv_.lo, 1, iv_.hi - iv_.lo); } while (0)
+	/* parsed functions: modules are parsed one after another, a fn node comes after its body, and the
+	   fn decls were made in the order of the items, so the two walk together */
+	u32 fd = 0, lo = 0;
+	for (u32 m = 0; m < mods.n; m++) {
+		u32 root = mods.v[m].root;
+		if (root == NONE || root >= nn) continue;
+		for (u32 i = 0; i < NB(root); i++) {
+			u32 it = extra.v[NA(root) + i];
+			if (it >= nn || it < lo) continue;
+			while (fd < nd && (decls.v[fd].kind != D_FN || (decls.v[fd].flags & DF_INSTANCE) || decls.v[fd].node < it)) fd++;
+			if (fd < nd && decls.v[fd].node == it) ADD_IV(fd, lo, it + 1);
+			lo = it + 1;
+		}
+		lo = root + 1;
+	}
+	/* instances, and the nodes checking each function made */
+	for (u32 i = 0; i < fn_spans.n; i++) if (fn_spans.v[i].hi > fn_spans.v[i].lo && fn_spans.v[i].hi <= nn) ADD_IV(fn_spans.v[i].d, fn_spans.v[i].lo, fn_spans.v[i].hi);
+	#undef ADD_IV
+	u8 *live = xcalloc(nd + 1);
+	VecU32 work = {0};
+	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
+		if (r_ < nd && !live[r_] && !(node_cfl[k_] & C_BUILTIN) && decls.v[r_].kind == D_FN) { live[r_] = 1; vpush(work, r_); } } while (0)
+	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
+	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
+	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
+	while (work.n) {
+		u32 d = work.v[--work.n];
+		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
+			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k);
+	}
+	#undef REACH
+	u32 o = 0;
+	for (u32 i = 0; i < fn_order.n; i++) if (live[fn_order.v[i]]) fn_order.v[o++] = fn_order.v[i];
+	fn_order.n = o;
+	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v);
+}
+
 void check_program(void) {
 	sema_tables_grow();
 	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Slice = intern_c("Slice"); S_Map = intern_c("Map");
 	S_Result = intern_c("Result"); S_Nothing = intern_c("Nothing"); S_Never = intern_c("Never"); S_SourceLoc = intern_c("SourceLoc");
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
+	S_str = intern_c("str"); S_array = intern_c("array"); S_map = intern_c("map"); S_string = intern_c("string"); S_core = intern_c("core");
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
 	bi_mem_ns = intern_c("mem");
 	mod_has_use = xcalloc(mods.n + 1);

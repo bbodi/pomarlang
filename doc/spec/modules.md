@@ -6,7 +6,7 @@ once, and the checker needs only the signatures of what it imports.
 ## 1. Import
 
 ```
-import "std/array"
+import "std/os"
 import "net/pool"
 import "net/pool" as np        // rename when two last segments collide
 import "../game/world"         // from the importing file's folder
@@ -21,6 +21,8 @@ from `tools/` name the same file, and it loads once. `vendor/` holds bindings to
 (`vendor/sdl`, `vendor/gl`, `vendor/sdl3`, `vendor/stb/image`, ...) that ship with the compiler but are not its
 standard library, as Odin's `vendor:` collection.
 The module is referred to by its last path segment, or the `as` name.
+The prelude (`std/str`, `std/array`, `std/map`, `std/string`, `std/core`) is in every program
+and is never imported: `str::find(s, x)` and `array::len(a)` work as written, and an import of one is an error.
 Imports are not transitive, and cycles are an error:
 `net/pool imports net/conn imports net/pool`.
 
