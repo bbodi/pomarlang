@@ -695,6 +695,8 @@ if took > time::from_ms(16) { }               // from_nanos from_us from_ms from
 took.nanos()  took.us()  took.ms()  took.secs()
 time::unix_nanos()                            // the wall clock: ns since 1970 UTC; it jumps when the clock is set
 time::utc_offset()                            // seconds local time is ahead of UTC now: 3600 in Berlin in winter
+let d = time::today()                         // Date { year, month, day }; time::date(y, m, d), d == e
+time::weekday(d)  add_days(d, n)  add_months(d, n)  days_between(a, b)  days_in_month(y, m)  is_leap(y)  from_unix(secs)   // weekday 0 is Sunday
 ```
 
 `std/process` (`import "std/process"`): run other programs, after Go's `exec.Cmd` and Rust's `Child`. No
@@ -789,32 +791,41 @@ loop {
     let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1)])   // also cols; Len Percent Min Fill(weight), gap =
     tui::text(&mut f, r[0], "hi", st = tui::style().fg(tui::RED).bold(), wrap = true, align = tui::Align.Center)
     let inner = tui::block(&mut f, r[1], title = "list", border = tui::Border.Rounded)   // the rect inside
-    if tui::list(&mut f, inner, items, &mut sel) { }  // sel: tui::ListState(sel = 0, top = 0); true on enter
+    if tui::list(&mut f, inner, items, &mut state) { }  // state = tui::list_state(); true on enter
     if tui::pressed(&mut f, tui::Key.Q) or tui::pressed(&mut f, tui::Key.C, ctrl = true) then break   // shift = , alt =
     tui::show(&mut f)
 }
 tui::close(own t)
 tui::input(&mut f, r, &mut s, hint = "name")  button(&mut f, r, "OK")  checkbox(&mut f, r, "on", &mut b)  // bool
-tui::tabs(&mut f, r, titles, &mut i)  table(&mut f, r, header, rows, widths, &mut sel)  gauge(&mut f, r, 0.4)
+tui::tabs(&mut f, r, titles, &mut i)  gauge(&mut f, r, 0.4, st = bar, to = other)  line_gauge(&mut f, r, 0.4)  // to: a gradient
 tui::sparkline(&mut f, r, values)  scrollbar(&mut f, r, top, total, shown)  put(&mut f, x, y, s)  fill(&mut f, r, st)
 tui::textarea(&mut f, r, &mut s, hint = "")    // several lines, wrapped; true when s changed
-let inner = tui::viewport(&mut f, r, total, &mut sc)   // sc: tui::ScrollState(top = 0); draw row i at inner.y + i - sc.top
+let inner = tui::viewport(&mut f, r, total, &mut sc)   // sc = tui::scroll_state(); draw row i at inner.y + i - sc.top
 tui::pager(&mut f, r, s, &mut sc)              // s wrapped and scrolled in a viewport
 tui::select(&mut f, r, options, &mut i)         // a field with a popup list; true when i changed
 if let i = tui::menu(&mut f, x, y, items, &mut open) { }   // a popup while open; the index picked
 tui::next_focused(&f, r)  again(&mut f)          // will the next widget have focus; the next frame now, no event
 f.event  typed(&mut f)  clicked(&mut f, r)  focusable(&mut f, r)  take(&mut f)  cursor(&mut f, x, y)   // your own widgets
 tui::input(&mut f, r, &mut s, mask = 0x2022, suggest = names, invalid = "too short")   // password dots; tab takes the dim suggestion; red message under r
-tui::list(&mut f, r, items, &mut st, filter = q, rank = true, desc = notes)   // fuzzy filter (tui::filtered gives the shown indexes), two-line items
-tui::checklist(&mut f, r, items, &mut flags, &mut st)  radio(&mut f, r, options, &mut i)  // space flips flags[i]; (•) group
-tui::grid(&mut f, r, header, rows, widths, &mut ts)    // ts = tui::table_state(): cell select, s sorts, scrolls sideways; selected_row(rows, &ts)
+tui::list(&mut f, r, items, &mut state, filter = q, rank = true, desc = notes)   // fuzzy filter (tui::filtered gives the shown indexes), two-line items
+tui::checklist(&mut f, r, items, &mut flags, &mut state)  radio(&mut f, r, options, &mut i)  // space flips flags[i]; (•) group
+tui::table(&mut f, r, header, rows, widths, &mut ts, cells = true, sortable = true)   // ts = tui::table_state(); s sorts, scrolls sideways; selected_row(rows, &ts)
 tui::textarea(&mut f, r, &mut s, numbers = true, words = true)   // line numbers, wrap at words; ctrl+z / ctrl+y undo and redo
 tui::spans(&mut f, r, [tui::span("a "), tui::span("b", st = bold)])  spans_height(items, w)   // styled text wrapped across spans
 if let yes = tui::confirm(&mut f, "Quit?", "Sure?", &mut asking) { }   // dialog(...) -> Reply.Picked(i) | Cancelled for your own buttons
-let mut log = tui::log_make(500); tui::log_push(&mut log, line)  tui::log_view(&mut f, r, &log, &mut tui::log_state())  log_close(&mut log)
-tui::pad(r, left = 2, top = 1)  place(r, w, h, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom)
+let mut log = tui::log_make(500); tui::log_push(&mut log, line)  tui::log_view(&mut f, r, &log, &mut state)  log_close(&mut log)
+tui::pad(r, left = 2, top = 1)  place(r, w, h, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom)   // place alone centers
+tui::spinner(&mut f, x, y, tui::Spinner.Dot, os::now())  // tui::SPINNERS lists them all; spinner_frame(kind, t) is the text
+tui::help(&mut f, r, ["q", "quit", "?", "more"])  paginator(&mut f, r, page, count, dots = false)   // cut to fit with "…"; dots or "n/m"
+tui::toast(&mut f, area, "Saved", age, life = 2.0, corner = tui::Corner.TopRight)   // the program counts age; true while it shows
+if tui::tree(&mut f, r, &mut nodes, &mut ts) { }      // nodes: Array(tui::Node(label, depth, open)); ts = tui::tree_state(); ts.sel indexes nodes
+if tui::calendar(&mut f, r, &mut cs, time::today()) { }   // cs = tui::calendar_state(time::today()); time::Date has date, weekday, add_days, add_months
+if let path = tui::file_picker(&mut f, r, &mut fs) { }  // fs = tui::file_state(dir, ext = ".pmr"); file_dir(&fs); read once per folder, file_refresh
+let mut c = tui::canvas(20, 5); tui::plot_line(&mut c, 0, 0, 39, 19, st = s)  plot_rect  plot_circle  plot  draw_canvas(&mut f, r, &c)   // braille dots
+tui::bar_chart(&mut f, r, [tui::Bar(label = "a", value = 3.0, st = s)])  group_chart(&mut f, r, groups)  line_chart(&mut f, r, datasets, &x_axis, &y_axis)
+tui::big_text(&mut f, r, "12:45", st = s, to = other, scale = 2, align = tui::Align.Center)  // 4 rows high (BIG_TEXT_H); big_text_width(s)
 tui::taken(&f)  wheel(&mut f, r)    // for widgets of your own: was the event used; the wheel over r, -1 / 0 / 1
-tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  center(r, w, h)  contains(r, x, y)  width(cp)  str_width(s)
+tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  contains(r, x, y)  width(cp)  str_width(s)
 let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)   // tests: no screen, the text, the bytes
 ```
 
