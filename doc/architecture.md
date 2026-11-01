@@ -501,4 +501,7 @@ them on stdin and stdout and runs each message in an arena of its own. A change 
 and re-checks the whole program rooted at the changed file; the check waits while more input is
 already buffered, so a burst of keystrokes checks once: about 20 ms for the 50k-line benchmark
 with `--release`.
-Diagnostics go to the open files only, and rename refuses std's names and modules.
+Diagnostics go to the open files only, and rename refuses std's names and modules. Workspace
+symbols look past the program: every `.pmr` file under the workspace folders goes through
+`pc_outline`, which lexes and parses a text on the side, keeps its top-level names, and takes the
+tokens, nodes and diagnostics back off, as `pc_fmt` does, so the loaded program stays as it was.

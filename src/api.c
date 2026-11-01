@@ -546,6 +546,62 @@ PStr pc_type_str(i64 t) {
 /* ---- formatting ---- */
 
 /* src formatted as pomar fmt would; the length is -1 when it does not parse or cannot be formatted */
+/* ---- a file on the side ---- */
+
+/* The top-level declarations of src, which need not be loaded: kind (D_FN, D_EXTERN, D_TYPE, D_STATIC),
+ * the name's offset and length, pub or not. Lexed and parsed on the side and taken back off, like pc_fmt,
+ * so a loaded program stays as it was. For an editor's search through files no program imports. */
+typedef struct { i64 kind, off, len, pub; } POutline;
+static VEC(POutline) outline;
+
+i64 pc_outline(const u8 *src, i64 n) {
+	outline.n = 0;
+	if (!ready) { types_init(); ready = 1; }
+	u32 ntoks = toks.n, nvals = tok_val.n, nnums = nums.n, nmods = mods.n, nerr = n_errors, ndiag = diags.n, nn, ne, ng;
+	parse_marks(&nn, &ne, &ng);
+	int collect = diag_collect, pu = parsed_use;
+	jmp_buf *bail = diag_bail;
+	diag_collect = 1;
+	Module m = {0};
+	m.src = cstr(src, n); m.src_len = (u32)n;
+	m.path = xstrdup("<outline>");
+	m.name = intern_c("outline");
+	m.root = NONE;
+	vpush(mods, m);
+	u32 mi = mods.n - 1;
+	mods.v[mi].unit = mi;
+	jmp_buf jb; diag_bail = &jb;
+	if (!setjmp(jb)) {
+		lex_module(mi);
+		u32 root = parse_module(mi);
+		for (u32 i = 0; root != NONE && i < NB(root); i++) {
+			u32 x = extra.v[NA(root) + i];
+			int kind = -1;
+			switch (NK(x)) {
+			case N_FN: kind = D_FN; break;
+			case N_EXTERN: kind = D_EXTERN; break;
+			case N_STRUCT: case N_UNION: case N_ERROR: case N_ERRSET: kind = D_TYPE; break;
+			case N_STATIC: kind = D_STATIC; break;
+			}
+			if (kind < 0 || NT(x) >= toks.n) continue;
+			POutline o = {kind, toks.v[NT(x)].off, tok_len(NT(x)), (NF(x) & F_PUB) != 0};
+			vpush(outline, o);
+		}
+	}
+	diag_bail = bail;
+	for (u32 i = nmods; i < mods.n; i++) { free(mods.v[i].src); free(mods.v[i].path); free(mods.v[i].line_start); }
+	mods.n = nmods; toks.n = ntoks; tok_val.n = nvals; nums.n = nnums;
+	parse_truncate(nn, ne, ng);
+	parsed_use = pu;
+	for (u32 i = ndiag; i < diags.n; i++) free(diags.v[i].msg);
+	diags.n = ndiag; n_errors = nerr; diag_collect = collect;
+	return outline.n;
+}
+POutline pc_outline_item(i64 i) {
+	POutline none = {-1, 0, 0, 0};
+	return i >= 0 && i < outline.n ? outline.v[i] : none;
+}
+
 PStr pc_fmt(const u8 *src, i64 n) {
 	char *res; u32 rn;
 	if (fmt_text((const char *)src, (u32)n, &res, &rn)) return pstr_none();

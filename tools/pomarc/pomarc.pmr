@@ -17,6 +17,8 @@
 
 pub struct Span { pub file: int, pub off: int, pub len: int }
 pub struct Diag { pub file: int, pub off: int, pub len: int, pub kind: int }   // kind: ERROR or NOTE
+// a top-level declaration of a text: kind D_FN, D_EXTERN, D_TYPE or D_STATIC, where its name is
+pub struct Outline { pub kind: int, pub off: int, pub len: int, pub is_pub: int }
 
 pub static ERROR = 0
 pub static NOTE  = 1
@@ -102,6 +104,8 @@ fn text(s: CStr) -> Str {
 #link("pc_scope") extern fn c_scope(f: int, off: int) -> int
 #link("pc_members") extern fn c_members(t: int, f: int) -> int
 #link("pc_fmt") extern fn c_fmt(src: *u8, n: int) -> CStr
+#link("pc_outline") extern fn c_outline(src: *u8, n: int) -> int
+#link("pc_outline_item") extern fn c_outline_item(i: int) -> Outline
 
 // ---- the program ----
 
@@ -226,4 +230,13 @@ pub fn fmt(src: Str) -> ?Str {
     let r = #unsafe c_fmt(src.ptr(), src.len())
     if r.len < 0 then return none
     return text(r)
+}
+
+// The top-level declarations of src, parsed on the side: the program loaded stays as it was. For a
+// search through files no program imports. Offsets are into src.
+pub fn outline(src: Str) -> Array(Outline) {
+    let n = #unsafe c_outline(src.ptr(), src.len())
+    let mut out = Array(Outline).with_cap(n)
+    for i in 0..n { push(&mut out, #unsafe c_outline_item(i)) }
+    return out
 }

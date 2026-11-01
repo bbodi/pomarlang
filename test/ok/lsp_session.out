@@ -1,4 +1,4 @@
-{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},"completionProvider":{"triggerCharacters":[".",":"]}},"serverInfo":{"name":"pomar-lsp","version":"0.1"}}}
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"definitionProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"documentFormattingProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","],"retriggerCharacters":[")"]},"renameProvider":{"prepareProvider":true},"completionProvider":{"triggerCharacters":[".",":"]}},"serverInfo":{"name":"pomar-lsp","version":"0.1"}}}
 --- didOpen
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file://$ROOT/test/lib/fixture.pmr","diagnostics":[]}}
 --- textDocument/hover p.dist2
@@ -27,6 +27,16 @@
 {"jsonrpc":"2.0","id":13,"error":{"code":-32602,"message":"9x is not a name"}}
 --- textDocument/documentSymbol fn
 {"jsonrpc":"2.0","id":14,"result":[{"name":"Point","detail":"pub struct Point","kind":23,"range":{"start":{"line":5,"character":11},"end":{"line":5,"character":16}},"selectionRange":{"start":{"line":5,"character":11},"end":{"line":5,"character":16}}},{"name":"dist2","detail":"fn dist2(p: *Point) -> int","kind":12,"range":{"start":{"line":8,"character":3},"end":{"line":8,"character":8}},"selectionRange":{"start":{"line":8,"character":3},"end":{"line":8,"character":8}}},{"name":"first","detail":"fn first[T](xs: *Array(T)) -> T","kind":12,"range":{"start":{"line":12,"character":3},"end":{"line":12,"character":8}},"selectionRange":{"start":{"line":12,"character":3},"end":{"line":12,"character":8}}},{"name":"main","detail":"fn main()","kind":12,"range":{"start":{"line":14,"character":3},"end":{"line":14,"character":7}},"selectionRange":{"start":{"line":14,"character":3},"end":{"line":14,"character":7}}}]}
+--- textDocument/signatureHelp push(&mut xs, d
+{"jsonrpc":"2.0","id":20,"result":{"signatures":[{"label":"pub #builtin fn push[T](a: *mut Array(T), own x: T)","documentation":{"kind":"markdown","value":"Adds x at the end. Panics when the Array is full (len == cap). O(1)."},"parameters":[{"label":[24,40]},{"label":[42,50]}]}],"activeSignature":0,"activeParameter":1}}
+--- textDocument/signatureHelp p.dist2()
+{"jsonrpc":"2.0","id":21,"result":{"signatures":[{"label":"fn dist2(p: *Point) -> int","documentation":{"kind":"markdown","value":"The distance squared."},"parameters":[{"label":[9,18]}]}],"activeSignature":0,"activeParameter":1}}
+--- textDocument/signatureHelp Point(x = 3, y
+{"jsonrpc":"2.0","id":22,"result":{"signatures":[{"label":"Point(x: int, y: int)","documentation":{"kind":"markdown","value":"A point on the plane.\nTwo lines of doc."},"parameters":[{"label":[6,12]},{"label":[14,20]}]}],"activeSignature":0,"activeParameter":1}}
+--- workspace/symbol di
+{"jsonrpc":"2.0","id":23,"result":[{"name":"dist2","kind":12,"containerName":"fixture","location":{"uri":"file://$ROOT/test/lib/fixture.pmr","range":{"start":{"line":8,"character":3},"end":{"line":8,"character":8}}}}]}
+--- textDocument/hover p.dist2
+{"jsonrpc":"2.0","id":24,"result":{"contents":{"kind":"markdown","value":"```pomar\nfn dist2(p: *Point) -> int\n```\n\nThe distance squared."},"range":{"start":{"line":16,"character":14},"end":{"line":16,"character":19}}}}
 --- didChange with errors
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file://$ROOT/test/lib/fixture.pmr","diagnostics":[{"range":{"start":{"line":1,"character":17},"end":{"line":1,"character":18}},"severity":1,"source":"pomar","message":"expected Str, found int"}]}}
 {"jsonrpc":"2.0","id":15,"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":3,"character":0}},"newText":"fn main() {\n    let a: Str = 1\n}\n"}]}

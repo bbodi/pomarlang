@@ -1,6 +1,7 @@
 // The language server in tools/lsp, driven straight: messages in, the answers printed, the repo's folder
 // written as $ROOT. A session on test/lib/fixture.pmr: hover, definition, references, completion after a
-// dot and after ::, rename, symbols, an edit with errors, formatting, close and shutdown.
+// dot and after ::, rename, symbols, signature help, workspace symbols, an edit with errors, formatting,
+// close and shutdown.
 import "../../tools/lsp/server"
 import "std/os"
 import "std/strings"
@@ -42,7 +43,15 @@ fn main() {
     let uri = fmt("file://{}/{}", root, FIXTURE)
     let text = Str.from_bytes(os::read_file(FIXTURE) orelse { panic("no fixture") })
 
-    send(&mut s, root, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}""")
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://ROOT/test/lib"}}""",
+            "ROOT",
+            root,
+        ),
+    )
     send(&mut s, root, """{"jsonrpc":"2.0","method":"initialized","params":{}}""")
     println("--- didOpen")
     send(
@@ -71,6 +80,12 @@ fn main() {
     ask(&mut s, root, 12, "textDocument/rename", "fn first", 3, ",\"newName\":\"head\"")
     ask(&mut s, root, 13, "textDocument/rename", "fn first", 3, ",\"newName\":\"9x\"")
     ask(&mut s, root, 14, "textDocument/documentSymbol", "fn", 0, "")
+    ask(&mut s, root, 20, "textDocument/signatureHelp", "push(&mut xs, d", 14, "")
+    ask(&mut s, root, 21, "textDocument/signatureHelp", "p.dist2()", 8, "")
+    ask(&mut s, root, 22, "textDocument/signatureHelp", "Point(x = 3, y", 13, "")
+    println("--- workspace/symbol di")
+    send(&mut s, root, """{"jsonrpc":"2.0","id":23,"method":"workspace/symbol","params":{"query":"di"}}""")
+    ask(&mut s, root, 24, "textDocument/hover", "p.dist2", 3, "")   // the program loaded is still there
 
     println("--- didChange with errors")
     send(

@@ -7,6 +7,7 @@
 import "../pomarc/pomarc"
 import "std/build"
 import "std/json"
+import "std/os"
 import "std/path"
 import "std/strings"
 
@@ -16,6 +17,7 @@ pub struct Server {
     std:          Str,          // the std folder, to keep rename out of it
     utf8:         bool,         // positions count bytes; else UTF-16 units, the protocol's default
     open:         Array(Str),   // the paths of the open files
+    folders:      Array(Str),   // the workspace's folders, for workspace symbols
     root:         String,       // the root of the program loaded now, "" for none
     pending:      String,       // the root to check before the next answer
     dirty:        bool,
@@ -30,6 +32,7 @@ pub fn make(std: Str) -> Server {
         std      = std,
         utf8     = false,
         open     = Array(Str).with_cap(1024),
+        folders  = Array(Str).with_cap(64),
         root     = String.with_cap(8192),
         pending  = String.with_cap(8192),
         dirty    = false,
@@ -168,7 +171,20 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         for e in json::items(&encs) {
             if (e.as_str() orelse "") == "utf-8" then set s.utf8 = true
         }
+        // the list lives across messages: it does not grow in a message's arena
+        let folders = msg.pointer("/params/workspaceFolders") orelse json::Value.Null
+        for x in json::items(&folders) {
+            let fp = file_path(text_at(&x, "/uri"))
+            if (fp.len() > 0) and (s.folders.len() < s.folders.cap()) then push(&mut s.folders, copy(fp))
+        }
+        let ru = file_path(text_at(msg, "/params/rootUri"))
+        if (s.folders.len() == 0) and (ru.len() > 0) then push(&mut s.folders, copy(ru))
         reply(mut o, id, { mut w => capabilities(mut w, s.utf8) })
+        return
+    }
+    if (method == "workspace/symbol") and not s.shutdown {
+        let q = text_at(msg, "/params/query")
+        reply(mut o, id, { mut w => workspace_symbols(mut w, s, q) })
         return
     }
     if s.shutdown {
@@ -197,6 +213,7 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         "textDocument/completion",
         "textDocument/documentSymbol",
         "textDocument/formatting",
+        "textDocument/signatureHelp",
     ]
     let mut is_known = false
     for k in known { if k == method then set is_known = true }
@@ -241,6 +258,8 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         reply(mut o, id, { mut w => completion(mut w, &here) })
     } else if method == "textDocument/documentSymbol" {
         reply(mut o, id, { mut w => symbols(mut w, &here) })
+    } else if method == "textDocument/signatureHelp" {
+        reply(mut o, id, { mut w => signature_help(mut w, &here) })
     } else if method == "textDocument/formatting" {
         reply(mut o, id, { mut w => formatting(mut w, &here) })
     }
@@ -262,6 +281,17 @@ fn capabilities(w: *mut json::Writer, utf8: bool) {
             json::field(mut w, "documentHighlightProvider", true)
             json::field(mut w, "documentSymbolProvider", true)
             json::field(mut w, "documentFormattingProvider", true)
+            json::field(mut w, "workspaceSymbolProvider", true)
+            json::key(mut w, "signatureHelpProvider")
+            json::object(mut w, {
+                json::key(mut w, "triggerCharacters")
+                json::array(mut w, {
+                    json::write(mut w, "(")
+                    json::write(mut w, ",")
+                })
+                json::key(mut w, "retriggerCharacters")
+                json::array(mut w, { json::write(mut w, ")") })
+            })
             json::key(mut w, "renameProvider")
             json::object(mut w, { json::field(mut w, "prepareProvider", true) })
             json::key(mut w, "completionProvider")
@@ -812,6 +842,307 @@ fn formatting(w: *mut json::Writer, h: *Here) {
                 json::key(mut w, "range")
                 put_range(mut w, &h.lines, 0, text.len())
                 json::field(mut w, "newText", done)
+            })
+        }
+    })
+}
+
+// ---- signature help ----
+
+// The bytes of l from a to b, in the protocol's units.
+fn units(l: Str, a: int, b: int, utf8: bool) -> int {
+    if utf8 then return b - a
+    let mut n = 0
+    let mut i = a
+    while i < b {
+        let k = seq_len(l[i])
+        set n += if k == 4 then 2 else 1
+        set i += k
+    }
+    return n
+}
+
+// Where the text from off on stops being a string, a char or a comment that starts at off; off itself
+// when none starts there.
+fn skip_literal(text: Str, off: int) -> int {
+    let c = text[off]
+    let next = if (off + 1) < text.len() then text[off + 1] else 0
+    if (c == c'/') and (next == c'/') {
+        let mut i = off
+        while (i < text.len()) and (text[i] != c'\n') { set i += 1 }
+        return i
+    }
+    if c == c'"' {
+        if text.slice(off, text.len()).starts_with("\"\"\"") {
+            let rest = text.slice(off + 3, text.len())
+            let end = rest.find("\"\"\"") orelse { return text.len() }
+            return off + 3 + end + 3
+        }
+        let mut i = off + 1
+        while (i < text.len()) and (text[i] != c'"') and (text[i] != c'\n') {
+            if text[i] == c'\\' then set i += 1
+            set i += 1
+        }
+        return min(i + 1, text.len())
+    }
+    if (c == c'c') and (next == c'\'') and ((off == 0) or not is_ident(text[off - 1])) {
+        let mut i = off + 2
+        while (i < text.len()) and (text[i] != c'\'') and (text[i] != c'\n') {
+            if text[i] == c'\\' then set i += 1
+            set i += 1
+        }
+        return min(i + 1, text.len())
+    }
+    return off
+}
+
+// The call h is in: the signature of the function, or a struct's fields for a constructor, and which
+// argument the cursor is at.
+fn signature_help(w: *mut json::Writer, h: *Here) {
+    let text = pomarc::file_text(h.f)
+    // the brackets still open at the cursor, and the commas inside each
+    let mut opens = Array(int).with_cap(64)
+    let mut commas = Array(int).with_cap(64)
+    let mut i = 0
+    while i < h.off {
+        let past = skip_literal(text, i)
+        if past > i {
+            set i = past
+            continue
+        }
+        let c = text[i]
+        if (c == c'(') or (c == c'[') or (c == c'{') {
+            out_int(&mut opens, i)
+            out_int(&mut commas, 0)
+        } else if ((c == c')') or (c == c']') or (c == c'}')) and (opens.len() > 0) {
+            (&mut opens).pop()
+            (&mut commas).pop()
+        } else if (c == c',') and (commas.len() > 0) {
+            set commas[commas.len() - 1] += 1
+        }
+        set i += 1
+    }
+    if (opens.len() == 0) or (text[opens[opens.len() - 1]] != c'(') {
+        json::null(mut w)
+        return
+    }
+    let paren = opens[opens.len() - 1]
+    let arg = commas[commas.len() - 1]
+    // the callee's name, before any [type arguments]
+    let mut e = paren
+    if (e > 0) and (text[e - 1] == c']') {
+        let mut depth = 0
+        while e > 0 {
+            set e -= 1
+            if text[e] == c']' then set depth += 1
+            if text[e] == c'[' then set depth -= 1
+            if depth == 0 then break
+        }
+    }
+    let mut a = e
+    while (a > 0) and is_ident(text[a - 1]) { set a -= 1 }
+    let d = if a < e then pomarc::decl_at(h.f, a) else -1
+    if d < 0 {
+        json::null(mut w)
+        return
+    }
+    let k = pomarc::decl_kind(d)
+    let mut label: Str = ""
+    let mut active = arg
+    let mut starts = Array(int).with_cap(16)   // each parameter's text in label: [starts[i], ends[i])
+    let mut ends = Array(int).with_cap(16)
+    if (k == pomarc::D_FN) or (k == pomarc::D_EXTERN) {
+        set label = fmt("{}", pomarc::decl_signature(d)).as_str()
+        if (a > 0) and (text[a - 1] == c'.') then set active += 1   // x.f(...): x is the first argument
+        params_in(label, pomarc::decl_name(d), &mut starts, &mut ends)
+    } else if k == pomarc::D_TYPE {
+        let t = pomarc::decl_type(d)
+        let n = pomarc::type_field_count(t)
+        if n == 0 {
+            json::null(mut w)
+            return
+        }
+        let mut b = String.with_cap(4096)
+        push_str(&mut b, pomarc::decl_name(d))
+        push(&mut b, c'(')
+        for fi in 0..n {
+            if fi > 0 then push_str(&mut b, ", ")
+            out_int(&mut starts, b.len())
+            push_str(
+                &mut b,
+                fmt("{}: {}", pomarc::type_field_name(t, fi), pomarc::type_str(pomarc::type_field_type(t, fi))),
+            )
+            out_int(&mut ends, b.len())
+        }
+        push(&mut b, c')')
+        set label = b.as_str()
+    } else {
+        json::null(mut w)
+        return
+    }
+    let doc = fmt("{}", pomarc::decl_doc(d)).as_str()
+    json::object(mut w, {
+        json::key(mut w, "signatures")
+        json::array(mut w, {
+            json::object(mut w, {
+                json::field(mut w, "label", label)
+                if doc.len() > 0 {
+                    json::key(mut w, "documentation")
+                    json::object(mut w, {
+                        json::field(mut w, "kind", "markdown")
+                        json::field(mut w, "value", doc)
+                    })
+                }
+                json::key(mut w, "parameters")
+                json::array(mut w, {
+                    for pi in 0..starts.len() {
+                        json::object(mut w, {
+                            json::key(mut w, "label")
+                            json::array(mut w, {
+                                json::write(mut w, units(label, 0, starts[pi], h.lines.utf8))
+                                json::write(mut w, units(label, 0, ends[pi], h.lines.utf8))
+                            })
+                        })
+                    }
+                })
+            })
+        })
+        json::field(mut w, "activeSignature", 0)
+        json::field(mut w, "activeParameter", active)
+    })
+}
+
+// The parameters of a function's header as written, "fn name[T](a: int, b: Str) -> R": where each is.
+fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(int)) {
+    let at = label.find(fmt("{}", name)) orelse { return }
+    let mut i = at + name.len()
+    if (i < label.len()) and (label[i] == c'[') {
+        let mut depth = 0
+        while i < label.len() {
+            if label[i] == c'[' then set depth += 1
+            if label[i] == c']' then set depth -= 1
+            set i += 1
+            if depth == 0 then break
+        }
+    }
+    if (i >= label.len()) or (label[i] != c'(') then return
+    set i += 1
+    let mut depth = 0
+    let mut start = i
+    while i < label.len() {
+        let c = label[i]
+        if (c == c'(') or (c == c'[') {
+            set depth += 1
+        } else if ((c == c')') or (c == c']')) and (depth > 0) {
+            set depth -= 1
+        } else if (c == c')') or ((c == c',') and (depth == 0)) {
+            // trimmed of spaces and newlines, empty for f()
+            let mut a = start
+            let mut b = i
+            while (a < b) and strings::is_space(label[a]) { set a += 1 }
+            while (b > a) and strings::is_space(label[b - 1]) { set b -= 1 }
+            if b > a {
+                out_int(mut starts, a)
+                out_int(mut ends, b)
+            }
+            if c == c')' then return
+            set start = i + 1
+        }
+        set i += 1
+    }
+}
+
+// ---- workspace symbols ----
+
+static MAX_SYMBOLS = 500
+
+// How well name matches q, either case: 3 when it starts with q, 2 when it holds q, 1 when q's bytes
+// come in it in order, 0 when they do not.
+fn score(name: Str, q: Str) -> int {
+    if q.len() == 0 then return 3
+    let n = strings::to_lower(name)
+    let lq = strings::to_lower(q)
+    if n.starts_with(lq) then return 3
+    if strings::contains(n, lq) then return 2
+    let mut j = 0
+    for b in n {
+        if (j < lq.len()) and (b == lq[j]) then set j += 1
+    }
+    return if j == lq.len() then 1 else 0
+}
+
+struct Found { file: int, off: int, len: int, kind: int, score: int }
+
+// The top-level declarations whose names match q, best matches first, in every .pmr file under the
+// workspace's folders, read from the open buffers or the disk and parsed on the side. Hidden folders
+// are skipped.
+fn workspace_symbols(w: *mut json::Writer, s: *Server, q: Str) {
+    let mut files = Array(Str).with_cap(256)
+    let mut dirs = Array(Str).with_cap(64)
+    for f in s.folders { out(&mut dirs, f) }
+    while dirs.len() > 0 {
+        let d = (&mut dirs).pop() orelse ""
+        let es = os::read_dir(d) orelse { continue }
+        for e in es {
+            if e.name.starts_with(".") then continue
+            let full = path::join(d, e.name)
+            if e.is_dir {
+                out(&mut dirs, full)
+            } else if e.name.ends_with(".pmr") {
+                out(&mut files, full)
+            }
+        }
+    }
+    sort(&mut files)
+    let mut texts = Array(Str).with_cap(files.len())
+    let mut found = Array(Found).with_cap(256)
+    for fi, p in files {
+        let f = pomarc::file_find(p)
+        let mut text: Str = ""
+        if f >= 0 {
+            set text = pomarc::file_text(f)
+        } else if let bytes = os::read_file(p) {
+            set text = Str.from_bytes(bytes)
+        } else e {}
+        push(&mut texts, text)
+        for x in pomarc::outline(text) {
+            let sc = score(text.slice(x.off, x.off + x.len), q)
+            if sc == 0 then continue
+            if found.len() == found.cap() then (&mut found).grow(2 * found.cap())
+            push(&mut found, Found(file = fi, off = x.off, len = x.len, kind = x.kind, score = sc))
+        }
+    }
+    // the best, then the shortest names, are kept; they go out in file order, as found, which the editor
+    // sorts anyway
+    if (q.len() > 0) and (found.len() > MAX_SYMBOLS) {
+        sort_by(&mut found, { a, b => (a.score > b.score) or ((a.score == b.score) and (a.len < b.len)) })
+        resize(&mut found, MAX_SYMBOLS)
+        sort_by(&mut found, { a, b => (a.file < b.file) or ((a.file == b.file) and (a.off < b.off)) })
+    }
+    if found.len() > MAX_SYMBOLS then resize(&mut found, MAX_SYMBOLS)
+    let mut lines = lines_of("", s.utf8)
+    let mut lines_file = -1
+    json::array(mut w, {
+        for x in found {
+            let text = texts[x.file]
+            if x.file != lines_file {
+                set lines = lines_of(text, s.utf8)
+                set lines_file = x.file
+            }
+            json::object(mut w, {
+                json::field(mut w, "name", text.slice(x.off, x.off + x.len))
+                json::field(
+                    mut w,
+                    "kind",
+                    if x.kind == pomarc::D_TYPE then 23 else if x.kind == pomarc::D_STATIC then 14 else 12,
+                )
+                json::field(mut w, "containerName", path::stem(files[x.file]))
+                json::key(mut w, "location")
+                json::object(mut w, {
+                    json::field(mut w, "uri", file_uri(files[x.file]))
+                    json::key(mut w, "range")
+                    put_range(mut w, &lines, x.off, x.len)
+                })
             })
         }
     })
