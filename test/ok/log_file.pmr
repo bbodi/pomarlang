@@ -1,0 +1,37 @@
+// std/log to a file: 8 threads log at once and every line arrives whole; the path may come from an arena
+import "std/log"
+import "std/os"
+import "std/strings"
+import "std/thread"
+
+fn work(id: int) -> int {
+    for i in 0..300 { log::info(fmt("thread {} line {} end", id, i)) }
+    return id
+}
+
+fn main() {
+    log::set_time(false)
+    let path = fmt("{}/pomar_log_file_test.log", os::temp_dir())
+    os::remove_file(path) orelse {}
+    arena {
+        // the path given is gone after this block; log keeps its own copy
+        log::to_file(fmt("{}", path)) orelse e { panic("to_file failed") }
+    }
+    let own ts = Array(thread::Thread(int)).with_cap(8)
+    for k in 0..8 { push(&mut ts, own thread::spawn(work, k)) }
+    for t in free(own ts) { thread::join(own t) }
+    log::to_stderr()
+    log::info("back on stderr")
+    let text = Str.from_bytes(os::read_file(path) orelse { panic("no log file") })
+    let mut lines = 0
+    let mut whole = 0
+    for line in strings::split(text, "\n") {
+        if line.len() == 0 then continue
+        set lines += 1
+        if line.starts_with("INFO  test/ok/log_file.pmr:8 thread ") and line.ends_with(" end") {
+            set whole += 1
+        }
+    }
+    println("{} lines, {} whole", lines, whole)
+    os::remove_file(path) orelse {}
+}

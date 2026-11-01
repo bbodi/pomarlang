@@ -14,12 +14,16 @@
 // and when NO_COLOR is set (no-color.org) or TERM is dumb. debug takes a block so that in --release
 // nothing of it is left: not the message, not the functions only it calls.
 //
+// to_file(path) sends the lines to the end of a file instead, without color. Lines from threads that log
+// at once never mix, there or on stderr (up to 4KB a line).
+//
 // The level shown is chosen when the program runs: LOG_LEVEL=debug, info, warn, error or off in the
 // environment, or set_level, which wins. Lower levels print nothing; the default shows them all.
 
 import "std/build"
 import "std/os"
 import "std/strings"
+import "std/thread"
 import "std/time"
 
 // How much to print: a level shows itself and everything more severe. Off shows nothing.
@@ -48,13 +52,27 @@ pub fn set_level(level: Level) { set min_rank = rank(level) }
 // Whether lines start with the time (on at first). Off for output that must not change between runs.
 pub fn set_time(on: bool) { set time_on = on }
 
+// Appends the lines to the file at path from now on, in place of stderr. Each line reaches the file whole
+// when it is logged, so a crash loses none; the file is opened for every line. The error when it cannot
+// be opened now; a line that fails later goes to stderr.
+pub fn to_file(path: Str) -> Nothing or os::FsError {
+    os::append_file(path, "") orelse e { return err(e) }
+    set file_path = some(copy(path))
+    return ok()
+}
+
+// Back to stderr.
+pub fn to_stderr() { set file_path = none }
+
 static NAMES  = ["DEBUG", "INFO ", "WARN ", "ERROR"]
 static LEVELS = ["DEBUG", "INFO", "WARN", "ERROR", "OFF"]   // LOG_LEVEL's words, in any case
 static COLORS = ["36", "32", "33", "1;31"]                  // cyan, green, yellow, bold red
 
-static mut min_rank    = -1   // -1: LOG_LEVEL not read yet
-static mut time_on     = true
-static mut color_state = 0    // 0 not asked yet, 1 color, 2 plain
+static mut min_rank        = -1   // -1: LOG_LEVEL not read yet
+static mut time_on         = true
+static mut color_state     = 0    // 0 not asked yet, 1 color, 2 plain
+static mut file_path: ?Str = none
+static mut file_lock       = 0    // who holds or wants the file: the thread that raised it from 0 writes
 
 fn rank(level: Level) -> int {
     if level as Level.{
@@ -114,6 +132,14 @@ fn stamp() -> String {
 
 fn put(r: int, msg: Str, loc: SourceLoc) {
     let t = stamp()
+    if let path = file_path {
+        let line = fmt("{}{} {}:{} {}\n", t, NAMES[r], loc.file, loc.line, msg)
+        // two handles appending at once can overwrite each other on Windows: one line at a time
+        while (thread::atomic_add(&mut file_lock, 1)) != 0 { thread::atomic_add(&mut file_lock, -1) }
+        let own wrote = os::append_file(path, line)
+        thread::atomic_add(&mut file_lock, -1)
+        if let _ = own wrote { return }
+    }
     if color() {
         eprintln(
             "\x1b[2m{}\x1b[0m\x1b[{}m{}\x1b[0m \x1b[2m{}:{}\x1b[0m {}",

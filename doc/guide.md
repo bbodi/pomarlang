@@ -524,7 +524,11 @@ log::warn(fmt("retry {} of {}", i, max))           // WARN, in yellow
 log::fail(fmt("{} is gone", path))                 // ERROR, in red (error is a keyword)
 log::set_level(log::Level.Warn)                    // Debug Info Warn Error Off; LOG_LEVEL=warn does the same, this wins
 log::set_time(false)                               // no time: output that must not change between runs
+log::to_file("app.log") orelse e { }               // append the lines there instead, no color; log::to_stderr() goes back
 ```
+
+Lines from threads that log at once never mix, on stderr or in the file (up to 4KB a line). The file is opened
+for every line, so a crash loses nothing.
 
 ## Testing
 
