@@ -1,0 +1,255 @@
+// tree: a tree view and a file picker on std/tui. `import "std/tui/tree"`.
+//
+// The tree is a flat list of nodes in reading order, each with its depth; a node has children when the next node
+// is deeper. The nodes (and so which are open) belong to the program; the widget flips `open` itself.
+//
+//     let mut nodes = [
+//         tree::Node(label = "src", depth = 0, open = true),
+//         tree::Node(label = "main.pmr", depth = 1, open = false),
+//         tree::Node(label = "README", depth = 0, open = false),
+//     ]
+//     let mut st = tree::TreeState(sel = 0, top = 0)
+//     if tree::tree(&mut f, r, &mut nodes, &mut st) { open(nodes[st.sel].label) }   // enter on a leaf
+//
+// The file picker lists one folder at a time, ".." first, then folders, then files.
+import "std/os"
+import "std/path"
+import "std/tui"
+import "std/utf8"
+
+// ---- the tree ----
+
+// One line of the tree. open only matters for a node that has children.
+pub struct Node { pub label: Str, pub depth: int, pub open: bool }
+
+// The selected node (its index in nodes) and the first row shown. Start with TreeState(sel = 0, top = 0).
+pub struct TreeState { pub sel: int, pub top: int }
+
+// Does node i have children?
+pub fn has_children(nodes: *[Node], i: int) -> bool {
+    return ((i + 1) < len(nodes)) and (nodes[i + 1].depth > nodes[i].depth)
+}
+
+// The indexes of the nodes shown: those with every ancestor open.
+pub fn visible(nodes: *[Node]) -> Array(int) {
+    let mut out = Array(int).with_cap(max(len(nodes), 1))
+    let mut i = 0
+    while i < len(nodes) {
+        push(&mut out, i)
+        if has_children(nodes, i) and not nodes[i].open {
+            let d = nodes[i].depth
+            set i += 1
+            while (i < len(nodes)) and (nodes[i].depth > d) { set i += 1 }
+        } else {
+            set i += 1
+        }
+    }
+    return out
+}
+
+// The nodes in r, one a line, indented two cells a level, with ▸ and ▾ for closed and open ones. Focused: up and
+// down (k, j) move, right and l open (or go to the first child), left and h close (or go to the parent), enter
+// opens or closes, home, end, pgup and pgdown jump. A click selects, a click on the arrow also flips it, the
+// wheel moves the selection. True when enter is pressed on a node without children.
+pub fn tree(f: *mut tui::Frame, r: tui::Rect, nodes: *mut [Node], st: *mut TreeState) -> bool {
+    let focused = tui::focusable(mut f, r)
+    if (r.w <= 0) or (r.h <= 0) then return false
+    let mut hit = false
+    let before = visible(nodes)
+    if len(before) == 0 {
+        set st.sel = 0
+        set st.top = 0
+        return false
+    }
+    set st.sel = clamp(st.sel, 0, len(nodes) - 1)
+    let mut pos = position(before, st.sel)
+    // reading the keys: pos moves, and `flip` says the node at the selection opens or closes
+    let mut flip = 0
+    let page = max(r.h - 1, 1)
+    if focused {
+        if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) {
+            set pos -= 1
+        } else if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) {
+            set pos += 1
+        } else if tui::pressed(mut f, tui::Key.Home) {
+            set pos = 0
+        } else if tui::pressed(mut f, tui::Key.End) {
+            set pos = len(before) - 1
+        } else if tui::pressed(mut f, tui::Key.PageUp) {
+            set pos -= page
+        } else if tui::pressed(mut f, tui::Key.PageDown) {
+            set pos += page
+        } else if tui::pressed(mut f, tui::Key.Right) or tui::pressed(mut f, tui::Key.L) {
+            if has_children(nodes, st.sel) {
+                if nodes[st.sel].open then set pos += 1 else set flip = 1
+            }
+        } else if tui::pressed(mut f, tui::Key.Left) or tui::pressed(mut f, tui::Key.H) {
+            if has_children(nodes, st.sel) and nodes[st.sel].open {
+                set flip = -1
+            } else {
+                let up = parent(nodes, st.sel)
+                if up >= 0 then set pos = position(before, up)
+            }
+        } else if tui::pressed(mut f, tui::Key.Enter) {
+            if has_children(nodes, st.sel) then set flip = if nodes[st.sel].open then -1 else 1 else set hit = true
+        }
+    }
+    // a left click is read through clicked, which also says it was not taken; the wheel has no such helper
+    if tui::clicked(mut f, r) {
+        if let e = f.event {
+            if e as tui::Event.Mouse {
+                let p = st.top + (e.y - r.y)
+                if p < len(before) {
+                    set pos = p
+                    let i = before[p]
+                    if has_children(nodes, i) and
+                        (e.x < (r.x + (2 * nodes[i].depth) + 2)) then set nodes[i].open = not nodes[i].open
+                }
+            }
+        }
+    } else if let e = f.event {
+        if e as tui::Event.Mouse {
+            if tui::contains(r, e.x, e.y) {
+                if e.kind == tui::MouseKind.WheelUp {
+                    set pos -= 1
+                    tui::take(mut f)
+                } else if e.kind == tui::MouseKind.WheelDown {
+                    set pos += 1
+                    tui::take(mut f)
+                }
+            }
+        }
+    }
+    set pos = clamp(pos, 0, len(before) - 1)
+    set st.sel = before[pos]
+    if flip != 0 then set nodes[st.sel].open = flip > 0
+    // opening or closing changes what is shown
+    let rows = visible(nodes)
+    set pos = position(rows, st.sel)
+    set st.sel = rows[pos]
+    let more = len(rows) > r.h
+    let width = if more then r.w - 1 else r.w
+    set st.top = clamp(st.top, 0, max(len(rows) - r.h, 0))
+    if pos < st.top then set st.top = pos
+    if pos >= (st.top + r.h) then set st.top = (pos - r.h) + 1
+    for k in st.top..min(st.top + r.h, len(rows)) {
+        let i = rows[k]
+        let n = nodes[i]
+        let row = tui::Rect(x = r.x, y = r.y + (k - st.top), w = width, h = 1)
+        let look = if i == st.sel then (if focused then tui::style().reverse() else tui::style().bold())
+            else tui::style()
+        if i == st.sel then tui::fill(mut f, row, look)
+        let x = row.x + (2 * n.depth)
+        let mark = if has_children(nodes, i) then (if n.open then "▾ " else "▸ ") else "  "
+        let cell = tui::Rect(x = x, y = row.y, w = max((row.x + row.w) - x, 0), h = 1)
+        tui::text(mut f, cell, fmt(mark, n.label), st = look)
+    }
+    if more then tui::scrollbar(mut f, r, st.top, len(rows), r.h)
+    return hit
+}
+
+// where node i is among the shown ones: the last shown node at or before it, which is its closed ancestor when i
+// itself is hidden
+fn position(rows: *[int], i: int) -> int {
+    let mut at = 0
+    for k, v in rows { if v <= i then set at = k }
+    return at
+}
+
+// the nearest node before i that is shallower, or -1
+fn parent(nodes: *[Node], i: int) -> int {
+    let mut k = i - 1
+    while k >= 0 {
+        if nodes[k].depth < nodes[i].depth then return k
+        set k -= 1
+    }
+    return -1
+}
+
+// ---- the file picker ----
+
+// A folder being browsed: where it is, the selection in it, and the extension files must have. Make one with
+// picker(). The folder is kept in the state itself, so a frame's strings are fine to pass in.
+pub struct Picker { dir: String, pub list: tui::ListState, pub ext: Str, pub hidden: bool }
+
+// A picker in folder dir (up to 1000 bytes) showing the files that end in ext (".pmr"; "" shows all). Names that
+// start with a dot are hidden unless hidden is set. ext must outlive the picker: a literal is fine.
+pub fn picker(dir: Str, ext: Str = "", hidden: bool = false) -> Picker {
+    let mut p = Picker(dir = String.with_cap(1000), list = tui::ListState(sel = 0, top = 0), ext = ext, hidden = hidden)
+    go(&mut p, dir)
+    return p
+}
+
+// The folder the picker is in.
+pub fn picker_dir(p: *Picker) -> Str { return p.dir.as_str() }
+
+// Moves the picker to folder dir.
+pub fn go(p: *mut Picker, dir: Str) {
+    (&mut p.dir).clear()
+    (&mut p.dir).push_str(utf8::truncate(path::clean(dir), 1000))
+    set p.list = tui::ListState(sel = 0, top = 0)
+}
+
+// the folder above dir: "a/b" is "a", "/" stays "/", "a" is "."
+fn above(dir: Str) -> Str { return path::clean(path::join(dir, "..")) }
+
+// One entry of the list: ".." or a name, and whether it is a folder.
+struct Entry { name: Str, folder: bool }
+
+// What the picker shows: ".." (below the root), the folders, then the files that pass the filter.
+fn entries(p: *Picker) -> Array(Entry) {
+    let dir = p.dir.as_str()
+    let list = os::read_dir(dir) orelse e { return [Entry(name = "..", folder = true)] }
+    let mut out = Array(Entry).with_cap(len(list) + 1)
+    if path::clean(dir) != "/" then push(&mut out, Entry(name = "..", folder = true))
+    for pass in 0..2 {
+        for d in list {
+            if d.is_dir != (pass == 0) then continue
+            if (not p.hidden) and d.name.starts_with(".") then continue
+            if (not d.is_dir) and (len(p.ext) > 0) and (path::ext(d.name) != p.ext) then continue
+            push(&mut out, Entry(name = d.name, folder = d.is_dir))
+        }
+    }
+    return out
+}
+
+// The folder's entries in r under a line with its path. Focused: the list's keys move, enter or right (l) goes into
+// a folder or picks a file, left (h) and backspace go up. Clicking an entry selects it. The picked file's path
+// comes back once, in the current arena: copy it to keep it.
+pub fn file_picker(f: *mut tui::Frame, r: tui::Rect, p: *mut Picker) -> ?Str {
+    if (r.h < 2) or (r.w <= 0) then return none
+    let parts = tui::rows(r, [tui::Size.Len(1), tui::Size.Fill(1)])
+    tui::text(mut f, parts[0], p.dir.as_str(), st = tui::style().bold())
+    let items = entries(p)
+    let mut names = Array(Str).with_cap(max(len(items), 1))
+    for e in items { push(&mut names, if e.folder then fmt(e.name, "/") else e.name) }
+    let focused = tui::next_focused(f, parts[1])
+    let entered = tui::list(mut f, parts[1], names, &mut p.list)
+    let sel = clamp(p.list.sel, 0, max(len(items) - 1, 0))
+    if len(items) == 0 then return none
+    let mut open_it = entered
+    if focused {
+        if tui::pressed(mut f, tui::Key.Left) or
+            tui::pressed(mut f, tui::Key.H) or
+            tui::pressed(mut f, tui::Key.Backspace) {
+            go(mut p, above(p.dir.as_str()))
+            tui::again(mut f)
+            return none
+        }
+        if tui::pressed(mut f, tui::Key.Right) or tui::pressed(mut f, tui::Key.L) then set open_it = true
+    }
+    if not open_it then return none
+    let e = items[sel]
+    if e.name == ".." {
+        go(mut p, above(p.dir.as_str()))
+        tui::again(mut f)
+        return none
+    }
+    let full = path::join(p.dir.as_str(), e.name)
+    if e.folder {
+        go(mut p, full)
+        tui::again(mut f)
+        return none
+    }
+    return some(full)
+}

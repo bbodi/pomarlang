@@ -1,0 +1,162 @@
+// std/tui/tree on a headless terminal: the tree view driven by keys and the mouse, scrolling, the file picker
+import "std/os"
+import "std/path"
+import "std/tui"
+import "std/tui/tree"
+
+fn names() -> Array(tree::Node) {
+    return [
+        tree::Node(label = "src", depth = 0, open = true),
+        tree::Node(label = "main.pmr", depth = 1, open = false),
+        tree::Node(label = "lib", depth = 1, open = false),
+        tree::Node(label = "a.pmr", depth = 2, open = false),
+        tree::Node(label = "b.pmr", depth = 2, open = false),
+        tree::Node(label = "docs", depth = 0, open = false),
+        tree::Node(label = "guide.md", depth = 1, open = false),
+        tree::Node(label = "README", depth = 0, open = false),
+    ]
+}
+
+// the input as events, one frame each, then the screen: what the tree reported on the last event
+fn step(label: Str, t: *mut tui::Terminal, keys: Str, nodes: *mut [tree::Node], st: *mut tree::TreeState) {
+    tui::feed(mut t, keys)
+    let mut picked = false
+    let mut n = 0
+    loop {
+        let mut f = tui::frame(mut t)
+        if n > 0 {
+            if let ev = f.event {} else {
+                break
+            }
+        }
+        set picked = tree::tree(&mut f, f.area, mut nodes, mut st)
+        tui::show(&mut f)
+        set n += 1
+    }
+    println("-- ", label, ": sel ", st.sel, " top ", st.top, if picked then ", picked" else "")
+    println(tui::dump(t))
+}
+
+fn keys() {
+    let own t = tui::headless(20, 6)
+    let mut nodes = names()
+    let mut st = tree::TreeState(sel = 0, top = 0)
+    println("== keys")
+    step("start", &mut t, "", &mut nodes, &mut st)
+    step("down down", &mut t, "jj", &mut nodes, &mut st)
+    // open lib, then right again goes to its first child
+    step("l", &mut t, "l", &mut nodes, &mut st)
+    step("right", &mut t, "\x1b[C", &mut nodes, &mut st)
+    // left goes to the parent, then closes it
+    step("h", &mut t, "h", &mut nodes, &mut st)
+    step("h", &mut t, "h", &mut nodes, &mut st)
+    step("left", &mut t, "\x1b[D", &mut nodes, &mut st)
+    // src is open: left closes it, the rest of the tree moves up
+    step("h", &mut t, "h", &mut nodes, &mut st)
+    // enter opens and closes a node with children, picks a leaf
+    step("enter", &mut t, "\r", &mut nodes, &mut st)
+    step("enter", &mut t, "\r", &mut nodes, &mut st)
+    step("end", &mut t, "\x1b[F", &mut nodes, &mut st)
+    step("enter", &mut t, "\r", &mut nodes, &mut st)
+    step("home", &mut t, "\x1b[H", &mut nodes, &mut st)
+    tui::close(own t)
+}
+
+fn mouse() {
+    let own t = tui::headless(20, 6)
+    let mut nodes = names()
+    let mut st = tree::TreeState(sel = 0, top = 0)
+    println("== mouse")
+    step("start", &mut t, "", &mut nodes, &mut st)
+    // a click on the label of row 2 (lib) selects it; on the arrow of row 6 it would open too
+    step("click lib label", &mut t, "\x1b[<0;6;3M", &mut nodes, &mut st)
+    step("click lib arrow", &mut t, "\x1b[<0;3;3M", &mut nodes, &mut st)
+    step("wheel down x2", &mut t, "\x1b[<65;4;4M\x1b[<65;4;4M", &mut nodes, &mut st)
+    step("wheel up", &mut t, "\x1b[<64;4;4M", &mut nodes, &mut st)
+    // a click outside the rows is nothing
+    step("click docs", &mut t, "\x1b[<0;6;6M", &mut nodes, &mut st)
+    tui::close(own t)
+}
+
+fn scrolling() {
+    let own t = tui::headless(16, 4)
+    let mut nodes = Array(tree::Node).with_cap(14)
+    for i in 0..14 { push(&mut nodes, tree::Node(label = fmt("item ", i), depth = 0, open = false)) }
+    let mut st = tree::TreeState(sel = 0, top = 0)
+    println("== scrolling")
+    step("start", &mut t, "", &mut nodes, &mut st)
+    step("down x5", &mut t, "jjjjj", &mut nodes, &mut st)
+    step("pgdn", &mut t, "\x1b[6~", &mut nodes, &mut st)
+    step("end", &mut t, "\x1b[F", &mut nodes, &mut st)
+    step("pgup", &mut t, "\x1b[5~", &mut nodes, &mut st)
+    step("home", &mut t, "\x1b[H", &mut nodes, &mut st)
+    tui::close(own t)
+}
+
+fn fill_dir(dir: Str) {
+    os::remove_all(dir) orelse e {}
+    os::make_dir_all(path::join(dir, "alpha")) orelse e { panic("make_dir_all") }
+    os::make_dir_all(path::join(dir, "beta")) orelse e { panic("make_dir_all") }
+    os::make_dir_all(path::join(dir, "alpha/deep")) orelse e { panic("make_dir_all") }
+    for name in ["zeta.pmr", "main.pmr", "notes.txt", ".secret.pmr", "alpha/inner.pmr"] {
+        os::write_file(path::join(dir, name), "x") orelse e { panic("write_file") }
+    }
+}
+
+fn pick(label: Str, t: *mut tui::Terminal, keys: Str, p: *mut tree::Picker) {
+    tui::feed(mut t, keys)
+    let mut got = "nothing picked"
+    let mut n = 0
+    // one frame per event, then one more for what `again` asked for
+    loop {
+        let mut f = tui::frame(mut t)
+        if n > 0 {
+            if let ev = f.event {} else {
+                break
+            }
+        }
+        let r = tree::file_picker(&mut f, f.area, mut p)
+        if let s = r { set got = fmt("picked ", s) }
+        tui::show(&mut f)
+        set n += 1
+    }
+    let mut f = tui::frame(mut t)
+    tree::file_picker(&mut f, f.area, mut p)
+    tui::show(&mut f)
+    println("-- ", label, ": sel ", p.list.sel, ", ", got)
+    println(tui::dump(t))
+}
+
+fn files() {
+    // relative to the temp folder, so the screen does not hold a machine's path
+    os::chdir(os::temp_dir()) orelse e { panic("chdir") }
+    let root = "pomar_tui_tree_test"
+    fill_dir(root)
+    let own t = tui::headless(32, 8)
+    let mut p = tree::picker(root, ext = ".pmr")
+    println("== file picker")
+    pick("start", &mut t, "", &mut p)
+    pick("down, l into alpha", &mut t, "jl", &mut p)
+    pick("down to deep/", &mut t, "j", &mut p)
+    pick("enter into deep", &mut t, "\r", &mut p)
+    pick("h back up", &mut t, "h", &mut p)
+    pick("down down, enter picks inner.pmr", &mut t, "jj\r", &mut p)
+    pick("up, up, enter on ..", &mut t, "kk\r", &mut p)
+    pick("into beta, which is empty", &mut t, "jjl", &mut p)
+    pick("backspace goes up", &mut t, "\x7f", &mut p)
+    pick("end, enter picks zeta.pmr", &mut t, "\x1b[F\r", &mut p)
+    tui::close(own t)
+    // every file, hidden ones too, in the current folder
+    let own t2 = tui::headless(32, 8)
+    let mut all = tree::picker(root, hidden = true)
+    pick("no filter, hidden shown", &mut t2, "", &mut all)
+    tui::close(own t2)
+    os::remove_all(root) orelse e {}
+}
+
+fn main() {
+    keys()
+    mouse()
+    scrolling()
+    files()
+}
