@@ -230,7 +230,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
     let mut failed: u32 = 0
     for i in 0..3 {
         if modes[i] as Stdio.{
-            Inherit then {
+            Inherit {
                 // the child gets a copy that it may inherit; this program's own may not be inheritable
                 let h = #unsafe win_get_std_handle(STD_HANDLES[i])
                 if (h != 0) and (h != INVALID_HANDLE) {
@@ -239,7 +239,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
                         0 then set theirs[i] = d
                 }
             }
-            Null then {
+            Null {
                 let h = #unsafe win_create_file(
                     nul.ptr(),
                     GENERIC_READ_WRITE,
@@ -255,7 +255,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
                 }
                 set theirs[i] = h
             }
-            Pipe then {
+            Pipe {
                 let mut r = 0
                 let mut w = 0
                 if (#unsafe win_create_pipe(&mut r, &mut w, sa, 0)) == 0 {

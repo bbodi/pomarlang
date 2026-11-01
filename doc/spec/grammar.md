@@ -110,7 +110,7 @@ if_stmt     = "if" cond block [ "else" ( if_stmt | block ) ]
             | "if" "let" snake "=" [ "own" ] expr block [ "else" [ snake ] block ]
             | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
             | "if" [ "own" ] expr "as" named_type block [ "else" block ]
-arm         = ( Camel | "else" ) "then" ( expr | block )
+arm         = ( Camel | "else" ) block
 cond        = expr
 loop_stmt   = "loop" block
 while_stmt  = "while" expr block

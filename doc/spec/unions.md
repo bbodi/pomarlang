@@ -62,17 +62,17 @@ the variant type inside each branch.
 ```
 fn describe(p: Packet) -> Str {
     if p as Packet.{
-        Empty   then "empty"
-        Ping    then fmt("ping {}", p.value)          // p: Packet.Ping
-        Welcome then fmt("hi {}", p.id)               // p: Packet.Welcome
-        Data    then fmt("{} bytes", len(p.bytes))    // p: Packet.Data
+        Empty   { "empty" }
+        Ping    { fmt("ping {}", p.value) }          // p: Packet.Ping
+        Welcome { fmt("hi {}", p.id) }               // p: Packet.Welcome
+        Data    { fmt("{} bytes", len(p.bytes)) }    // p: Packet.Data
     }
 }
 ```
 
 The match is exhaustive: a missing tag is the error `Packet.Data not
-handled`. `else` covers every tag not listed. A branch is an expression
-after `then`, or a block.
+handled`. `else` covers every tag not listed. A branch is a block; the
+match is an expression when every block ends in a value.
 
 Testing one tag:
 
@@ -105,7 +105,7 @@ nothing to do.
 ```
 fn drop_packet(own p: Packet) {
     if own p as Packet.{
-        Data then free(own p.bytes)
+        Data { free(own p.bytes) }
         else {}
     }
 }
@@ -123,9 +123,9 @@ tags, so nothing collides.
 union Event { Net: Packet, Key: int, Quit }
 
 if ev as Event.{
-    Net  then if ev.value as Packet.{ Ping then pong(ev.value.value), else {} }
-    Key  then handle_key(ev.value)
-    Quit then return
+    Net  { if ev.value as Packet.{ Ping { pong(ev.value.value) }, else {} } }
+    Key  { handle_key(ev.value) }
+    Quit { return }
 }
 ```
 

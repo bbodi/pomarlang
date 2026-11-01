@@ -385,12 +385,12 @@ fn push_utf8(out: *mut Array(u8), cp: int) {
 // "null", "bool", "number", "string", "array" or "object".
 pub fn kind(v: *Value) -> Str {
     if v as Value.{
-        Null then return "null"
-        Bool then return "bool"
-        Num  then return "number"
-        Text then return "string"
-        Arr  then return "array"
-        Obj  then return "object"
+        Null { return "null" }
+        Bool { return "bool" }
+        Num  { return "number" }
+        Text { return "string" }
+        Arr  { return "array" }
+        Obj  { return "object" }
     }
 }
 
@@ -841,12 +841,12 @@ pub fn op_to_json[V](x: Map(Str, V), w: *mut Writer) {
 
 pub fn op_to_json(x: Value, w: *mut Writer) {
     if x as Value.{
-        Null then null(mut w)
-        Bool then raw(mut w, if x.value then "true" else "false")
-        Num  then raw(mut w, x.value)
-        Text then x.value.op_to_json(mut w)
-        Arr  then array(mut w, { for v in x.value { v.op_to_json(mut w) } })
-        Obj  then object(mut w, { for i in 0..x.keys.len() { field(mut w, x.keys[i], x.vals[i]) } })
+        Null { null(mut w) }
+        Bool { raw(mut w, if x.value then "true" else "false") }
+        Num  { raw(mut w, x.value) }
+        Text { x.value.op_to_json(mut w) }
+        Arr  { array(mut w, { for v in x.value { v.op_to_json(mut w) } }) }
+        Obj  { object(mut w, { for i in 0..x.keys.len() { field(mut w, x.keys[i], x.vals[i]) } }) }
     }
 }
 

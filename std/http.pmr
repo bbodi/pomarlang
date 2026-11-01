@@ -217,22 +217,22 @@ own union Stream { Plain: net::Conn, Secure: tls::Conn }
 
 fn s_read(c: *mut Stream, buf: *mut [u8]) -> int or HttpError {
     if mut c as Stream.{
-        Plain  then return net::read(&mut c.value, mut buf) orelse e { return e }
-        Secure then return tls::read(&mut c.value, mut buf) orelse e { return e }
+        Plain  { return net::read(&mut c.value, mut buf) orelse e { return e } }
+        Secure { return tls::read(&mut c.value, mut buf) orelse e { return e } }
     }
 }
 
 fn s_write(c: *mut Stream, data: *[u8]) -> Nothing or HttpError {
     if mut c as Stream.{
-        Plain  then return net::write(&mut c.value, data) orelse e { return e }
-        Secure then return tls::write(&mut c.value, data) orelse e { return e }
+        Plain  { return net::write(&mut c.value, data) orelse e { return e } }
+        Secure { return tls::write(&mut c.value, data) orelse e { return e } }
     }
 }
 
 fn s_close(own c: Stream) {
     if own c as Stream.{
-        Plain  then net::close(own c.value)
-        Secure then tls::close(own c.value)
+        Plain  { net::close(own c.value) }
+        Secure { tls::close(own c.value) }
     }
 }
 
@@ -520,7 +520,7 @@ fn write_response(c: *mut Stream, resp: *Response, keep: bool, head_only: bool) 
 
 fn bad_request(c: *mut Stream, e: HttpError) {
     if e as HttpError.{
-        BadMessage then {
+        BadMessage {
             let r = text(400, fmt("bad request: {}\n", e.why))
             write_response(mut c, &r, false, false)
         }

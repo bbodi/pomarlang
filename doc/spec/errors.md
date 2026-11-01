@@ -106,8 +106,8 @@ which is what a widened set usually needs.
 
 ```
 if e as IoError.{
-    NotFound   then log(e.path)
-    Permission then log("denied")
+    NotFound   { log(e.path) }
+    Permission { log("denied") }
 }
 ```
 

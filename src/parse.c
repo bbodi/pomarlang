@@ -690,10 +690,8 @@ static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
 		if (accept(T_ELSE)) is_else = 1;
 		else expect_type_name("variant name");
 		u32 body;
-		if (accept(T_THEN)) body = parse_then_body();
-		else if (at(T_LBRACE)) body = parse_block();
-		else if (is_else) body = parse_then_body();
-		else { error_at(P, "expected then or { after variant"); body = mk(N_BLOCK, P, 0, 0); }
+		if (at(T_LBRACE)) body = parse_block();
+		else { error_at(P, is_else ? "expected { after else" : "expected { after variant"); body = mk(N_BLOCK, P, 0, 0); }
 		vpush(scratch, mkf(N_ARM, at_tok, body, 0, 0, is_else));
 		accept(T_COMMA);
 		skip_nl();

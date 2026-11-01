@@ -11,9 +11,9 @@ union Event { Net: Packet, Key: int, Quit }
 
 fn describe(p: Packet) -> Str {
     return if p as Packet.{
-        Empty   then "empty"
-        Ping    then "ping"
-        Welcome then p.nick
+        Empty   { "empty" }
+        Ping    { "ping" }
+        Welcome { p.nick }
     }
 }
 
@@ -23,10 +23,10 @@ fn rename(p: *mut Packet, nick: Str) {
 
 fn turn(d: Dir) -> Dir {
     return if d as Dir.{
-        North then Dir.East
-        East  then Dir.South
-        South then Dir.West
-        West  then Dir.North
+        North { Dir.East }
+        East  { Dir.South }
+        South { Dir.West }
+        West  { Dir.North }
     }
 }
 
@@ -43,12 +43,14 @@ fn main() {
     let evs = [Event.Net(Packet.Ping(3)), Event.Key(65), Event.Net(Packet.Empty), Event.Quit]
     for ev in evs {
         if ev as Event.{
-            Net then if ev.value as Packet.{
-                Ping then println("net ping {}", ev.value.value)
-                else println("net other")
+            Net {
+                if ev.value as Packet.{
+                    Ping { println("net ping {}", ev.value.value) }
+                    else { println("net other") }
+                }
             }
-            Key  then println("key {}", ev.value)
-            Quit then println("quit")
+            Key  { println("key {}", ev.value) }
+            Quit { println("quit") }
         }
     }
     if w as Packet.Welcome {

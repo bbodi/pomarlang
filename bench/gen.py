@@ -30,9 +30,9 @@ pub fn close(own h: Handle) -> int {
 }
 pub fn area(s: Shape) -> f64 {
     return if s as Shape.{
-        Circle then (s.r * s.r) * 3.14159
-        Rect then s.w * s.h
-        Empty then 0.0
+        Circle { (s.r * s.r) * 3.14159 }
+        Rect { s.w * s.h }
+        Empty { 0.0 }
     }
 }
 pub fn first_or[T](xs: *Array(T), fallback: T) -> T {

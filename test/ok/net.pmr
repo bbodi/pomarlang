@@ -46,8 +46,8 @@ fn main() {
         println("read {}?", n)
     } else e {
         if e as net::NetError.{
-            TimedOut then println("timed out")
-            else println("other error")
+            TimedOut { println("timed out") }
+            else { println("other error") }
         }
     }
     net::write(&mut c2, "ok") orelse e { panic("write after timeout failed") }
@@ -62,8 +62,8 @@ fn main() {
         net::close_listener(own l2)
     } else e {
         if e as net::NetError.{
-            ListenFailed then println("listen again: failed on {}", e.addr == fmt("127.0.0.1:{}", port))
-            else println("other error")
+            ListenFailed { println("listen again: failed on {}", e.addr == fmt("127.0.0.1:{}", port)) }
+            else { println("other error") }
         }
     }
     net::close_listener(own l)
@@ -74,16 +74,16 @@ fn main() {
         net::close(own c3)
     } else e {
         if e as net::NetError.{
-            ConnectFailed then println("dial closed port: failed, reason given {}", e.reason.len() > 0)
-            else println("other error")
+            ConnectFailed { println("dial closed port: failed, reason given {}", e.reason.len() > 0) }
+            else { println("other error") }
         }
     }
     if let c4 = net::dial("no-such-host.invalid", 80) {
         net::close(own c4)
     } else e {
         if e as net::NetError.{
-            ConnectFailed then println("unknown host: {}", e.addr)
-            else println("other error")
+            ConnectFailed { println("unknown host: {}", e.addr) }
+            else { println("other error") }
         }
     }
 }

@@ -145,20 +145,20 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
     let t = p.tokens[p.pos]
     set p.pos += 1
     if t as Token.{
-        Num  then return ok(t.value)
-        Name then {
+        Num  { return ok(t.value) }
+        Name {
             let key = name_of(p, t)
             let v = get(vars, key) orelse {
                 return err(fail(fmt("unknown variable '{}'", key)))
             }
             return ok(v)
         }
-        Op then {
+        Op {
             let mut s = String.with_cap(8)
             push(&mut s, t.value)
             return err(fail(fmt("unexpected '{}'", s)))
         }
-        End then return err(fail("unexpected end of input"))
+        End { return err(fail("unexpected end of input")) }
     }
 }
 

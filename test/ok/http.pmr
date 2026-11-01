@@ -107,11 +107,11 @@ fn show(what: Str, own got: http::Response or http::HttpError) {
         )
     } else e {
         if e as http::HttpError.{
-            BadUrl           then println("{}: bad url {}: {}", what, e.url, e.why)
-            BadMessage       then println("{}: bad message: {}", what, e.why)
-            ConnectFailed    then println("{}: connect failed to {}", what, e.addr)
-            TooManyRedirects then println("{}: more than {} redirects", what, e.redirects)
-            else println("{}: other error", what)
+            BadUrl           { println("{}: bad url {}: {}", what, e.url, e.why) }
+            BadMessage       { println("{}: bad message: {}", what, e.why) }
+            ConnectFailed    { println("{}: connect failed to {}", what, e.addr) }
+            TooManyRedirects { println("{}: more than {} redirects", what, e.redirects) }
+            else { println("{}: other error", what) }
         }
     }
 }
@@ -207,11 +207,10 @@ fn main() {
         println("closed: answered?")
     } else e {
         if e as http::HttpError.{
-            ConnectFailed then println(
-                "closed: connect failed, on the port asked {}",
-                e.addr == fmt("127.0.0.1:{}", pport),
-            )
-            else println("closed: other error")
+            ConnectFailed {
+                println("closed: connect failed, on the port asked {}", e.addr == fmt("127.0.0.1:{}", pport))
+            }
+            else { println("closed: other error") }
         }
     }
 

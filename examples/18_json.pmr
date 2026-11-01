@@ -251,11 +251,11 @@ fn render(pool: *[Node], at: int, out: *mut String, indent: int) {
     let n = pool[at]
     let v = n.val
     if v as Json.{
-        Null then push_str(mut out, "null")
-        Bool then {
+        Null { push_str(mut out, "null") }
+        Bool {
             if v.value then push_str(mut out, "true") else push_str(mut out, "false")
         }
-        Num then {
+        Num {
             // JSON has one number type; a whole one is written as an integer.
             let i = #cast(int, v.value)
             if #cast(f64, i) == v.value {
@@ -264,9 +264,9 @@ fn render(pool: *[Node], at: int, out: *mut String, indent: int) {
                 push_str(mut out, fmt("{}", v.value))
             }
         }
-        Text then quote(mut out, v.value)
-        Arr  then render_children(pool, v.first, false, mut out, indent, c'[', c']')
-        Obj  then render_children(pool, v.first, true, mut out, indent, c'{', c'}')
+        Text { quote(mut out, v.value) }
+        Arr  { render_children(pool, v.first, false, mut out, indent, c'[', c']') }
+        Obj  { render_children(pool, v.first, true, mut out, indent, c'{', c'}') }
     }
 }
 

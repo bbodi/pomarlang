@@ -887,7 +887,7 @@ static int else_ahead(void) {
 	return 0;
 }
 
-/* if x as T.{ arms }: one arm a line with their `then` lined up. Arms written on one line stay
+/* if x as T.{ arms }: one arm a line with their `{` lined up. Arms written on one line stay
    there, with the separators they had, since no separator is needed between arms. */
 static u32 f_arms(void) {
 	u32 ob = P;
@@ -903,10 +903,9 @@ static u32 f_arms(void) {
 		int is_else = at(T_ELSE);
 		if (!is_else && !at(T_TIDENT)) fail();
 		put(eat());
-		if (at(T_THEN)) { put(mark()); put(sp()); put(eat()); put(sp()); put(f_then_body()); }
-		else if (at(T_LBRACE)) { put(sp()); put(f_block()); }
-		else if (is_else) { put(sp()); put(f_then_body()); }
-		else fail();
+		if (!at(T_LBRACE)) fail();
+		if (!is_else) put(mark());
+		put(sp()); put(f_block());
 		u8 c = (u8)comma_after();
 		vpush(commas, c);
 		seps();

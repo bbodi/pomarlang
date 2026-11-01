@@ -20,17 +20,17 @@ union Op {
 
 fn op_name(o: Op) -> Str {
     if o as Op.{
-        Push       then return "push"
-        Load       then return "load"
-        Store      then return "store"
-        Add        then return "add"
-        Sub        then return "sub"
-        Mul        then return "mul"
-        Dup        then return "dup"
-        Jump       then return "jump"
-        JumpIfZero then return "jz"
-        Print      then return "print"
-        Halt       then return "halt"
+        Push       { return "push" }
+        Load       { return "load" }
+        Store      { return "store" }
+        Add        { return "add" }
+        Sub        { return "sub" }
+        Mul        { return "mul" }
+        Dup        { return "dup" }
+        Jump       { return "jump" }
+        JumpIfZero { return "jz" }
+        Print      { return "print" }
+        Halt       { return "halt" }
     }
 }
 
@@ -42,11 +42,11 @@ fn disassemble(code: *[Op]) {
         if i < 10 then push(&mut l, c' ')
         push_str(&mut l, fmt("{}  {}", i, op_name(o)))
         if o as Op.{
-            Push       then push_str(&mut l, fmt(" {}", o.value))
-            Load       then push_str(&mut l, fmt(" {}", o.value))
-            Store      then push_str(&mut l, fmt(" {}", o.value))
-            Jump       then push_str(&mut l, fmt(" {}", o.value))
-            JumpIfZero then push_str(&mut l, fmt(" {}", o.value))
+            Push       { push_str(&mut l, fmt(" {}", o.value)) }
+            Load       { push_str(&mut l, fmt(" {}", o.value)) }
+            Store      { push_str(&mut l, fmt(" {}", o.value)) }
+            Jump       { push_str(&mut l, fmt(" {}", o.value)) }
+            JumpIfZero { push_str(&mut l, fmt(" {}", o.value)) }
             else {}
         }
         println("{}", l)
@@ -66,39 +66,39 @@ fn run(code: *[Op]) -> int {
         set pc += 1
         set steps += 1
         if op as Op.{
-            Push  then push(&mut stack, op.value)
-            Load  then push(&mut stack, locals[op.value])
-            Store then set locals[op.value] = pop(&mut stack) orelse 0
-            Add   then {
+            Push  { push(&mut stack, op.value) }
+            Load  { push(&mut stack, locals[op.value]) }
+            Store { set locals[op.value] = pop(&mut stack) orelse 0 }
+            Add   {
                 let b = pop(&mut stack) orelse 0
                 let a = pop(&mut stack) orelse 0
                 push(&mut stack, a + b)
             }
-            Sub then {
+            Sub {
                 let b = pop(&mut stack) orelse 0
                 let a = pop(&mut stack) orelse 0
                 push(&mut stack, a - b)
             }
-            Mul then {
+            Mul {
                 let b = pop(&mut stack) orelse 0
                 let a = pop(&mut stack) orelse 0
                 push(&mut stack, a * b)
             }
-            Dup then {
+            Dup {
                 let a = pop(&mut stack) orelse 0
                 push(&mut stack, a)
                 push(&mut stack, a)
             }
-            Jump       then set pc = op.value
-            JumpIfZero then {
+            Jump       { set pc = op.value }
+            JumpIfZero {
                 let a = pop(&mut stack) orelse 0
                 if a == 0 then set pc = op.value
             }
-            Print then {
+            Print {
                 let a = pop(&mut stack) orelse 0
                 println("  out: {}", a)
             }
-            Halt then break
+            Halt { break }
         }
     }
     return steps

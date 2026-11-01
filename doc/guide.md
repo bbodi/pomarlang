@@ -143,9 +143,9 @@ let s = Shape.Rect(w = 2.0, h = 3.0)  // the union name is always written
 let c = Shape.Circle(1.5)             // a single payload is positional, read as .value
 
 if s as Shape.{                        // exhaustive; s is narrowed in each arm
-    Empty then println("empty")
-    Circle then println("r = {}", s.value)
-    Rect then println("{} x {}", s.w, s.h)
+    Empty { println("empty") }
+    Circle { println("r = {}", s.value) }
+    Rect { println("{} x {}", s.w, s.h) }
 }
 if s as Shape.Rect { ... } else { ... }
 
