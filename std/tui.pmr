@@ -1,12 +1,12 @@
 // tui: terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets. `import "std/tui"`.
 //
 //     let own t = tui::open() orelse e { return err(e) }
-//     let mut st = tui::ListState(sel = 0, top = 0)
+//     let mut state = tui::list_state()
 //     loop {
 //         let mut f = tui::frame(&mut t)                // waits for a key, a click or a resize
 //         let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1)])
 //         tui::text(&mut f, r[0], "q quits", st = tui::style().bold())
-//         if tui::list(&mut f, r[1], names, &mut st) { open(names[st.sel]) }   // enter on an item
+//         if tui::list(&mut f, r[1], names, &mut state) { open(names[state.sel]) }   // enter on an item
 //         if tui::pressed(&mut f, tui::Key.Q) or tui::pressed(&mut f, tui::Key.C, ctrl = true) then break
 //         tui::show(&mut f)                             // writes only the cells that changed
 //     }
@@ -36,16 +36,26 @@
 // Cells hold one code point: combining marks are dropped, and widths come from a table of the wide ranges
 // (East Asian wide, emoji), so a grapheme of several code points can come out wrong.
 //
-// Beyond the basics: spans (styled text wrapped across pieces), dialog and confirm (a modal box over the screen),
-// input with a mask, suggestions and a validation message, list with a fuzzy filter, checklist and radio, grid (a table
-// with cells, sorting and sideways scrolling), textarea with line numbers, word wrap and undo, log_view, pad and place.
+// Widgets are functions in one shape: widget(f, r, <data>, state, <options by name>) draws in the rect r and returns
+// what happened (true for enter or a click, ?int for a pick, a Reply for a dialog). State that must outlive a frame
+// is a struct with a constructor: list_state(), table_state(), scroll_state(), tree_state(), log_state(),
+// calendar_state(day), file_state(dir). Styles are a Style named st; the defaults use only attributes and the 16
+// named colors, so the program's own colors are always passed in. Widgets that move with time take the program's
+// clock as t, in seconds, and keep none of their own.
+//
+// The sections: text and spans; block, gauge, line_gauge, sparkline and scrollbar; list, checklist, radio, table,
+// input, textarea, select, menu, tabs, button, checkbox, tree, calendar and file_picker for the keys; viewport,
+// pager and log_view for scrolling; dialog and confirm; spinner, help, paginator and toast for status; Canvas,
+// bar_chart, group_chart and line_chart for data; big_text; pad and place for layout.
 //
 // headless(w, h) is a terminal with no screen, for tests: feed(t, bytes) queues input, dump(t) is the screen's
 // text, and output(t) is what the last show would have written.
 
 import "std/os"
+import "std/path"
 import "std/slices"
 import "std/strings"
+import "std/time"
 import "std/unicode"
 import "std/utf8"
 
@@ -303,19 +313,12 @@ pub fn inset(r: Rect, n: int) -> Rect {
     return Rect(x = r.x + n, y = r.y + n, w = max(r.w - (2 * n), 0), h = max(r.h - (2 * n), 0))
 }
 
-// A w by h rect in the middle of r, cut to r.
-pub fn center(r: Rect, w: int, h: int) -> Rect {
-    let cw = min(w, r.w)
-    let ch = min(h, r.h)
-    return Rect(x = r.x + ((r.w - cw) / 2), y = r.y + ((r.h - ch) / 2), w = cw, h = ch)
-}
-
-// r with each side's cells taken off: padding as Lip Gloss has it. Name the sides you want: pad(r, left = 2, top = 1).
+// r with each side's cells taken off: Name the sides you want: pad(r, left = 2, top = 1).
 pub fn pad(r: Rect, top: int = 0, right: int = 0, bottom: int = 0, left: int = 0) -> Rect {
     return Rect(x = r.x + left, y = r.y + top, w = max(r.w - (left + right), 0), h = max(r.h - (top + bottom), 0))
 }
 
-// A w by h rect inside r, put by horizontal and vertical, cut to r: Lip Gloss's Place. center is the middle of both.
+// A w by h rect inside r, put by horizontal and vertical, cut to r. The default is the middle of both.
 pub fn place(r: Rect, w: int, h: int, horizontal: Align = Align.Center, vertical: VAlign = VAlign.Middle) -> Rect {
     let cw = min(max(w, 0), r.w)
     let ch = min(max(h, 0), r.h)
@@ -1460,8 +1463,8 @@ pub struct Span { pub text: Str, pub st: Style }
 // A span of text in st: tui::span("error", tui::style().fg(tui::RED)).
 pub fn span(text: Str, st: Style = style()) -> Span { return Span(text = text, st = st) }
 
-// one character of the spans, with the span it is from
-struct Glyph { cp: u32, from: int, w: int }
+// one character of the spans, with the span it is from and its bytes in that span's text
+struct Glyph { cp: u32, from: int, w: int, at: int, n: int }
 
 // the glyphs [from, to) of a line, and the cells they take
 struct Line { from: int, to: int, w: int }
@@ -1482,6 +1485,8 @@ fn lay_out(items: *[Span], w: int) -> Laid {
                 cp   = d.cp,
                 from = i,
                 w    = if d.cp == 9 then 4 else if d.cp == 10 then 0 else width(d.cp),
+                at   = at,
+                n    = max(d.n, 1),
             ))
             set at += max(d.n, 1)
         }
@@ -1562,6 +1567,29 @@ pub fn spans(f: *mut Frame, r: Rect, items: *[Span], wrap: bool = true, align: A
 // How many lines spans takes in a rect w cells wide (with wrap; w < 0 counts only the \n).
 pub fn spans_height(items: *[Span], w: int) -> int { return len(lay_out(items, w).lines) }
 
+// The spans broken in lines as spans does, for a program that keeps them: each line the parts of the spans on it,
+// views into their text. w < 0 breaks only at \n.
+pub fn wrap_spans(items: *[Span], w: int) -> Array(Array(Span)) {
+    let lay = lay_out(items, w)
+    let mut out = Array(Array(Span)).with_cap(len(lay.lines))
+    for ln in lay.lines {
+        let mut parts = Array(Span).with_cap(4)
+        let mut i = ln.from
+        while i < ln.to {
+            // a run of glyphs from one span is one part
+            let g = lay.glyphs[i]
+            let mut j = i + 1
+            while (j < ln.to) and (lay.glyphs[j].from == g.from) { set j += 1 }
+            let last = lay.glyphs[j - 1]
+            if len(parts) == cap(parts) then (&mut parts).grow(cap(parts) * 2)
+            push(&mut parts, Span(text = items[g.from].text.slice(g.at, last.at + last.n), st = items[g.from].st))
+            set i = j
+        }
+        push(&mut out, parts)
+    }
+    return out
+}
+
 // The widest line of the spans when only \n breaks them, in cells.
 pub fn spans_width(items: *[Span]) -> int {
     let lay = lay_out(items, -1)
@@ -1609,15 +1637,17 @@ pub fn block(f: *mut Frame, r: Rect, title: Str = "", st: Style = style(), borde
     return inset(r, 1)
 }
 
-// A bar ratio full (0 to 1) across r, label in its middle.
-pub fn gauge(f: *mut Frame, r: Rect, ratio: f64, label: Str = "", st: Style = style().fg(GREEN)) {
+// A bar ratio full (0 to 1) across r, label in its middle. With to set, the filled part shades from st's color to to
+// along r (a gradient needs 24-bit colors, else it jumps half way).
+pub fn gauge(f: *mut Frame, r: Rect, ratio: f64, label: Str = "", st: Style = style().fg(GREEN), to: u32 = DEFAULT) {
     let parts = "▏▎▍▌▋▊▉█"
     let eighths = int(floor(clamp(ratio, 0.0, 1.0) * f64(r.w) * 8.0))
     for y in r.y..(r.y + r.h) {
         for i in 0..r.w {
             let e = clamp(eighths - (i * 8), 0, 8)
             let cp = if e == 0 then 32 else utf8::decode(parts, (e - 1) * 3).cp
-            set_cell(mut f, r.x + i, y, cp, st, r)
+            let cell = if to == DEFAULT then st else st.fg(blend(st.fg, to, f64(i) / f64(max(r.w - 1, 1))))
+            set_cell(mut f, r.x + i, y, cp, cell, r)
         }
     }
     if label.len() > 0 {
@@ -1669,9 +1699,12 @@ pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
 
 static NO_STRS: Array(Str) = []
 
-// The selected item and the first one shown. Start with ListState(sel = 0, top = 0). With a filter, both count the
-// items shown, not the program's own: see filtered.
+// The selected item and the first one shown. Start with list_state(). With a filter, both count the items shown, not
+// the program's own: see filtered.
 pub struct ListState { pub sel: int, pub top: int }
+
+// A list's start: the first item selected.
+pub fn list_state() -> ListState { return ListState(sel = 0, top = 0) }
 
 // Does s hold the letters of pat in order, not necessarily next to each other, ignoring case? How good the match
 // is, higher for letters that follow each other and start words, or -1 for no match. An empty pat matches all.
@@ -1707,7 +1740,7 @@ pub fn fuzzy(pat: Str, s: Str) -> int {
 }
 
 // The indexes of the items that match filter (see fuzzy), in the order a list shows them: the program's own, or with
-// rank the best match first. With this, the selected item of a filtered list is items[filtered(...)[st.sel]].
+// rank the best match first. With this, the selected item of a filtered list is items[filtered(...)[state.sel]].
 pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
     let mut out = Array(int).with_cap(len(items))
     if filter.len() == 0 {
@@ -1723,17 +1756,17 @@ pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
     return out
 }
 
-// items in r, one a line, st.sel highlighted. Focused, up and down (j, k), home, end, pgup and pgdown move it, and a
+// items in r, one a line, state.sel highlighted. Focused, up and down (j, k), home, end, pgup and pgdown move it, and a
 // click or the wheel does too. True on enter.
 //
 // filter shows only the items that match it as fuzzy does, the matched letters in hit, and rank puts the best match
-// first. An item takes height lines: its own lines (it may hold \n), then those of desc[i], dim, like Bubbles' list
-// with a title and a description (height 2 is implied when desc is given).
+// first. An item takes height lines: its own lines (it may hold \n), then those of desc[i], dim: a title and a
+// description (height 2 is implied when desc is given).
 pub fn list(
     f: *mut Frame,
     r: Rect,
     items: *[Str],
-    st: *mut ListState,
+    state: *mut ListState,
     filter: Str = "",
     rank: bool = false,
     height: int = 1,
@@ -1741,7 +1774,7 @@ pub fn list(
     hit: Style = style().bold().underline(),
 ) -> bool {
     let mut none = [1]bool(fill = false)
-    return list_view(mut f, r, items, desc, mut st, filter, rank, height, hit, &mut none, false)
+    return list_view(mut f, r, items, desc, mut state, filter, rank, height, hit, &mut none, false)
 }
 
 // A list whose items have a box in front, [x] or [ ], that space flips in checked (checked[i] is for items[i]; the
@@ -1752,14 +1785,14 @@ pub fn checklist(
     r: Rect,
     items: *[Str],
     checked: *mut [bool],
-    st: *mut ListState,
+    state: *mut ListState,
     filter: Str = "",
     rank: bool = false,
     height: int = 1,
     desc: Slice(Str) = NO_STRS,
     hit: Style = style().bold().underline(),
 ) -> bool {
-    return list_view(mut f, r, items, desc, mut st, filter, rank, height, hit, mut checked, true)
+    return list_view(mut f, r, items, desc, mut state, filter, rank, height, hit, mut checked, true)
 }
 
 fn list_view(
@@ -1767,7 +1800,7 @@ fn list_view(
     r: Rect,
     items: *[Str],
     desc: Slice(Str),
-    st: *mut ListState,
+    state: *mut ListState,
     filter: Str,
     rank: bool,
     height: int,
@@ -1781,7 +1814,7 @@ fn list_view(
     let prefix = if boxes then 4 else 0
     // space flips the selected item's box; a click on a box flips its item's
     if boxes and (len(view) > 0) {
-        let at = clamp(st.sel, 0, len(view) - 1)
+        let at = clamp(state.sel, 0, len(view) - 1)
         if focused and pressed(mut f, Key.Space) {
             if view[at] < len(marks) then set marks[view[at]] = not marks[view[at]]
         } else if not f.used {
@@ -1793,20 +1826,20 @@ fn list_view(
                         (e.x < (r.x + 3)) and
                         (e.y >= r.y) and
                         (e.y < (r.y + r.h)) {
-                        let i = st.top + ((e.y - r.y) / ih)
+                        let i = state.top + ((e.y - r.y) / ih)
                         if (i < len(view)) and (view[i] < len(marks)) then set marks[view[i]] = not marks[view[i]]
                     }
                 }
             }
         }
     }
-    let enter = navigate(mut f, focused, r, 0, len(view), ih, &mut st.sel, &mut st.top)
+    let enter = navigate(mut f, focused, r, 0, len(view), ih, &mut state.sel, &mut state.top)
     let shown = max(r.h / ih, 1)
-    for i in st.top..min(st.top + shown, len(view)) {
+    for i in state.top..min(state.top + shown, len(view)) {
         let orig = view[i]
-        let row = Rect(x = r.x, y = r.y + ((i - st.top) * ih), w = r.w, h = ih)
-        let base = if i == st.sel then (if focused then style().reverse() else style().bold()) else style()
-        if i == st.sel then fill(mut f, row, base)
+        let row = Rect(x = r.x, y = r.y + ((i - state.top) * ih), w = r.w, h = ih)
+        let base = if i == state.sel then (if focused then style().reverse() else style().bold()) else style()
+        if i == state.sel then fill(mut f, row, base)
         let mut x = r.x
         if boxes then set x = put_in(
             mut f,
@@ -1900,53 +1933,25 @@ pub fn radio(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int, horizontal:
     return *sel != was
 }
 
-// A table: header in bold on the first row, then rows, their cells in columns of widths. Moves like list; true
-// on enter.
-pub fn table(f: *mut Frame, r: Rect, header: *[Str], rows: *[Array(Str)], widths: *[Size], st: *mut ListState) -> bool {
-    let focused = focusable(mut f, r)
-    let head = if len(header) > 0 then 1 else 0
-    let hit = navigate(mut f, focused, r, head, len(rows), 1, &mut st.sel, &mut st.top)
-    let cs = cols(r, widths, gap = 1)
-    for c, cell in header {
-        if c < len(cs) then put_in(mut f, cs[c].x, r.y, cell, style().bold(), Rect(
-            x = cs[c].x,
-            y = r.y,
-            w = cs[c].w,
-            h = 1,
-        ))
-    }
-    let shown = max(r.h - head, 0)
-    for i in st.top..min(st.top + shown, len(rows)) {
-        let y = r.y + head + (i - st.top)
-        let row = Rect(x = r.x, y = y, w = r.w, h = 1)
-        let s = if i == st.sel then (if focused then style().reverse() else style().bold()) else style()
-        if i == st.sel then fill(mut f, row, s)
-        for c, cell in rows[i] {
-            if c < len(cs) then put_in(mut f, cs[c].x, y, cell, s, Rect(x = cs[c].x, y = y, w = cs[c].w, h = 1))
-        }
-    }
-    return hit
-}
+// ---- table ----
 
-// ---- a table with cells, sorting and scrolling ----
-
-// Where a grid is: the selected row (of the rows as shown, sorted), its first row shown, the selected column, the first
-// column shown, and the column the rows are sorted by (-1: the program's order) and whether downwards.
-// Start with table_state().
+// Where a table is: the selected row (of the rows as shown, sorted), its first row shown, the selected column, the first
+// column shown, and the column the rows are sorted by (1 is the first column, 0 the program's order) and whether
+// downwards. Start with table_state(); all zero and false is the same.
 pub struct TableState { pub sel: int, pub top: int, pub col: int, pub left: int, pub sort: int, pub desc: bool }
 
-// A grid's start: the first cell selected, the rows in the program's order.
-pub fn table_state() -> TableState { return TableState(sel = 0, top = 0, col = 0, left = 0, sort = -1, desc = false) }
+// A table's start: the first cell selected, the rows in the program's order.
+pub fn table_state() -> TableState { return TableState(sel = 0, top = 0, col = 0, left = 0, sort = 0, desc = false) }
 
-// The indexes of rows in the order a grid shows them: sorted by column st.sort, as numbers when both cells read as
+// The indexes of rows in the order a table shows them: sorted by column state.sort, as numbers when both cells read as
 // numbers and else as text, and the program's order among equals. The selected row of the program's rows is
-// rows[sorted_rows(rows, st)[st.sel]].
-pub fn sorted_rows(rows: *[Array(Str)], st: *TableState) -> Array(int) {
+// rows[sorted_rows(rows, state)[state.sel]].
+pub fn sorted_rows(rows: *[Array(Str)], state: *TableState) -> Array(int) {
     let mut order = Array(int).with_cap(len(rows))
     for i in 0..len(rows) { push(&mut order, i) }
-    if (st.sort < 0) or (len(order) < 2) then return order
-    let c = st.sort
-    if st.desc {
+    if (state.sort <= 0) or (len(order) < 2) then return order
+    let c = state.sort - 1
+    if state.desc {
         slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[b], c), cell_of(rows[a], c)) < 0 })
     } else {
         slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[a], c), cell_of(rows[b], c)) < 0 })
@@ -1954,11 +1959,11 @@ pub fn sorted_rows(rows: *[Array(Str)], st: *TableState) -> Array(int) {
     return order
 }
 
-// the index in rows of the grid's selected row, or -1 for no rows
-pub fn selected_row(rows: *[Array(Str)], st: *TableState) -> int {
-    let order = sorted_rows(rows, st)
+// the index in rows of the table's selected row, or -1 for no rows
+pub fn selected_row(rows: *[Array(Str)], state: *TableState) -> int {
+    let order = sorted_rows(rows, state)
     if len(order) == 0 then return -1
-    return order[clamp(st.sel, 0, len(order) - 1)]
+    return order[clamp(state.sel, 0, len(order) - 1)]
 }
 
 fn cell_of(row: *[Str], c: int) -> Str { return if c < len(row) then row[c] else "" }
@@ -1976,15 +1981,15 @@ fn compare_cells(a: Str, b: Str) -> int {
 }
 
 // the sort a click or the s key on column c asks for: up, then down, then the program's order
-fn cycle_sort(st: *mut TableState, c: int) {
-    if st.sort != c {
-        set st.sort = c
-        set st.desc = false
-    } else if not st.desc {
-        set st.desc = true
+fn cycle_sort(state: *mut TableState, c: int) {
+    if state.sort != (c + 1) {
+        set state.sort = c + 1
+        set state.desc = false
+    } else if not state.desc {
+        set state.desc = true
     } else {
-        set st.sort = -1
-        set st.desc = false
+        set state.sort = 0
+        set state.desc = false
     }
 }
 
@@ -1997,22 +2002,22 @@ fn clip_to(a: Rect, b: Rect) -> Rect {
     return Rect(x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0))
 }
 
-// A table with a selected cell (or row), sorting and sideways scrolling. The header on the first row, then rows in the
-// columns of widths; st says where it is, and what the rows' order is (see sorted_rows and selected_row for the
-// program's row). Focused: up and down (k, j), home, end, pgup and pgdown move the row; left and right (h, l) the
+// A table: the header in bold on the first row, then rows in the columns of widths; state says where it is and what
+// the rows' order is (see sorted_rows and selected_row for the program's row). Focused: up and down (k, j), home, end, pgup and pgdown move the row; left and right (h, l) the
 // column, or with cells false they scroll the columns; s sorts by the column: up, then down, then the program's order.
 // A click on a header sorts by it, a click on a cell selects it. When the widths (Len and Min as they are, Percent of
 // r, Fill as 8) do not fit r, the columns scroll to keep the selected one in view; else they are laid out as cols
-// does. True on enter.
-pub fn grid(
+// does. True on enter. With cells, the selection is one cell (left and right move it) instead of a row; with
+// sortable, s and a click on a header sort.
+pub fn table(
     f: *mut Frame,
     r: Rect,
     header: *[Str],
     rows: *[Array(Str)],
     widths: *[Size],
-    st: *mut TableState,
-    cells: bool = true,
-    sortable: bool = true,
+    state: *mut TableState,
+    cells: bool = false,
+    sortable: bool = false,
 ) -> bool {
     let focused = focusable(mut f, r)
     let head = if len(header) > 0 then 1 else 0
@@ -2030,23 +2035,23 @@ pub fn grid(
         set total += natural[c]
     }
     let fits = total <= r.w
-    let mut order = sorted_rows(rows, st)
+    let mut order = sorted_rows(rows, state)
     if focused and (nc > 0) {
         if cells {
             if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
-                set st.col -= 1
+                set state.col -= 1
             } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
-                set st.col += 1
+                set state.col += 1
             }
         } else if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
-            set st.left -= 1
+            set state.left -= 1
         } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
-            set st.left += 1
+            set state.left += 1
         }
-        if sortable and pressed(mut f, Key.S) then sort_by_col(mut st, rows, st.col, &mut order)
+        if sortable and pressed(mut f, Key.S) then sort_by_col(mut state, rows, state.col, &mut order)
     }
-    set st.col = clamp(st.col, 0, max(nc - 1, 0))
-    set st.left = clamp(st.left, 0, max(nc - 1, 0))
+    set state.col = clamp(state.col, 0, max(nc - 1, 0))
+    set state.left = clamp(state.left, 0, max(nc - 1, 0))
     // x of each column on that line
     let mut xs = Array(int).with_len(nc)
     let mut at = 0
@@ -2054,23 +2059,25 @@ pub fn grid(
         set xs[c] = at
         set at += natural[c] + 1
     }
-    if fits then set st.left = 0
+    if fits then set state.left = 0
     // no scrolling past the point where the last column ends at r's edge
     if (not fits) and (nc > 0) {
         let mut most = 0
         while (most < (nc - 1)) and (((xs[nc - 1] + natural[nc - 1]) - xs[most]) > r.w) { set most += 1 }
-        set st.left = min(st.left, most)
+        set state.left = min(state.left, most)
     }
     if (not fits) and cells {
-        if st.left > st.col then set st.left = st.col
+        if state.left > state.col then set state.left = state.col
         // scroll right until the column's far edge shows
-        while (st.left < st.col) and (((xs[st.col] + natural[st.col]) - xs[st.left]) > r.w) { set st.left += 1 }
+        while (state.left < state.col) and (((xs[state.col] + natural[state.col]) - xs[state.left]) > r.w) {
+            set state.left += 1
+        }
     }
     let mut cs = Array(Rect).with_cap(nc)
     if fits {
         set cs = cols(r, widths, gap = 1)
     } else {
-        for c in 0..nc { push(&mut cs, Rect(x = (r.x + xs[c]) - xs[st.left], y = r.y, w = natural[c], h = 1)) }
+        for c in 0..nc { push(&mut cs, Rect(x = (r.x + xs[c]) - xs[state.left], y = r.y, w = natural[c], h = 1)) }
     }
     // the header and the cells clicked
     let mut mouse_col = -1
@@ -2080,37 +2087,37 @@ pub fn grid(
                 if (e.kind == MouseKind.Down) and (e.button == 0) and contains(r, e.x, e.y) {
                     for c in 0..len(cs) { if (e.x >= cs[c].x) and (e.x < (cs[c].x + cs[c].w)) then set mouse_col = c }
                     if (head == 1) and (e.y == r.y) {
-                        if sortable and (mouse_col >= 0) then sort_by_col(mut st, rows, mouse_col, &mut order)
+                        if sortable and (mouse_col >= 0) then sort_by_col(mut state, rows, mouse_col, &mut order)
                         set f.used = true
                     } else if mouse_col >= 0 {
-                        if cells then set st.col = mouse_col
+                        if cells then set state.col = mouse_col
                     }
                 }
             }
         }
     }
-    let hit = navigate(mut f, focused, r, head, len(order), 1, &mut st.sel, &mut st.top)
+    let hit = navigate(mut f, focused, r, head, len(order), 1, &mut state.sel, &mut state.top)
     for c, cell in header {
         if c < len(cs) {
-            let mark = if st.sort == c then (if st.desc then " ▼" else " ▲") else ""
+            let mark = if state.sort == (c + 1) then (if state.desc then " ▼" else " ▲") else ""
             let clip = clip_to(Rect(x = cs[c].x, y = r.y, w = cs[c].w, h = 1), r)
             let x = put_in(mut f, cs[c].x, r.y, cell, style().bold(), clip)
             put_in(mut f, x, r.y, mark, style().bold(), clip)
         }
     }
     let shown = max(r.h - head, 0)
-    for i in st.top..min(st.top + shown, len(order)) {
-        let y = r.y + head + (i - st.top)
+    for i in state.top..min(state.top + shown, len(order)) {
+        let y = r.y + head + (i - state.top)
         let row = Rect(x = r.x, y = y, w = r.w, h = 1)
-        let on = i == st.sel
+        let on = i == state.sel
         let line = if on then (if focused and (not cells) then style().reverse() else style().bold()) else style()
         if on then fill(mut f, row, line)
         for c in 0..min(nc, len(cs)) {
             let clip = clip_to(Rect(x = cs[c].x, y = y, w = cs[c].w, h = 1), r)
-            let s = if on and cells and (c == st.col) then (if focused then style().reverse()
+            let s = if on and cells and (c == state.col) then (if focused then style().reverse()
                 else style().bold().underline())
                 else line
-            if on and cells and (c == st.col) then fill(mut f, clip, s)
+            if on and cells and (c == state.col) then fill(mut f, clip, s)
             put_in(mut f, cs[c].x, y, cell_of(rows[order[i]], c), s, clip)
         }
     }
@@ -2118,11 +2125,11 @@ pub fn grid(
 }
 
 // sorts by column c as cycle_sort says, the selected row staying the same row of the program's
-fn sort_by_col(st: *mut TableState, rows: *[Array(Str)], c: int, order: *mut Array(int)) {
-    let keep = if len(order) > 0 then order[clamp(st.sel, 0, len(order) - 1)] else -1
-    cycle_sort(mut st, c)
-    set *order = sorted_rows(rows, st)
-    for i, o in order { if o == keep then set st.sel = i }
+fn sort_by_col(state: *mut TableState, rows: *[Array(Str)], c: int, order: *mut Array(int)) {
+    let keep = if len(order) > 0 then order[clamp(state.sel, 0, len(order) - 1)] else -1
+    cycle_sort(mut state, c)
+    set *order = sorted_rows(rows, state)
+    for i, o in order { if o == keep then set state.sel = i }
 }
 
 // the keys and the mouse of list and table: head rows on top are not items, each item is ih rows. True on enter.
@@ -2400,45 +2407,48 @@ pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
 
 // ---- scrolling ----
 
-// How far a viewport is scrolled. Start with ScrollState(top = 0).
+// How far a viewport is scrolled. Start with scroll_state().
 pub struct ScrollState { pub top: int }
 
-// A view of total rows in r, from row st.top. Focused, up and down (k, j), pgup and pgdown (b, space), home and
+// A viewport's start: scrolled to the top.
+pub fn scroll_state() -> ScrollState { return ScrollState(top = 0) }
+
+// A view of total rows in r, from row state.top. Focused, up and down (k, j), pgup and pgdown (b, space), home and
 // end (g, G) scroll it, and the wheel over it does too. When the rows do not fit, a scrollbar takes r's right
-// column. Returns where the rows go: row i at y = inner.y + (i - st.top), for the rows inside it.
-pub fn viewport(f: *mut Frame, r: Rect, total: int, st: *mut ScrollState) -> Rect {
+// column. Returns where the rows go: row i at y = inner.y + (i - state.top), for the rows inside it.
+pub fn viewport(f: *mut Frame, r: Rect, total: int, state: *mut ScrollState) -> Rect {
     let focused = focusable(mut f, r)
     let page = max(r.h - 1, 1)
     if focused {
         if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
-            set st.top -= 1
+            set state.top -= 1
         } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
-            set st.top += 1
+            set state.top += 1
         } else if pressed(mut f, Key.PageUp) or pressed(mut f, Key.B) {
-            set st.top -= page
+            set state.top -= page
         } else if pressed(mut f, Key.PageDown) or pressed(mut f, Key.Space) {
-            set st.top += page
+            set state.top += page
         } else if pressed(mut f, Key.Home) or pressed(mut f, Key.G) {
-            set st.top = 0
+            set state.top = 0
         } else if pressed(mut f, Key.End) or pressed(mut f, Key.G, shift = true) {
-            set st.top = total
+            set state.top = total
         }
     }
-    set st.top += wheel(mut f, r) * 3
-    set st.top = clamp(st.top, 0, max(total - r.h, 0))
+    set state.top += wheel(mut f, r) * 3
+    set state.top = clamp(state.top, 0, max(total - r.h, 0))
     if total <= r.h then return r
-    scrollbar(mut f, r, st.top, total, r.h)
+    scrollbar(mut f, r, state.top, total, r.h)
     return Rect(x = r.x, y = r.y, w = max(r.w - 1, 0), h = r.h)
 }
 
 // s wrapped to r's width in a viewport: for help, a log, a preview. The scrollbar's column is left out of the
 // width when s does not fit.
-pub fn pager(f: *mut Frame, r: Rect, s: Str, st: *mut ScrollState, look: Style = style()) {
+pub fn pager(f: *mut Frame, r: Rect, s: Str, state: *mut ScrollState, st: Style = style()) {
     let mut lines = wrapped(s, r.w)
     if len(lines) > r.h then set lines = wrapped(s, r.w - 1)
-    let inner = viewport(mut f, r, len(lines), mut st)
-    for i in st.top..min(st.top + inner.h, len(lines)) {
-        put_in(mut f, inner.x, inner.y + (i - st.top), lines[i], look, inner)
+    let inner = viewport(mut f, r, len(lines), mut state)
+    for i in state.top..min(state.top + inner.h, len(lines)) {
+        put_in(mut f, inner.x, inner.y + (i - state.top), lines[i], st, inner)
     }
 }
 
@@ -2533,20 +2543,20 @@ pub fn log_state() -> LogState { return LogState(top = 0, follow = true, seen = 
 // The log in r, a line to a row, cut at r's right edge, in a viewport (so it scrolls like one: up and down, pgup, pgdown,
 // home, end, the wheel, a scrollbar). While at the end it follows new lines; scrolling up stops that, and getting
 // to the end again starts it.
-pub fn log_view(f: *mut Frame, r: Rect, l: *Log, st: *mut LogState, look: Style = style()) {
+pub fn log_view(f: *mut Frame, r: Rect, l: *Log, state: *mut LogState, st: Style = style()) {
     let n = log_len(l)
-    if not st.follow {
+    if not state.follow {
         // lines dropped off the front since the last frame move the others up
-        set st.top = max(st.top - (max(l.total - l.cap, 0) - max(st.seen - l.cap, 0)), 0)
+        set state.top = max(state.top - (max(l.total - l.cap, 0) - max(state.seen - l.cap, 0)), 0)
     }
-    set st.seen = l.total
-    if st.follow then set st.top = max(n - r.h, 0)
-    let mut sc = ScrollState(top = st.top)
+    set state.seen = l.total
+    if state.follow then set state.top = max(n - r.h, 0)
+    let mut sc = ScrollState(top = state.top)
     let inner = viewport(mut f, r, n, &mut sc)
-    set st.top = sc.top
-    set st.follow = sc.top >= max(n - r.h, 0)
-    for i in st.top..min(st.top + inner.h, n) {
-        put_in(mut f, inner.x, inner.y + (i - st.top), log_get(l, i), look, inner)
+    set state.top = sc.top
+    set state.follow = sc.top >= max(n - r.h, 0)
+    for i in state.top..min(state.top + inner.h, n) {
+        put_in(mut f, inner.x, inner.y + (i - state.top), log_get(l, i), st, inner)
     }
 }
 
@@ -3252,6 +3262,1544 @@ pub fn confirm(
     if r as Reply.Picked { return some(r.value == 0) }
     if r as Reply.Cancelled { return some(false) }
     return none
+}
+
+// ---- spinners ----
+
+// The look of a spinner: the frames it cycles through, at a speed that suits them.
+pub union Spinner { Line, Dot, MiniDot, Jump, Pulse, Points, Globe, Moon, Monkey, Meter, Hamburger, Ellipsis }
+
+// Every kind of Spinner in order, for a program that lists them.
+pub static SPINNERS: Array(Spinner) = [
+    Spinner.Line,
+    Spinner.Dot,
+    Spinner.MiniDot,
+    Spinner.Jump,
+    Spinner.Pulse,
+    Spinner.Points,
+    Spinner.Globe,
+    Spinner.Moon,
+    Spinner.Monkey,
+    Spinner.Meter,
+    Spinner.Hamburger,
+    Spinner.Ellipsis,
+]
+
+// the frames of a kind and how many a second it shows
+struct SpinFrames { frames: Array(Str), fps: f64 }
+
+// in the order of SPINNERS
+static SPIN_SETS: Array(SpinFrames) = [
+    SpinFrames(frames = ["|", "/", "-", "\\"], fps = 10.0),
+    SpinFrames(frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"], fps = 10.0),
+    SpinFrames(frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], fps = 12.0),
+    SpinFrames(frames = ["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"], fps = 10.0),
+    SpinFrames(frames = ["█", "▓", "▒", "░"], fps = 8.0),
+    SpinFrames(frames = ["∙∙∙", "●∙∙", "∙●∙", "∙∙●"], fps = 7.0),
+    SpinFrames(frames = ["🌍", "🌎", "🌏"], fps = 4.0),
+    SpinFrames(frames = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"], fps = 8.0),
+    SpinFrames(frames = ["🙈", "🙉", "🙊"], fps = 3.0),
+    SpinFrames(frames = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰", "▰▰▱", "▰▱▱", "▱▱▱"], fps = 7.0),
+    SpinFrames(frames = ["☱", "☲", "☴", "☲"], fps = 3.0),
+    SpinFrames(frames = ["", ".", "..", "..."], fps = 3.0),
+]
+
+fn spin_index(kind: Spinner) -> int {
+    return if kind as Spinner.{
+        Line      { 0 }
+        Dot       { 1 }
+        MiniDot   { 2 }
+        Jump      { 3 }
+        Pulse     { 4 }
+        Points    { 5 }
+        Globe     { 6 }
+        Moon      { 7 }
+        Monkey    { 8 }
+        Meter     { 9 }
+        Hamburger { 10 }
+        Ellipsis  { 11 }
+    }
+}
+
+// The frame kind shows at time t, in seconds (the program's clock, os::now()). The same t always gives the same frame.
+pub fn spinner_frame(kind: Spinner, t: f64) -> Str {
+    let sp = &SPIN_SETS[spin_index(kind)]
+    return sp.frames[int(max(t, 0.0) * sp.fps) % len(sp.frames)]
+}
+
+// The spinner's frame for time t at x, y: the x after it.
+pub fn spinner(f: *mut Frame, x: int, y: int, kind: Spinner, t: f64, st: Style = style()) -> int {
+    return put(mut f, x, y, spinner_frame(kind, t), st = st)
+}
+
+// ---- help line ----
+
+// Key and description pairs on r's first row, like "q quit • ? more". What does not fit is left out and the line ends
+// in "…". pairs is key, description, key, description...; keys are drawn in key, the rest in st. Returns the x after
+// the last thing drawn.
+pub fn help(f: *mut Frame, r: Rect, pairs: *[Str], st: Style = style().dim(), key: Style = style()) -> int {
+    let end = r.x + r.w
+    let mut at = r.x
+    let mut i = 0
+    while (i + 1) < len(pairs) {
+        let lead = if i > 0 then 3 else 0
+        let need = lead + str_width(pairs[i]) + 1 + str_width(pairs[i + 1])
+        let last = (i + 3) >= len(pairs)
+        // room for the "…" unless this is the last item
+        if ((at + need) + (if last then 0 else 2)) > end {
+            if (at + 1) <= end then set at = help_part(mut f, r, at, "…", st)
+            return at
+        }
+        if i > 0 then set at = help_part(mut f, r, at, " • ", st)
+        set at = help_part(mut f, r, at, pairs[i], key)
+        set at = help_part(mut f, r, at + 1, pairs[i + 1], st)
+        set i += 2
+    }
+    return at
+}
+
+// s at x on r's first row, cut to r: the x after it
+fn help_part(f: *mut Frame, r: Rect, x: int, s: Str, st: Style) -> int {
+    let room = (r.x + r.w) - x
+    if room <= 0 then return x
+    text(mut f, Rect(x = x, y = r.y, w = room, h = 1), s, st = st)
+    return x + min(str_width(s), room)
+}
+
+// ---- paginator ----
+
+// Where the program is among count pages (page is 0-based) on r's first row: a dot per page with the current one in
+// active and the rest in st, or with dots false "n/m" in st. The x after it.
+pub fn paginator(
+    f: *mut Frame,
+    r: Rect,
+    page: int,
+    count: int,
+    dots: bool = true,
+    st: Style = style().dim(),
+    active: Style = style().bold(),
+) -> int {
+    if (r.h <= 0) or (r.w <= 0) then return r.x
+    let row = Rect(x = r.x, y = r.y, w = r.w, h = 1)
+    let mut at = r.x
+    if not dots then return put_in(mut f, at, r.y, fmt(page + 1, "/", count), st, row)
+    for i in 0..count {
+        set at = put_in(mut f, at, r.y, if i == page then "•" else "○", if i == page then active else st, row)
+    }
+    return at
+}
+
+// ---- toast ----
+
+// A corner of an area.
+pub union Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+
+// A note in a corner of area for life seconds, age seconds after it was shown: the program counts age from its own
+// clock and stops calling when the toast is over. In the last fade seconds the text sinks into the box's color when
+// st has 24-bit colors for both, else the toast simply ends at life. True while it shows.
+pub fn toast(
+    f: *mut Frame,
+    area: Rect,
+    text: Str,
+    age: f64,
+    life: f64 = 2.0,
+    fade: f64 = 0.5,
+    corner: Corner = Corner.BottomRight,
+    st: Style = style().reverse(),
+) -> bool {
+    if (age < 0.0) or (age >= life) or (area.h <= 0) or (area.w <= 0) then return false
+    let w = min(str_width(text) + 2, area.w)
+    let right = (area.x + area.w) - w
+    let bottom = (area.y + area.h) - 1
+    let box = if corner as Corner.{
+        TopLeft     { Rect(x = area.x, y = area.y, w = w, h = 1) }
+        TopRight    { Rect(x = right, y = area.y, w = w, h = 1) }
+        BottomLeft  { Rect(x = area.x, y = bottom, w = w, h = 1) }
+        BottomRight { Rect(x = right, y = bottom, w = w, h = 1) }
+    }
+    let left = life - age
+    let mut cell = st
+    if (fade > 0.0) and (left < fade) and ((st.fg & RGB) != 0) and ((st.bg & RGB) != 0) {
+        set cell = st.fg(blend(st.bg, st.fg, left / fade))
+    }
+    fill(mut f, box, cell)
+    put_in(mut f, box.x + 1, box.y, text, cell, Rect(x = box.x + 1, y = box.y, w = max(box.w - 2, 0), h = 1))
+    return true
+}
+
+// ---- tree ----
+
+// One line of the tree. open only matters for a node that has children.
+pub struct Node { pub label: Str, pub depth: int, pub open: bool }
+
+// The selected node and the first row shown. sel is an index into the program's nodes array, closed branches
+// included; top counts the rows shown, so it is not. Start with tree_state().
+pub struct TreeState { pub sel: int, pub top: int }
+
+// A tree's start: the first node selected.
+pub fn tree_state() -> TreeState { return TreeState(sel = 0, top = 0) }
+
+// Does node i have children? The tree is a flat list in reading order: it does when the next node is deeper.
+fn has_kids(nodes: *[Node], i: int) -> bool {
+    return ((i + 1) < len(nodes)) and (nodes[i + 1].depth > nodes[i].depth)
+}
+
+// The indexes of the nodes shown: those with every ancestor open.
+fn shown_nodes(nodes: *[Node]) -> Array(int) {
+    let mut out = Array(int).with_cap(max(len(nodes), 1))
+    let mut i = 0
+    while i < len(nodes) {
+        push(&mut out, i)
+        if has_kids(nodes, i) and not nodes[i].open {
+            let d = nodes[i].depth
+            set i += 1
+            while (i < len(nodes)) and (nodes[i].depth > d) { set i += 1 }
+        } else {
+            set i += 1
+        }
+    }
+    return out
+}
+
+// The nodes in r, one a line, indented two cells a level, with ▸ and ▾ for closed and open ones. Focused: up and
+// down (k, j) move, right and l open (or go to the first child), left and h close (or go to the parent), enter
+// opens or closes, home, end, pgup and pgdown jump. A click selects, a click on the arrow also flips it, the
+// wheel moves the selection. True when enter is pressed on a node without children. The nodes belong to the
+// program; the widget flips `open` itself.
+pub fn tree(f: *mut Frame, r: Rect, nodes: *mut [Node], state: *mut TreeState) -> bool {
+    let focused = focusable(mut f, r)
+    if (r.w <= 0) or (r.h <= 0) then return false
+    let mut hit = false
+    let before = shown_nodes(nodes)
+    if len(before) == 0 {
+        set state.sel = 0
+        set state.top = 0
+        return false
+    }
+    set state.sel = clamp(state.sel, 0, len(nodes) - 1)
+    let mut pos = row_of_node(before, state.sel)
+    // reading the keys: pos moves, and `flip` says the node at the selection opens or closes
+    let mut flip = 0
+    let page = max(r.h - 1, 1)
+    if focused {
+        if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
+            set pos -= 1
+        } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
+            set pos += 1
+        } else if pressed(mut f, Key.Home) {
+            set pos = 0
+        } else if pressed(mut f, Key.End) {
+            set pos = len(before) - 1
+        } else if pressed(mut f, Key.PageUp) {
+            set pos -= page
+        } else if pressed(mut f, Key.PageDown) {
+            set pos += page
+        } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
+            if has_kids(nodes, state.sel) {
+                if nodes[state.sel].open then set pos += 1 else set flip = 1
+            }
+        } else if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
+            if has_kids(nodes, state.sel) and nodes[state.sel].open {
+                set flip = -1
+            } else {
+                let up = parent_of(nodes, state.sel)
+                if up >= 0 then set pos = row_of_node(before, up)
+            }
+        } else if pressed(mut f, Key.Enter) {
+            if has_kids(nodes, state.sel) then set flip = if nodes[state.sel].open then -1 else 1 else set hit = true
+        }
+    }
+    // clicked takes the event, which still holds where the click was
+    if clicked(mut f, r) {
+        if let e = f.event {
+            if e as Event.Mouse {
+                let p = state.top + (e.y - r.y)
+                if p < len(before) {
+                    set pos = p
+                    let i = before[p]
+                    if has_kids(nodes, i) and
+                        (e.x < (r.x + (2 * nodes[i].depth) + 2)) then set nodes[i].open = not nodes[i].open
+                }
+            }
+        }
+    } else {
+        set pos += wheel(mut f, r)
+    }
+    set pos = clamp(pos, 0, len(before) - 1)
+    set state.sel = before[pos]
+    if flip != 0 then set nodes[state.sel].open = flip > 0
+    // opening or closing changes what is shown
+    let rows = shown_nodes(nodes)
+    set pos = row_of_node(rows, state.sel)
+    set state.sel = rows[pos]
+    let more = len(rows) > r.h
+    let width = if more then r.w - 1 else r.w
+    set state.top = clamp(state.top, 0, max(len(rows) - r.h, 0))
+    if pos < state.top then set state.top = pos
+    if pos >= (state.top + r.h) then set state.top = (pos - r.h) + 1
+    for k in state.top..min(state.top + r.h, len(rows)) {
+        let i = rows[k]
+        let n = nodes[i]
+        let row = Rect(x = r.x, y = r.y + (k - state.top), w = width, h = 1)
+        let st = if i == state.sel then (if focused then style().reverse() else style().bold()) else style()
+        if i == state.sel then fill(mut f, row, st)
+        let x = row.x + (2 * n.depth)
+        let mark = if has_kids(nodes, i) then (if n.open then "▾ " else "▸ ") else "  "
+        let cell = Rect(x = x, y = row.y, w = max((row.x + row.w) - x, 0), h = 1)
+        text(mut f, cell, fmt(mark, n.label), st = st)
+    }
+    if more then scrollbar(mut f, r, state.top, len(rows), r.h)
+    return hit
+}
+
+// where node i is among the shown ones: the last shown node at or before it, which is its closed ancestor when i
+// itself is hidden
+fn row_of_node(rows: *[int], i: int) -> int {
+    let mut at = 0
+    for k, v in rows { if v <= i then set at = k }
+    return at
+}
+
+// the nearest node before i that is shallower, or -1
+fn parent_of(nodes: *[Node], i: int) -> int {
+    let mut k = i - 1
+    while k >= 0 {
+        if nodes[k].depth < nodes[i].depth then return k
+        set k -= 1
+    }
+    return -1
+}
+
+// ---- file picker ----
+
+// A folder being browsed: where it is, the selection in it, and the extension files must have. Make one with
+// file_state(). The folder and its listing are kept in the state itself, so a frame's strings are fine to pass in; the
+// listing is read when the folder changes (or file_refresh), and file_close gives its memory back.
+pub struct FileState {
+    dir: String,
+    // the entries, one a line: "../", then folders with a trailing "/", then files. Memory outside the arenas.
+    listing:    Str,
+    pub list:   ListState,
+    pub ext:    Str,
+    pub hidden: bool,
+}
+
+// A picker in folder dir (up to 1000 bytes) showing the files that end in ext (".pmr"; "" shows all). Names that
+// start with a dot are hidden unless hidden is set. ext must outlive the state: a literal is fine.
+pub fn file_state(dir: Str, ext: Str = "", hidden: bool = false) -> FileState {
+    let mut state = FileState(
+        dir     = String.with_cap(1000),
+        listing = "",
+        list    = list_state(),
+        ext     = ext,
+        hidden  = hidden,
+    )
+    file_go(&mut state, dir)
+    return state
+}
+
+// The folder the picker is in.
+pub fn file_dir(state: *FileState) -> Str { return state.dir.as_str() }
+
+// Moves the picker to folder dir and reads it.
+pub fn file_go(state: *mut FileState, dir: Str) {
+    (&mut state.dir).clear()
+    (&mut state.dir).push_str(utf8::truncate(path::clean(dir), 1000))
+    set state.list = list_state()
+    file_refresh(mut state)
+}
+
+// Reads the folder again, for a program that knows files came or went. The selection stays where it is.
+pub fn file_refresh(state: *mut FileState) {
+    let dir = state.dir.as_str()
+    let mut out = String.with_cap(256)
+    if path::clean(dir) != "/" then (&mut out).push_str("../\n")
+    // a folder that cannot be read still lets the picker go up
+    let list = os::read_dir(dir) orelse e {
+        file_store(mut state, "../\n")
+        return
+    }
+    for pass in 0..2 {
+        for d in list {
+            if d.is_dir != (pass == 0) then continue
+            if (not state.hidden) and d.name.starts_with(".") then continue
+            if (not d.is_dir) and (len(state.ext) > 0) and (path::ext(d.name) != state.ext) then continue
+            // a name with a line break would split in two
+            if has_newline(d.name) then continue
+            (&mut out).push_str(d.name)
+            (&mut out).push_str(if d.is_dir then "/\n" else "\n")
+        }
+    }
+    file_store(mut state, out.as_str())
+}
+
+// the listing copied to memory outside the arenas, the old one freed
+fn file_store(state: *mut FileState, listing: Str) {
+    file_forget(mut state)
+    if listing.len() == 0 then return
+    let mut buf = bytes(listing.len())
+    for i in 0..listing.len() { set buf[i] = listing.as_bytes()[i] }
+    set state.listing = Str.from_bytes(buf)
+}
+
+fn has_newline(s: Str) -> bool {
+    for b in s.as_bytes() { if b == c'\n' then return true }
+    return false
+}
+
+// Gives the listing's memory back.
+pub fn file_close(state: *mut FileState) {
+    file_forget(mut state)
+}
+
+fn file_forget(state: *mut FileState) {
+    if state.listing.len() > 0 then sys_free(state.listing.ptr())
+    set state.listing = ""
+}
+
+// the folder above dir: "a/b" is "a", "/" stays "/", "a" is "."
+fn file_above(dir: Str) -> Str { return path::clean(path::join(dir, "..")) }
+
+// The folder's entries in r under a line with its path. Focused: the list's keys move, enter or right (l) goes into
+// a folder or picks a file, left (h) and backspace go up. Clicking an entry selects it. The picked file's path
+// comes back once, in the current arena: copy it to keep it.
+pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
+    if (r.h < 2) or (r.w <= 0) then return none
+    let parts = rows(r, [Size.Len(1), Size.Fill(1)])
+    text(mut f, parts[0], state.dir.as_str(), st = style().bold())
+    let mut n = 0
+    for part in split_byte(state.listing, c'\n') { if part.len() > 0 then set n += 1 }
+    let mut names = Array(Str).with_cap(max(n, 1))
+    for part in split_byte(state.listing, c'\n') { if part.len() > 0 then push(&mut names, part) }
+    let focused = next_focused(f, parts[1])
+    let entered = list(mut f, parts[1], names, &mut state.list)
+    if n == 0 then return none
+    let mut open_it = entered
+    if focused {
+        if pressed(mut f, Key.Left) or pressed(mut f, Key.H) or pressed(mut f, Key.Backspace) {
+            file_go(mut state, file_above(state.dir.as_str()))
+            again(mut f)
+            return none
+        }
+        if pressed(mut f, Key.Right) or pressed(mut f, Key.L) then set open_it = true
+    }
+    if not open_it then return none
+    let name = names[clamp(state.list.sel, 0, n - 1)]
+    if name == "../" {
+        file_go(mut state, file_above(state.dir.as_str()))
+        again(mut f)
+        return none
+    }
+    // folders end in "/"
+    if name.ends_with("/") {
+        file_go(mut state, path::join(state.dir.as_str(), name.slice(0, name.len() - 1)))
+        again(mut f)
+        return none
+    }
+    return some(path::join(state.dir.as_str(), name))
+}
+
+// ---- calendar ----
+
+// The selected day, whose month is the one shown. Make one with calendar_state(day).
+pub struct CalendarState { pub sel: time::Date }
+
+// A calendar's start: day selected.
+pub fn calendar_state(day: time::Date) -> CalendarState { return CalendarState(sel = day) }
+
+// "January" to "December" for month 1 to 12.
+fn month_name(month: int) -> Str {
+    let names = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ]
+    return names[clamp(month, 1, 12) - 1]
+}
+
+// A month in r: a header with the month and year between ‹ and ›, the weekday names and the days, 20 cells wide
+// and up to 8 rows, in the middle of r. The day today is bold and underlined, the selected one reversed. Focused: the
+// arrows (h j k l) move the selection by a day or a week, pgup and pgdown by a month, t goes to today, enter
+// says true. A click selects a day, a click on ‹ or › changes the month. With monday_first, weeks start on Monday.
+// st is the base style of all of it.
+pub fn calendar(
+    f: *mut Frame,
+    r: Rect,
+    state: *mut CalendarState,
+    today: time::Date,
+    monday_first: bool = false,
+    st: Style = style(),
+) -> bool {
+    let focused = focusable(mut f, r)
+    let mut hit = false
+    if focused {
+        if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
+            set state.sel = time::add_days(state.sel, -1)
+        } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
+            set state.sel = time::add_days(state.sel, 1)
+        } else if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
+            set state.sel = time::add_days(state.sel, -7)
+        } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
+            set state.sel = time::add_days(state.sel, 7)
+        } else if pressed(mut f, Key.PageUp) {
+            set state.sel = time::add_months(state.sel, -1)
+        } else if pressed(mut f, Key.PageDown) {
+            set state.sel = time::add_months(state.sel, 1)
+        } else if pressed(mut f, Key.T) {
+            set state.sel = today
+        } else if pressed(mut f, Key.Enter) {
+            set hit = true
+        }
+    }
+    let w = 20
+    let ox = r.x + max((r.w - w) / 2, 0)
+    // the first cell of the month, counted from the week's first day
+    let mut lead = (time::weekday(time::date(state.sel.year, state.sel.month, 1)) + (if monday_first then 6 else 0)) % 7
+    let mut days = time::days_in_month(state.sel.year, state.sel.month)
+    let prev = Rect(x = ox, y = r.y, w = 1, h = 1)
+    let next = Rect(x = (ox + w) - 1, y = r.y, w = 1, h = 1)
+    if clicked(mut f, prev) {
+        set state.sel = time::add_months(state.sel, -1)
+    } else if clicked(mut f, next) {
+        set state.sel = time::add_months(state.sel, 1)
+    } else {
+        for d in 1..(days + 1) {
+            let cell = Rect(x = ox + ((((lead + d) - 1) % 7) * 3), y = r.y + 2 + (((lead + d) - 1) / 7), w = 2, h = 1)
+            if clicked(mut f, cell) then set state.sel = time::date(state.sel.year, state.sel.month, d)
+        }
+    }
+    // a click may have moved the month
+    set lead = (time::weekday(time::date(state.sel.year, state.sel.month, 1)) + (if monday_first then 6 else 0)) % 7
+    set days = time::days_in_month(state.sel.year, state.sel.month)
+    put(mut f, prev.x, r.y, "‹", st = st)
+    put(mut f, next.x, r.y, "›", st = st)
+    let title = fmt(month_name(state.sel.month), " ", state.sel.year)
+    text(mut f, Rect(x = ox + 2, y = r.y, w = w - 4, h = 1), title, st = st.bold(), align = Align.Center)
+    let names = if monday_first then ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        else ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+    for i in 0..7 { put(mut f, ox + (i * 3), r.y + 1, names[i], st = st.dim()) }
+    for d in 1..(days + 1) {
+        let at = (lead + d) - 1
+        let cell = Rect(x = ox + ((at % 7) * 3), y = r.y + 2 + (at / 7), w = 2, h = 1)
+        let day = time::date(state.sel.year, state.sel.month, d)
+        let mut cst = st
+        if day == today then set cst = st.bold().underline()
+        if day == state.sel then set cst = if focused then cst.reverse().bold() else cst.reverse()
+        text(mut f, cell, fmt(d), st = cst, align = Align.Right)
+    }
+    return hit
+}
+
+// ---- canvas ----
+
+// A surface of dots, 2 across and 4 down in every cell, drawn with braille characters. x grows to the right and y
+// downwards from the top left dot. w and h count cells, dots_w and dots_h dots. A cell has one style: the last one
+// plotted in it.
+pub struct Canvas { pub w: int, pub h: int, pub dots_w: int, pub dots_h: int, bits: Array(u8), styles: Array(Style) }
+
+// An empty canvas w by h cells, that is 2w by 4h dots. Everything it needs comes from the current arena.
+pub fn canvas(w: int, h: int) -> Canvas {
+    let cw = max(w, 0)
+    let ch = max(h, 0)
+    return Canvas(
+        w      = cw,
+        h      = ch,
+        dots_w = cw * 2,
+        dots_h = ch * 4,
+        bits   = Array(u8).with_len(cw * ch),
+        styles = Array(Style).with_len(cw * ch),
+    )
+}
+
+// Every dot off.
+pub fn clear_canvas(c: *mut Canvas) {
+    for i in 0..len(c.bits) {
+        set c.bits[i] = 0
+        set c.styles[i] = style()
+    }
+}
+
+// The braille bit of the dot dx, dy inside a cell (dx 0..1, dy 0..3).
+fn braille_bit(dx: int, dy: int) -> int {
+    let base = if dx == 0 then 1 else 8
+    return if dy < 3 then base << dy else if dx == 0 then 0x40 else 0x80
+}
+
+// Turns the dot x, y on in st (where st has no color, the style given to draw_canvas shows). Outside the canvas
+// nothing happens.
+pub fn plot(c: *mut Canvas, x: int, y: int, st: Style = style()) {
+    if (x < 0) or (y < 0) or (x >= c.dots_w) or (y >= c.dots_h) then return
+    let i = ((y / 4) * c.w) + (x / 2)
+    set c.bits[i] = c.bits[i] | u8(braille_bit(x % 2, y % 4))
+    set c.styles[i] = st
+}
+
+// Is the dot x, y on?
+pub fn plotted(c: *Canvas, x: int, y: int) -> bool {
+    if (x < 0) or (y < 0) or (x >= c.dots_w) or (y >= c.dots_h) then return false
+    return (int(c.bits[((y / 4) * c.w) + (x / 2)]) & braille_bit(x % 2, y % 4)) != 0
+}
+
+// A line of dots from x0, y0 to x1, y1, ends included.
+pub fn plot_line(c: *mut Canvas, x0: int, y0: int, x1: int, y1: int, st: Style = style()) {
+    let dx = abs(x1 - x0)
+    let dy = 0 - abs(y1 - y0)
+    let sx = if x0 < x1 then 1 else -1
+    let sy = if y0 < y1 then 1 else -1
+    let mut err = dx + dy
+    let mut x = x0
+    let mut y = y0
+    loop {
+        plot(mut c, x, y, st = st)
+        if (x == x1) and (y == y1) then break
+        let e2 = 2 * err
+        if e2 >= dy {
+            set err += dy
+            set x += sx
+        }
+        if e2 <= dx {
+            set err += dx
+            set y += sy
+        }
+    }
+}
+
+// The rectangle w by h dots with its corner at x, y: the outline, or with fill all of it.
+pub fn plot_rect(c: *mut Canvas, x: int, y: int, w: int, h: int, fill: bool = false, st: Style = style()) {
+    if (w <= 0) or (h <= 0) then return
+    if fill {
+        for j in y..(y + h) {
+            for i in x..(x + w) { plot(mut c, i, j, st = st) }
+        }
+        return
+    }
+    plot_line(mut c, x, y, (x + w) - 1, y, st = st)
+    plot_line(mut c, x, (y + h) - 1, (x + w) - 1, (y + h) - 1, st = st)
+    plot_line(mut c, x, y, x, (y + h) - 1, st = st)
+    plot_line(mut c, (x + w) - 1, y, (x + w) - 1, (y + h) - 1, st = st)
+}
+
+// The outline of a circle of radius r dots around cx, cy.
+pub fn plot_circle(c: *mut Canvas, cx: int, cy: int, r: int, st: Style = style()) {
+    if r < 0 then return
+    let mut x = r
+    let mut y = 0
+    let mut err = 1 - r
+    while x >= y {
+        plot(mut c, cx + x, cy + y, st = st)
+        plot(mut c, cx - x, cy + y, st = st)
+        plot(mut c, cx + x, cy - y, st = st)
+        plot(mut c, cx - x, cy - y, st = st)
+        plot(mut c, cx + y, cy + x, st = st)
+        plot(mut c, cx - y, cy + x, st = st)
+        plot(mut c, cx + y, cy - x, st = st)
+        plot(mut c, cx - y, cy - x, st = st)
+        set y += 1
+        if err < 0 {
+            set err += (2 * y) + 1
+        } else {
+            set x -= 1
+            set err += (2 * (y - x)) + 1
+        }
+    }
+}
+
+// Draws the canvas with its top left cell at r's, cut to r. A cell with no dots is left alone. Dots take their own
+// style over st.
+pub fn draw_canvas(f: *mut Frame, r: Rect, c: *Canvas, st: Style = style()) {
+    for j in 0..min(c.h, r.h) {
+        for i in 0..min(c.w, r.w) {
+            let k = (j * c.w) + i
+            let b = int(c.bits[k])
+            if b == 0 then continue
+            put(mut f, r.x + i, r.y + j, utf8::to_str(u32(0x2800 + b)), st = mixed(st, c.styles[k]))
+        }
+    }
+}
+
+// ---- bar charts ----
+
+// One bar: its label under it, its value above it, and its style over the chart's.
+pub struct Bar { pub label: Str, pub value: f64, pub st: Style }
+
+// Bars that stand together under one label.
+pub struct BarGroup { pub label: Str, pub bars: Array(Bar) }
+
+// Bars side by side in r, each bar_w cells wide with gap cells between. They grow from r's bottom, a label under
+// each, the value on top; the tallest value (or max_value, when set) fills the height. Eighth blocks make the
+// tops finer than a row. Bars that do not fit are left out.
+pub fn bar_chart(
+    f: *mut Frame,
+    r: Rect,
+    bars: *[Bar],
+    bar_w: int = 3,
+    gap: int = 1,
+    max_value: f64 = 0.0,
+    st: Style = style(),
+) {
+    let mut one = Array(Bar).with_cap(max(len(bars), 1))
+    for b in bars { push(&mut one, b) }
+    draw_bars(mut f, r, [BarGroup(label = "", bars = one)], bar_w, gap, 0, max_value, st, false)
+}
+
+// Groups of bars, each group with its label under its bars and group_gap cells between groups.
+pub fn group_chart(
+    f: *mut Frame,
+    r: Rect,
+    groups: *[BarGroup],
+    bar_w: int = 3,
+    gap: int = 1,
+    group_gap: int = 3,
+    max_value: f64 = 0.0,
+    st: Style = style(),
+) {
+    draw_bars(mut f, r, groups, bar_w, gap, group_gap, max_value, st, true)
+}
+
+// the lower blocks, 1 to 8 eighths
+fn eighth(n: int) -> Str {
+    if n <= 0 then return " "
+    if n == 1 then return "▁"
+    if n == 2 then return "▂"
+    if n == 3 then return "▃"
+    if n == 4 then return "▄"
+    if n == 5 then return "▅"
+    if n == 6 then return "▆"
+    if n == 7 then return "▇"
+    return "█"
+}
+
+fn draw_bars(
+    f: *mut Frame,
+    r: Rect,
+    groups: *[BarGroup],
+    bar_w: int,
+    gap: int,
+    group_gap: int,
+    max_value: f64,
+    st: Style,
+    labelled: bool,
+) {
+    // from the top: the value row, the bars, the bars' labels, and the groups' labels
+    let ah = r.h - (if labelled then 2 else 1)
+    if (ah < 2) or (r.w <= 0) or (bar_w <= 0) then return
+    let mut top = max_value
+    if top <= 0.0 {
+        for g in groups { for b in g.bars { set top = max(top, b.value) } }
+    }
+    if top <= 0.0 then set top = 1.0
+    let eighths = (ah - 1) * 8
+    let base = (r.y + ah) - 1
+    let mut x = r.x
+    for gi, g in groups {
+        let start = x
+        for bi, b in g.bars {
+            if (x + bar_w) > (r.x + r.w) then return
+            let h = int(round((clamp(b.value, 0.0, top) / top) * f64(eighths)))
+            let bst = mixed(st, b.st)
+            for row in 0..(h / 8) {
+                for i in 0..bar_w { put(mut f, x + i, base - row, "█", st = bst) }
+            }
+            if (h % 8) > 0 {
+                for i in 0..bar_w { put(mut f, x + i, base - (h / 8), eighth(h % 8), st = bst) }
+            }
+            // the value sits on the row above the bar and may reach into the gap
+            let vy = base - ((h + 7) / 8)
+            let vw = bar_w + (if bi < (len(g.bars) - 1) then gap else 0)
+            text(mut f, Rect(x = x, y = vy, w = vw, h = 1), number_text(b.value), st = bst, align = Align.Center)
+            text(mut f, Rect(x = x, y = base + 1, w = bar_w + gap, h = 1), b.label, st = st.dim(), align = Align.Center)
+            set x += bar_w + gap
+        }
+        if labelled {
+            let span = Rect(x = start, y = base + 2, w = max((x - gap) - start, 0), h = 1)
+            text(mut f, span, g.label, st = st.bold(), align = Align.Center)
+        }
+        if gi < (len(groups) - 1) then set x += group_gap - gap
+    }
+}
+
+// A number as short text: 12, 0.5, 3.25.
+fn number_text(v: f64) -> Str {
+    if abs(v - round(v)) < 0.000001 then return fmt(int(round(v)))
+    if abs((v * 10.0) - round(v * 10.0)) < 0.0001 then return fmt(fixed(v, 1))
+    return fmt(fixed(v, 2))
+}
+
+// ---- line and scatter charts ----
+
+// A point of a dataset.
+pub struct Point { pub x: f64, pub y: f64 }
+
+// How a dataset is drawn: its points joined by lines, or each one alone.
+pub union ChartKind { Line, Scatter }
+
+// Points drawn in one style, named in the legend.
+pub struct Dataset { pub name: Str, pub points: Array(Point), pub st: Style, pub kind: ChartKind }
+
+// An axis: the range it shows, a title, and labels spread evenly from min to max. With no labels it shows min and
+// max.
+pub struct Axis { pub title: Str, pub min: f64, pub max: f64, pub labels: Array(Str) }
+
+// An axis from min to max with no title and the default labels.
+pub fn axis(min: f64, max: f64) -> Axis {
+    return Axis(title = "", min = min, max = max, labels = Array(Str).with_cap(2))
+}
+
+// Datasets in r on the axes x and y. The y axis' labels are on the left, the x axis' under the plot, braille dots
+// in between; later datasets draw over earlier ones. The first row has the y title and the legend (when legend is
+// set and a dataset has a name); an x title takes the last row.
+pub fn line_chart(
+    f: *mut Frame,
+    r: Rect,
+    data: *[Dataset],
+    x: *Axis,
+    y: *Axis,
+    legend: bool = true,
+    st: Style = style(),
+) {
+    let ylabels = axis_labels(y)
+    let xlabels = axis_labels(x)
+    let mut yw = 0
+    for s in ylabels { set yw = max(yw, str_width(s)) }
+    let named = legend and any_named(data)
+    let head = if (len(y.title) > 0) or named then 1 else 0
+    let foot = if len(x.title) > 0 then 3 else 2
+    let plot_r = Rect(x = r.x + yw + 1, y = r.y + head, w = r.w - yw - 1, h = r.h - head - foot)
+    if (plot_r.w < 2) or (plot_r.h < 2) then return
+    let axis_st = st.dim()
+    // the axis lines and their ticks
+    let axis_y = plot_r.y + plot_r.h
+    for j in 0..plot_r.h { put(mut f, plot_r.x - 1, plot_r.y + j, "│", st = axis_st) }
+    put(mut f, plot_r.x - 1, axis_y, "└", st = axis_st)
+    for i in 0..plot_r.w { put(mut f, plot_r.x + i, axis_y, "─", st = axis_st) }
+    let n = len(ylabels)
+    for i in 0..n {
+        let k = if n > 1 then f64(i) / f64(n - 1) else 0.0
+        let row = plot_r.y + int(round((1.0 - k) * f64(plot_r.h - 1)))
+        put(mut f, plot_r.x - 1, row, "┤", st = axis_st)
+        text(mut f, Rect(x = r.x, y = row, w = yw, h = 1), ylabels[i], st = st, align = Align.Right)
+    }
+    let m = len(xlabels)
+    for i in 0..m {
+        let k = if m > 1 then f64(i) / f64(m - 1) else 0.0
+        let col = plot_r.x + int(round(k * f64(plot_r.w - 1)))
+        put(mut f, col, axis_y, "┬", st = axis_st)
+        let wl = str_width(xlabels[i])
+        let at = if i == 0 then col else if i == (m - 1) then (col - wl) + 1 else col - (wl / 2)
+        text(mut f, Rect(x = at, y = axis_y + 1, w = wl, h = 1), xlabels[i], st = st)
+    }
+    if len(x.title) > 0 {
+        let box = Rect(x = plot_r.x, y = axis_y + 2, w = plot_r.w, h = 1)
+        text(mut f, box, x.title, st = st.bold(), align = Align.Center)
+    }
+    if head > 0 {
+        text(mut f, Rect(x = r.x, y = r.y, w = r.w, h = 1), y.title, st = st.bold())
+        if named {
+            // the legend, right aligned on the first row
+            let mut total = 0
+            for d in data { if len(d.name) > 0 then set total += str_width(d.name) + 3 }
+            let mut at = max((r.x + r.w) - total, r.x + str_width(y.title) + 1)
+            for d in data {
+                if len(d.name) == 0 then continue
+                set at = put(mut f, at, r.y, "●", st = mixed(st, d.st))
+                set at = put(mut f, at + 1, r.y, d.name, st = st) + 1
+            }
+        }
+    }
+    // the dots
+    let mut cv = canvas(plot_r.w, plot_r.h)
+    let dw = cv.dots_w - 1
+    let dh = cv.dots_h - 1
+    let xr = max(x.max - x.min, 0.000001)
+    let yr = max(y.max - y.min, 0.000001)
+    for d in data {
+        let mut have = false
+        let mut px = 0
+        let mut py = 0
+        for p in d.points {
+            // far outside points are kept finite, the canvas drops what falls off it
+            let nx = clamp(((p.x - x.min) / xr) * f64(dw), -100000.0, 100000.0)
+            let ny = clamp((1.0 - ((p.y - y.min) / yr)) * f64(dh), -100000.0, 100000.0)
+            let cx = int(round(nx))
+            let cy = int(round(ny))
+            if d.kind as ChartKind.{
+                Line {
+                    if have {
+                        plot_line(&mut cv, px, py, cx, cy, st = d.st)
+                    } else {
+                        plot(&mut cv, cx, cy, st = d.st)
+                    }
+                }
+                Scatter { plot(&mut cv, cx, cy, st = d.st) }
+            }
+            set have = true
+            set px = cx
+            set py = cy
+        }
+    }
+    draw_canvas(mut f, plot_r, &cv, st = st)
+}
+
+fn any_named(data: *[Dataset]) -> bool {
+    for d in data { if len(d.name) > 0 then return true }
+    return false
+}
+
+// the axis' labels, or its two ends
+fn axis_labels(a: *Axis) -> Array(Str) {
+    if len(a.labels) > 0 then return copy(a.labels)
+    return [number_text(a.min), number_text(a.max)]
+}
+
+// ---- line gauge ----
+
+// A one-line progress bar: the label, then a heavy line filled to ratio in st and a thin one for the rest in unfilled.
+// The label sits left of the line.
+pub fn line_gauge(
+    f: *mut Frame,
+    r: Rect,
+    ratio: f64,
+    label: Str = "",
+    st: Style = style().fg(GREEN),
+    unfilled: Style = style().dim(),
+) {
+    if (r.w <= 0) or (r.h <= 0) then return
+    let k = clamp(ratio, 0.0, 1.0)
+    let lw = if len(label) > 0 then str_width(label) + 1 else 0
+    let w = r.w - lw
+    if lw > 0 then text(mut f, r, label)
+    if w <= 0 then return
+    let full = int(round(k * f64(w)))
+    for i in 0..w {
+        if i < full {
+            put(mut f, r.x + lw + i, r.y, "━", st = st)
+        } else {
+            put(mut f, r.x + lw + i, r.y, "─", st = unfilled)
+        }
+    }
+}
+
+// ---- big text ----
+
+// The rows a line of big text takes. A glyph is 5 by 7 dots drawn with half blocks, so 5 cells wide and 4 rows high,
+// with one empty column between letters. A to Z (lower case too), 0 to 9, space and most punctuation are there;
+// anything else, a character beyond ASCII too, shows as ?.
+pub static BIG_TEXT_H = 4
+
+// The font. A glyph is its character on a line, then 7 rows of 5 dots, # on and . off. The text begins with a
+// line break, so every character is found as "\nX\n".
+static BIG_FONT = """
+
+A
+.###.
+#...#
+#...#
+#####
+#...#
+#...#
+#...#
+B
+####.
+#...#
+#...#
+####.
+#...#
+#...#
+####.
+C
+.###.
+#...#
+#....
+#....
+#....
+#...#
+.###.
+D
+####.
+#...#
+#...#
+#...#
+#...#
+#...#
+####.
+E
+#####
+#....
+#....
+####.
+#....
+#....
+#####
+F
+#####
+#....
+#....
+####.
+#....
+#....
+#....
+G
+.###.
+#...#
+#....
+#.###
+#...#
+#...#
+.####
+H
+#...#
+#...#
+#...#
+#####
+#...#
+#...#
+#...#
+I
+.###.
+..#..
+..#..
+..#..
+..#..
+..#..
+.###.
+J
+..###
+...#.
+...#.
+...#.
+...#.
+#..#.
+.##..
+K
+#...#
+#..#.
+#.#..
+##...
+#.#..
+#..#.
+#...#
+L
+#....
+#....
+#....
+#....
+#....
+#....
+#####
+M
+#...#
+##.##
+#.#.#
+#.#.#
+#...#
+#...#
+#...#
+N
+#...#
+##..#
+##..#
+#.#.#
+#..##
+#..##
+#...#
+O
+.###.
+#...#
+#...#
+#...#
+#...#
+#...#
+.###.
+P
+####.
+#...#
+#...#
+####.
+#....
+#....
+#....
+Q
+.###.
+#...#
+#...#
+#...#
+#.#.#
+#..#.
+.##.#
+R
+####.
+#...#
+#...#
+####.
+#.#..
+#..#.
+#...#
+S
+.####
+#....
+#....
+.###.
+....#
+....#
+####.
+T
+#####
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+U
+#...#
+#...#
+#...#
+#...#
+#...#
+#...#
+.###.
+V
+#...#
+#...#
+#...#
+#...#
+#...#
+.#.#.
+..#..
+W
+#...#
+#...#
+#...#
+#.#.#
+#.#.#
+##.##
+#...#
+X
+#...#
+#...#
+.#.#.
+..#..
+.#.#.
+#...#
+#...#
+Y
+#...#
+#...#
+.#.#.
+..#..
+..#..
+..#..
+..#..
+Z
+#####
+....#
+...#.
+..#..
+.#...
+#....
+#####
+0
+.###.
+#...#
+#..##
+#.#.#
+##..#
+#...#
+.###.
+1
+..#..
+.##..
+..#..
+..#..
+..#..
+..#..
+.###.
+2
+.###.
+#...#
+....#
+...#.
+..#..
+.#...
+#####
+3
+####.
+....#
+....#
+.###.
+....#
+....#
+####.
+4
+...#.
+..##.
+.#.#.
+#..#.
+#####
+...#.
+...#.
+5
+#####
+#....
+####.
+....#
+....#
+#...#
+.###.
+6
+..##.
+.#...
+#....
+####.
+#...#
+#...#
+.###.
+7
+#####
+....#
+...#.
+..#..
+.#...
+.#...
+.#...
+8
+.###.
+#...#
+#...#
+.###.
+#...#
+#...#
+.###.
+9
+.###.
+#...#
+#...#
+.####
+....#
+...#.
+.##..
+.
+.....
+.....
+.....
+.....
+.....
+.##..
+.##..
+,
+.....
+.....
+.....
+.....
+.##..
+.##..
+.#...
+:
+.....
+.##..
+.##..
+.....
+.##..
+.##..
+.....
+;
+.....
+.##..
+.##..
+.....
+.##..
+.##..
+.#...
+!
+..#..
+..#..
+..#..
+..#..
+..#..
+.....
+..#..
+?
+.###.
+#...#
+....#
+...#.
+..#..
+.....
+..#..
+-
+.....
+.....
+.....
+#####
+.....
+.....
+.....
++
+.....
+..#..
+..#..
+#####
+..#..
+..#..
+.....
+=
+.....
+.....
+#####
+.....
+#####
+.....
+.....
+*
+.....
+#.#.#
+.###.
+#####
+.###.
+#.#.#
+.....
+/
+....#
+....#
+...#.
+..#..
+.#...
+#....
+#....
+\
+#....
+#....
+.#...
+..#..
+...#.
+....#
+....#
+(
+...#.
+..#..
+.#...
+.#...
+.#...
+..#..
+...#.
+)
+.#...
+..#..
+...#.
+...#.
+...#.
+..#..
+.#...
+[
+.###.
+.#...
+.#...
+.#...
+.#...
+.#...
+.###.
+]
+.###.
+...#.
+...#.
+...#.
+...#.
+...#.
+.###.
+<
+...#.
+..#..
+.#...
+#....
+.#...
+..#..
+...#.
+>
+.#...
+..#..
+...#.
+....#
+...#.
+..#..
+.#...
+'
+..#..
+..#..
+.#...
+.....
+.....
+.....
+.....
+"
+.#.#.
+.#.#.
+.#.#.
+.....
+.....
+.....
+.....
+_
+.....
+.....
+.....
+.....
+.....
+.....
+#####
+%
+##..#
+##..#
+...#.
+..#..
+.#...
+#..##
+#..##
+#
+.#.#.
+.#.#.
+#####
+.#.#.
+#####
+.#.#.
+.#.#.
+@
+.###.
+#...#
+#.###
+#.#.#
+#.###
+#....
+.####
+&
+.##..
+#..#.
+#.#..
+.#...
+#.#.#
+#..#.
+.##.#
+$
+..#..
+.####
+#.#..
+.###.
+..#.#
+####.
+..#..
+|
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+..#..
+^
+..#..
+.#.#.
+#...#
+.....
+.....
+.....
+.....
+~
+.....
+.....
+.##.#
+#.##.
+.....
+.....
+.....
+`
+.#...
+..#..
+.....
+.....
+.....
+.....
+.....
+"""
+
+// where the rows of c's glyph begin in BIG_FONT: the 7 rows follow, each 5 dots and a line break. A character with
+// no glyph shows as ?.
+fn big_glyph(c: u8) -> int {
+    let b = BIG_FONT.as_bytes()
+    let up = if (c >= c'a') and (c <= c'z') then c - 32 else c
+    let want = if (up < 33) or (up > 126) then c'?' else up
+    let mut i = 0
+    while (i + 2) < len(b) {
+        if (b[i] == c'\n') and (b[i + 2] == c'\n') and (b[i + 1] == want) then return i + 3
+        set i += 1
+    }
+    return big_glyph(c'?')
+}
+
+// is the dot at column x, row y (0 to 6) of the glyph on? Row 7 does not exist: it is the bottom half of the last
+// cell row.
+fn big_dot(at: int, x: int, y: int) -> bool {
+    if y > 6 then return false
+    return BIG_FONT.as_bytes()[at + (y * 6) + x] == c'#'
+}
+
+// The columns s takes, with every dot scale cells wide: 6 a letter, minus the empty column after the last.
+pub fn big_text_width(s: Str, scale: int = 1) -> int {
+    let mut n = 0
+    // a character beyond ASCII is one ?, however many bytes it has
+    for b in s.as_bytes() { if (b & 0xC0) != 0x80 then set n += 1 }
+    if n == 0 then return 0
+    return ((n * 6) - 1) * max(scale, 1)
+}
+
+// s in big letters in r, cut to r, placed left, center or right in it from r's top row. Every dot is scale cells
+// wide (not higher). With to set, the color runs from st's fg to to across the text.
+pub fn big_text(
+    f: *mut Frame,
+    r: Rect,
+    s: Str,
+    st: Style = style(),
+    to: u32 = DEFAULT,
+    scale: int = 1,
+    align: Align = Align.Left,
+) {
+    let sc = max(scale, 1)
+    let w = big_text_width(s, scale = sc)
+    let x = if align as Align.{
+        Left   { r.x }
+        Center { r.x + max((r.w - w) / 2, 0) }
+        Right  { r.x + max(r.w - w, 0) }
+    }
+    let total = max(w - 1, 1)
+    let mut col = 0
+    for ch in s.as_bytes() {
+        // the bytes after the first of a character
+        if (ch & 0xC0) == 0x80 then continue
+        let at = big_glyph(ch)
+        for gx in 0..5 {
+            for sx in 0..sc {
+                let cx = x + col
+                let cell = if to == DEFAULT then st else st.fg(blend(st.fg, to, f64(col) / f64(total)))
+                for row in 0..BIG_TEXT_H {
+                    let top = big_dot(at, gx, row * 2)
+                    let bottom = big_dot(at, gx, (row * 2) + 1)
+                    if (top or bottom) and contains(r, cx, r.y + row) {
+                        put(mut f, cx, r.y + row, if top and bottom then "█" else if top then "▀" else "▄", st = cell)
+                    }
+                }
+                set col += 1
+            }
+        }
+        // the empty column between letters
+        set col += sc
+    }
 }
 
 // ---- for tests ----

@@ -352,13 +352,15 @@ fn two_lines() {
 // ---- table ----
 
 fn table_draw(f: *mut tui::Frame, a: *mut App) {
-    let hit = tui::grid(
+    let hit = tui::table(
         mut f,
         tui::Rect(x = 0, y = 0, w = 26, h = 6),
         ["name", "qty", "price"],
         a.rows,
         [tui::Size.Len(8), tui::Size.Len(5), tui::Size.Len(8)],
         &mut a.table,
+        cells    = true,
+        sortable = true,
     )
     if hit then set a.entered = tui::selected_row(a.rows, &a.table)
     tui::put(
@@ -421,14 +423,40 @@ fn tables() {
 
 // columns wider than the table scroll to keep the selected one in view
 fn wide_draw(f: *mut tui::Frame, a: *mut App) {
-    tui::grid(
+    tui::table(
         mut f,
         tui::Rect(x = 0, y = 0, w = 20, h = 4),
         ["name", "qty", "price"],
         a.rows,
         [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
         &mut a.table,
+        cells    = true,
+        sortable = true,
     )
+}
+
+// a table with no options: rows move, left and right scroll nothing here, s sorts nothing
+fn plain_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::table(
+        mut f,
+        tui::Rect(x = 0, y = 0, w = 26, h = 4),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(8), tui::Size.Len(5), tui::Size.Len(8)],
+        &mut a.table,
+    )
+}
+
+fn plain_table() {
+    let own t = tui::headless(26, 4)
+    let mut a = app()
+    run(&mut t, &mut a, plain_draw, "")
+    for keys in ["j", "s", "l", "\x1b[<0;3;1M"] {
+        run(&mut t, &mut a, plain_draw, keys)
+        println(shown(keys), " -> sel ", a.table.sel, " col ", a.table.col, " sort ", a.table.sort)
+    }
+    screen(&t)
+    tui::close(own t)
 }
 
 fn scrolling() {
@@ -447,14 +475,14 @@ fn scrolling() {
 // radio buttons side by side move with left and right; a table of rows only scrolls its columns sideways
 fn side_draw(f: *mut tui::Frame, a: *mut App) {
     tui::radio(mut f, tui::Rect(x = 0, y = 0, w = 30, h = 1), ["free", "pro", "team"], &mut a.plan, horizontal = true)
-    tui::grid(
+    tui::table(
         mut f,
         tui::Rect(x = 0, y = 2, w = 20, h = 3),
         ["name", "qty", "price"],
         a.rows,
         [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
         &mut a.table,
-        cells = false,
+        sortable = true,
     )
 }
 
@@ -483,6 +511,7 @@ fn main() {
     checks()
     two_lines()
     tables()
+    plain_table()
     scrolling()
     sideways()
 }

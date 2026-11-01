@@ -110,7 +110,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
     packages(mut f, right[0], mut app)
     services(mut f, right[1], mut app)
     let inner = panel(mut f, right[2], "log", tui::next_focused(f, right[2]))
-    tui::log_view(mut f, inner, &app.log, &mut app.view, look = charm::fg(charm::text()))
+    tui::log_view(mut f, inner, &app.log, &mut app.view, st = charm::fg(charm::text()))
     charm::help(mut f, main[2].x, main[2].y, ["tab", "next", "space", "pick", "s", "sort", "esc", "quit"])
     // drawn last: it covers the rest and takes every key while it is up
     if let yes = tui::confirm(
@@ -220,13 +220,13 @@ fn packages(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
 
 fn services(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
     let inner = panel(mut f, r, "downloads", tui::next_focused(f, r))
-    tui::grid(
+    tui::table(
         mut f,
         inner,
         HEADER,
         app.rows,
         [tui::Size.Fill(1), tui::Size.Len(6), tui::Size.Len(7)],
         &mut app.table,
-        cells = false,
+        sortable = true,
     )
 }
