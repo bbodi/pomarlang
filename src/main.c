@@ -319,6 +319,8 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				else if (!strcmp(key, "define")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /D%s" : " -D%s", val);
 			}
 			if (only && strcmp(only, target_os)) continue;
+			/* a section per function, so the link drops what the program never calls */
+			if (!wasm) { size_t l = strlen(flags); snprintf(flags + l, sizeof flags - l, "%s", tc->msvc ? " /Gy" : " -ffunction-sections -fdata-sections"); }
 			char pattern[PATH_MAX];
 			snprintf(pattern, sizeof pattern, "%s/%s", mdir, str_of(NA(d)));
 			glob_t g;
@@ -918,9 +920,11 @@ int main(int argc, char **argv) {
 		rc = system(cmdline);
 	} else {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
+		/* drop the C sections nothing calls: most of BearSSL in a program with no TLS */
+		const char *gc = tc.msvc ? "" : !strcmp(target_os, "macos") ? " -Wl,-dead_strip" : " -Wl,--gc-sections";
 		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
-		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm -lpthread%s -o %s", tc.cc, tc.ld, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
-		else snprintf(cmdline, sizeof cmdline, "%s%s %s %s -lm -lpthread%s -o %s", tc.cc, tc.ld, objs, rt_obj, libs, exe);
+		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm -lpthread%s -o %s", tc.cc, tc.ld, gc, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
+		else snprintf(cmdline, sizeof cmdline, "%s%s%s %s %s -lm -lpthread%s -o %s", tc.cc, tc.ld, gc, objs, rt_obj, libs, exe);
 		rc = system(cmdline);
 	}
 	double t4 = now_ms();

@@ -744,10 +744,11 @@ http::query_value(r.query, "q")  http::decode(s)  http::encode(s)  http::status_
 ```
 
 `std/tls` (`import "std/tls"`): TLS 1.2 with BearSSL (no 1.3), vendored in `std/c/bearssl`. A client always checks
-the chain against `Roots` and the certificate's name against the host; there is no switch to turn that off, and an IP
-address is refused because BearSSL checks names only. `system_roots()` reads `SSL_CERT_FILE` if set, else the system
+the chain against `Roots` and the certificate against the host, a name or an IP address (in its subjectAltName);
+there is no switch to turn that off. `system_roots()` reads `SSL_CERT_FILE` if set, else the system
 bundle (the ROOT store on windows), once per program. `Conn` wraps a `net::Conn` and is own. Errors: `TlsError =
-NetError | TlsFailed{reason}`, the reason in words ("certificate is for another name"). No TLS under wasm.
+NetError | TlsFailed{reason}`, the reason in words ("certificate is for another host"). No TLS under wasm. A program
+links only the TLS it can reach: a server with no `tls::identity` has no TLS server in it.
 
 ```
 let own c = tls::connect("example.com", 443) orelse e { ... }        // dial plus the handshake, system roots

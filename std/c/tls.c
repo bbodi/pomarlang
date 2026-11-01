@@ -333,6 +333,168 @@ int64_t pmr_tls_identity(const uint8_t *cert, int64_t clen, const uint8_t *key, 
 	return (int64_t)(intptr_t)id;
 }
 
+// ---- IP addresses: BearSSL checks a certificate's names only, so its subjectAltName iPAddress
+// entries are checked here
+
+static int parse_ip4(const char *p, unsigned char *out) {
+	for (int k = 0; k < 4; k++) {
+		if (k > 0 && *p++ != '.') return 0;
+		unsigned v = 0;
+		int d = 0;
+		for (; *p >= '0' && *p <= '9'; p++, d++) v = v * 10 + (unsigned)(*p - '0');
+		if (d == 0 || d > 3 || v > 255) return 0;
+		out[k] = (unsigned char)v;
+	}
+	return *p == 0;
+}
+
+static int hex_digit(char c) {
+	if (c >= '0' && c <= '9') return c - '0';
+	if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+	if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+	return -1;
+}
+
+// host as an address in out: 4 for IPv4, 16 for IPv6, 0 for a name
+static int parse_ip(const char *s, unsigned char *out) {
+	if (parse_ip4(s, out)) return 4;
+	unsigned g[8];
+	int n = 0, gap = -1;   // gap: where :: stands, in groups
+	const char *p = s;
+	if (p[0] == ':') {
+		if (p[1] != ':') return 0;
+		gap = 0;
+		p += 2;
+	}
+	while (*p) {
+		if (strchr(p, '.')) {   // the last 32 bits written as IPv4
+			unsigned char v4[4];
+			if (n > 6 || !parse_ip4(p, v4)) return 0;
+			g[n++] = (unsigned)v4[0] << 8 | v4[1];
+			g[n++] = (unsigned)v4[2] << 8 | v4[3];
+			break;
+		}
+		unsigned v = 0;
+		int d = 0;
+		for (int h; (h = hex_digit(*p)) >= 0; p++, d++) v = v << 4 | (unsigned)h;
+		if (d == 0 || d > 4 || n == 8) return 0;
+		g[n++] = v;
+		if (!*p) break;
+		if (*p++ != ':') return 0;
+		if (*p == ':') {
+			if (gap >= 0) return 0;
+			gap = n;
+			p++;
+		} else if (!*p) return 0;
+	}
+	if (gap < 0 ? n != 8 : n > 7) return 0;
+	int fill = 8 - n;
+	for (int i = 0, k = 0; i < 8; i++) {
+		unsigned v = gap >= 0 && i >= gap && i < gap + fill ? 0 : g[k++];
+		out[2 * i] = (unsigned char)(v >> 8);
+		out[2 * i + 1] = (unsigned char)v;
+	}
+	return 16;
+}
+
+// the DER element at p[*i..n): its tag, and its value in *v and *vn; 0 when malformed
+static int der_next(const unsigned char *p, size_t n, size_t *i, int *tag, const unsigned char **v, size_t *vn) {
+	if (n - *i < 2) return 0;
+	*tag = p[(*i)++];
+	size_t len = p[(*i)++];
+	if (len & 0x80) {
+		int k = len & 0x7f;
+		if (k == 0 || k > 4) return 0;
+		for (len = 0; k > 0; k--) {
+			if (*i >= n) return 0;
+			len = len << 8 | p[(*i)++];
+		}
+	}
+	if (len > n - *i) return 0;
+	*v = p + *i;
+	*vn = len;
+	*i += len;
+	return 1;
+}
+
+// whether the certificate cert lists ip among its subjectAltName iPAddress entries
+static int cert_has_ip(const unsigned char *cert, size_t n, const unsigned char *ip, size_t iplen) {
+	const unsigned char *v, *tbs, *exts, *ext, *san;
+	size_t vn, tn, en, xn, sn, i = 0, j = 0;
+	int tag;
+	if (!der_next(cert, n, &i, &tag, &v, &vn) || tag != 0x30) return 0;
+	if (!der_next(v, vn, &j, &tag, &tbs, &tn) || tag != 0x30) return 0;
+	for (i = 0; i < tn;) {
+		if (!der_next(tbs, tn, &i, &tag, &v, &vn)) return 0;
+		if (tag != 0xa3) continue;   // [3]: the extensions
+		j = 0;
+		if (!der_next(v, vn, &j, &tag, &exts, &en) || tag != 0x30) return 0;
+		for (size_t k = 0; k < en;) {
+			if (!der_next(exts, en, &k, &tag, &ext, &xn) || tag != 0x30) return 0;
+			size_t m = 0;
+			if (!der_next(ext, xn, &m, &tag, &v, &vn) || tag != 0x06) return 0;
+			if (vn != 3 || memcmp(v, "\x55\x1d\x11", 3)) continue;   // 2.5.29.17, subjectAltName
+			if (!der_next(ext, xn, &m, &tag, &v, &vn)) return 0;
+			if (tag == 0x01 && !der_next(ext, xn, &m, &tag, &v, &vn)) return 0;   // critical
+			if (tag != 0x04) return 0;
+			size_t q = 0;
+			if (!der_next(v, vn, &q, &tag, &san, &sn) || tag != 0x30) return 0;
+			for (q = 0; q < sn;) {
+				if (!der_next(san, sn, &q, &tag, &v, &vn)) return 0;
+				if (tag == 0x87 && vn == iplen && !memcmp(v, ip, iplen)) return 1;   // [7] iPAddress
+			}
+			return 0;
+		}
+	}
+	return 0;
+}
+
+// an x509 engine around BearSSL's: it keeps the leaf certificate and checks it lists the address
+typedef struct {
+	const br_x509_class *vtable;
+	br_x509_minimal_context *inner;
+	unsigned char ip[16];
+	size_t iplen;
+	int certs;
+	Buf leaf;
+} IpCheck;
+
+static IpCheck *ipc(const br_x509_class *const *ctx) { return (IpCheck *)(void *)ctx; }
+
+static void ip_start_chain(const br_x509_class **ctx, const char *name) {
+	(void)name;
+	ipc(ctx)->certs = 0;
+	ipc(ctx)->leaf.n = 0;
+	ipc(ctx)->inner->vtable->start_chain(&ipc(ctx)->inner->vtable, NULL);
+}
+
+static void ip_start_cert(const br_x509_class **ctx, uint32_t len) {
+	ipc(ctx)->certs++;
+	ipc(ctx)->inner->vtable->start_cert(&ipc(ctx)->inner->vtable, len);
+}
+
+static void ip_append(const br_x509_class **ctx, const unsigned char *buf, size_t len) {
+	if (ipc(ctx)->certs == 1) buf_add(&ipc(ctx)->leaf, buf, len);
+	ipc(ctx)->inner->vtable->append(&ipc(ctx)->inner->vtable, buf, len);
+}
+
+static void ip_end_cert(const br_x509_class **ctx) { ipc(ctx)->inner->vtable->end_cert(&ipc(ctx)->inner->vtable); }
+
+static unsigned ip_end_chain(const br_x509_class **ctx) {
+	IpCheck *c = ipc(ctx);
+	unsigned r = c->inner->vtable->end_chain(&c->inner->vtable);
+	if (r == BR_ERR_OK && !cert_has_ip(c->leaf.p, c->leaf.n, c->ip, c->iplen)) r = BR_ERR_X509_BAD_SERVER_NAME;
+	return r;
+}
+
+static const br_x509_pkey *ip_get_pkey(const br_x509_class *const *ctx, unsigned *usages) {
+	return ipc(ctx)->inner->vtable->get_pkey((const br_x509_class *const *)&ipc(ctx)->inner->vtable, usages);
+}
+
+static const br_x509_class ip_check_class = {
+	sizeof(IpCheck), ip_start_chain, ip_start_cert, ip_append, ip_end_cert, ip_end_chain, ip_get_pkey,
+};
+
 // ---- connections
 
 typedef struct {
@@ -344,6 +506,7 @@ typedef struct {
 		br_ssl_server_context sc;
 	} u;
 	br_x509_minimal_context xc;
+	IpCheck ipc;   // a client to an address
 	unsigned char iobuf[BR_SSL_BUFSIZE_BIDI];
 } Tls;
 
@@ -352,7 +515,7 @@ static br_ssl_engine_context *engine(Tls *t) { return t->server ? &t->u.sc.eng :
 static const char *x509_text(int e) {
 	switch (e) {
 	case BR_ERR_X509_NOT_TRUSTED: return "certificate not trusted: no known CA signed it";
-	case BR_ERR_X509_BAD_SERVER_NAME: return "certificate is for another name";
+	case BR_ERR_X509_BAD_SERVER_NAME: return "certificate is for another host";
 	case BR_ERR_X509_EXPIRED: return "certificate expired or not yet valid";
 	case BR_ERR_X509_NOT_CA: return "certificate chain uses a certificate that is not a CA";
 	case BR_ERR_X509_BAD_SIGNATURE: return "certificate signature does not verify";
@@ -449,6 +612,7 @@ static int64_t handshake(Tls *t) {
 	} else if (r == NET_TIMEOUT) {
 		snprintf(tls_error, sizeof tls_error, "TLS: the handshake timed out");
 	}
+	free(t->ipc.leaf.p);
 	free(t);
 	return 0;
 }
@@ -462,6 +626,14 @@ int64_t pmr_tls_client(int64_t fd, const char *host, int64_t roots) {
 	br_ssl_client_init_full(&t->u.cc, &t->xc, a->v, a->n);
 	br_ssl_engine_set_versions(&t->u.cc.eng, BR_TLS12, BR_TLS12);
 	br_ssl_engine_set_buffer(&t->u.cc.eng, t->iobuf, sizeof t->iobuf, 1);
+	t->ipc.iplen = (size_t)parse_ip(host, t->ipc.ip);
+	if (t->ipc.iplen) {
+		// no name to send or check: the address is checked in ip_end_chain
+		t->ipc.vtable = &ip_check_class;
+		t->ipc.inner = &t->xc;
+		br_ssl_engine_set_x509(&t->u.cc.eng, &t->ipc.vtable);
+		host = NULL;
+	}
 	if (!br_ssl_client_reset(&t->u.cc, host, 0)) {
 		set_engine_error(br_ssl_engine_last_error(&t->u.cc.eng));
 		free(t);
@@ -538,5 +710,6 @@ void pmr_tls_close(int64_t h) {
 			br_ssl_engine_sendrec_ack(eng, len);
 		}
 	}
+	free(t->ipc.leaf.p);
 	free(t);
 }

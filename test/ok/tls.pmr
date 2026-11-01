@@ -1,5 +1,5 @@
 // std/tls and https over loopback, with the test CA in tls_data: EC and RSA servers, names, expiry,
-// untrusted chains, bad identities, TLS against plain, and http::serve_on and http::next with tls
+// IP addresses, untrusted chains, bad identities, TLS against plain, and http::serve_on and http::next with tls
 import "std/http"
 import "std/net"
 import "std/os"
@@ -13,6 +13,7 @@ static RSA_CERT     = #embed("tls_data/rsa_cert.pem")
 static RSA_KEY      = #embed("tls_data/rsa_key.pem")
 static OTHER_CERT   = #embed("tls_data/other_cert.pem")
 static EXPIRED_CERT = #embed("tls_data/expired_cert.pem")
+static IP_CERT      = #embed("tls_data/ip_cert.pem")   // for 127.0.0.1 and ::1, no name
 
 struct Serve { l: *net::Listener, id: tls::Identity }
 
@@ -36,6 +37,9 @@ fn echo(s: Serve) -> int {
 // a plain server that answers anything with text that is not TLS
 fn plain(l: *net::Listener) -> int {
     let own c = net::accept(l) orelse e { panic("accept") }
+    // the ClientHello first: closing with it unread would reset the connection on windows
+    let mut buf = Array(u8).with_len(4096)
+    net::read(&mut c, &mut buf) orelse e { 0 }
     net::write(&mut c, "HTTP/1.1 400 Bad Request\r\n\r\nthis is not TLS") orelse e {}
     net::close(own c)
     return 0
@@ -119,8 +123,15 @@ fn main() {
     try_server("expired", id_of(EXPIRED_CERT, EC_KEY), "localhost", ca)
     let leaf_only = tls::roots_from_pem(OTHER_CERT) orelse e { panic("leaf roots") }
     try_server("untrusted", ec, "localhost", leaf_only)
+    let ip = id_of(IP_CERT, EC_KEY)
+    try_server("address", ip, "127.0.0.1", ca)
+    try_server("v6 address", ip, "::1", ca)
+    try_server("v6 long form", ip, "0:0:0::0:1", ca)
+    try_server("other address", ip, "127.0.0.2", ca)
+    try_server("name on an address cert", ip, "localhost", ca)
+    try_server("address on a name cert", ec, "127.0.0.1", ca)
 
-    // clients that fail before any handshake
+    // a client to a server that does not speak TLS
     let own l = net::listen("127.0.0.1", 0) orelse e { panic("listen") }
     let own t = thread::spawn(plain, &l)
     let own raw = net::dial("127.0.0.1", net::port(&l)) orelse e { panic("dial") }
@@ -130,13 +141,6 @@ fn main() {
         say("plain server", e)
     }
     thread::join(own t)
-    // refused before a byte is sent, so nobody needs to accept it
-    let own raw2 = net::dial("127.0.0.1", net::port(&l)) orelse e { panic("dial") }
-    if let c = tls::client(own raw2, "127.0.0.1", ca) {
-        tls::close(own c)
-    } else e {
-        say("address", e)
-    }
     net::close_listener(own l)
 
     // identities and roots that are not right
@@ -188,8 +192,8 @@ fn main() {
     show("https by address", own http::get(fmt("https://127.0.0.1:{}/", net::port(&hl))))
 
     let own pl = net::listen("127.0.0.1", 0) orelse e { panic("listen pull") }
-    let own pt = thread::spawn(pull_one, Serve(l = &pl, id = rsa))
-    show("https next", own http::get(fmt("https://localhost:{}/p", net::port(&pl))))
+    let own pt = thread::spawn(pull_one, Serve(l = &pl, id = ip))
+    show("https next", own http::get(fmt("https://127.0.0.1:{}/p", net::port(&pl))))
     println("pulled {}", thread::join(own pt))
     net::close_listener(own pl)
     os::remove_file(path) orelse e {}

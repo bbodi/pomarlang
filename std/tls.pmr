@@ -12,8 +12,8 @@
 // A client checks the server's certificate chain against Roots and its name against the host it was
 // given; there is no way to skip the check. system_roots reads the file named by SSL_CERT_FILE, else
 // the system's bundle (the usual paths on linux and macos, the ROOT store on windows), once per
-// program. A host must be a name: certificates for IP addresses are not checked by BearSSL, so a
-// client to an address fails.
+// program. A host may be a name or an IP address; an address must be in the certificate's
+// subjectAltName.
 //
 // Only TLS 1.2: BearSSL has no 1.3. Nearly every server speaks 1.2; one that speaks only 1.3 fails
 // the handshake with a "protocol version" alert. Server keys may be RSA or EC.
@@ -25,7 +25,6 @@
 // The C is c/tls.c and the parts of BearSSL it needs, in c/bearssl (see its README). Under wasm
 // there is no TLS: every call fails.
 import "std/net"
-import "std/strings"
 
 #link("pmr_tls_error") extern fn c_error() -> *u8
 #link("pmr_net_error") extern fn c_net_error() -> *u8
@@ -46,8 +45,9 @@ pub error TlsError = net::NetError | TlsFailed
 // Certificates of the CAs a client trusts.
 pub struct Roots { h: int }
 
-// A server's certificate chain, leaf first, and its private key.
-pub struct Identity { h: int }
+// A server's certificate chain, leaf first, and its private key. shake is the server handshake: only
+// identity makes one, so a program with no identity links no TLS server.
+pub struct Identity { h: int, shake: *fn(int, int) -> int }
 
 // A TLS connection over a net::Conn. peer is the net::Conn's.
 pub own struct Conn { raw: net::Conn, h: int, pub peer: Str }
@@ -102,16 +102,10 @@ pub fn identity(cert_pem: Str, key_pem: Str) -> Identity or TlsFailed {
     if not TLS then return no_tls()
     let h = #unsafe c_identity(cert_pem.ptr(), cert_pem.len(), key_pem.ptr(), key_pem.len())
     if h == 0 then return failed()
-    return Identity(h = h)
+    return Identity(h = h, shake = server_shake)
 }
 
-fn is_address(host: Str) -> bool {
-    if strings::contains_byte(host, 58) then return true   // IPv6
-    for b in host {
-        if (not strings::is_digit(b)) and (b != 46) then return false
-    }
-    return true
-}
+fn server_shake(fd: int, id: int) -> int { return #unsafe c_server(fd, id) }
 
 // The client side of TLS on c, to host, its certificate checked against roots. c is the
 // connection's from here on, closed on a failure too.
@@ -119,12 +113,6 @@ pub fn client(own c: net::Conn, host: Str, roots: Roots) -> Conn or TlsError {
     if not TLS {
         net::close(own c)
         return no_tls()
-    }
-    if is_address(host) {
-        net::close(own c)
-        return TlsFailed(
-            reason = fmt("TLS to an address ({}) is not supported: certificates are checked by name", host),
-        )
     }
     let name = cstr(host)
     let h = #unsafe c_client(#unsafe net::handle(&c), name.ptr(), roots.h)
@@ -151,7 +139,7 @@ pub fn server(own c: net::Conn, id: Identity) -> Conn or TlsError {
         net::close(own c)
         return no_tls()
     }
-    let h = #unsafe c_server(#unsafe net::handle(&c), id.h)
+    let h = id.shake(#unsafe net::handle(&c), id.h)
     if h == 0 {
         let e = failed()
         net::close(own c)
