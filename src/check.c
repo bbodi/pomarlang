@@ -63,7 +63,8 @@ static int bi_is_marked(int b) {
 static u64 *mtab_k; static u32 *mtab_v; static u32 mtab_cap, mtab_n;
 static u32 mhash(u64 k) { k ^= k >> 33; k *= 0xff51afd7ed558ccdULL; k ^= k >> 33; return (u32)k; }
 static void mtab_put(u32 mod, StrId name, u32 decl) {
-	if ((mtab_n + 1) * 2 >= mtab_cap) {
+	/* at most 1/4 full: most lookups miss (local module, then the prelude ones), and misses near 1/2 probe long runs */
+	if ((mtab_n + 1) * 4 >= mtab_cap) {
 		u32 nc = mtab_cap ? mtab_cap * 2 : 1024;
 		u64 *nk = xrealloc(NULL, nc * 8); u32 *nv = xrealloc(NULL, nc * 4);
 		memset(nv, 0xff, nc * 4);
