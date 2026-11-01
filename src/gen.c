@@ -766,60 +766,15 @@ static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
 static __thread int wrapping_now;
 
 static tyg_val checked(int op, tyg_val a, tyg_val b, TypeId t) {
-	tyg_scalar s = sc(t);
-	int sg = type_is_signed(t), bits = type_bits(t);
-	tyg_val r, bad;
-	tyg_val zero = tyg_iconst(P, s, 0);
-	if (op == T_PLUS) {
-		r = tyg_bin(P, TYG_ADD, a, b);
-		/* signed: the result's sign differs from both operands'; unsigned: it got smaller */
-		bad = sg ? tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_AND, tyg_bin(P, TYG_XOR, a, r), tyg_bin(P, TYG_XOR, b, r)), zero)
-		         : tyg_cmp(P, TYG_ULT, r, a);
-	} else if (op == T_MINUS) {
-		r = tyg_bin(P, TYG_SUB, a, b);
-		bad = sg ? tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_AND, tyg_bin(P, TYG_XOR, a, b), tyg_bin(P, TYG_XOR, a, r)), zero)
-		         : tyg_cmp(P, TYG_ULT, a, b);
-	} else if (bits < 64) {
-		/* multiply in 64 bits, then the product must fit the width */
-		tyg_val wa = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, a), wb = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, b);
-		tyg_val wr = tyg_bin(P, TYG_MUL, wa, wb);
-		r = tyg_convert(P, TYG_TRUNC, s, wr);
-		tyg_val back = tyg_convert(P, sg ? TYG_SEXT : TYG_ZEXT, TYG_I64, r);
-		bad = tyg_cmp(P, TYG_NE, back, wr);
-	} else {
-		/* 64 bits: the product divided by a must give b back; a = 0 never overflows */
-		tyg_local rl = tyg_local_new(P, 8, 8), bl = tyg_local_new(P, 1, 1);
-		r = tyg_bin(P, TYG_MUL, a, b);
-		tyg_store(P, TYG_I64, tyg_at_local(rl, 0), r, 0);
-		tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_iconst(P, TYG_I8, 0), 0);
-		tyg_block nz = tyg_block_new(P), done = tyg_block_new(P);
-		tyg_branch(P, tyg_cmp(P, TYG_NE, a, zero), nz, done);
-		tyg_block_set(P, nz);
-		tyg_val q;
-		if (sg) {
-			/* MIN * -1 also overflows, and MIN / -1 would trap: test a == -1 first */
-			tyg_block m1 = tyg_block_new(P), div = tyg_block_new(P);
-			tyg_branch(P, tyg_cmp(P, TYG_EQ, a, ic(-1)), m1, div);
-			tyg_block_set(P, m1);
-			tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_cmp(P, TYG_EQ, b, ic(INT64_MIN)), 0);
-			tyg_jump(P, done);
-			tyg_block_set(P, div);
-			q = tyg_bin(P, TYG_SDIV, tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), a);
-		} else q = tyg_bin(P, TYG_UDIV, tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0), a);
-		tyg_store(P, TYG_I8, tyg_at_local(bl, 0), tyg_cmp(P, TYG_NE, q, b), 0);
-		tyg_jump(P, done);
-		tyg_block_set(P, done);
-		r = tyg_load(P, TYG_I64, tyg_at_local(rl, 0), 0);
-		bad = tyg_load(P, TYG_I8, tyg_at_local(bl, 0), 0);
-	}
-	tyg_local keep = tyg_local_new(P, 8, 8);
-	tyg_store(P, s, tyg_at_local(keep, 0), r, 0);
+	int sg = type_is_signed(t);
+	tyg_ovfop o = op == T_PLUS ? (sg ? TYG_SADD_OVF : TYG_UADD_OVF) : op == T_MINUS ? (sg ? TYG_SSUB_OVF : TYG_USUB_OVF) : (sg ? TYG_SMUL_OVF : TYG_UMUL_OVF);
+	tyg_val bad, r = tyg_bin_ovf(P, o, a, b, &bad);
 	tyg_block over = tyg_block_new(P), fine = tyg_block_new(P);
 	tyg_branch(P, bad, over, fine);
 	tyg_block_set(P, over);
 	panic_at(arith_tok, "integer overflow");
 	tyg_block_set(P, fine);
-	return tyg_load(P, s, tyg_at_local(keep, 0), 0);
+	return r;
 }
 
 static tyg_val arith(int op, tyg_val a, tyg_val b, TypeId t) {
