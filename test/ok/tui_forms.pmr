@@ -1,0 +1,488 @@
+// std/tui forms on a headless terminal: dialog and confirm, input (mask, suggestions, invalid), radio, lists with
+// a fuzzy filter, check boxes and two-line items, the sortable table
+import "std/tui"
+import "std/utf8"
+
+fn screen(t: *tui::Terminal) {
+    println("+------------------------------+")
+    println(tui::dump(t))
+    println("+------------------------------+")
+}
+
+fn has(e: ?tui::Event) -> bool {
+    let x = e orelse return false
+    return true
+}
+
+fn shown(s: Str) -> Str {
+    let mut out = String.with_cap(s.len() * 6)
+    for b in s.as_bytes() {
+        if (b < 32) or (b == 127) {
+            (&mut out).push_str(fmt("<", b, ">"))
+        } else {
+            (&mut out).push(b)
+        }
+    }
+    return out.as_str()
+}
+
+static FRUIT: Array(Str) = ["apple", "apricot", "avocado", "banana"]
+static FILES: Array(Str) = [
+    "src/main.pmr",
+    "src/tui.pmr",
+    "test/tui.sh",
+    "README.md",
+    "std/tui/tree.pmr",
+    "docs/guide.md",
+]
+static DOCS: Array(Str)  = ["First", "Second", "Third"]
+static NOTES: Array(Str) = ["the one that begins", "the middle child", "the last word\nand one more line"]
+
+struct App {
+    open:    bool,
+    ask:     bool,
+    said:    Str,
+    name:    String,
+    pw:      String,
+    plan:    int,
+    filter:  String,
+    sel:     tui::ListState,
+    checked: Array(bool),
+    table:   tui::TableState,
+    rows:    Array(Array(Str)),
+    entered: int,
+}
+
+fn app() -> App {
+    return App(
+        open    = false,
+        ask     = false,
+        said    = "",
+        name    = String.with_cap(16),
+        pw      = String.with_cap(16),
+        plan    = 0,
+        filter  = String.with_cap(16),
+        sel     = tui::ListState(sel = 0, top = 0),
+        checked = Array(bool).with_len(6),
+        table   = tui::table_state(),
+        rows    = [["pears", "10", "1.5"], ["figs", "9", "12.25"], ["plums", "100", "0.5"], ["dates", "9", "3"]],
+        entered = -1,
+    )
+}
+
+// the events in keys: an escape sequence, a character or a byte of its own
+fn events(keys: Str) -> Array(Str) {
+    let mut out = Array(Str).with_cap(keys.len() + 1)
+    let mut at = 0
+    while at < keys.len() {
+        let mut end = at + 1
+        if keys.as_bytes()[at] == 27 {
+            if (end < keys.len()) and (keys.as_bytes()[end] == c'[') {
+                set end += 1
+                while (end < keys.len()) and ((keys.as_bytes()[end] < 0x40) or (keys.as_bytes()[end] > 0x7E)) {
+                    set end += 1
+                }
+                set end += 1
+                // a paste is one event, up to its end
+                if keys.slice(at, end) == "\x1b[200~" {
+                    set end = (at + (keys.slice(at, keys.len()).find("\x1b[201~") orelse (keys.len() - at))) + 6
+                }
+            }
+        } else if keys.as_bytes()[at] >= 0xC0 {
+            set end = at + utf8::decode(keys, at).n
+        }
+        push(&mut out, keys.slice(at, min(end, keys.len())))
+        set at = end
+    }
+    return out
+}
+
+// one frame per event, then one more: what again() asked for, or an idle one; no keys is one idle frame
+fn run(t: *mut tui::Terminal, a: *mut App, draw: *fn(f: *mut tui::Frame, a: *mut App), keys: Str) {
+    if keys.len() == 0 {
+        let mut f = tui::frame(mut t)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+    for k in events(keys) {
+        tui::feed(mut t, k)
+        let mut f = tui::frame(mut t)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+        set f = tui::frame(mut t, wait = 0.0)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+}
+
+// ---- dialog ----
+
+fn dialog_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::input(mut f, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.name, hint = "name")
+    tui::put(mut f, 0, 2, "text behind the dialog, it is long")
+    tui::put(mut f, 0, 8, "bottom text")
+    let body = [
+        tui::span("Delete "),
+        tui::span("everything", st = tui::style().bold()),
+        tui::span("? It cannot be undone, really."),
+    ]
+    let r = tui::dialog(mut f, "Careful", body, ["Delete", "Keep", "Later"], &mut a.open, width = 24)
+    if r as tui::Reply.{
+        Pending   {}
+        Picked    { set a.said = fmt("picked ", r.value) }
+        Cancelled { set a.said = "cancelled" }
+    }
+    if let q = tui::confirm(mut f, "Quit?", "Leave without saving?", &mut a.ask) { set a.said = fmt("quit ", q) }
+}
+
+fn dialogs() {
+    let own t = tui::headless(36, 10)
+    let mut a = app()
+    run(&mut t, &mut a, dialog_draw, "")
+    set a.open = true
+    run(&mut t, &mut a, dialog_draw, "")
+    screen(&t)
+    // while it is up the keys are its own: the name stays empty
+    run(&mut t, &mut a, dialog_draw, "xy")
+    println("typed: name [", a.name.as_str(), "] open ", a.open)
+    for keys in ["\x1b[C\r", "\t\t\r", "\x1b[D\r", "\x1b[Z\r", "\x1b", " "] {
+        set a.open = true
+        set a.said = ""
+        run(&mut t, &mut a, dialog_draw, "")
+        run(&mut t, &mut a, dialog_draw, keys)
+        println(shown(keys), " -> ", a.said, " open ", a.open)
+    }
+    // the closed dialog gives the keys back
+    run(&mut t, &mut a, dialog_draw, "ab")
+    println("typed: name [", a.name.as_str(), "]")
+    // a click on a button picks it, one outside the buttons does nothing
+    set a.open = true
+    run(&mut t, &mut a, dialog_draw, "")
+    set a.said = ""
+    run(&mut t, &mut a, dialog_draw, "\x1b[<0;2;2M")
+    println("click outside -> [", a.said, "] open ", a.open)
+    run(&mut t, &mut a, dialog_draw, "\x1b[<0;17;7M")
+    println("click on a button -> ", a.said, " open ", a.open)
+    // confirm: Yes lit to start, No with right, esc is No
+    for keys in ["\r", "\x1b[C\r", "\x1b", "n"] {
+        set a.ask = true
+        set a.said = ""
+        run(&mut t, &mut a, dialog_draw, "")
+        if keys == "\r" then screen(&t)
+        run(&mut t, &mut a, dialog_draw, keys)
+        println(shown(keys), " -> ", a.said, " ask ", a.ask)
+    }
+    tui::close(own t)
+}
+
+// ---- input and radio ----
+
+fn form_draw(f: *mut tui::Frame, a: *mut App) {
+    let name_bad = if (a.name.len() > 0) and (a.name.len() < 3) then "at least 3 letters" else ""
+    tui::input(
+        mut f,
+        tui::Rect(x = 0, y = 0, w = 16, h = 1),
+        &mut a.name,
+        hint    = "name",
+        suggest = FRUIT,
+        invalid = name_bad,
+    )
+    let pw_bad = if (a.pw.len() > 0) and (a.pw.len() < 8) then "8 characters or more" else ""
+    tui::input(
+        mut f,
+        tui::Rect(x = 0, y = 2, w = 16, h = 1),
+        &mut a.pw,
+        hint    = "password",
+        mask    = 0x2022,
+        invalid = pw_bad,
+    )
+    tui::put(mut f, 0, 4, "plan")
+    tui::radio(mut f, tui::Rect(x = 0, y = 5, w = 16, h = 3), ["free", "pro", "team"], &mut a.plan)
+}
+
+fn forms() {
+    let own t = tui::headless(24, 9)
+    let mut a = app()
+    run(&mut t, &mut a, form_draw, "")
+    println(">>> an invalid short name, the suggestion after it")
+    run(&mut t, &mut a, form_draw, "ap")
+    screen(&t)
+    println("name [", a.name.as_str(), "]")
+    println(">>> down cycles the offers; tab takes the one shown")
+    run(&mut t, &mut a, form_draw, "\x1b[B")
+    println("name [", a.name.as_str(), "]")
+    run(&mut t, &mut a, form_draw, "\t")
+    println("tab: name [", a.name.as_str(), "]")
+    println(">>> nothing offered any more: tab moves on to the password")
+    run(&mut t, &mut a, form_draw, "\t")
+    run(&mut t, &mut a, form_draw, "secret")
+    screen(&t)
+    println("pw [", a.pw.as_str(), "] cursor ", tui::output(&t).len() > 0)
+    run(&mut t, &mut a, form_draw, "12")
+    screen(&t)
+    println(">>> radio: down, j, past the end, k, a click on the first option")
+    run(&mut t, &mut a, form_draw, "\t")
+    for keys in ["\x1b[B", "j", "\x1b[B", "k", "\x1b[<0;3;6M"] {
+        run(&mut t, &mut a, form_draw, keys)
+        println(shown(keys), " -> plan ", a.plan)
+    }
+    screen(&t)
+    println(">>> right at the end of the name takes an offer, a masked field offers none")
+    run(&mut t, &mut a, form_draw, "\x1b[<0;2;1M")
+    run(&mut t, &mut a, form_draw, "\x15ba")
+    println("ba: ", tui::dump(&t).slice(0, 12))
+    run(&mut t, &mut a, form_draw, "\x1b[C")
+    println("right: name [", a.name.as_str(), "]")
+    tui::close(own t)
+}
+
+// the masked field in the colors it is drawn in
+fn mask_look() {
+    let own t = tui::headless(12, 3)
+    let mut s = String.with_cap(8)
+    (&mut s).push_str("héllo")
+    let mut f = tui::frame(&mut t)
+    tui::input(&mut f, tui::Rect(x = 0, y = 0, w = 10, h = 1), &mut s, mask = 0x2A, invalid = "no good")
+    tui::show(&mut f)
+    println(shown(tui::output(&t)))
+    screen(&t)
+    tui::close(own t)
+}
+
+// ---- lists ----
+
+fn list_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::input(mut f, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let r = tui::Rect(x = 0, y = 1, w = 20, h = 5)
+    let hit = tui::list(mut f, r, FILES, &mut a.sel, filter = a.filter.as_str(), rank = true)
+    let view = tui::filtered(FILES, a.filter.as_str(), rank = true)
+    if hit and (len(view) > 0) then set a.said = fmt("enter ", FILES[view[a.sel.sel]])
+}
+
+fn fuzzy_list() {
+    let own t = tui::headless(22, 7)
+    let mut a = app()
+    run(&mut t, &mut a, list_draw, "")
+    screen(&t)
+    println(">>> t u: the files that hold a t, later a u, the best match first")
+    run(&mut t, &mut a, list_draw, "tu")
+    screen(&t)
+    println(">>> enter on the second one")
+    run(&mut t, &mut a, list_draw, "\t\x1b[B\r")
+    println(a.said, " sel ", a.sel.sel)
+    println(">>> a filter that matches nothing, then one letter in the name's case")
+    run(&mut t, &mut a, list_draw, "\t\x01\x0bzz")
+    screen(&t)
+    run(&mut t, &mut a, list_draw, "\x01\x0bMD")
+    screen(&t)
+    println(
+        "scores: ",
+        tui::fuzzy("tu", "src/tui.pmr"),
+        " ",
+        tui::fuzzy("tu", "test/tui.sh"),
+        " ",
+        tui::fuzzy("tu", "std/tui/tree.pmr"),
+        " ",
+        tui::fuzzy("tu", "README.md"),
+        " ",
+        tui::fuzzy("", "x"),
+    )
+    tui::close(own t)
+}
+
+// the matched letters are the ones in bold and underlined
+fn match_look() {
+    let own t = tui::headless(10, 2)
+    let mut st = tui::ListState(sel = 1, top = 0)
+    let mut f = tui::frame(&mut t)
+    tui::list(&mut f, tui::Rect(x = 0, y = 0, w = 10, h = 2), ["a-b-c", "xaxbx"], &mut st, filter = "ab")
+    tui::show(&mut f)
+    println(shown(tui::output(&t)))
+    tui::close(own t)
+}
+
+fn check_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::input(mut f, tui::Rect(x = 0, y = 0, w = 20, h = 1), &mut a.filter, hint = "filter")
+    let r = tui::Rect(x = 0, y = 1, w = 20, h = 5)
+    tui::checklist(mut f, r, FILES, &mut a.checked, &mut a.sel, filter = a.filter.as_str())
+}
+
+fn flags(a: *App) -> Str {
+    let mut out = String.with_cap(16)
+    for b in a.checked { (&mut out).push_str(if b then "x" else ".") }
+    return out.as_str()
+}
+
+fn checks() {
+    let own t = tui::headless(22, 7)
+    let mut a = app()
+    run(&mut t, &mut a, check_draw, "\t \x1b[B  \x1b[B ")
+    println("flags ", flags(&a))
+    screen(&t)
+    println(">>> filtered: the box belongs to its item, not its row")
+    run(&mut t, &mut a, check_draw, "\x1b[<0;5;1M")
+    run(&mut t, &mut a, check_draw, "tui")
+    screen(&t)
+    run(&mut t, &mut a, check_draw, "\t")
+    run(&mut t, &mut a, check_draw, " ")
+    println("flags ", flags(&a))
+    run(&mut t, &mut a, check_draw, "\x1b[<0;2;4M")
+    println("flags ", flags(&a), " (a click on the box of the 3rd shown)")
+    screen(&t)
+    tui::close(own t)
+}
+
+fn notes_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::list(mut f, tui::Rect(x = 0, y = 0, w = 24, h = 5), DOCS, &mut a.sel, desc = NOTES)
+}
+
+fn two_lines() {
+    let own t = tui::headless(26, 7)
+    let mut a = app()
+    run(&mut t, &mut a, notes_draw, "")
+    screen(&t)
+    run(&mut t, &mut a, notes_draw, "\x1b[B\x1b[B")
+    println("sel ", a.sel.sel, " top ", a.sel.top)
+    screen(&t)
+    run(&mut t, &mut a, notes_draw, "\x1b[<0;3;1M")
+    println("click row 0 sel ", a.sel.sel, " top ", a.sel.top)
+    tui::close(own t)
+}
+
+// ---- table ----
+
+fn table_draw(f: *mut tui::Frame, a: *mut App) {
+    let hit = tui::grid(
+        mut f,
+        tui::Rect(x = 0, y = 0, w = 26, h = 6),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(8), tui::Size.Len(5), tui::Size.Len(8)],
+        &mut a.table,
+    )
+    if hit then set a.entered = tui::selected_row(a.rows, &a.table)
+    tui::put(
+        mut f,
+        0,
+        7,
+        fmt(
+            "row ",
+            tui::selected_row(a.rows, &a.table),
+            " col ",
+            a.table.col,
+            " sort ",
+            a.table.sort,
+            if a.table.desc then " desc" else " asc",
+        ),
+    )
+}
+
+fn tables() {
+    let own t = tui::headless(26, 8)
+    let mut a = app()
+    run(&mut t, &mut a, table_draw, "")
+    screen(&t)
+    println(">>> s sorts the first column: up, down, off; the selected row stays the same row")
+    for keys in ["j", "s", "s", "s", "s"] {
+        run(&mut t, &mut a, table_draw, keys)
+        println(
+            shown(keys),
+            " -> row ",
+            tui::selected_row(a.rows, &a.table),
+            " sel ",
+            a.table.sel,
+            " sort ",
+            a.table.sort,
+            " desc ",
+            a.table.desc,
+        )
+        screen(&t)
+    }
+    println(">>> the next column sorts as numbers (9, 9, 10, 100), the equal ones in their own order")
+    run(&mut t, &mut a, table_draw, "ls")
+    screen(&t)
+    println(
+        "order ",
+        tui::sorted_rows(a.rows, &a.table)[0],
+        tui::sorted_rows(a.rows, &a.table)[1],
+        tui::sorted_rows(a.rows, &a.table)[2],
+        tui::sorted_rows(a.rows, &a.table)[3],
+    )
+    println(">>> enter says which of the program's rows")
+    run(&mut t, &mut a, table_draw, "\x1b[F\r")
+    println("entered ", a.entered)
+    println(">>> a click on the price header sorts by it, a click on a cell selects it")
+    run(&mut t, &mut a, table_draw, "\x1b[<0;16;1M")
+    println("sort ", a.table.sort, " desc ", a.table.desc)
+    run(&mut t, &mut a, table_draw, "\x1b[<0;3;3M")
+    println("sel ", a.table.sel, " col ", a.table.col)
+    tui::close(own t)
+}
+
+// columns wider than the table scroll to keep the selected one in view
+fn wide_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::grid(
+        mut f,
+        tui::Rect(x = 0, y = 0, w = 20, h = 4),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
+        &mut a.table,
+    )
+}
+
+fn scrolling() {
+    let own t = tui::headless(20, 4)
+    let mut a = app()
+    run(&mut t, &mut a, wide_draw, "")
+    screen(&t)
+    for keys in ["l", "l", "l", "h", "h"] {
+        run(&mut t, &mut a, wide_draw, keys)
+        println(shown(keys), " -> col ", a.table.col, " left ", a.table.left)
+        screen(&t)
+    }
+    tui::close(own t)
+}
+
+// radio buttons side by side move with left and right; a table of rows only scrolls its columns sideways
+fn side_draw(f: *mut tui::Frame, a: *mut App) {
+    tui::radio(mut f, tui::Rect(x = 0, y = 0, w = 30, h = 1), ["free", "pro", "team"], &mut a.plan, horizontal = true)
+    tui::grid(
+        mut f,
+        tui::Rect(x = 0, y = 2, w = 20, h = 3),
+        ["name", "qty", "price"],
+        a.rows,
+        [tui::Size.Len(10), tui::Size.Len(10), tui::Size.Len(10)],
+        &mut a.table,
+        cells = false,
+    )
+}
+
+fn sideways() {
+    let own t = tui::headless(30, 5)
+    let mut a = app()
+    run(&mut t, &mut a, side_draw, "")
+    for keys in ["\x1b[C", "\x1b[C\x1b[C", "\x1b[D", "\x1b[<0;3;1M", "\x1b[<0;20;1M"] {
+        run(&mut t, &mut a, side_draw, keys)
+        println(shown(keys), " -> plan ", a.plan)
+    }
+    screen(&t)
+    println(">>> a table in rows mode: left and right scroll the columns, the whole row is lit")
+    run(&mut t, &mut a, side_draw, "\t\x1b[C\x1b[C")
+    println("left ", a.table.left, " col ", a.table.col)
+    screen(&t)
+    tui::close(own t)
+}
+
+fn main() {
+    dialogs()
+    forms()
+    mask_look()
+    fuzzy_list()
+    match_look()
+    checks()
+    two_lines()
+    tables()
+    scrolling()
+    sideways()
+}

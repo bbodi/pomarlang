@@ -804,6 +804,16 @@ tui::select(&mut f, r, options, &mut i)         // a field with a popup list; tr
 if let i = tui::menu(&mut f, x, y, items, &mut open) { }   // a popup while open; the index picked
 tui::next_focused(&f, r)  again(&mut f)          // will the next widget have focus; the next frame now, no event
 f.event  typed(&mut f)  clicked(&mut f, r)  focusable(&mut f, r)  take(&mut f)  cursor(&mut f, x, y)   // your own widgets
+tui::input(&mut f, r, &mut s, mask = 0x2022, suggest = names, invalid = "too short")   // password dots; tab takes the dim suggestion; red message under r
+tui::list(&mut f, r, items, &mut st, filter = q, rank = true, desc = notes)   // fuzzy filter (tui::filtered gives the shown indexes), two-line items
+tui::checklist(&mut f, r, items, &mut flags, &mut st)  radio(&mut f, r, options, &mut i)  // space flips flags[i]; (•) group
+tui::grid(&mut f, r, header, rows, widths, &mut ts)    // ts = tui::table_state(): cell select, s sorts, scrolls sideways; selected_row(rows, &ts)
+tui::textarea(&mut f, r, &mut s, numbers = true, words = true)   // line numbers, wrap at words; ctrl+z / ctrl+y undo and redo
+tui::spans(&mut f, r, [tui::span("a "), tui::span("b", st = bold)])  spans_height(items, w)   // styled text wrapped across spans
+if let yes = tui::confirm(&mut f, "Quit?", "Sure?", &mut asking) { }   // dialog(...) -> Reply.Picked(i) | Cancelled for your own buttons
+let mut log = tui::log_make(500); tui::log_push(&mut log, line)  tui::log_view(&mut f, r, &log, &mut tui::log_state())  log_close(&mut log)
+tui::pad(r, left = 2, top = 1)  place(r, w, h, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom)
+tui::taken(&f)  wheel(&mut f, r)    // for widgets of your own: was the event used; the wheel over r, -1 / 0 / 1
 tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  center(r, w, h)  contains(r, x, y)  width(cp)  str_width(s)
 let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)   // tests: no screen, the text, the bytes
 ```

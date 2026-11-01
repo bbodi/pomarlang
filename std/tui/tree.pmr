@@ -94,7 +94,6 @@ pub fn tree(f: *mut tui::Frame, r: tui::Rect, nodes: *mut [Node], st: *mut TreeS
             if has_children(nodes, st.sel) then set flip = if nodes[st.sel].open then -1 else 1 else set hit = true
         }
     }
-    // a left click is read through clicked, which also says it was not taken; the wheel has no such helper
     if tui::clicked(mut f, r) {
         if let e = f.event {
             if e as tui::Event.Mouse {
@@ -107,18 +106,8 @@ pub fn tree(f: *mut tui::Frame, r: tui::Rect, nodes: *mut [Node], st: *mut TreeS
                 }
             }
         }
-    } else if let e = f.event {
-        if e as tui::Event.Mouse {
-            if tui::contains(r, e.x, e.y) {
-                if e.kind == tui::MouseKind.WheelUp {
-                    set pos -= 1
-                    tui::take(mut f)
-                } else if e.kind == tui::MouseKind.WheelDown {
-                    set pos += 1
-                    tui::take(mut f)
-                }
-            }
-        }
+    } else {
+        set pos += tui::wheel(mut f, r)
     }
     set pos = clamp(pos, 0, len(before) - 1)
     set st.sel = before[pos]

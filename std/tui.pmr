@@ -36,10 +36,15 @@
 // Cells hold one code point: combining marks are dropped, and widths come from a table of the wide ranges
 // (East Asian wide, emoji), so a grapheme of several code points can come out wrong.
 //
+// Beyond the basics: spans (styled text wrapped across pieces), dialog and confirm (a modal box over the screen),
+// input with a mask, suggestions and a validation message, list with a fuzzy filter, checklist and radio, grid (a table
+// with cells, sorting and sideways scrolling), textarea with line numbers, word wrap and undo, log_view, pad and place.
+//
 // headless(w, h) is a terminal with no screen, for tests: feed(t, bytes) queues input, dump(t) is the screen's
 // text, and output(t) is what the last show would have written.
 
 import "std/os"
+import "std/slices"
 import "std/strings"
 import "std/unicode"
 import "std/utf8"
@@ -283,6 +288,9 @@ pub union Size { Len: int, Percent: int, Min: int, Fill: int }
 
 pub union Align { Left, Center, Right }
 
+// Where a box sits in a rect from top to bottom.
+pub union VAlign { Top, Middle, Bottom }
+
 // r cut into rows top to bottom, one per size, with gap empty rows between. When the sizes ask for more than
 // there is, the last ones shrink.
 pub fn rows(r: Rect, sizes: *[Size], gap: int = 0) -> Array(Rect) { return split(r, sizes, gap, true) }
@@ -300,6 +308,28 @@ pub fn center(r: Rect, w: int, h: int) -> Rect {
     let cw = min(w, r.w)
     let ch = min(h, r.h)
     return Rect(x = r.x + ((r.w - cw) / 2), y = r.y + ((r.h - ch) / 2), w = cw, h = ch)
+}
+
+// r with each side's cells taken off: padding as Lip Gloss has it. Name the sides you want: pad(r, left = 2, top = 1).
+pub fn pad(r: Rect, top: int = 0, right: int = 0, bottom: int = 0, left: int = 0) -> Rect {
+    return Rect(x = r.x + left, y = r.y + top, w = max(r.w - (left + right), 0), h = max(r.h - (top + bottom), 0))
+}
+
+// A w by h rect inside r, put by horizontal and vertical, cut to r: Lip Gloss's Place. center is the middle of both.
+pub fn place(r: Rect, w: int, h: int, horizontal: Align = Align.Center, vertical: VAlign = VAlign.Middle) -> Rect {
+    let cw = min(max(w, 0), r.w)
+    let ch = min(max(h, 0), r.h)
+    let x = if horizontal as Align.{
+        Left   { r.x }
+        Center { r.x + ((r.w - cw) / 2) }
+        Right  { (r.x + r.w) - cw }
+    }
+    let y = if vertical as VAlign.{
+        Top    { r.y }
+        Middle { r.y + ((r.h - ch) / 2) }
+        Bottom { (r.y + r.h) - ch }
+    }
+    return Rect(x = x, y = y, w = cw, h = ch)
 }
 
 // Is the cell x, y in r?
@@ -417,7 +447,24 @@ pub own struct Terminal {
     popup_top: int,
     // a popup was up at the last show: the next frame's event is held for it
     modal: bool,
+    // a focused input showed a suggestion: tab is its to accept, not the focus's to move; and which match it shows
+    keep_tab: bool,
+    edit_sug: int,
+    // the focused text area's undo history, in memory outside the arenas: its edits (hist_at of hist_n can be undone,
+    // the rest redone), the bytes they hold, and a sum of the text as the area left it, to see another hand in it
+    hist:       Array(Edit),
+    hist_n:     int,
+    hist_at:    int,
+    hist_bytes: int,
+    hist_sum:   int,
 }
+
+// One edit of a text area: at pos, cut bytes became put bytes. data holds the cut text, then the put text. run: it is
+// typing, which the next characters typed join.
+struct Edit { pos: int, cut: int, put: int, data: Array(u8), before: int, after: int, run: bool }
+
+static HIST_MAX   = 128
+static HIST_BYTES = 262144
 
 // One frame: draw into it with the widgets, then show it. event is what woke it: none on the first frame and
 // when frame's wait ran out.
@@ -438,6 +485,8 @@ pub struct Frame {
     over:   Rect,
     on_top: bool,
     popup:  bool,
+    // dialogs drawn so far this frame: each has its own popup id
+    dialogs: int,
 }
 
 // Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
@@ -460,6 +509,8 @@ pub fn close(own t: Terminal) {
     sys_free(#cast(*u8, t.back.ptr()))
     sys_free(t.out.ptr())
     sys_free(t.input.ptr())
+    hist_clear(&mut t)
+    sys_free(#cast(*u8, t.hist.ptr()))
     #unsafe forget(own t)
 }
 
@@ -490,7 +541,18 @@ fn make(w: int, h: int, real: bool) -> Terminal {
         popup_hl   = 0,
         popup_top  = 0,
         modal      = false,
+        keep_tab   = false,
+        edit_sug   = 0,
+        hist       = edits(HIST_MAX),
+        hist_n     = 0,
+        hist_at    = 0,
+        hist_bytes = 0,
+        hist_sum   = 0,
     )
+}
+
+fn edits(n: int) -> Array(Edit) {
+    return #unsafe Array(Edit).from_ptr(#cast(*Edit, sys_alloc(n * #sizeof(Edit))), n)
 }
 
 // n cells outside every arena, blank
@@ -563,13 +625,16 @@ pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
         over     = Rect(x = 0, y = 0, w = 0, h = 0),
         on_top   = false,
         popup    = false,
+        dialogs  = 0,
     )
     if t.modal {
         set f.held = ev
         set f.event = none
     }
+    let keep = t.keep_tab
+    set t.keep_tab = false
     if t.focusables > 0 {
-        if pressed(&mut f, Key.Tab) {
+        if (not keep) and pressed(&mut f, Key.Tab) {
             set t.focus = (t.focus + 1) % t.focusables
         } else if pressed(&mut f, Key.Tab, shift = true) {
             set t.focus = ((t.focus + t.focusables) - 1) % t.focusables
@@ -1095,6 +1160,9 @@ pub fn clicked(f: *mut Frame, r: Rect) -> bool {
 // Marks the event as taken, for a widget of the program's own.
 pub fn take(f: *mut Frame) { set f.used = true }
 
+// Has a widget already taken the event? A widget of the program's own checks it before reading f.event.
+pub fn taken(f: *Frame) -> bool { return f.used }
+
 // A widget of the program's own that takes focus, in r: true when it has the focus. A click in r gives it.
 pub fn focusable(f: *mut Frame, r: Rect) -> bool {
     let id = f.ids
@@ -1255,16 +1323,17 @@ pub fn str_width(s: Str) -> int {
 // first and last of each wide range, sorted
 static WIDE: Array(u32) = [
      0x1100,  0x115F,  0x231A,  0x231B,  0x2329,  0x232A,  0x23E9,  0x23EC,  0x23F0,  0x23F0,  0x23F3,  0x23F3,
-     0x25FD,  0x25FE,  0x2614,  0x2615,  0x2648,  0x2653,  0x267F,  0x267F,  0x2693,  0x2693,  0x26A1,  0x26A1,
-     0x26AA,  0x26AB,  0x26BD,  0x26BE,  0x26C4,  0x26C5,  0x26CE,  0x26CE,  0x26D4,  0x26D4,  0x26EA,  0x26EA,
-     0x26F2,  0x26F3,  0x26F5,  0x26F5,  0x26FA,  0x26FA,  0x26FD,  0x26FD,  0x2705,  0x2705,  0x270A,  0x270B,
-     0x2728,  0x2728,  0x274C,  0x274C,  0x274E,  0x274E,  0x2753,  0x2755,  0x2757,  0x2757,  0x2795,  0x2797,
-     0x27B0,  0x27B0,  0x27BF,  0x27BF,  0x2B1B,  0x2B1C,  0x2B50,  0x2B50,  0x2B55,  0x2B55,  0x2E80,  0x303E,
-     0x3041,  0x33FF,  0x3400,  0x4DBF,  0x4E00,  0x9FFF,  0xA000,  0xA4CF,  0xA960,  0xA97F,  0xAC00,  0xD7A3,
-     0xF900,  0xFAFF,  0xFE10,  0xFE19,  0xFE30,  0xFE6F,  0xFF00,  0xFF60,  0xFFE0,  0xFFE6, 0x16FE0, 0x18AFF,
-    0x1B000, 0x1B2FF, 0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF, 0x1F18E, 0x1F18E, 0x1F191, 0x1F19A, 0x1F200, 0x1F251,
-    0x1F300, 0x1F64F, 0x1F680, 0x1F6FF, 0x1F7E0, 0x1F7EB, 0x1F90C, 0x1F9FF, 0x1FA70, 0x1FAFF, 0x20000, 0x2FFFD,
-    0x30000, 0x3FFFD,
+     0x25FD,  0x25FE,  0x2614,  0x2615,  0x2630,  0x2637,  0x2648,  0x2653,  0x267F,  0x267F,  0x268A,  0x268F,
+     0x2693,  0x2693,  0x26A1,  0x26A1,  0x26AA,  0x26AB,  0x26BD,  0x26BE,  0x26C4,  0x26C5,  0x26CE,  0x26CE,
+     0x26D4,  0x26D4,  0x26EA,  0x26EA,  0x26F2,  0x26F3,  0x26F5,  0x26F5,  0x26FA,  0x26FA,  0x26FD,  0x26FD,
+     0x2705,  0x2705,  0x270A,  0x270B,  0x2728,  0x2728,  0x274C,  0x274C,  0x274E,  0x274E,  0x2753,  0x2755,
+     0x2757,  0x2757,  0x2795,  0x2797,  0x27B0,  0x27B0,  0x27BF,  0x27BF,  0x2B1B,  0x2B1C,  0x2B50,  0x2B50,
+     0x2B55,  0x2B55,  0x2E80,  0x303E,  0x3041,  0xA4CF,  0xA960,  0xA97F,  0xAC00,  0xD7A3,  0xF900,  0xFAFF,
+     0xFE10,  0xFE19,  0xFE30,  0xFE6F,  0xFF00,  0xFF60,  0xFFE0,  0xFFE6, 0x16FE0, 0x18CD5, 0x18CFF, 0x18D08,
+    0x1AFF0, 0x1AFF3, 0x1AFF5, 0x1AFFB, 0x1AFFD, 0x1AFFE, 0x1B000, 0x1B2FF, 0x1D300, 0x1D356, 0x1D360, 0x1D376,
+    0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF, 0x1F18E, 0x1F18E, 0x1F191, 0x1F19A, 0x1F200, 0x1F251, 0x1F260, 0x1F265,
+    0x1F300, 0x1F64F, 0x1F680, 0x1F6FF, 0x1F7E0, 0x1F7EB, 0x1F7F0, 0x1F7F0, 0x1F90C, 0x1F9FF, 0x1FA70, 0x1FAFF,
+    0x20000, 0x2FFFD, 0x30000, 0x3FFFD,
 ]
 
 // one cell, cut to clip; a wide one that does not fit is a space
@@ -1383,6 +1452,124 @@ fn lines_of(s: Str, w: int, body: #block(line: Str)) {
     }
 }
 
+// ---- styled text ----
+
+// A piece of text in one style: Ratatui's Span. A line of them makes a Line, a few a Paragraph.
+pub struct Span { pub text: Str, pub st: Style }
+
+// A span of text in st: tui::span("error", tui::style().fg(tui::RED)).
+pub fn span(text: Str, st: Style = style()) -> Span { return Span(text = text, st = st) }
+
+// one character of the spans, with the span it is from
+struct Glyph { cp: u32, from: int, w: int }
+
+// the glyphs [from, to) of a line, and the cells they take
+struct Line { from: int, to: int, w: int }
+
+struct Laid { glyphs: Array(Glyph), lines: Array(Line) }
+
+// the spans cut in lines of w cells at most (any width for w < 0): at \n, and between words where a line gets too
+// wide, a word wider than w cut where it must be. Spaces at a break go.
+fn lay_out(items: *[Span], w: int) -> Laid {
+    let mut size = 0
+    for sp in items { set size += sp.text.len() }
+    let mut glyphs = Array(Glyph).with_cap(size)
+    for i, sp in items {
+        let mut at = 0
+        while at < sp.text.len() {
+            let d = utf8::decode(sp.text, at)
+            push(&mut glyphs, Glyph(
+                cp   = d.cp,
+                from = i,
+                w    = if d.cp == 9 then 4 else if d.cp == 10 then 0 else width(d.cp),
+            ))
+            set at += max(d.n, 1)
+        }
+    }
+    let n = len(glyphs)
+    let mut lines = Array(Line).with_cap(n + 1)
+    let mut start = 0
+    let mut cells = 0
+    let mut brk = -1
+    let mut i = 0
+    while i < n {
+        let g = glyphs[i]
+        if g.cp == 10 {
+            push(&mut lines, Line(from = start, to = i, w = cells))
+            set i += 1
+            set start = i
+            set cells = 0
+            set brk = -1
+            continue
+        }
+        if (w >= 0) and ((cells + g.w) > w) and (i > start) {
+            // the break: at the last space, else here
+            let stop = if (g.cp != 32) and (brk > start) then brk else i
+            push(&mut lines, Line(from = start, to = stop, w = glyph_width(glyphs, start, stop)))
+            set i = if (g.cp != 32) and (brk > start) then brk else i
+            while (i < n) and (glyphs[i].cp == 32) { set i += 1 }
+            set start = i
+            set cells = 0
+            set brk = -1
+            continue
+        }
+        set cells += g.w
+        if g.cp == 32 then set brk = i
+        set i += 1
+    }
+    if (start < n) or ((n > 0) and (glyphs[n - 1].cp == 10)) then push(&mut lines, Line(
+        from = start,
+        to   = n,
+        w    = cells,
+    ))
+    return Laid(glyphs = glyphs, lines = lines)
+}
+
+fn glyph_width(glyphs: *[Glyph], from: int, to: int) -> int {
+    let mut w = 0
+    for i in from..to { set w += glyphs[i].w }
+    return w
+}
+
+// The spans in r, one after the other, each in its own style: Ratatui's Paragraph. Lines break at \n and, with
+// wrap, between words wherever a line gets too wide, also across the edge of a span; a line is cut at r's right
+// edge without it. align puts each line in r. The lines the spans take, also those cut off at the bottom: a height
+// for rows.
+pub fn spans(f: *mut Frame, r: Rect, items: *[Span], wrap: bool = true, align: Align = Align.Left) -> int {
+    let lay = lay_out(items, if wrap then r.w else -1)
+    for k, ln in lay.lines {
+        let y = r.y + k
+        if y >= (r.y + r.h) then break
+        let mut x = if align as Align.{
+            Left   { r.x }
+            Center { r.x + max((r.w - ln.w) / 2, 0) }
+            Right  { r.x + max(r.w - ln.w, 0) }
+        }
+        for i in ln.from..ln.to {
+            let g = lay.glyphs[i]
+            let st = items[g.from].st
+            if g.cp == 9 {
+                for j in 0..4 { set_cell(mut f, x + j, y, 32, st, r) }
+            } else if g.w > 0 {
+                set_cell(mut f, x, y, g.cp, st, r)
+            }
+            set x += g.w
+        }
+    }
+    return len(lay.lines)
+}
+
+// How many lines spans takes in a rect w cells wide (with wrap; w < 0 counts only the \n).
+pub fn spans_height(items: *[Span], w: int) -> int { return len(lay_out(items, w).lines) }
+
+// The widest line of the spans when only \n breaks them, in cells.
+pub fn spans_width(items: *[Span]) -> int {
+    let lay = lay_out(items, -1)
+    let mut w = 0
+    for ln in lay.lines { set w = max(w, ln.w) }
+    return w
+}
+
 pub union Border { Plain, Rounded, Double, Thick }
 
 // A frame around r with title on its top edge: the rect inside it.
@@ -1480,25 +1667,237 @@ pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
 
 // ---- widgets that take focus ----
 
-// The selected item and the first one shown. Start with ListState(sel = 0, top = 0).
+static NO_STRS: Array(Str) = []
+
+// The selected item and the first one shown. Start with ListState(sel = 0, top = 0). With a filter, both count the
+// items shown, not the program's own: see filtered.
 pub struct ListState { pub sel: int, pub top: int }
+
+// Does s hold the letters of pat in order, not necessarily next to each other, ignoring case? How good the match
+// is, higher for letters that follow each other and start words, or -1 for no match. An empty pat matches all.
+pub fn fuzzy(pat: Str, s: Str) -> int {
+    let mut score = 0
+    let mut at = 0
+    let mut last = -2
+    let mut prev: u32 = 32
+    let mut ci = 0
+    for cp in s.chars() {
+        if at < pat.len() {
+            let d = utf8::decode(pat, at)
+            if unicode::lower(cp) == unicode::lower(d.cp) {
+                set score += 10
+                if ci == (last + 1) then set score += 15
+                if (ci == 0) or
+                    (prev == 32) or
+                    (prev == 95) or
+                    (prev == 45) or
+                    (prev == 46) or
+                    (prev == 47) then set score += 10
+                set last = ci
+                set at += d.n
+            } else if last >= 0 {
+                set score -= 1
+            }
+        }
+        set prev = cp
+        set ci += 1
+    }
+    if at < pat.len() then return -1
+    return max(score, 0)
+}
+
+// The indexes of the items that match filter (see fuzzy), in the order a list shows them: the program's own, or with
+// rank the best match first. With this, the selected item of a filtered list is items[filtered(...)[st.sel]].
+pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
+    let mut out = Array(int).with_cap(len(items))
+    if filter.len() == 0 {
+        for i in 0..len(items) { push(&mut out, i) }
+        return out
+    }
+    let mut scores = Array(int).with_len(len(items))
+    for i, it in items {
+        set scores[i] = fuzzy(filter, it)
+        if scores[i] >= 0 then push(&mut out, i)
+    }
+    if rank then slices::stable_sort(&mut out, { a, b => scores[a] > scores[b] })
+    return out
+}
 
 // items in r, one a line, st.sel highlighted. Focused, up and down (j, k), home, end, pgup and pgdown move it, and a
 // click or the wheel does too. True on enter.
-pub fn list(f: *mut Frame, r: Rect, items: *[Str], st: *mut ListState) -> bool {
+//
+// filter shows only the items that match it as fuzzy does, the matched letters in hit, and rank puts the best match
+// first. An item takes height lines: its own lines (it may hold \n), then those of desc[i], dim, like Bubbles' list
+// with a title and a description (height 2 is implied when desc is given).
+pub fn list(
+    f: *mut Frame,
+    r: Rect,
+    items: *[Str],
+    st: *mut ListState,
+    filter: Str = "",
+    rank: bool = false,
+    height: int = 1,
+    desc: Slice(Str) = NO_STRS,
+    hit: Style = style().bold().underline(),
+) -> bool {
+    let mut none = [1]bool(fill = false)
+    return list_view(mut f, r, items, desc, mut st, filter, rank, height, hit, &mut none, false)
+}
+
+// A list whose items have a box in front, [x] or [ ], that space flips in checked (checked[i] is for items[i]; the
+// program owns the flags and needs at least as many as items). A click on the box flips it too. Everything else is
+// as list, which has the options. True on enter.
+pub fn checklist(
+    f: *mut Frame,
+    r: Rect,
+    items: *[Str],
+    checked: *mut [bool],
+    st: *mut ListState,
+    filter: Str = "",
+    rank: bool = false,
+    height: int = 1,
+    desc: Slice(Str) = NO_STRS,
+    hit: Style = style().bold().underline(),
+) -> bool {
+    return list_view(mut f, r, items, desc, mut st, filter, rank, height, hit, mut checked, true)
+}
+
+fn list_view(
+    f: *mut Frame,
+    r: Rect,
+    items: *[Str],
+    desc: Slice(Str),
+    st: *mut ListState,
+    filter: Str,
+    rank: bool,
+    height: int,
+    hit: Style,
+    marks: *mut [bool],
+    boxes: bool,
+) -> bool {
     let focused = focusable(mut f, r)
-    let hit = navigate(mut f, focused, r, 0, len(items), mut st)
-    for i in st.top..min(st.top + r.h, len(items)) {
-        let row = Rect(x = r.x, y = r.y + (i - st.top), w = r.w, h = 1)
-        if i == st.sel {
-            let hl = if focused then style().reverse() else style().bold()
-            fill(mut f, row, hl)
-            put_in(mut f, r.x, row.y, items[i], hl, row)
-        } else {
-            put_in(mut f, r.x, row.y, items[i], style(), row)
+    let view = filtered(items, filter, rank = rank)
+    let ih = max(height, if len(desc) > 0 then 2 else 1)
+    let prefix = if boxes then 4 else 0
+    // space flips the selected item's box; a click on a box flips its item's
+    if boxes and (len(view) > 0) {
+        let at = clamp(st.sel, 0, len(view) - 1)
+        if focused and pressed(mut f, Key.Space) {
+            if view[at] < len(marks) then set marks[view[at]] = not marks[view[at]]
+        } else if not f.used {
+            if let e = f.event {
+                if e as Event.Mouse {
+                    if (e.kind == MouseKind.Down) and
+                        (e.button == 0) and
+                        (e.x >= r.x) and
+                        (e.x < (r.x + 3)) and
+                        (e.y >= r.y) and
+                        (e.y < (r.y + r.h)) {
+                        let i = st.top + ((e.y - r.y) / ih)
+                        if (i < len(view)) and (view[i] < len(marks)) then set marks[view[i]] = not marks[view[i]]
+                    }
+                }
+            }
         }
     }
-    return hit
+    let enter = navigate(mut f, focused, r, 0, len(view), ih, &mut st.sel, &mut st.top)
+    let shown = max(r.h / ih, 1)
+    for i in st.top..min(st.top + shown, len(view)) {
+        let orig = view[i]
+        let row = Rect(x = r.x, y = r.y + ((i - st.top) * ih), w = r.w, h = ih)
+        let base = if i == st.sel then (if focused then style().reverse() else style().bold()) else style()
+        if i == st.sel then fill(mut f, row, base)
+        let mut x = r.x
+        if boxes then set x = put_in(
+            mut f,
+            x,
+            row.y,
+            if (orig < len(marks)) and marks[orig] then "[x] " else "[ ] ",
+            base,
+            row,
+        )
+        let mut line = 0
+        let mut at = 0
+        // the matched letters of the first line, in order
+        for part in split_byte(items[orig], c'\n') {
+            if line < ih {
+                if line == 0 then draw_matched(mut f, x, row.y, part, filter, base, mixed(base, hit), row)
+                    else put_in(mut f, r.x + prefix, row.y + line, part, mixed(base, style().dim()), row)
+            }
+            set line += 1
+        }
+        if orig < len(desc) {
+            for part in split_byte(desc[orig], c'\n') {
+                if line < ih then put_in(mut f, r.x + prefix, row.y + line, part, mixed(base, style().dim()), row)
+                set line += 1
+            }
+        }
+    }
+    return enter
+}
+
+// base with what hit sets over it: its colors where it has some, both attributes
+fn mixed(base: Style, hit: Style) -> Style {
+    return Style(
+        fg    = if hit.fg != DEFAULT then hit.fg else base.fg,
+        bg    = if hit.bg != DEFAULT then hit.bg else base.bg,
+        attrs = base.attrs | hit.attrs,
+    )
+}
+
+// s from x, the letters of filter that fuzzy matched in it (the first of each, in order) in hit
+fn draw_matched(f: *mut Frame, x: int, y: int, s: Str, filter: Str, base: Style, hit: Style, clip: Rect) {
+    let mut at = x
+    let mut pi = 0
+    for cp in s.chars() {
+        let mut st = base
+        if pi < filter.len() {
+            let d = utf8::decode(filter, pi)
+            if unicode::lower(cp) == unicode::lower(d.cp) {
+                set st = hit
+                set pi += d.n
+            }
+        }
+        set at = put_in(mut f, at, y, utf8::to_str(cp), st, clip)
+    }
+}
+
+// options as a group of radio buttons, (•) for options[*sel] and ( ) for the others, one a row (side by side with
+// horizontal). Focused, up and down (k, j; left and right, h, l with horizontal) change *sel, and a click on an
+// option does. True when *sel changed.
+pub fn radio(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int, horizontal: bool = false) -> bool {
+    let focused = focusable(mut f, r)
+    let was = *sel
+    let n = len(options)
+    if focused {
+        let back = if horizontal then (pressed(mut f, Key.Left) or pressed(mut f, Key.H))
+            else (pressed(mut f, Key.Up) or pressed(mut f, Key.K))
+        if back {
+            set *sel -= 1
+        } else if (if horizontal then (pressed(mut f, Key.Right) or pressed(mut f, Key.L))
+            else (pressed(mut f, Key.Down) or pressed(mut f, Key.J))) {
+            set *sel += 1
+        }
+    }
+    // where each option goes
+    let mut x = r.x
+    for i, o in options {
+        let box = if horizontal then Rect(x = x, y = r.y, w = str_width(o) + 4, h = 1)
+            else Rect(x = r.x, y = r.y + i, w = r.w, h = 1)
+        if clicked(mut f, box) then set *sel = i
+        set x += box.w + 2
+    }
+    set *sel = clamp(*sel, 0, max(n - 1, 0))
+    set x = r.x
+    for i, o in options {
+        let on = i == *sel
+        let st = if on and focused then style().reverse() else style()
+        let y = if horizontal then r.y else r.y + i
+        let at = put_in(mut f, x, y, if on then "(•) " else "( ) ", st, r)
+        let end = put_in(mut f, at, y, o, st, r)
+        if horizontal then set x = end + 2
+    }
+    return *sel != was
 }
 
 // A table: header in bold on the first row, then rows, their cells in columns of widths. Moves like list; true
@@ -1506,7 +1905,7 @@ pub fn list(f: *mut Frame, r: Rect, items: *[Str], st: *mut ListState) -> bool {
 pub fn table(f: *mut Frame, r: Rect, header: *[Str], rows: *[Array(Str)], widths: *[Size], st: *mut ListState) -> bool {
     let focused = focusable(mut f, r)
     let head = if len(header) > 0 then 1 else 0
-    let hit = navigate(mut f, focused, r, head, len(rows), mut st)
+    let hit = navigate(mut f, focused, r, head, len(rows), 1, &mut st.sel, &mut st.top)
     let cs = cols(r, widths, gap = 1)
     for c, cell in header {
         if c < len(cs) then put_in(mut f, cs[c].x, r.y, cell, style().bold(), Rect(
@@ -1529,23 +1928,220 @@ pub fn table(f: *mut Frame, r: Rect, header: *[Str], rows: *[Array(Str)], widths
     return hit
 }
 
-// the keys and the mouse of list and table: head rows on top are not items. True on enter.
-fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, st: *mut ListState) -> bool {
-    let shown = max(r.h - head, 1)
+// ---- a table with cells, sorting and scrolling ----
+
+// Where a grid is: the selected row (of the rows as shown, sorted), its first row shown, the selected column, the first
+// column shown, and the column the rows are sorted by (-1: the program's order) and whether downwards.
+// Start with table_state().
+pub struct TableState { pub sel: int, pub top: int, pub col: int, pub left: int, pub sort: int, pub desc: bool }
+
+// A grid's start: the first cell selected, the rows in the program's order.
+pub fn table_state() -> TableState { return TableState(sel = 0, top = 0, col = 0, left = 0, sort = -1, desc = false) }
+
+// The indexes of rows in the order a grid shows them: sorted by column st.sort, as numbers when both cells read as
+// numbers and else as text, and the program's order among equals. The selected row of the program's rows is
+// rows[sorted_rows(rows, st)[st.sel]].
+pub fn sorted_rows(rows: *[Array(Str)], st: *TableState) -> Array(int) {
+    let mut order = Array(int).with_cap(len(rows))
+    for i in 0..len(rows) { push(&mut order, i) }
+    if (st.sort < 0) or (len(order) < 2) then return order
+    let c = st.sort
+    if st.desc {
+        slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[b], c), cell_of(rows[a], c)) < 0 })
+    } else {
+        slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[a], c), cell_of(rows[b], c)) < 0 })
+    }
+    return order
+}
+
+// the index in rows of the grid's selected row, or -1 for no rows
+pub fn selected_row(rows: *[Array(Str)], st: *TableState) -> int {
+    let order = sorted_rows(rows, st)
+    if len(order) == 0 then return -1
+    return order[clamp(st.sel, 0, len(order) - 1)]
+}
+
+fn cell_of(row: *[Str], c: int) -> Str { return if c < len(row) then row[c] else "" }
+
+// -1, 0 or 1: as numbers when both read as one, else byte by byte
+fn compare_cells(a: Str, b: Str) -> int {
+    if let x = a.trim().parse_float() {
+        if let y = b.trim().parse_float() { return if x < y then -1 else if x > y then 1 else 0 }
+    }
+    let n = min(a.len(), b.len())
+    for i in 0..n {
+        if a.as_bytes()[i] != b.as_bytes()[i] then return if a.as_bytes()[i] < b.as_bytes()[i] then -1 else 1
+    }
+    return if a.len() < b.len() then -1 else if a.len() > b.len() then 1 else 0
+}
+
+// the sort a click or the s key on column c asks for: up, then down, then the program's order
+fn cycle_sort(st: *mut TableState, c: int) {
+    if st.sort != c {
+        set st.sort = c
+        set st.desc = false
+    } else if not st.desc {
+        set st.desc = true
+    } else {
+        set st.sort = -1
+        set st.desc = false
+    }
+}
+
+// a with b's area cut off its edges
+fn clip_to(a: Rect, b: Rect) -> Rect {
+    let x0 = max(a.x, b.x)
+    let y0 = max(a.y, b.y)
+    let x1 = min(a.x + a.w, b.x + b.w)
+    let y1 = min(a.y + a.h, b.y + b.h)
+    return Rect(x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0))
+}
+
+// A table with a selected cell (or row), sorting and sideways scrolling. The header on the first row, then rows in the
+// columns of widths; st says where it is, and what the rows' order is (see sorted_rows and selected_row for the
+// program's row). Focused: up and down (k, j), home, end, pgup and pgdown move the row; left and right (h, l) the
+// column, or with cells false they scroll the columns; s sorts by the column: up, then down, then the program's order.
+// A click on a header sorts by it, a click on a cell selects it. When the widths (Len and Min as they are, Percent of
+// r, Fill as 8) do not fit r, the columns scroll to keep the selected one in view; else they are laid out as cols
+// does. True on enter.
+pub fn grid(
+    f: *mut Frame,
+    r: Rect,
+    header: *[Str],
+    rows: *[Array(Str)],
+    widths: *[Size],
+    st: *mut TableState,
+    cells: bool = true,
+    sortable: bool = true,
+) -> bool {
+    let focused = focusable(mut f, r)
+    let head = if len(header) > 0 then 1 else 0
+    let nc = len(widths)
+    // the columns' place on a line that may be wider than r, from the first column
+    let mut natural = Array(int).with_len(nc)
+    let mut total = if nc > 1 then nc - 1 else 0
+    for c, w in widths {
+        set natural[c] = if w as Size.{
+            Len     { max(w.value, 1) }
+            Percent { (r.w * clamp(w.value, 0, 100)) / 100 }
+            Min     { max(w.value, 1) }
+            Fill    { 8 }
+        }
+        set total += natural[c]
+    }
+    let fits = total <= r.w
+    let mut order = sorted_rows(rows, st)
+    if focused and (nc > 0) {
+        if cells {
+            if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
+                set st.col -= 1
+            } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
+                set st.col += 1
+            }
+        } else if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
+            set st.left -= 1
+        } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
+            set st.left += 1
+        }
+        if sortable and pressed(mut f, Key.S) then sort_by_col(mut st, rows, st.col, &mut order)
+    }
+    set st.col = clamp(st.col, 0, max(nc - 1, 0))
+    set st.left = clamp(st.left, 0, max(nc - 1, 0))
+    // x of each column on that line
+    let mut xs = Array(int).with_len(nc)
+    let mut at = 0
+    for c in 0..nc {
+        set xs[c] = at
+        set at += natural[c] + 1
+    }
+    if fits then set st.left = 0
+    // no scrolling past the point where the last column ends at r's edge
+    if (not fits) and (nc > 0) {
+        let mut most = 0
+        while (most < (nc - 1)) and (((xs[nc - 1] + natural[nc - 1]) - xs[most]) > r.w) { set most += 1 }
+        set st.left = min(st.left, most)
+    }
+    if (not fits) and cells {
+        if st.left > st.col then set st.left = st.col
+        // scroll right until the column's far edge shows
+        while (st.left < st.col) and (((xs[st.col] + natural[st.col]) - xs[st.left]) > r.w) { set st.left += 1 }
+    }
+    let mut cs = Array(Rect).with_cap(nc)
+    if fits {
+        set cs = cols(r, widths, gap = 1)
+    } else {
+        for c in 0..nc { push(&mut cs, Rect(x = (r.x + xs[c]) - xs[st.left], y = r.y, w = natural[c], h = 1)) }
+    }
+    // the header and the cells clicked
+    let mut mouse_col = -1
+    if not f.used {
+        if let e = f.event {
+            if e as Event.Mouse {
+                if (e.kind == MouseKind.Down) and (e.button == 0) and contains(r, e.x, e.y) {
+                    for c in 0..len(cs) { if (e.x >= cs[c].x) and (e.x < (cs[c].x + cs[c].w)) then set mouse_col = c }
+                    if (head == 1) and (e.y == r.y) {
+                        if sortable and (mouse_col >= 0) then sort_by_col(mut st, rows, mouse_col, &mut order)
+                        set f.used = true
+                    } else if mouse_col >= 0 {
+                        if cells then set st.col = mouse_col
+                    }
+                }
+            }
+        }
+    }
+    let hit = navigate(mut f, focused, r, head, len(order), 1, &mut st.sel, &mut st.top)
+    for c, cell in header {
+        if c < len(cs) {
+            let mark = if st.sort == c then (if st.desc then " ▼" else " ▲") else ""
+            let clip = clip_to(Rect(x = cs[c].x, y = r.y, w = cs[c].w, h = 1), r)
+            let x = put_in(mut f, cs[c].x, r.y, cell, style().bold(), clip)
+            put_in(mut f, x, r.y, mark, style().bold(), clip)
+        }
+    }
+    let shown = max(r.h - head, 0)
+    for i in st.top..min(st.top + shown, len(order)) {
+        let y = r.y + head + (i - st.top)
+        let row = Rect(x = r.x, y = y, w = r.w, h = 1)
+        let on = i == st.sel
+        let line = if on then (if focused and (not cells) then style().reverse() else style().bold()) else style()
+        if on then fill(mut f, row, line)
+        for c in 0..min(nc, len(cs)) {
+            let clip = clip_to(Rect(x = cs[c].x, y = y, w = cs[c].w, h = 1), r)
+            let s = if on and cells and (c == st.col) then (if focused then style().reverse()
+                else style().bold().underline())
+                else line
+            if on and cells and (c == st.col) then fill(mut f, clip, s)
+            put_in(mut f, cs[c].x, y, cell_of(rows[order[i]], c), s, clip)
+        }
+    }
+    return hit
+}
+
+// sorts by column c as cycle_sort says, the selected row staying the same row of the program's
+fn sort_by_col(st: *mut TableState, rows: *[Array(Str)], c: int, order: *mut Array(int)) {
+    let keep = if len(order) > 0 then order[clamp(st.sel, 0, len(order) - 1)] else -1
+    cycle_sort(mut st, c)
+    set *order = sorted_rows(rows, st)
+    for i, o in order { if o == keep then set st.sel = i }
+}
+
+// the keys and the mouse of list and table: head rows on top are not items, each item is ih rows. True on enter.
+fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, ih: int, sel: *mut int, top: *mut int) -> bool {
+    let shown = max((r.h - head) / ih, 1)
     let mut hit = false
     if focused {
         if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
-            set st.sel -= 1
+            set *sel -= 1
         } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
-            set st.sel += 1
+            set *sel += 1
         } else if pressed(mut f, Key.Home) {
-            set st.sel = 0
+            set *sel = 0
         } else if pressed(mut f, Key.End) {
-            set st.sel = n - 1
+            set *sel = n - 1
         } else if pressed(mut f, Key.PageUp) {
-            set st.sel -= shown
+            set *sel -= shown
         } else if pressed(mut f, Key.PageDown) {
-            set st.sel += shown
+            set *sel += shown
         } else if pressed(mut f, Key.Enter) {
             set hit = n > 0
         }
@@ -1555,40 +2151,57 @@ fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, st: *mut L
             if e as Event.Mouse {
                 if contains(r, e.x, e.y) {
                     if (e.kind == MouseKind.Down) and (e.y >= (r.y + head)) {
-                        let i = st.top + (e.y - r.y - head)
-                        if i < n then set st.sel = i
+                        let i = *top + ((e.y - r.y - head) / ih)
+                        if i < n then set *sel = i
                         set f.used = true
                     } else if e.kind == MouseKind.WheelUp {
-                        set st.sel -= 1
+                        set *sel -= 1
                         set f.used = true
                     } else if e.kind == MouseKind.WheelDown {
-                        set st.sel += 1
+                        set *sel += 1
                         set f.used = true
                     }
                 }
             }
         }
     }
-    set st.sel = clamp(st.sel, 0, max(n - 1, 0))
-    if st.sel < st.top then set st.top = st.sel
-    if st.sel >= (st.top + shown) then set st.top = (st.sel - shown) + 1
-    set st.top = clamp(st.top, 0, max(n - shown, 0))
+    set *sel = clamp(*sel, 0, max(n - 1, 0))
+    if *sel < *top then set *top = *sel
+    if *sel >= (*top + shown) then set *top = (*sel - shown) + 1
+    set *top = clamp(*top, 0, max(n - shown, 0))
     return hit
 }
 
 // A one-line text field editing s, hint shown dim while s is empty. Focused, it takes text and paste (what fits
 // in s's capacity), left, right, home, end, backspace, delete, ctrl+a, ctrl+e, ctrl+u, ctrl+k, ctrl+w, and puts
 // the cursor in it. True on enter.
-pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
+//
+// mask shows that code point for every character, for a password (s itself is not changed). suggest are the
+// completions on offer: with the cursor at the end of text that starts one of them, the rest of the first such one
+// shows dim after it, and tab or right takes it; up and down cycle through the others. invalid, when not empty, is
+// the field's complaint: the text is red, and the message goes red on the row under the field, which the program
+// leaves free.
+pub fn input(
+    f: *mut Frame,
+    r: Rect,
+    s: *mut String,
+    hint: Str = "",
+    mask: u32 = 0,
+    suggest: Slice(Str) = NO_STRS,
+    invalid: Str = "",
+) -> bool {
     let id = f.ids
     let focused = focusable(mut f, r)
     if r.w <= 0 then return false
     let mut t = f.t
+    let bad = invalid.len() > 0
+    let ink = if bad then style().fg(RED) else style()
+    if bad then put_in(mut f, r.x, r.y + 1, invalid, ink, Rect(x = r.x, y = r.y + 1, w = max(f.area.w - r.x, 0), h = 1))
     if not focused {
         if s.len() == 0 {
             put_in(mut f, r.x, r.y, hint, style().dim(), r)
         } else {
-            put_in(mut f, r.x, r.y, s.as_str(), style(), r)
+            field_text(mut f, r, s.as_str(), ink, mask)
         }
         return false
     }
@@ -1596,15 +2209,32 @@ pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
         set t.edit_id = id
         set t.edit_at = s.len()
         set t.edit_from = 0
+        set t.edit_sug = 0
     }
     set t.edit_at = clamp(t.edit_at, 0, s.len())
     let mut hit = false
     let text = s.as_str()
+    let sum = text_sum(text)
+    // the completion on offer, if the cursor is at the end
+    let offers = completions(text, suggest, mask)
+    let ghost = if (t.edit_at == text.len()) and (len(offers) > 0) then offers[t.edit_sug % len(offers)] else ""
+    let mut cycled = false
     if let cp = typed(mut f) {
         let b = utf8::to_str(cp)
         set t.edit_at = splice(mut s, t.edit_at, t.edit_at, b)
     } else if pressed(mut f, Key.Enter) {
         set hit = true
+    } else if pressed(mut f, Key.Tab) {
+        // tab arrives only when the last frame showed a completion; if it is gone, tab moves the focus as ever
+        if ghost.len() > 0 {
+            set t.edit_at = splice(mut s, 0, text.len(), ghost)
+        } else if t.focusables > 0 {
+            set t.focus = (t.focus + 1) % t.focusables
+        }
+    } else if (len(offers) > 1) and (t.edit_at == text.len()) and (pressed(mut f, Key.Down) or pressed(mut f, Key.Up)) {
+        // the key is spent above: down goes on, up goes back
+        set t.edit_sug = (t.edit_sug + (if is_up(f) then len(offers) - 1 else 1)) % len(offers)
+        set cycled = true
     } else if pressed(mut f, Key.Backspace) {
         if t.edit_at > 0 {
             let from = utf8::decode_last(text, t.edit_at)
@@ -1615,7 +2245,11 @@ pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
     } else if pressed(mut f, Key.Left) or pressed(mut f, Key.B, ctrl = true) {
         if t.edit_at > 0 then set t.edit_at -= utf8::decode_last(text, t.edit_at).n
     } else if pressed(mut f, Key.Right) or pressed(mut f, Key.F, ctrl = true) {
-        if t.edit_at < text.len() then set t.edit_at += utf8::decode(text, t.edit_at).n
+        if t.edit_at < text.len() {
+            set t.edit_at += utf8::decode(text, t.edit_at).n
+        } else if ghost.len() > 0 {
+            set t.edit_at = splice(mut s, 0, text.len(), ghost)
+        }
     } else if pressed(mut f, Key.Home) or pressed(mut f, Key.A, ctrl = true) {
         set t.edit_at = 0
     } else if pressed(mut f, Key.End) or pressed(mut f, Key.E, ctrl = true) {
@@ -1643,16 +2277,60 @@ pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
             }
         }
     }
-    // scroll so the cursor shows
     let shown = s.as_str()
+    if (not cycled) and (text_sum(shown) != sum) then set t.edit_sug = 0
+    // scroll so the cursor shows
     if t.edit_from > t.edit_at then set t.edit_from = t.edit_at
-    while str_width(shown.slice(t.edit_from, t.edit_at)) >= r.w {
+    while field_width(shown.slice(t.edit_from, t.edit_at), mask) >= r.w {
         set t.edit_from += utf8::decode(shown, t.edit_from).n
     }
-    fill(mut f, r, style().underline())
-    put_in(mut f, r.x, r.y, shown.slice(t.edit_from, shown.len()), style().underline(), r)
-    cursor(mut f, r.x + str_width(shown.slice(t.edit_from, t.edit_at)), r.y)
+    fill(mut f, r, ink.underline())
+    field_text(mut f, r, shown.slice(t.edit_from, shown.len()), ink.underline(), mask)
+    // the completion for the text as it is now, dim after it
+    let now = completions(shown, suggest, mask)
+    if (t.edit_at == shown.len()) and (len(now) > 0) {
+        let rest = now[t.edit_sug % len(now)]
+        let x = r.x + field_width(shown.slice(t.edit_from, shown.len()), mask)
+        put_in(mut f, x, r.y, rest.slice(shown.len(), rest.len()), style().dim().underline(), r)
+        set t.keep_tab = true
+    }
+    cursor(mut f, r.x + field_width(shown.slice(t.edit_from, t.edit_at), mask), r.y)
     return hit
+}
+
+// was the key up? (the event was spent by pressed, so look at it again)
+fn is_up(f: *Frame) -> bool {
+    let e = f.event orelse return false
+    if e as Event.Key { return e.code == KEY_UP }
+    return false
+}
+
+// the offers that start with text and go on past it, in their order; none for an empty text or a masked field
+fn completions(text: Str, offers: Slice(Str), mask: u32) -> Array(Str) {
+    let mut out = Array(Str).with_cap(len(offers))
+    if (text.len() == 0) or (mask != 0) then return out
+    for o in offers { if o.starts_with(text) and (o.len() > text.len()) then push(&mut out, o) }
+    return out
+}
+
+// the cells s takes in an input: its characters as mask when there is one
+fn field_width(s: Str, mask: u32) -> int {
+    if mask == 0 then return str_width(s)
+    return utf8::count(s) * width(mask)
+}
+
+// s on r's first row in st, every character as mask when there is one
+fn field_text(f: *mut Frame, r: Rect, s: Str, st: Style, mask: u32) {
+    if mask == 0 {
+        put_in(mut f, r.x, r.y, s, st, r)
+        return
+    }
+    let mw = width(mask)
+    let mut x = r.x
+    for cp in s.chars() {
+        set_cell(mut f, x, r.y, mask, st, r)
+        set x += mw
+    }
 }
 
 fn strings_trim_cr(s: Str) -> Str { return if s.ends_with("\r") then s.slice(0, s.len() - 1) else s }
@@ -1772,8 +2450,8 @@ fn wrapped(s: Str, w: int) -> Array(Str) {
     return lines
 }
 
-// the wheel over r, not taken: -1 up, 1 down, else 0. Then it is taken.
-fn wheel(f: *mut Frame, r: Rect) -> int {
+// The wheel over r, if the event is one and not taken: -1 up, 1 down, else 0. Then it is taken.
+pub fn wheel(f: *mut Frame, r: Rect) -> int {
     if f.used then return 0
     let e = f.event orelse return 0
     if e as Event.Mouse {
@@ -1790,25 +2468,120 @@ fn wheel(f: *mut Frame, r: Rect) -> int {
     return 0
 }
 
+// ---- a log ----
+
+// The last cap lines of a log, kept in memory outside the arenas: lines pushed from any arena are copied in, the
+// oldest dropped when it is full. Make it with log_make, end it with log_close. Keep it in the program's state,
+// not in a frame's arena.
+pub struct Log { cap: int, total: int, lines: Array(Str) }
+
+// An empty log for the last cap lines.
+pub fn log_make(cap: int) -> Log {
+    let n = max(cap, 1)
+    let p = #cast(*Str, sys_alloc(n * #sizeof(Str)))
+    let mut lines = #unsafe Array(Str).from_ptr(p, n)
+    for i in 0..n { set lines[i] = "" }
+    return Log(cap = n, total = 0, lines = lines)
+}
+
+// Adds a line (a copy of it) at the end, dropping the oldest when the log is full.
+pub fn log_push(l: *mut Log, line: Str) {
+    let slot = l.total % l.cap
+    let old = l.lines[slot]
+    if old.len() > 0 then sys_free(old.ptr())
+    if line.len() == 0 {
+        set l.lines[slot] = ""
+    } else {
+        let mut buf = bytes(line.len())
+        for i in 0..line.len() { set buf[i] = line.as_bytes()[i] }
+        set l.lines[slot] = Str.from_bytes(buf)
+    }
+    set l.total += 1
+}
+
+// How many lines it holds.
+pub fn log_len(l: *Log) -> int { return min(l.total, l.cap) }
+
+// Line i, the oldest being 0. Valid until the log is pushed to or closed.
+pub fn log_get(l: *Log, i: int) -> Str { return l.lines[((l.total - log_len(l)) + i) % l.cap] }
+
+// Drops every line.
+pub fn log_clear(l: *mut Log) {
+    for i in 0..l.cap {
+        if l.lines[i].len() > 0 then sys_free(l.lines[i].ptr())
+        set l.lines[i] = ""
+    }
+    set l.total = 0
+}
+
+// Gives its memory back. The log is empty after it.
+pub fn log_close(l: *mut Log) {
+    log_clear(mut l)
+    sys_free(#cast(*u8, l.lines.ptr()))
+    set l.lines = #unsafe Array(Str).from_ptr(#cast(*Str, sys_alloc(#sizeof(Str))), 1)
+    set l.lines[0] = ""
+    set l.cap = 1
+}
+
+// Where a log view is: its first line shown, whether it follows the end, and how many lines the log had last time.
+// Start with log_state().
+pub struct LogState { pub top: int, pub follow: bool, seen: int }
+
+// A log view's start: at the end, following.
+pub fn log_state() -> LogState { return LogState(top = 0, follow = true, seen = 0) }
+
+// The log in r, a line to a row, cut at r's right edge, in a viewport (so it scrolls like one: up and down, pgup, pgdown,
+// home, end, the wheel, a scrollbar). While at the end it follows new lines; scrolling up stops that, and getting
+// to the end again starts it.
+pub fn log_view(f: *mut Frame, r: Rect, l: *Log, st: *mut LogState, look: Style = style()) {
+    let n = log_len(l)
+    if not st.follow {
+        // lines dropped off the front since the last frame move the others up
+        set st.top = max(st.top - (max(l.total - l.cap, 0) - max(st.seen - l.cap, 0)), 0)
+    }
+    set st.seen = l.total
+    if st.follow then set st.top = max(n - r.h, 0)
+    let mut sc = ScrollState(top = st.top)
+    let inner = viewport(mut f, r, n, &mut sc)
+    set st.top = sc.top
+    set st.follow = sc.top >= max(n - r.h, 0)
+    for i in st.top..min(st.top + inner.h, n) {
+        put_in(mut f, inner.x, inner.y + (i - st.top), log_get(l, i), look, inner)
+    }
+}
+
 // ---- a text area ----
 
-// s[from..to], one row of a text area: a line, or the part of one that fits
-struct Span { from: int, to: int }
+// s[from..to], one row of a text area: a line, or the part of one that fits. first: the row starts a line of s.
+struct Row { from: int, to: int, first: bool }
 
 // A text field of several lines editing s, wrapped at r's width, hint shown dim while s is empty. Focused, it
 // takes text, enter (a new line) and paste (what fits in s's capacity); the arrows, home, end, pgup and pgdown
-// move the cursor, backspace, delete, ctrl+k, ctrl+u and ctrl+w delete; it scrolls to the cursor and puts the
-// cursor there. A click puts the cursor where it is. True when s changed.
-pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
+// move the cursor, backspace, delete, ctrl+k, ctrl+u and ctrl+w delete, ctrl+z undoes and ctrl+y redoes; it
+// scrolls to the cursor and puts the cursor there. A click puts the cursor where it is. True when s changed.
+//
+// numbers adds a gutter with the line numbers (a wrapped line has its number on its first row). words wraps
+// at spaces instead of anywhere. The undo history is kept for the focused area only (the last 128 edits, 256KB),
+// and starts again when another widget has the focus, or when s was changed by something else.
+pub fn textarea(
+    f: *mut Frame,
+    r: Rect,
+    s: *mut String,
+    hint: Str = "",
+    numbers: bool = false,
+    words: bool = false,
+) -> bool {
     let id = f.ids
     let focused = focusable(mut f, r)
     if (r.w <= 0) or (r.h <= 0) then return false
     let mut t = f.t
     if not focused {
+        let tr = text_rect(r, s.as_str(), numbers)
         if s.len() == 0 {
-            text(mut f, r, hint, st = style().dim(), wrap = true)
+            draw_rows(mut f, r, tr, "", wrap_rows("", tr.w, words), 0, numbers)
+            text(mut f, tr, hint, st = style().dim(), wrap = true)
         } else {
-            draw_rows(mut f, r, s.as_str(), wrap_rows(s.as_str(), r.w), 0)
+            draw_rows(mut f, r, tr, s.as_str(), wrap_rows(s.as_str(), tr.w, words), 0, numbers)
         }
         return false
     }
@@ -1817,21 +2590,33 @@ pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool 
         set t.edit_at = s.len()
         set t.edit_from = 0
         set t.edit_goal = -1
+        hist_clear(mut t)
+        set t.hist_sum = text_sum(s.as_str())
     }
     set t.edit_at = clamp(t.edit_at, 0, s.len())
     let old = s.as_str()
+    // the text changed behind the history's back: its edits no longer fit
+    if text_sum(old) != t.hist_sum then hist_clear(mut t)
     // old is s's own bytes, which the edits change in place
     let before = copy(old)
-    let rows = wrap_rows(old, r.w)
+    let tr = text_rect(r, old, numbers)
+    let rows = wrap_rows(old, tr.w, words)
     let row = row_of(rows, t.edit_at)
     let col = if t.edit_goal >= 0 then t.edit_goal else str_width(old.slice(rows[row].from, t.edit_at))
     let at = t.edit_at
     let mut goal = -1
     let mut to = at
+    let mut by_history = false
     if let cp = typed(mut f) {
         set to = splice(mut s, at, at, utf8::to_str(cp))
     } else if pressed(mut f, Key.Enter) {
         set to = splice(mut s, at, at, "\n")
+    } else if pressed(mut f, Key.Z, ctrl = true) {
+        set by_history = true
+        set to = hist_undo(mut t, mut s, at)
+    } else if pressed(mut f, Key.Y, ctrl = true) {
+        set by_history = true
+        set to = hist_redo(mut t, mut s, at)
     } else if pressed(mut f, Key.Backspace) {
         if at > 0 then set to = splice(mut s, at - utf8::decode_last(old, at).n, at, "")
     } else if pressed(mut f, Key.Delete) or pressed(mut f, Key.D, ctrl = true) {
@@ -1847,15 +2632,19 @@ pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool 
         set to = if (row + 1) < len(rows) then at_col(old, rows[row + 1], col) else old.len()
         set goal = col
     } else if pressed(mut f, Key.PageUp) {
-        set to = at_col(old, rows[max(row - r.h, 0)], col)
+        set to = at_col(old, rows[max(row - tr.h, 0)], col)
         set goal = col
     } else if pressed(mut f, Key.PageDown) {
-        set to = at_col(old, rows[min(row + r.h, len(rows) - 1)], col)
+        set to = at_col(old, rows[min(row + tr.h, len(rows) - 1)], col)
         set goal = col
     } else if pressed(mut f, Key.Home) or pressed(mut f, Key.A, ctrl = true) {
         set to = rows[row].from
     } else if pressed(mut f, Key.End) or pressed(mut f, Key.E, ctrl = true) {
         set to = rows[row].to
+        // a row that goes on in the next ends before its last character (the space, with words)
+        if (to < old.len()) and
+            (old.as_bytes()[to] != c'\n') and
+            (to > rows[row].from) then set to -= utf8::decode_last(old, to).n
     } else if pressed(mut f, Key.K, ctrl = true) {
         // to the end of the line, or the line break when there already
         let mut end = at
@@ -1880,7 +2669,7 @@ pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool 
             if e as Event.Mouse {
                 if (e.kind == MouseKind.Down) and contains(r, e.x, e.y) {
                     let k = min(t.edit_from + (e.y - r.y), len(rows) - 1)
-                    set to = at_col(old, rows[k], e.x - r.x)
+                    set to = at_col(old, rows[k], max(e.x - tr.x, 0))
                     set f.used = true
                 }
             } else if e as Event.Paste {
@@ -1895,61 +2684,120 @@ pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool 
         }
     }
     let changed = s.as_str() != before
+    if changed and (not by_history) then hist_record(mut t, before, s.as_str(), at, to)
+    set t.hist_sum = text_sum(s.as_str())
     set t.edit_at = to
     set t.edit_goal = goal
-    // scroll so the cursor's row shows
+    // scroll so the cursor's row shows (the gutter may have grown with the lines)
     let shown = s.as_str()
-    let now = wrap_rows(shown, r.w)
+    let tr2 = text_rect(r, shown, numbers)
+    let now = wrap_rows(shown, tr2.w, words)
     let crow = row_of(now, t.edit_at)
     if crow < t.edit_from then set t.edit_from = crow
-    if crow >= (t.edit_from + r.h) then set t.edit_from = (crow - r.h) + 1
-    set t.edit_from = clamp(t.edit_from, 0, max(len(now) - r.h, 0))
-    if shown.len() == 0 {
-        text(mut f, r, hint, st = style().dim(), wrap = true)
-    } else {
-        draw_rows(mut f, r, shown, now, t.edit_from)
-    }
-    cursor(mut f, r.x + str_width(shown.slice(now[crow].from, t.edit_at)), r.y + (crow - t.edit_from))
+    if crow >= (t.edit_from + tr2.h) then set t.edit_from = (crow - tr2.h) + 1
+    set t.edit_from = clamp(t.edit_from, 0, max(len(now) - tr2.h, 0))
+    draw_rows(mut f, r, tr2, shown, now, t.edit_from, numbers)
+    if shown.len() == 0 then text(mut f, tr2, hint, st = style().dim(), wrap = true)
+    // a word wrapped row can hold a space past its edge: the cursor stays on the last cell
+    let cx = min(str_width(shown.slice(now[crow].from, t.edit_at)), tr2.w - 1)
+    cursor(mut f, tr2.x + cx, tr2.y + (crow - t.edit_from))
     return changed
 }
 
-fn draw_rows(f: *mut Frame, r: Rect, s: Str, rows: *[Span], from: int) {
-    for k in from..min(from + r.h, len(rows)) {
-        put_in(mut f, r.x, r.y + (k - from), s.slice(rows[k].from, rows[k].to), style(), r)
+// r without the gutter of line numbers
+fn text_rect(r: Rect, s: Str, numbers: bool) -> Rect {
+    if not numbers then return r
+    let mut lines = 1
+    for b in s.as_bytes() { if b == c'\n' then set lines += 1 }
+    let mut digits = 1
+    let mut k = lines
+    while k >= 10 {
+        set k /= 10
+        set digits += 1
+    }
+    if (r.w - (digits + 1)) < 2 then return r
+    return Rect(x = (r.x + digits) + 1, y = r.y, w = r.w - (digits + 1), h = r.h)
+}
+
+// the rows of a text area from row `from` in tr, with the line numbers in the gutter left of tr in r
+fn draw_rows(f: *mut Frame, r: Rect, tr: Rect, s: Str, rows: *[Row], from: int, numbers: bool) {
+    let mut line = 0
+    for k in 0..min(from, len(rows)) { if rows[k].first then set line += 1 }
+    for k in from..min(from + tr.h, len(rows)) {
+        let y = tr.y + (k - from)
+        if rows[k].first {
+            set line += 1
+            if numbers and (tr.x > r.x) {
+                let label = fmt(line)
+                put_in(mut f, (tr.x - 1) - str_width(label), y, label, style().dim(), r)
+            }
+        }
+        put_in(mut f, tr.x, y, s.slice(rows[k].from, rows[k].to), style(), tr)
     }
 }
 
-// s cut in rows of w cells at most: at its line breaks, and where a line gets too wide. A line that fills its
-// last row is followed by an empty one, for the cursor after it.
-fn wrap_rows(s: Str, w: int) -> Array(Span) {
-    let mut rows = Array(Span).with_cap((s.len() * 2) + 2)
+// s cut in rows of w cells at most: at its line breaks, and where a line gets too wide (with words, at the last
+// space that fits, the space staying on the row it ends; a word wider than w is cut). A line that fills its last row
+// is followed by an empty one, for the cursor after it.
+fn wrap_rows(s: Str, w: int, words: bool) -> Array(Row) {
+    let mut rows = Array(Row).with_cap((s.len() * 2) + 2)
     let mut start = 0
     let mut cells = 0
+    // words: the byte after the last space of this row
+    let mut brk = -1
+    let mut first = true
     let mut at = 0
     while at <= s.len() {
         if (at == s.len()) or (s.as_bytes()[at] == c'\n') {
-            push(&mut rows, Span(from = start, to = at))
-            if (cells >= w) and (at > start) then push(&mut rows, Span(from = at, to = at))
+            push(&mut rows, Row(from = start, to = at, first = first))
+            if (cells >= w) and (at > start) then push(&mut rows, Row(from = at, to = at, first = false))
             set at += 1
             set start = at
             set cells = 0
+            set brk = -1
+            set first = true
             continue
         }
         let d = utf8::decode(s, at)
         let cw = if d.cp == 9 then 4 else width(d.cp)
         if ((cells + cw) > w) and (at > start) {
-            push(&mut rows, Span(from = start, to = at))
-            set start = at
-            set cells = 0
+            if words and (d.cp == 32) {
+                // a space past the edge stays on this row, unseen
+                push(&mut rows, Row(from = start, to = at + 1, first = first))
+                set first = false
+                set at += 1
+                set start = at
+                set cells = 0
+                set brk = -1
+                continue
+            }
+            if words and (brk > start) {
+                push(&mut rows, Row(from = start, to = brk, first = first))
+                set start = brk
+                set cells = str_width(s.slice(brk, at))
+            } else {
+                push(&mut rows, Row(from = start, to = at, first = first))
+                set start = at
+                set cells = 0
+            }
+            set first = false
+            set brk = -1
+            // the word taken along and this character may still be too wide
+            if ((cells + cw) > w) and (at > start) {
+                push(&mut rows, Row(from = start, to = at, first = false))
+                set start = at
+                set cells = 0
+            }
         }
         set cells += cw
+        if words and (d.cp == 32) then set brk = at + 1
         set at += d.n
     }
     return rows
 }
 
 // the row the cursor at byte at is on: at the end of a row that goes on in the next, the next
-fn row_of(rows: *[Span], at: int) -> int {
+fn row_of(rows: *[Row], at: int) -> int {
     for k, row in rows {
         if (at < row.from) or (at > row.to) then continue
         if (at == row.to) and ((k + 1) < len(rows)) and (rows[k + 1].from == at) then continue
@@ -1959,7 +2807,7 @@ fn row_of(rows: *[Span], at: int) -> int {
 }
 
 // the byte in row at column x, or the row's end
-fn at_col(s: Str, row: Span, x: int) -> int {
+fn at_col(s: Str, row: Row, x: int) -> int {
     let mut at = row.from
     let mut cells = 0
     while at < row.to {
@@ -1970,6 +2818,129 @@ fn at_col(s: Str, row: Span, x: int) -> int {
         set at += d.n
     }
     return row.to
+}
+
+// ---- undo ----
+
+// a sum of s's bytes and length: equal texts have equal sums
+fn text_sum(s: Str) -> int {
+    let mut h = 1469598103934665603
+    for b in s.as_bytes() { set h = wrapping_mul(h ^ int(b), 1099511628211) }
+    return h ^ s.len()
+}
+
+// forgets every edit
+fn hist_clear(t: *mut Terminal) {
+    for i in 0..t.hist_n { sys_free(t.hist[i].data.ptr()) }
+    set t.hist_n = 0
+    set t.hist_at = 0
+    set t.hist_bytes = 0
+}
+
+// forgets the oldest edit
+fn hist_drop_oldest(t: *mut Terminal) {
+    sys_free(t.hist[0].data.ptr())
+    set t.hist_bytes -= t.hist[0].data.len()
+    for i in 1..t.hist_n { set t.hist[i - 1] = t.hist[i] }
+    set t.hist_n -= 1
+    set t.hist_at = max(t.hist_at - 1, 0)
+}
+
+// Notes that before became after, the cursor moving from at to to. The change is cut to what differs: the common
+// start and end of both texts stay out of it. A run of typing in one word joins the edit before it.
+fn hist_record(t: *mut Terminal, before: Str, after: Str, at: int, to: int) {
+    let m = min(before.len(), after.len())
+    let mut p = 0
+    while (p < m) and (before.as_bytes()[p] == after.as_bytes()[p]) { set p += 1 }
+    set p = utf8::floor_boundary(before, p)
+    let mut k = 0
+    while (k < (m - p)) and (before.as_bytes()[(before.len() - 1) - k] == after.as_bytes()[(after.len() - 1) - k]) {
+        set k += 1
+    }
+    // the common end must not begin inside a character
+    set k = before.len() - utf8::ceil_boundary(before, before.len() - k)
+    let cut = (before.len() - k) - p
+    let put = (after.len() - k) - p
+    if (cut + put) > HIST_BYTES {
+        hist_clear(mut t)
+        return
+    }
+    // nothing to redo any more
+    while t.hist_n > t.hist_at {
+        set t.hist_n -= 1
+        sys_free(t.hist[t.hist_n].data.ptr())
+        set t.hist_bytes -= t.hist[t.hist_n].data.len()
+    }
+    let ins = after.slice(p, p + put)
+    // one character typed, not a space or a line break
+    let typed1 = (cut == 0) and
+        (put > 0) and
+        (put == utf8::decode(ins, 0).n) and
+        (ins.as_bytes()[0] != 32) and
+        (ins.as_bytes()[0] != 10)
+    if (t.hist_n > 0) and typed1 {
+        let last = t.hist[t.hist_n - 1]
+        let tail = last.data[(last.cut + last.put) - 1]
+        if last.run and
+            (p == (last.pos + last.put)) and
+            (tail != 32) and
+            (tail != 10) and
+            (ins.as_bytes()[0] != 32) and
+            (ins.as_bytes()[0] != 10) and
+            ((last.put + put) <= 256) {
+            let mut data = bytes(last.put + put)
+            for i in 0..last.put { set data[i] = last.data[i] }
+            for i in 0..put { set data[last.put + i] = ins.as_bytes()[i] }
+            sys_free(last.data.ptr())
+            set t.hist_bytes += put
+            set t.hist[t.hist_n - 1] = Edit(
+                pos    = last.pos,
+                cut    = 0,
+                put    = last.put + put,
+                data   = data,
+                before = last.before,
+                after  = to,
+                run    = true,
+            )
+            return
+        }
+    }
+    while (t.hist_n == HIST_MAX) or ((t.hist_n > 0) and ((t.hist_bytes + cut + put) > HIST_BYTES)) {
+        hist_drop_oldest(mut t)
+    }
+    let mut data = bytes(cut + put)
+    for i in 0..cut { set data[i] = before.as_bytes()[p + i] }
+    for i in 0..put { set data[cut + i] = ins.as_bytes()[i] }
+    set t.hist[t.hist_n] = Edit(pos = p, cut = cut, put = put, data = data, before = at, after = to, run = typed1)
+    set t.hist_n += 1
+    set t.hist_at = t.hist_n
+    set t.hist_bytes += cut + put
+}
+
+// Takes back the last edit of s: where the cursor goes (at if there is none).
+fn hist_undo(t: *mut Terminal, s: *mut String, at: int) -> int {
+    if t.hist_at == 0 then return at
+    let e = t.hist[t.hist_at - 1]
+    if (e.pos + e.put) > s.len() {
+        hist_clear(mut t)
+        return at
+    }
+    splice(mut s, e.pos, e.pos + e.put, Str.from_bytes(e.data.slice(0, e.cut)))
+    set t.hist_at -= 1
+    return e.before
+}
+
+// Does the last edit taken back again: where the cursor goes.
+fn hist_redo(t: *mut Terminal, s: *mut String, at: int) -> int {
+    if t.hist_at == t.hist_n then return at
+    let e = t.hist[t.hist_at]
+    if (e.pos + e.cut) > s.len() {
+        hist_clear(mut t)
+        return at
+    }
+    splice(mut s, e.pos, e.pos + e.cut, Str.from_bytes(e.data.slice(e.cut, e.cut + e.put)))
+    set t.hist_at += 1
+    return e.after
 }
 
 // ---- popups ----
@@ -2126,6 +3097,161 @@ fn popup_draw(f: *mut Frame, box: Rect, items: *[Str]) {
     }
     if n > shown then scrollbar(mut f, inner, t.popup_top, n, shown)
     set f.on_top = false
+}
+
+// ---- dialogs ----
+
+// What a dialog says: Pending while it is up, the button picked (its index), or Cancelled with esc.
+pub union Reply { Pending, Picked: int, Cancelled }
+
+// the popup id of the first dialog of a frame, the next ones count down from it
+static DIALOG_ID = -3
+
+// A box in the middle of the screen with a title, the spans as its body and a row of buttons, while *open. Like a
+// popup it takes every key and click until it closes, and stays above what is drawn after it: left, right, h, l, tab and
+// shift+tab move between the buttons (focus is the one that is lit, first to start), enter or space picks it, esc
+// cancels, a click on a button picks it. The reply is Picked or Cancelled once (and *open goes false); the program acts
+// on it after drawing, the next frame shows it. width is the body's wish in cells, 0 for 50; st the box's border
+// and title, active the lit button.
+pub fn dialog(
+    f: *mut Frame,
+    title: Str,
+    body: *[Span],
+    buttons: *[Str],
+    open: *mut bool,
+    focus: int = 0,
+    width: int = 0,
+    st: Style = style(),
+    active: Style = style().reverse().bold(),
+) -> Reply {
+    let mut t = f.t
+    let id = DIALOG_ID - f.dialogs
+    set f.dialogs += 1
+    if not *open then return Reply.Pending
+    if t.popup_id != id {
+        set t.popup_id = id
+        set t.popup_hl = focus
+    }
+    let nb = len(buttons)
+    let mut row = 0
+    for b in buttons { set row += str_width(b) + 2 }
+    set row += 2 * max(nb - 1, 0)
+    let room = max(f.area.w - 6, 4)
+    let inner_w = min(
+        max(max(min(spans_width(body), min(if width > 0 then width else 50, room)), row), str_width(title) + 2),
+        room,
+    )
+    let body_h = spans_height(body, inner_w)
+    let box = place(f.area, inner_w + 4, min(body_h + 5, f.area.h))
+    let inner = Rect(x = box.x + 2, y = box.y + 2, w = max(box.w - 4, 0), h = max(box.h - 5, 0))
+    let by = (box.y + box.h) - 2
+    let bx = inner.x + max((inner.w - row) / 2, 0)
+    // where each button goes
+    let mut spots = Array(Rect).with_cap(nb)
+    let mut x = bx
+    for b in buttons {
+        push(&mut spots, Rect(x = x, y = by, w = str_width(b) + 2, h = 1))
+        set x += str_width(b) + 4
+    }
+    // the event held for the dialog, which takes it whole
+    set f.event = f.held
+    set f.held = none
+    set f.used = false
+    let mut reply = Reply.Pending
+    let mut done = false
+    if pressed(mut f, Key.Left) or pressed(mut f, Key.H) {
+        set t.popup_hl = max(t.popup_hl - 1, 0)
+    } else if pressed(mut f, Key.Right) or pressed(mut f, Key.L) {
+        set t.popup_hl = min(t.popup_hl + 1, max(nb - 1, 0))
+    } else if pressed(mut f, Key.Tab, shift = true) {
+        set t.popup_hl = ((t.popup_hl + nb) - 1) % max(nb, 1)
+    } else if pressed(mut f, Key.Tab) {
+        set t.popup_hl = (t.popup_hl + 1) % max(nb, 1)
+    } else if pressed(mut f, Key.Enter) or pressed(mut f, Key.Space) {
+        if nb > 0 {
+            set reply = Reply.Picked(clamp(t.popup_hl, 0, nb - 1))
+            set done = true
+        }
+    } else if pressed(mut f, Key.Esc) {
+        set reply = Reply.Cancelled
+        set done = true
+    } else if let e = f.event {
+        if e as Event.Mouse {
+            if (e.kind == MouseKind.Down) and (e.button == 0) {
+                for i, spot in spots {
+                    if contains(spot, e.x, e.y) {
+                        set reply = Reply.Picked(i)
+                        set done = true
+                    }
+                }
+            }
+        }
+    }
+    // it takes every event, so nothing after it acts on one
+    set f.used = true
+    if done {
+        set t.popup_id = -1
+        set *open = false
+        again(mut f)
+        return reply
+    }
+    set t.popup_hl = clamp(t.popup_hl, 0, max(nb - 1, 0))
+    set f.popup = true
+    set f.on_top = true
+    set f.over = box
+    fill(mut f, box, style().fg(RESET).bg(RESET))
+    block(mut f, box, title = title, st = st, border = Border.Rounded)
+    spans(mut f, Rect(x = inner.x, y = inner.y, w = inner.w, h = body_h), body)
+    for i, b in buttons {
+        let look = if i == t.popup_hl then active else style()
+        fill(mut f, spots[i], look)
+        put_in(mut f, spots[i].x + 1, by, b, look, spots[i])
+    }
+    set f.on_top = false
+    return Reply.Pending
+}
+
+// dialog with a plain text body.
+pub fn dialog_text(
+    f: *mut Frame,
+    title: Str,
+    body: Str,
+    buttons: *[Str],
+    open: *mut bool,
+    focus: int = 0,
+    width: int = 0,
+    st: Style = style(),
+    active: Style = style().reverse().bold(),
+) -> Reply {
+    return dialog(mut f, title, [span(body)], buttons, mut open, focus = focus, width = width, st = st, active = active)
+}
+
+// A yes or no question as a dialog with the buttons Yes and No while *open: some(true) for Yes, some(false) for No or
+// esc, none while it is up. yes false lights No to start. The rest is dialog's.
+pub fn confirm(
+    f: *mut Frame,
+    title: Str,
+    question: Str,
+    open: *mut bool,
+    yes: bool = true,
+    width: int = 0,
+    st: Style = style(),
+    active: Style = style().reverse().bold(),
+) -> ?bool {
+    let r = dialog_text(
+        mut f,
+        title,
+        question,
+        ["Yes", "No"],
+        mut open,
+        focus  = if yes then 0 else 1,
+        width  = width,
+        st     = st,
+        active = active,
+    )
+    if r as Reply.Picked { return some(r.value == 0) }
+    if r as Reply.Cancelled { return some(false) }
+    return none
 }
 
 // ---- for tests ----

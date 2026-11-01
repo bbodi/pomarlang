@@ -1,0 +1,358 @@
+// std/tui text areas on a headless terminal: wrapping at words, line numbers, undo and redo; the log view
+import "std/strings"
+import "std/tui"
+import "std/utf8"
+
+fn screen(t: *tui::Terminal) {
+    println("+------------+")
+    println(tui::dump(t))
+    println("+------------+")
+}
+
+// where the last show put the cursor: row;column, 1-based
+fn cursor_of(t: *tui::Terminal) -> Str {
+    let out = tui::output(t)
+    let mut k = strings::find_last(out, "\x1b[") orelse -1
+    if k >= 0 {
+        if out.slice(k, out.len()).starts_with("\x1b[?") then set k = strings::find_last(
+            out.slice(0, k),
+            "\x1b[",
+        ) orelse -1
+    }
+    if k < 0 then return "none"
+    let rest = out.slice(k + 2, out.len())
+    return rest.slice(0, rest.find("H") orelse 0)
+}
+
+// the events in keys: an escape sequence, a character or a byte of its own
+fn events(keys: Str) -> Array(Str) {
+    let mut out = Array(Str).with_cap(keys.len() + 1)
+    let mut at = 0
+    while at < keys.len() {
+        let mut end = at + 1
+        if keys.as_bytes()[at] == 27 {
+            if (end < keys.len()) and (keys.as_bytes()[end] == c'[') {
+                set end += 1
+                while (end < keys.len()) and ((keys.as_bytes()[end] < 0x40) or (keys.as_bytes()[end] > 0x7E)) {
+                    set end += 1
+                }
+                set end += 1
+                // a paste is one event, up to its end
+                if keys.slice(at, end) == "\x1b[200~" {
+                    set end = (at + (keys.slice(at, keys.len()).find("\x1b[201~") orelse (keys.len() - at))) + 6
+                }
+            }
+        } else if keys.as_bytes()[at] >= 0xC0 {
+            set end = at + utf8::decode(keys, at).n
+        }
+        push(&mut out, keys.slice(at, min(end, keys.len())))
+        set at = end
+    }
+    return out
+}
+
+struct App {
+    text:    String,
+    other:   String,
+    words:   bool,
+    numbers: bool,
+    changed: int,
+    log:     tui::Log,
+    view:    tui::LogState,
+}
+
+fn app(cap: int) -> App {
+    return App(
+        text    = String.with_cap(cap),
+        other   = String.with_cap(32),
+        words   = false,
+        numbers = false,
+        changed = 0,
+        log     = tui::log_make(5),
+        view    = tui::log_state(),
+    )
+}
+
+fn draw(f: *mut tui::Frame, a: *mut App) {
+    let rows = tui::rows(f.area, [tui::Size.Fill(1), tui::Size.Len(1)])
+    if tui::textarea(
+        mut f,
+        rows[0],
+        &mut a.text,
+        hint    = "type here",
+        numbers = a.numbers,
+        words   = a.words,
+    ) then set a.changed += 1
+    tui::input(mut f, rows[1], &mut a.other, hint = "other")
+}
+
+fn run(t: *mut tui::Terminal, a: *mut App, keys: Str) {
+    if keys.len() == 0 {
+        let mut f = tui::frame(mut t)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+    for k in events(keys) {
+        tui::feed(mut t, k)
+        let mut f = tui::frame(mut t)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+        set f = tui::frame(mut t, wait = 0.0)
+        draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+}
+
+fn shown(s: Str) -> Str {
+    let mut out = String.with_cap(s.len() * 6)
+    for b in s.as_bytes() {
+        if (b < 32) or (b == 127) {
+            (&mut out).push_str(fmt("<", b, ">"))
+        } else {
+            (&mut out).push(b)
+        }
+    }
+    return out.as_str()
+}
+
+fn wrapping() {
+    let own t = tui::headless(12, 7)
+    let mut a = app(200)
+    let text = "the quick brown fox jumps over the lazy dog"
+    (&mut a.text).push_str(text)
+    println(">>> wrapped anywhere")
+    run(&mut t, &mut a, "")
+    screen(&t)
+    println("cursor ", cursor_of(&t))
+    println(">>> wrapped at words; the spaces stay at the end of their row")
+    set a.words = true
+    run(&mut t, &mut a, "")
+    screen(&t)
+    println("cursor ", cursor_of(&t))
+    println(">>> up and down walk the rows, home and end stop at the row's edges")
+    run(&mut t, &mut a, "\x1b[A")
+    println("up: ", cursor_of(&t))
+    run(&mut t, &mut a, "\x1b[A\x1b[A")
+    println("up up: ", cursor_of(&t))
+    run(&mut t, &mut a, "\x1b[F")
+    println("end: ", cursor_of(&t))
+    run(&mut t, &mut a, "\x1b[H")
+    println("home: ", cursor_of(&t))
+    run(&mut t, &mut a, "\x1b[B\x1b[B\x1b[F")
+    println("down down end: ", cursor_of(&t))
+    tui::close(own t)
+}
+
+// a row that is exactly full, with and without words: the cursor after it is on the next row
+fn full_rows() {
+    for words in [false, true] {
+        println(">>> words ", words)
+        for text in ["abcd", "abcd efgh", "abcd ", "abcd  ef", "abcdefghijklmnop", "ab\ncd", "abcd\nx"] {
+            // a new terminal each time puts the cursor at the end of the text
+            let own t = tui::headless(12, 5)
+            let mut s = String.with_cap(40)
+            (&mut s).push_str(text)
+            // a narrow area: 4 cells
+            let mut f = tui::frame(&mut t)
+            tui::textarea(&mut f, tui::Rect(x = 0, y = 0, w = 4, h = 4), &mut s, words = words)
+            tui::show(&mut f)
+            println("[", shown(text), "]  cursor ", cursor_of(&t))
+            println(tui::dump(&t))
+            tui::close(own t)
+        }
+    }
+}
+
+fn gutter() {
+    let own t = tui::headless(12, 6)
+    let mut a = app(300)
+    set a.numbers = true
+    set a.words = true
+    run(&mut t, &mut a, "")
+    println(">>> an empty area has its line 1")
+    screen(&t)
+    tui::close(own t)
+    println(">>> a wrapped line has its number once; the cursor is at the end")
+    let own t2 = tui::headless(12, 6)
+    for line in ["one", "two two two two two", "three", "", "five"] {
+        (&mut a.text).push_str(line)
+        (&mut a.text).push(c'\n')
+    }
+    (&mut a.text).push_str("six")
+    run(&mut t2, &mut a, "")
+    screen(&t2)
+    println("cursor ", cursor_of(&t2))
+    tui::close(own t2)
+    println(">>> more lines: the numbers get wider and the text scrolls")
+    let own t3 = tui::headless(12, 6)
+    for i in 7..13 { (&mut a.text).push_str(fmt("\nl", i)) }
+    run(&mut t3, &mut a, "")
+    screen(&t3)
+    println("cursor ", cursor_of(&t3))
+    run(&mut t3, &mut a, "\x1b[<0;6;3M")
+    println("click: ", cursor_of(&t3))
+    run(&mut t3, &mut a, "\x1b[H\x1b[A")
+    println("up from there: ", cursor_of(&t3))
+    tui::close(own t3)
+}
+
+fn undo() {
+    let own t = tui::headless(12, 4)
+    let mut a = app(400)
+    run(&mut t, &mut a, "")
+    println(">>> typing in words: one undo takes back a word")
+    run(&mut t, &mut a, "hello world")
+    println("[", a.text.as_str(), "]")
+    for k in ["\x1a", "\x1a", "\x1a", "\x19", "\x19", "\x19"] {
+        run(&mut t, &mut a, k)
+        println(shown(k), " [", a.text.as_str(), "] cursor ", cursor_of(&t))
+    }
+    println(">>> a new edit drops what was left to redo")
+    run(&mut t, &mut a, "\x1a\x1a")
+    run(&mut t, &mut a, "x")
+    println("[", a.text.as_str(), "]")
+    run(&mut t, &mut a, "\x19")
+    println("redo: [", a.text.as_str(), "]")
+    println(">>> deletes, line breaks and kills come back")
+    run(&mut t, &mut a, "\r\x7f\x7f\x1b[D\x1b[3~\x0b")
+    println("[", shown(a.text.as_str()), "]")
+    for i in 0..9 {
+        run(&mut t, &mut a, "\x1a")
+        println("undo: [", shown(a.text.as_str()), "] cursor ", cursor_of(&t))
+    }
+    println(">>> pasted text is one edit")
+    run(&mut t, &mut a, "\x1b[200~one\ntwo\x1b[201~")
+    println("[", shown(a.text.as_str()), "]")
+    run(&mut t, &mut a, "\x1a")
+    println("undo: [", shown(a.text.as_str()), "]")
+    run(&mut t, &mut a, "\x19")
+    println("redo: [", shown(a.text.as_str()), "]")
+    println(">>> multi-byte text")
+    run(&mut t, &mut a, "é漢\x7f")
+    println("[", a.text.as_str(), "]")
+    run(&mut t, &mut a, "\x1a")
+    println("undo: [", a.text.as_str(), "]")
+    run(&mut t, &mut a, "\x1a")
+    println("undo: [", a.text.as_str(), "]")
+    tui::close(own t)
+}
+
+fn undo_reset() {
+    let own t = tui::headless(12, 4)
+    let mut a = app(400)
+    run(&mut t, &mut a, "")
+    run(&mut t, &mut a, "abc")
+    println(">>> the focus moves to another widget and back: the history is gone")
+    run(&mut t, &mut a, "\t")
+    run(&mut t, &mut a, "zz")
+    run(&mut t, &mut a, "\t")
+    run(&mut t, &mut a, "\x1a")
+    println("[", a.text.as_str(), "] other [", a.other.as_str(), "]")
+    run(&mut t, &mut a, "d")
+    println(">>> the program changes the text itself: the history no longer fits")
+    (&mut a.text).clear()
+    (&mut a.text).push_str("something new")
+    run(&mut t, &mut a, "\x1a")
+    println("[", a.text.as_str(), "]")
+    run(&mut t, &mut a, "!\x1a")
+    println("[", a.text.as_str(), "]")
+    println(">>> the history is bounded: 128 edits")
+    (&mut a.text).clear()
+    run(&mut t, &mut a, "\x15")
+    for i in 0..150 { run(&mut t, &mut a, "\r") }
+    let mut lines = 0
+    for b in a.text.as_str().as_bytes() { if b == c'\n' then set lines += 1 }
+    println("breaks ", lines)
+    for i in 0..200 { run(&mut t, &mut a, "\x1a") }
+    set lines = 0
+    for b in a.text.as_str().as_bytes() { if b == c'\n' then set lines += 1 }
+    println("after undoing all there is: breaks ", lines)
+    tui::close(own t)
+}
+
+// ---- the log ----
+
+fn log_draw(f: *mut tui::Frame, a: *mut App) {
+    let r = tui::Rect(x = 0, y = 0, w = 12, h = 3)
+    tui::log_view(mut f, r, &a.log, &mut a.view)
+}
+
+fn add_line(a: *mut App, n: int) {
+    // lines made in an arena: the log keeps its own copy
+    arena {
+        let line = fmt("line ", n)
+        tui::log_push(&mut a.log, line)
+    }
+}
+
+fn log_run(t: *mut tui::Terminal, a: *mut App, keys: Str) {
+    if keys.len() == 0 {
+        let mut f = tui::frame(mut t)
+        log_draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+    for k in events(keys) {
+        tui::feed(mut t, k)
+        let mut f = tui::frame(mut t)
+        log_draw(&mut f, mut a)
+        tui::show(&mut f)
+    }
+}
+
+fn log_state(a: *App) -> Str {
+    return fmt("lines ", tui::log_len(&a.log), " top ", a.view.top, " follow ", a.view.follow)
+}
+
+fn log() {
+    let own t = tui::headless(12, 3)
+    let mut a = app(10)
+    log_run(&mut t, &mut a, "")
+    for i in 1..3 { add_line(&mut a, i) }
+    log_run(&mut t, &mut a, "")
+    println(log_state(&a))
+    screen(&t)
+    println(">>> at the end it follows")
+    for i in 3..7 { add_line(&mut a, i) }
+    log_run(&mut t, &mut a, "")
+    println(log_state(&a))
+    screen(&t)
+    println(">>> the ring keeps 5 lines")
+    for i in 7..9 { add_line(&mut a, i) }
+    log_run(&mut t, &mut a, "")
+    println(log_state(&a), " first [", tui::log_get(&a.log, 0), "] last [", tui::log_get(&a.log, 4), "]")
+    screen(&t)
+    println(">>> up stops following: new lines come, the view stays on its lines")
+    log_run(&mut t, &mut a, "k")
+    println(log_state(&a))
+    screen(&t)
+    for i in 9..11 { add_line(&mut a, i) }
+    log_run(&mut t, &mut a, "")
+    println(log_state(&a))
+    screen(&t)
+    println(">>> the end follows again")
+    log_run(&mut t, &mut a, "\x1b[F")
+    println(log_state(&a))
+    add_line(&mut a, 11)
+    log_run(&mut t, &mut a, "")
+    println(log_state(&a))
+    screen(&t)
+    println(">>> the wheel up and down")
+    log_run(&mut t, &mut a, "\x1b[<64;2;2M")
+    println(log_state(&a))
+    log_run(&mut t, &mut a, "\x1b[<65;2;2M")
+    println(log_state(&a))
+    tui::log_clear(&mut a.log)
+    log_run(&mut t, &mut a, "")
+    println("cleared: ", log_state(&a))
+    tui::log_close(&mut a.log)
+    tui::close(own t)
+}
+
+fn main() {
+    wrapping()
+    full_rows()
+    gutter()
+    undo()
+    undo_reset()
+    log()
+}

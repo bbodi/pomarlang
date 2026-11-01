@@ -1,0 +1,343 @@
++------------------------------+
+
+   ╭ Careful ──────────────────╮
+tex│                           │ng
+   │ Delete everything? It     │
+   │ cannot be undone, really. │
+   │                           │
+   │  Delete    Keep    Later  │
+   ╰───────────────────────────╯
+bottom text
+
++------------------------------+
+typed: name [] open true
+<27>[C<13> -> picked 1 open false
+<9><9><13> -> picked 2 open false
+<27>[D<13> -> picked 0 open false
+<27>[Z<13> -> picked 2 open false
+<27> -> cancelled open false
+  -> picked 0 open false
+typed: name [ab]
+click outside -> [] open true
+click on a button -> picked 1 open false
++------------------------------+
+ab
+
+text ╭ Quit? ────────────────╮long
+     │                       │
+     │ Leave without saving? │
+     │                       │
+     │       Yes    No       │
+     ╰───────────────────────╯
+bottom text
+
++------------------------------+
+<13> -> quit true ask false
+<27>[C<13> -> quit false ask false
+<27> -> quit false ask false
+n ->  ask true
+>>> an invalid short name, the suggestion after it
++------------------------------+
+apple
+at least 3 letters
+password
+
+plan
+(•) free
+( ) pro
+( ) team
+
++------------------------------+
+name [ap]
+>>> down cycles the offers; tab takes the one shown
+name [ap]
+tab: name [apricot]
+>>> nothing offered any more: tab moves on to the password
++------------------------------+
+apricot
+
+••••••
+8 characters or more
+plan
+(•) free
+( ) pro
+( ) team
+
++------------------------------+
+pw [secret] cursor true
++------------------------------+
+apricot
+
+••••••••
+
+plan
+(•) free
+( ) pro
+( ) team
+
++------------------------------+
+>>> radio: down, j, past the end, k, a click on the first option
+<27>[B -> plan 1
+j -> plan 2
+<27>[B -> plan 2
+k -> plan 1
+<27>[<0;3;6M -> plan 0
++------------------------------+
+apricot
+
+••••••••
+
+plan
+(•) free
+( ) pro
+( ) team
+
++------------------------------+
+>>> right at the end of the name takes an offer, a masked field offers none
+ba: banana
+at le
+right: name [banana]
+<27>[0m<27>[2J<27>[1;1H<27>[0;4;31m*****     <27>[0m  <27>[2;1H<27>[0;31mno good<27>[0m     <27>[3;1H            <27>[0m<27>[1;6H<27>[?25h
++------------------------------+
+*****
+no good
+
++------------------------------+
++------------------------------+
+
+src/main.pmr
+src/tui.pmr
+test/tui.sh
+README.md
+std/tui/tree.pmr
+
++------------------------------+
+>>> t u: the files that hold a t, later a u, the best match first
++------------------------------+
+tu
+src/tui.pmr
+test/tui.sh
+std/tui/tree.pmr
+
+
+
++------------------------------+
+>>> enter on the second one
+enter test/tui.sh sel 1
+>>> a filter that matches nothing, then one letter in the name's case
++------------------------------+
+zz
+
+
+
+
+
+
++------------------------------+
++------------------------------+
+MD
+docs/guide.md
+README.md
+
+
+
+
++------------------------------+
+scores: 45 25 17 -1 0
+<27>[0m<27>[2J<27>[1;1H<27>[0;1;4ma<27>[0m-<27>[0;1;4mb<27>[0m-c     <27>[2;1H<27>[0;7mx<27>[0;1;4;7ma<27>[0;7mx<27>[0;1;4;7mb<27>[0;7mx     <27>[0m
+flags x.x...
++------------------------------+
+filter
+[x] src/main.pmr
+[ ] src/tui.pmr
+[x] test/tui.sh
+[ ] README.md
+[ ] std/tui/tree.pmr
+
++------------------------------+
+>>> filtered: the box belongs to its item, not its row
++------------------------------+
+tui
+[ ] src/tui.pmr
+[x] test/tui.sh
+[ ] std/tui/tree.pmr
+
+
+
++------------------------------+
+flags x.x.x.
+flags x.x... (a click on the box of the 3rd shown)
++------------------------------+
+tui
+[ ] src/tui.pmr
+[x] test/tui.sh
+[ ] std/tui/tree.pmr
+
+
+
++------------------------------+
++------------------------------+
+First
+the one that begins
+Second
+the middle child
+
+
+
++------------------------------+
+sel 2 top 1
++------------------------------+
+Second
+the middle child
+Third
+the last word
+
+
+
++------------------------------+
+click row 0 sel 1 top 1
++------------------------------+
+name     qty   price
+pears    10    1.5
+figs     9     12.25
+plums    100   0.5
+dates    9     3
+
+
+row 0 col 0 sort -1 asc
++------------------------------+
+>>> s sorts the first column: up, down, off; the selected row stays the same row
+j -> row 1 sel 1 sort -1 desc false
++------------------------------+
+name     qty   price
+pears    10    1.5
+figs     9     12.25
+plums    100   0.5
+dates    9     3
+
+
+row 1 col 0 sort -1 asc
++------------------------------+
+s -> row 1 sel 1 sort 0 desc false
++------------------------------+
+name ▲   qty   price
+dates    9     3
+figs     9     12.25
+pears    10    1.5
+plums    100   0.5
+
+
+row 1 col 0 sort 0 asc
++------------------------------+
+s -> row 1 sel 2 sort 0 desc true
++------------------------------+
+name ▼   qty   price
+plums    100   0.5
+pears    10    1.5
+figs     9     12.25
+dates    9     3
+
+
+row 1 col 0 sort 0 desc
++------------------------------+
+s -> row 1 sel 1 sort -1 desc false
++------------------------------+
+name     qty   price
+pears    10    1.5
+figs     9     12.25
+plums    100   0.5
+dates    9     3
+
+
+row 1 col 0 sort -1 asc
++------------------------------+
+s -> row 1 sel 1 sort 0 desc false
++------------------------------+
+name ▲   qty   price
+dates    9     3
+figs     9     12.25
+pears    10    1.5
+plums    100   0.5
+
+
+row 1 col 0 sort 0 asc
++------------------------------+
+>>> the next column sorts as numbers (9, 9, 10, 100), the equal ones in their own order
++------------------------------+
+name     qty ▲ price
+figs     9     12.25
+dates    9     3
+pears    10    1.5
+plums    100   0.5
+
+
+row 1 col 1 sort 1 asc
++------------------------------+
+order 1302
+>>> enter says which of the program's rows
+entered 2
+>>> a click on the price header sorts by it, a click on a cell selects it
+sort 2 desc false
+sel 1 col 0
++------------------------------+
+name       qty
+pears      10
+figs       9
+plums      100
++------------------------------+
+l -> col 1 left 1
++------------------------------+
+qty        price
+10         1.5
+9          12.25
+100        0.5
++------------------------------+
+l -> col 2 left 2
++------------------------------+
+price
+1.5
+12.25
+0.5
++------------------------------+
+l -> col 2 left 2
++------------------------------+
+price
+1.5
+12.25
+0.5
++------------------------------+
+h -> col 1 left 1
++------------------------------+
+qty        price
+10         1.5
+9          12.25
+100        0.5
++------------------------------+
+h -> col 0 left 0
++------------------------------+
+name       qty
+pears      10
+figs       9
+plums      100
++------------------------------+
+<27>[C -> plan 1
+<27>[C<27>[C -> plan 2
+<27>[D -> plan 1
+<27>[<0;3;1M -> plan 0
+<27>[<0;20;1M -> plan 2
++------------------------------+
+( ) free  ( ) pro  (•) team
+
+name       qty
+pears      10
+figs       9
++------------------------------+
+>>> a table in rows mode: left and right scroll the columns, the whole row is lit
+left 2 col 0
++------------------------------+
+( ) free  ( ) pro  (•) team
+
+price
+1.5
+12.25
++------------------------------+

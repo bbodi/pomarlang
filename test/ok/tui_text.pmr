@@ -1,0 +1,140 @@
+// std/tui styled text and layout helpers on a headless terminal: spans wrapped across span edges, aligned and
+// measured; pad, place; wide symbols
+import "std/tui"
+
+fn screen(t: *tui::Terminal) {
+    println("+--------------------+")
+    println(tui::dump(t))
+    println("+--------------------+")
+}
+
+fn show_rect(label: Str, r: tui::Rect) { println(label, ": ", r.x, ",", r.y, " ", r.w, "x", r.h) }
+
+fn wrapping() {
+    let own t = tui::headless(20, 6)
+    let mut f = tui::frame(&mut t)
+    let red = tui::style().fg(tui::RED).bold()
+    let items = [
+        tui::span("Hello "),
+        tui::span("beautiful", st = red),
+        tui::span(" world, this is a long line"),
+        tui::span("\nsecond line", st = tui::style().italic()),
+    ]
+    // the word "beautiful" and the one after the span edge break where they must
+    let used = tui::spans(&mut f, tui::Rect(x = 0, y = 0, w = 12, h = 6), items)
+    println(
+        "rows used ",
+        used,
+        " height at 12: ",
+        tui::spans_height(items, 12),
+        " at 30: ",
+        tui::spans_height(items, 30),
+        " at -1: ",
+        tui::spans_height(items, -1),
+    )
+    println("widest ", tui::spans_width(items))
+    tui::show(&mut f)
+    screen(&t)
+    // the style follows the letters: the red bold run is "beautiful"
+    println(describe(tui::output(&t)))
+    tui::close(own t)
+}
+
+fn describe(s: Str) -> Str {
+    let mut out = String.with_cap(s.len() * 4)
+    for b in s.as_bytes() {
+        if (b < 32) or (b == 127) {
+            (&mut out).push_str(fmt("<", b, ">"))
+        } else {
+            (&mut out).push(b)
+        }
+    }
+    return out.as_str()
+}
+
+fn aligning() {
+    let own t = tui::headless(20, 7)
+    let mut f = tui::frame(&mut t)
+    let items = [tui::span("ab "), tui::span("cd\nlonger line"), tui::span(" x")]
+    let a = tui::spans(&mut f, tui::Rect(x = 0, y = 0, w = 20, h = 2), items, align = tui::Align.Center)
+    let b = tui::spans(&mut f, tui::Rect(x = 0, y = 2, w = 20, h = 2), items, align = tui::Align.Right)
+    // no wrap: cut at the edge, \n still breaks
+    let c = tui::spans(&mut f, tui::Rect(x = 0, y = 4, w = 8, h = 3), items, wrap = false)
+    println("rows ", a, " ", b, " ", c)
+    tui::show(&mut f)
+    screen(&t)
+    tui::close(own t)
+}
+
+fn long_words() {
+    let own t = tui::headless(10, 5)
+    let mut f = tui::frame(&mut t)
+    // a word wider than the rect is cut, spaces at a break go, a blank line stays, 日本 takes 2 cells each
+    let items = [tui::span("abcdefghijklmn  op\n\n"), tui::span("日本語日本")]
+    let n = tui::spans(&mut f, tui::Rect(x = 0, y = 0, w = 6, h = 5), items)
+    println(
+        "rows ",
+        n,
+        " empty ",
+        tui::spans_height(none_spans(), 5),
+        " one ",
+        tui::spans_height([tui::span("x\n")], 5),
+    )
+    tui::show(&mut f)
+    screen(&t)
+    tui::close(own t)
+}
+
+fn layout() {
+    let r = tui::Rect(x = 2, y = 1, w = 30, h = 10)
+    show_rect("pad all", tui::pad(r, top = 1, right = 2, bottom = 3, left = 4))
+    show_rect("pad left", tui::pad(r, left = 5))
+    show_rect("pad too much", tui::pad(r, left = 20, right = 20))
+    show_rect("place center", tui::place(r, 10, 4))
+    show_rect("place top left", tui::place(r, 10, 4, horizontal = tui::Align.Left, vertical = tui::VAlign.Top))
+    show_rect("place bottom right", tui::place(r, 10, 4, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom))
+    show_rect("place bigger", tui::place(r, 50, 20))
+    show_rect("place right middle", tui::place(r, 7, 3, horizontal = tui::Align.Right))
+}
+
+fn widths() {
+    // ☰ to ☷ (the trigrams) are wide since Unicode 16, with the symbols around them narrow
+    println("trigram ", tui::width(0x2630), " ", tui::width(0x2637), " ", tui::width(0x262F), " ", tui::width(0x2638))
+    println(
+        "hexagram ",
+        tui::width(0x4DC0),
+        " ",
+        tui::width(0x4DFF),
+        " ",
+        tui::width(0x268A),
+        " ",
+        tui::width(0x268F),
+        " ",
+        tui::width(0x2690),
+    )
+    println(
+        "others ",
+        tui::width(0x1F7F0),
+        " ",
+        tui::width(0x1D300),
+        " ",
+        tui::width(0x1F260),
+        " ",
+        tui::width(0x2328),
+        " ",
+        tui::width(0x1F600),
+    )
+    println("str ", tui::str_width("☰a"), " ", tui::str_width("䷀"))
+}
+
+fn main() {
+    wrapping()
+    aligning()
+    long_words()
+    layout()
+    widths()
+}
+
+fn none_spans() -> Array(tui::Span) {
+    return Array(tui::Span).with_cap(1)
+}

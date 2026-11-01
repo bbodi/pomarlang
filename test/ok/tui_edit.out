@@ -1,0 +1,231 @@
+>>> wrapped anywhere
++------------+
+the quick br
+own fox jump
+s over the l
+azy dog
+
+
+other
++------------+
+cursor 4;8
+>>> wrapped at words; the spaces stay at the end of their row
++------------+
+the quick
+brown fox
+jumps over
+the lazy dog
+
+
+other
++------------+
+cursor 5;1
+>>> up and down walk the rows, home and end stop at the row's edges
+up: 4;1
+up up: 2;1
+end: 2;10
+home: 2;1
+down down end: 5;1
+>>> words false
+[abcd]  cursor 2;1
+abcd
+
+
+
+
+[abcd efgh]  cursor 3;2
+abcd
+ efg
+h
+
+
+[abcd ]  cursor 2;2
+abcd
+
+
+
+
+[abcd  ef]  cursor 3;1
+abcd
+  ef
+
+
+
+[abcdefghijklmnop]  cursor 4;1
+efgh
+ijkl
+mnop
+
+
+[ab<10>cd]  cursor 2;3
+ab
+cd
+
+
+
+[abcd<10>x]  cursor 3;2
+abcd
+
+x
+
+
+>>> words true
+[abcd]  cursor 2;1
+abcd
+
+
+
+
+[abcd efgh]  cursor 3;1
+abcd
+efgh
+
+
+
+[abcd ]  cursor 2;1
+abcd
+
+
+
+
+[abcd  ef]  cursor 2;4
+abcd
+ ef
+
+
+
+[abcdefghijklmnop]  cursor 4;1
+efgh
+ijkl
+mnop
+
+
+[ab<10>cd]  cursor 2;3
+ab
+cd
+
+
+
+[abcd<10>x]  cursor 3;2
+abcd
+
+x
+
+
+>>> an empty area has its line 1
++------------+
+1 type here
+
+
+
+
+other
++------------+
+>>> a wrapped line has its number once; the cursor is at the end
++------------+
+  two
+3 three
+4
+5 five
+6 six
+other
++------------+
+cursor 5;6
+>>> more lines: the numbers get wider and the text scrolls
++------------+
+ 8 l8
+ 9 l9
+10 l10
+11 l11
+12 l12
+other
++------------+
+cursor 5;7
+click: 3;6
+up from there: 2;4
+>>> typing in words: one undo takes back a word
+[hello world]
+<26> [hello ] cursor 1;7
+<26> [hello] cursor 1;6
+<26> [] cursor 1;1
+<25> [hello] cursor 1;6
+<25> [hello ] cursor 1;7
+<25> [hello world] cursor 1;12
+>>> a new edit drops what was left to redo
+[hellox]
+redo: [hellox]
+>>> deletes, line breaks and kills come back
+[hell]
+undo: [hello] cursor 1;5
+undo: [hellox] cursor 1;7
+undo: [hellox<10>] cursor 2;1
+undo: [hellox] cursor 1;7
+undo: [] cursor 1;1
+undo: [] cursor 1;1
+undo: [] cursor 1;1
+undo: [] cursor 1;1
+undo: [] cursor 1;1
+>>> pasted text is one edit
+[one<10>two]
+undo: []
+redo: [one<10>two]
+>>> multi-byte text
+[one
+twoé]
+undo: [one
+twoé漢]
+undo: [one
+two]
+>>> the focus moves to another widget and back: the history is gone
+[abc] other [zz]
+>>> the program changes the text itself: the history no longer fits
+[something new]
+[something new]
+>>> the history is bounded: 128 edits
+breaks 150
+after undoing all there is: breaks 22
+lines 2 top 0 follow true
++------------+
+line 1
+line 2
+
++------------+
+>>> at the end it follows
+lines 5 top 2 follow true
++------------+
+line 4     │
+line 5     │
+line 6     █
++------------+
+>>> the ring keeps 5 lines
+lines 5 top 2 follow true first [line 4] last [line 8]
++------------+
+line 6     │
+line 7     │
+line 8     █
++------------+
+>>> up stops following: new lines come, the view stays on its lines
+lines 5 top 1 follow false
++------------+
+line 5     │
+line 6     █
+line 7     │
++------------+
+lines 5 top 0 follow false
++------------+
+line 6     █
+line 7     │
+line 8     │
++------------+
+>>> the end follows again
+lines 5 top 2 follow true
+lines 5 top 2 follow true
++------------+
+line 9     │
+line 10    │
+line 11    █
++------------+
+>>> the wheel up and down
+lines 5 top 0 follow false
+lines 5 top 2 follow true
+cleared: lines 0 top 0 follow true
