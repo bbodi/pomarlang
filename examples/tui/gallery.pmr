@@ -1,8 +1,8 @@
-// The widgets of std/tui for status, charts, trees, files, calendars and big text, one tab each, in Charm's colors.
+// The widgets of std/tui for status, charts, trees, files, calendars and big text, one tab each, on the shared palette.
 // 1 to 6 or the tabs pick a page, tab moves into it. q, esc and ctrl+c quit.
 //
 //     build/pomar run examples/tui/gallery.pmr --release
-import "charm"
+import "theme"
 import "std/os"
 import "std/time"
 import "std/tui"
@@ -33,7 +33,7 @@ fn project() -> Array(Node) {
         Node(label = "std", depth = 1, open = true),
         Node(label = "tui.pmr", depth = 2, open = false),
         Node(label = "tui", depth = 2, open = true),
-        Node(label = "bubbles.pmr", depth = 3, open = false),
+        Node(label = "spinners.pmr", depth = 3, open = false),
         Node(label = "charts.pmr", depth = 3, open = false),
         Node(label = "tree.pmr", depth = 3, open = false),
         Node(label = "calendar.pmr", depth = 3, open = false),
@@ -42,7 +42,7 @@ fn project() -> Array(Node) {
         Node(label = "examples", depth = 1, open = false),
         Node(label = "tui", depth = 2, open = false),
         Node(label = "gallery.pmr", depth = 3, open = false),
-        Node(label = "glow.pmr", depth = 3, open = false),
+        Node(label = "markdown.pmr", depth = 3, open = false),
         Node(label = "test", depth = 1, open = false),
         Node(label = "ok", depth = 2, open = false),
         Node(label = "tui_tree.pmr", depth = 3, open = false),
@@ -93,18 +93,18 @@ fn draw(f: *mut Frame, app: *mut App, now: f64, t: f64) -> bool {
     let rows = rows(inset(f.area, 1), [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(1)])
     tabs(mut f, rows[0], TABS, &mut app.tab)
     let title = "✨ std/tui"
-    charm::gradient(
+    theme::gradient(
         mut f,
         (rows[0].x + rows[0].w) - str_width(title),
         rows[0].y,
         title,
-        charm::pink(),
-        charm::purple(),
+        theme::pink(),
+        theme::purple(),
         bold = true,
     )
     let page = rows[2]
     let keys = help_for(app.tab)
-    help(mut f, rows[3], keys, st = charm::fg(charm::faint()), key = charm::fg(charm::dim()))
+    help(mut f, rows[3], keys, st = theme::hint(), key = theme::hint_key())
     // the page, then the program's own keys: widgets that took a key have marked it
     if app.tab == 0 {
         status_page(mut f, page, mut app, now, t)
@@ -125,7 +125,7 @@ fn draw(f: *mut Frame, app: *mut App, now: f64, t: f64) -> bool {
         app.toast_text.as_str(),
         now - app.toast_at,
         life = app.toast_life,
-        st   = style().fg(charm::cream()).bg(charm::purple()).bold(),
+        st   = style().fg(theme::cream()).bg(theme::purple()).bold(),
     )
     let digits = [Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4, Key.Digit5, Key.Digit6]
     for i, k in digits { if pressed(mut f, k) then set app.tab = i }
@@ -142,11 +142,8 @@ fn help_for(tab: int) -> Array(Str) {
 }
 
 fn label(f: *mut Frame, x: int, y: int, s: Str) -> int {
-    return tui::put(mut f, x, y, s, st = charm::fg(charm::pink()).bold())
+    return tui::put(mut f, x, y, s, st = theme::fg(theme::pink()).bold())
 }
-
-// slow at both ends
-fn ease(x: f64) -> f64 { return if x < 0.5 then 4.0 * x * x * x else 1.0 - (pow((-2.0 * x) + 2.0, 3.0) / 2.0) }
 
 // shows text for life seconds from now
 fn notify(app: *mut App, text: Str, now: f64, life: f64) {
@@ -179,20 +176,20 @@ fn status_page(f: *mut Frame, r: Rect, app: *mut App, now: f64, t: f64) {
             y + (i / 4),
             kind,
             t,
-            st = charm::fg(charm::hsv((t * 0.1) + (f64(i) / 12.0), 0.6, 1.0)).bold(),
+            st = theme::fg(theme::hsv((t * 0.1) + (f64(i) / 12.0), 0.6, 1.0)).bold(),
         )
     }
     set y += 4
     label(mut f, r.x, y, "Progress")
     set y += 1
     let phase = (t / 5.0) - floor(t / 5.0)
-    let ratio = if phase < 0.8 then ease(phase / 0.8) else 1.0
+    let ratio = if phase < 0.8 then theme::ease(phase / 0.8) else 1.0
     gauge(
         mut f,
         Rect(x = r.x, y = y, w = min(r.w, 60), h = 1),
         ratio,
-        st = charm::fg(charm::indigo()),
-        to = charm::pink(),
+        st = theme::fg(theme::indigo()),
+        to = theme::pink(),
     )
     set y += 2
     label(mut f, r.x, y, "Paginator")
@@ -202,23 +199,23 @@ fn status_page(f: *mut Frame, r: Rect, app: *mut App, now: f64, t: f64) {
         Rect(x = r.x, y = y, w = r.w, h = 1),
         app.page,
         5,
-        st     = charm::fg(charm::faint()),
-        active = charm::fg(charm::pink()).bold(),
+        st     = theme::fg(theme::faint()),
+        active = theme::fg(theme::pink()).bold(),
     )
 }
 
 fn charts_page(f: *mut Frame, r: Rect, t: f64) {
     let rows = rows(r, [Size.Fill(1), Size.Fill(1), Size.Len(2)])
     let top = cols(rows[0], [Size.Fill(1), Size.Fill(1)], gap = 1)
-    let edge = charm::fg(charm::faint())
+    let edge = theme::fg(theme::faint())
     // bars
     let inner = block(mut f, top[0], title = " Bar chart ", st = edge, border = Border.Rounded)
-    let colors = [charm::pink(), charm::purple(), charm::indigo(), charm::mint(), charm::yellow(), charm::hot_pink()]
+    let colors = [theme::pink(), theme::purple(), theme::indigo(), theme::mint(), theme::yellow(), theme::hot_pink()]
     let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
     let mut bars = Array(Bar).with_cap(6)
     for i in 0..6 {
         let v = 5.0 + (4.0 * sin((t * 0.8) + f64(i)))
-        push(&mut bars, Bar(label = days[i], value = v, st = charm::fg(colors[i])))
+        push(&mut bars, Bar(label = days[i], value = v, st = theme::fg(colors[i])))
     }
     bar_chart(mut f, inner, bars, bar_w = max((inner.w - 6) / 6, 3), max_value = 10.0)
     // the braille canvas
@@ -228,9 +225,9 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
         let cx = c.dots_w / 2
         let cy = c.dots_h / 2
         let rad = (min(cx, cy) * 9) / 10
-        plot_circle(&mut c, cx, cy, rad, st = charm::fg(charm::purple()))
-        plot_circle(&mut c, cx, cy, rad / 2, st = charm::fg(charm::indigo()))
-        plot_rect(&mut c, cx - rad, cy - rad, rad * 2, rad * 2, st = charm::fg(charm::faint()))
+        plot_circle(&mut c, cx, cy, rad, st = theme::fg(theme::purple()))
+        plot_circle(&mut c, cx, cy, rad / 2, st = theme::fg(theme::indigo()))
+        plot_rect(&mut c, cx - rad, cy - rad, rad * 2, rad * 2, st = theme::fg(theme::faint()))
         let a = t * 1.5
         plot_line(
             &mut c,
@@ -238,7 +235,7 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
             cy,
             cx + int(f64(rad) * cos(a)),
             cy + int(f64(rad) * sin(a)),
-            st = charm::fg(charm::pink()),
+            st = theme::fg(theme::pink()),
         )
         plot_line(
             &mut c,
@@ -246,7 +243,7 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
             cy,
             cx + int(f64(rad) * cos(a + 2.1)),
             cy + int(f64(rad) * sin(a + 2.1)),
-            st = charm::fg(charm::mint()),
+            st = theme::fg(theme::mint()),
         )
         draw_canvas(mut f, box, &c)
     }
@@ -262,9 +259,9 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
     }
     for i in 0..16 { push(&mut s3, Point(x = f64(i) * 0.4, y = sin((f64(i) * 0.4) + t) + 0.2)) }
     let data = [
-        Dataset(name = "sin", points = s1, st = charm::fg(charm::pink()), kind = ChartKind.Line),
-        Dataset(name = "cos", points = s2, st = charm::fg(charm::mint()), kind = ChartKind.Line),
-        Dataset(name = "samples", points = s3, st = charm::fg(charm::yellow()), kind = ChartKind.Scatter),
+        Dataset(name = "sin", points = s1, st = theme::fg(theme::pink()), kind = ChartKind.Line),
+        Dataset(name = "cos", points = s2, st = theme::fg(theme::mint()), kind = ChartKind.Line),
+        Dataset(name = "samples", points = s3, st = theme::fg(theme::yellow()), kind = ChartKind.Scatter),
     ]
     let mut xa = axis(0.0, 6.4)
     set xa.title = "x"
@@ -272,7 +269,7 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
     let mut ya = axis(-1.0, 1.0)
     set ya.title = "amplitude"
     set ya.labels = ["-1", "0", "1"]
-    line_chart(mut f, plot, data, &xa, &ya, st = charm::fg(charm::text()))
+    line_chart(mut f, plot, data, &xa, &ya, st = theme::fg(theme::text()))
     // gauges
     let cpu = 0.5 + (0.4 * sin(t * 0.7))
     let mem = 0.3 + (0.25 * sin((t * 0.3) + 1.0))
@@ -281,16 +278,16 @@ fn charts_page(f: *mut Frame, r: Rect, t: f64) {
         Rect(x = rows[2].x, y = rows[2].y, w = rows[2].w, h = 1),
         cpu,
         label    = fmt("cpu ", int(cpu * 100.0), "%  "),
-        st       = charm::fg(charm::pink()),
-        unfilled = charm::fg(charm::faint()),
+        st       = theme::fg(theme::pink()),
+        unfilled = theme::fg(theme::faint()),
     )
     line_gauge(
         mut f,
         Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1),
         mem,
         label    = fmt("mem ", int(mem * 100.0), "%  "),
-        st       = charm::fg(charm::mint()),
-        unfilled = charm::fg(charm::faint()),
+        st       = theme::fg(theme::mint()),
+        unfilled = theme::fg(theme::faint()),
     )
 }
 
@@ -301,11 +298,11 @@ fn tree_page(f: *mut Frame, r: Rect, app: *mut App) {
         mut f,
         cols[0],
         title  = " Project ",
-        st     = charm::fg(if focus then charm::pink() else charm::faint()),
+        st     = theme::fg(if focus then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
     tree(mut f, inner, &mut app.nodes, &mut app.tree_st)
-    let box = block(mut f, cols[1], title = " Selected ", st = charm::fg(charm::faint()), border = Border.Rounded)
+    let box = block(mut f, cols[1], title = " Selected ", st = theme::fg(theme::faint()), border = Border.Rounded)
     let i = app.tree_st.sel
     let n = app.nodes[i]
     // the path: this node's name after those of its parents
@@ -331,7 +328,7 @@ fn tree_page(f: *mut Frame, r: Rect, app: *mut App) {
             "\ndepth ",
             n.depth,
         ),
-        st   = charm::fg(charm::text()),
+        st   = theme::fg(theme::text()),
         wrap = true,
     )
 }
@@ -343,18 +340,18 @@ fn files_page(f: *mut Frame, r: Rect, app: *mut App) {
         mut f,
         cols[0],
         title  = " .pmr files ",
-        st     = charm::fg(if focus then charm::pink() else charm::faint()),
+        st     = theme::fg(if focus then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
     if let p = file_picker(mut f, inner, &mut app.files) {
         (&mut app.picked).clear()
         (&mut app.picked).push_str(utf8_cut(p))
     }
-    let box = block(mut f, cols[1], title = " Picked ", st = charm::fg(charm::faint()), border = Border.Rounded)
+    let box = block(mut f, cols[1], title = " Picked ", st = theme::fg(theme::faint()), border = Border.Rounded)
     if app.picked.len() == 0 {
-        text(mut f, box, "Pick a file with enter.", st = charm::fg(charm::dim()))
+        text(mut f, box, "Pick a file with enter.", st = theme::fg(theme::dim()))
     } else {
-        text(mut f, box, app.picked.as_str(), st = charm::fg(charm::mint()), wrap = true)
+        text(mut f, box, app.picked.as_str(), st = theme::fg(theme::mint()), wrap = true)
     }
 }
 
@@ -368,23 +365,23 @@ fn calendar_page(f: *mut Frame, r: Rect, app: *mut App, now: f64) {
         mut f,
         cols[0],
         title  = " Calendar ",
-        st     = charm::fg(if focus then charm::pink() else charm::faint()),
+        st     = theme::fg(if focus then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
     let today = time::today()
-    if calendar(mut f, inner, &mut app.cal, today, st = charm::fg(charm::pink())) {
+    if calendar(mut f, inner, &mut app.cal, today, st = theme::fg(theme::pink())) {
         notify(mut app, fmt("Picked ", app.cal.sel.day, " ", month_name(app.cal.sel.month)), now, 2.0)
     }
     let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     let sel = app.cal.sel
-    let box = block(mut f, cols[1], title = " Selected ", st = charm::fg(charm::faint()), border = Border.Rounded)
+    let box = block(mut f, cols[1], title = " Selected ", st = theme::fg(theme::faint()), border = Border.Rounded)
     let gap = time::days_between(today, sel)
     let rel = if gap == 0 then "today" else if gap > 0 then fmt("in ", gap, " days") else fmt(0 - gap, " days ago")
     text(
         mut f,
         box,
         fmt(names[time::weekday(sel)], "\n", month_name(sel.month), " ", sel.day, ", ", sel.year, "\n\n", rel),
-        st = charm::fg(charm::text()),
+        st = theme::fg(theme::text()),
     )
 }
 
@@ -395,8 +392,8 @@ fn big_page(f: *mut Frame, r: Rect, app: *mut App, t: f64) {
         mut f,
         Rect(x = r.x, y = r.y + 1, w = r.w, h = 4),
         "pomar",
-        st    = charm::fg(charm::pink()),
-        to    = charm::indigo(),
+        st    = theme::fg(theme::pink()),
+        to    = theme::indigo(),
         scale = scale,
         align = Align.Center,
     )
@@ -407,8 +404,8 @@ fn big_page(f: *mut Frame, r: Rect, app: *mut App, t: f64) {
         mut f,
         Rect(x = r.x, y = r.y + 7, w = r.w, h = 4),
         clock,
-        st    = charm::fg(charm::mint()),
-        to    = charm::yellow(),
+        st    = theme::fg(theme::mint()),
+        to    = theme::yellow(),
         scale = scale,
         align = Align.Center,
     )
@@ -416,7 +413,7 @@ fn big_page(f: *mut Frame, r: Rect, app: *mut App, t: f64) {
         mut f,
         Rect(x = r.x, y = r.y + 13, w = r.w, h = 4),
         "A-Z 0-9 !?",
-        st    = charm::fg(charm::hsv(t * 0.1, 0.55, 1.0)),
+        st    = theme::fg(theme::hsv(t * 0.1, 0.55, 1.0)),
         scale = scale,
         align = Align.Center,
     )

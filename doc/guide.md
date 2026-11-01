@@ -782,7 +782,7 @@ the event marks it, so check the program's own keys after the widgets. Tab and s
 the widgets in drawing order, a click gives it. Cell buffers live outside the arenas; what a frame allocates (rows,
 `fmt`) does not, so the loop body goes in `arena { }`. While the UI is up stderr is held and shown after `close`, and
 exit, a panic included, gives the terminal back. Unix and Windows 10+ (the console in VT mode); under wasm `open`
-fails. `examples/tui/` has demos: tasks, spinners, install, glow, groceries, fire, compose; `test/tui.sh` drives
+fails. `examples/tui/` has demos: tasks, spinners, install, markdown, groceries, fire, compose; `test/tui.sh` drives
 them in a pty.
 
 ```

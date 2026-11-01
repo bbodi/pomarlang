@@ -1,8 +1,8 @@
-// Bubble Tea's package-manager example: packages install one by one under a spinner, each finished one joins the
-// log above with a check mark, and a gradient bar eases toward the count.
+// A package installer: packages install one by one under a spinner, each finished one joins the log above with a
+// check mark, and a gradient bar eases toward the count.
 //
 //     build/pomar run examples/tui/install.pmr
-import "charm"
+import "theme"
 import "std/os"
 import "std/rand"
 import "std/tui"
@@ -17,8 +17,6 @@ static PACKAGES: Array(Str) = [
     "coffee-CUPS",    "libesszet",      "zeichenorientierte-benutzerschnittstellen", "schnurrkit",    "old-socks-devel",
     "jalapeño",       "molasses-utils", "xkohlrabi",                                 "party-gherkin", "snow-peas",       "libyuzu",
 ]
-
-static SPIN: Array(Str) = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
 
 struct App {
     at: int,
@@ -76,40 +74,38 @@ fn draw(f: *mut Frame, app: *App) -> bool {
     let from = max(app.at - room, 0)
     for i in from..app.at {
         let y = area.y + (i - from)
-        let x = tui::put(mut f, area.x, y, "✓ ", st = charm::fg(charm::green()).bold())
-        tui::put(mut f, x, y, PACKAGES[i], st = charm::fg(charm::text()))
+        let x = tui::put(mut f, area.x, y, "✓ ", st = theme::fg(theme::green()).bold())
+        tui::put(mut f, x, y, PACKAGES[i], st = theme::fg(theme::text()))
     }
     let y = (area.y + area.h) - 2
     if done {
         let secs = app.finished - app.start
-        let x = tui::put(mut f, area.x, y, "Done! ", st = charm::fg(charm::green()).bold())
+        let x = tui::put(mut f, area.x, y, "Done! ", st = theme::fg(theme::green()).bold())
         tui::put(
             mut f,
             x,
             y,
             fmt("Installed ", n, " packages in ", fixed(secs, 1), "s. Press q to leave."),
-            st = charm::fg(charm::dim()),
+            st = theme::fg(theme::dim()),
         )
     } else {
-        let spin = SPIN[int((now - app.start) * 12.0) % len(SPIN)]
-        let x = tui::put(mut f, area.x, y, spin, st = charm::fg(charm::pink()))
-        let x2 = tui::put(mut f, x + 1, y, "Installing ", st = charm::fg(charm::dim()))
+        let x = spinner(mut f, area.x, y, Spinner.Dot, now - app.start, st = theme::fg(theme::pink()))
+        let x2 = tui::put(mut f, x + 1, y, "Installing ", st = theme::fg(theme::dim()))
         // the name types itself in
         let name = PACKAGES[app.at]
         let typed = min(int(((now - app.began) * 60.0)), name.len())
-        tui::put(mut f, x2, y, utf8::truncate(name, typed), st = charm::fg(charm::pink()).bold())
+        tui::put(mut f, x2, y, utf8::truncate(name, typed), st = theme::fg(theme::pink()).bold())
     }
     let count = fmt(" ", app.at, "/", n)
     let pad = str_width(count)
     let w = min(area.w - pad, 60)
-    charm::progress(
+    gauge(
         mut f,
         Rect(x = area.x, y = y + 1, w = w, h = 1),
         app.shown,
-        charm::indigo(),
-        charm::pink(),
-        percent = false,
+        st = theme::fg(theme::indigo()),
+        to = theme::pink(),
     )
-    tui::put(mut f, area.x + w, y + 1, count, st = charm::fg(charm::dim()))
+    tui::put(mut f, area.x + w, y + 1, count, st = theme::fg(theme::dim()))
     return pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc)
 }

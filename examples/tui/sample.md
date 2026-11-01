@@ -1,6 +1,6 @@
-# Glow, in pomarlang
+# A Markdown pager, in pomarlang
 
-A **Markdown pager** in the style of Charm's *Glow*, written on `std/tui`. Scroll with the arrows, `j` and `k`,
+A **Markdown pager** written on `std/tui`. Scroll with the arrows, `j` and `k`,
 the mouse wheel, or page by page with `space` and `b`. Press `?` for the keys.
 
 ## Why immediate mode
@@ -15,7 +15,7 @@ cells that **changed**, so scrolling one line writes one line's worth of differe
 ## What it renders
 
 - Headings, with the first one on a badge
-- **Bold**, *italic*, `inline code` and [links](https://charm.sh)
+- **Bold**, *italic*, `inline code` and [links](https://commonmark.org)
 - Lists, nested ones too
   - like this one
   - and this
@@ -27,7 +27,7 @@ cells that **changed**, so scrolling one line writes one line's worth of differe
 
 | Library      | Language   | Model            |
 |--------------|------------|------------------|
-| Bubble Tea   | Go         | Elm architecture |
+| Dear ImGui   | C++        | immediate mode   |
 | ratatui      | Rust       | immediate mode   |
 | std/tui      | pomarlang  | immediate mode   |
 
@@ -51,9 +51,9 @@ fn main() {
 
 ```sh
 # build it optimised
-build/pomar run examples/tui/glow.pmr --release -- README.md
+build/pomar run examples/tui/markdown.pmr --release -- README.md
 ```
 
 ## The end
 
-That is all. Open your own file with `glow.pmr -- path/to/file.md`, and press `q` to leave.
+That is all. Open your own file with `markdown.pmr -- path/to/file.md`, and press `q` to leave.

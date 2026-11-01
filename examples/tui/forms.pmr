@@ -1,9 +1,9 @@
-// A sign-up form in Charm's colors: a masked password, suggestions, validation and radio buttons; a fuzzy filtered
+// A sign-up form: a masked password, suggestions, validation and radio buttons; a fuzzy filtered
 // multi-select list; a sortable table; a log fed by a timer; a confirm dialog on quit.
 // tab moves between the widgets, esc or ctrl+c asks to quit.
 //
 //     build/pomar run examples/tui/forms.pmr
-import "charm"
+import "theme"
 import "std/os"
 import "std/tui"
 
@@ -102,8 +102,8 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
     if pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc) then set app.asking = true
     let area = inset(f.area, 1)
     let main = rows(area, [Size.Len(1), Size.Fill(1), Size.Len(1)])
-    let x = charm::badge(mut f, main[0].x, main[0].y, "Sign up", charm::cream(), charm::purple())
-    tui::put(mut f, x + 1, main[0].y, "a form in std/tui", st = charm::fg(charm::dim()))
+    let x = theme::badge(mut f, main[0].x, main[0].y, "Sign up", theme::cream(), theme::purple())
+    tui::put(mut f, x + 1, main[0].y, "a form in std/tui", st = theme::fg(theme::dim()))
     let c = cols(main[1], [Size.Len(36), Size.Fill(1)], gap = 1)
     let left = rows(c[0], [Size.Len(14), Size.Fill(1)])
     form(mut f, left[0], mut app)
@@ -112,16 +112,22 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
     packages(mut f, right[0], mut app)
     services(mut f, right[1], mut app)
     let inner = panel(mut f, right[2], "log", next_focused(f, right[2]))
-    log_view(mut f, inner, &app.log, &mut app.view, st = charm::fg(charm::text()))
-    charm::help(mut f, main[2].x, main[2].y, ["tab", "next", "space", "pick", "s", "sort", "esc", "quit"])
+    log_view(mut f, inner, &app.log, &mut app.view, st = theme::fg(theme::text()))
+    help(
+        mut f,
+        main[2],
+        ["tab", "next", "space", "pick", "s", "sort", "esc", "quit"],
+        st  = theme::hint(),
+        key = theme::hint_key(),
+    )
     // drawn last: it covers the rest and takes every key while it is up
     if let yes = confirm(
         mut f,
         "Quit?",
         "Leave the form? What you typed is lost.",
         &mut app.asking,
-        st     = charm::fg(charm::pink()),
-        active = style().fg(charm::cream()).bg(charm::purple()).bold(),
+        st     = theme::fg(theme::pink()),
+        active = style().fg(theme::cream()).bg(theme::purple()).bold(),
     ) {
         return yes
     }
@@ -134,14 +140,14 @@ fn panel(f: *mut Frame, r: Rect, title: Str, on: bool) -> Rect {
         mut f,
         r,
         title  = title,
-        st     = charm::fg(if on then charm::pink() else charm::faint()),
+        st     = theme::fg(if on then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
     return pad(inner, left = 1, right = 1)
 }
 
 fn label(f: *mut Frame, r: Rect, text: Str, on: bool) {
-    tui::put(mut f, r.x, r.y, text, st = if on then charm::fg(charm::pink()).bold() else charm::fg(charm::dim()))
+    tui::put(mut f, r.x, r.y, text, st = if on then theme::fg(theme::pink()).bold() else theme::fg(theme::dim()))
 }
 
 fn form(f: *mut Frame, r: Rect, app: *mut App) {
@@ -182,15 +188,15 @@ fn status(f: *mut Frame, r: Rect, app: *App) {
     let inner = panel(mut f, r, "you", false)
     let mut n = 0
     for p in app.picked { if p then set n += 1 }
-    let dim = charm::fg(charm::dim())
+    let dim = theme::fg(theme::dim())
     let who = if app.name.len() > 0 then app.name.as_str() else "stranger"
     spans(mut f, inner, [
         span("Hello, ", st = dim),
-        span(who, st = charm::fg(charm::pink()).bold()),
+        span(who, st = theme::fg(theme::pink()).bold()),
         span("! You are on the ", st = dim),
-        span(PLANS[app.plan], st = charm::fg(charm::green()).bold()),
+        span(PLANS[app.plan], st = theme::fg(theme::green()).bold()),
         span(" plan with ", st = dim),
-        span(fmt(n), st = charm::fg(charm::yellow()).bold()),
+        span(fmt(n), st = theme::fg(theme::yellow()).bold()),
         span(" packages picked.", st = dim),
     ])
 }
@@ -209,7 +215,7 @@ fn packages(f: *mut Frame, r: Rect, app: *mut App) {
         &mut app.list,
         filter = app.filter.as_str(),
         rank   = true,
-        hit    = charm::fg(charm::yellow()).bold(),
+        hit    = theme::fg(theme::yellow()).bold(),
     )
 }
 

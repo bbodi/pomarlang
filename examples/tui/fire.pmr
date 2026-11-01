@@ -2,7 +2,7 @@
 // space puts the fire out and lights it again, m switches effect, q quits. Smoothest with --release.
 //
 //     build/pomar run examples/tui/fire.pmr --release
-import "charm"
+import "theme"
 import "std/os"
 import "std/rand"
 import "std/tui"
@@ -140,7 +140,7 @@ fn plasma(f: *mut Frame, w: int, h: int, t: f64) {
         for x in 0..w {
             let top = wave(f64(x), f64(row * 2), t)
             let low = wave(f64(x), f64((row * 2) + 1), t)
-            tui::put(mut f, x, row, "▀", st = style().fg(charm::hsv(top, 0.65, 0.9)).bg(charm::hsv(low, 0.65, 0.9)))
+            tui::put(mut f, x, row, "▀", st = style().fg(theme::hsv(top, 0.65, 0.9)).bg(theme::hsv(low, 0.65, 0.9)))
         }
     }
 }
@@ -160,20 +160,20 @@ fn card(f: *mut Frame, app: *App, t: f64) {
     let inner = block(
         mut f,
         r,
-        st     = charm::fg(charm::hsv(t * 0.1, 0.5, 1.0)).bg(tui::hex(0x161616)),
+        st     = theme::fg(theme::hsv(t * 0.1, 0.5, 1.0)).bg(tui::hex(0x161616)),
         border = Border.Rounded,
     )
     let title = "pomarlang × std/tui"
     let tx = inner.x + ((inner.w - str_width(title)) / 2)
     // a gradient that slides back and forth
     let k = (sin(t * 1.5) + 1.0) / 2.0
-    charm::gradient(
+    theme::gradient(
         mut f,
         tx,
         inner.y + 1,
         title,
-        blend(charm::indigo(), charm::pink(), k),
-        blend(charm::pink(), charm::yellow(), k),
+        blend(theme::indigo(), theme::pink(), k),
+        blend(theme::pink(), theme::yellow(), k),
         bold = true,
     )
     let what = if app.plasma then "plasma" else if app.lit then "fire" else "embers"
@@ -182,15 +182,16 @@ fn card(f: *mut Frame, app: *App, t: f64) {
         mut f,
         Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = 1),
         info,
-        st    = charm::fg(charm::dim()),
+        st    = theme::fg(theme::dim()),
         align = Align.Center,
     )
-    let help = "space fire · m effect · q quit"
-    text(
+    let keys = ["space", "fire", "m", "effect", "q", "quit"]
+    // "space fire • m effect • q quit" is 30 cells
+    help(
         mut f,
-        Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1),
-        help,
-        st    = charm::fg(tui::hex(0x5C5C5C)),
-        align = Align.Center,
+        place(Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1), 30, 1),
+        keys,
+        st  = theme::hint(),
+        key = theme::hint_key(),
     )
 }

@@ -1,12 +1,13 @@
-// Bubble Tea's fancy list: a title badge, items of two lines with the selected one marked by a bar, filtering
-// with /, pagination dots, adding and deleting, and status messages that fade.
+// A shopping list: a title badge, items of two lines with the selected one marked by a bar, fuzzy filtering with /,
+// pagination dots, adding and deleting, and status messages that fade.
 //
 //     build/pomar run examples/tui/groceries.pmr
-import "charm"
+import "theme"
 import "std/os"
 import "std/rand"
-import "std/strings"
 import "std/tui"
+import "std/unicode"
+import "std/utf8"
 
 use tui
 
@@ -94,24 +95,28 @@ fn main() {
     close(own t)
 }
 
-fn matches(it: Item, filter: Str) -> bool {
-    return strings::contains(strings::to_lower(it.title), strings::to_lower(filter))
+// the titles, for the library's filter
+fn titles(items: *[Item]) -> Array(Str) {
+    let mut out = Array(Str).with_cap(len(items))
+    for it in items { push(&mut out, it.title) }
+    return out
 }
+
+// the items the filter lets through, as indexes into items
+fn shown_of(app: *App) -> Array(int) { return filtered(titles(app.items), app.filter.as_str()) }
 
 // true to quit
 fn draw(f: *mut Frame, app: *mut App) -> bool {
     let area = inset(f.area, 1)
     let filter = app.filter.as_str()
-    // the items the filter lets through, as indexes into items
-    let mut shown = Array(int).with_cap(len(app.items))
-    for i, it in app.items { if (filter.len() == 0) or matches(it, filter) then push(&mut shown, i) }
+    let mut shown = shown_of(app)
     let mut n = len(shown)
     let per_page = max((area.h - 6) / 3, 1)
     // before the branch, so the filter line shows in this frame
     if (not app.typing) and pressed(mut f, Key.Slash) then set app.typing = true
     if app.typing {
         let r = Rect(x = area.x, y = area.y, w = area.w, h = 1)
-        let x = tui::put(mut f, r.x, r.y, "Filter: ", st = charm::fg(charm::pink()))
+        let x = tui::put(mut f, r.x, r.y, "Filter: ", st = theme::fg(theme::pink()))
         if input(mut f, Rect(x = x, y = r.y, w = min(r.w - 8, 30), h = 1), &mut app.filter) then set app.typing = false
         if pressed(mut f, Key.Esc) {
             set app.typing = false
@@ -122,13 +127,13 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
         set app.sel = 0
     } else {
         if pressed(mut f, Key.Esc) then (&mut app.filter).clear()
-        let x = charm::badge(mut f, area.x, area.y, "Groceries", charm::cream(), charm::mint())
+        let x = theme::badge(mut f, area.x, area.y, "Groceries", theme::cream(), theme::mint())
         if app.filter.len() > 0 then tui::put(
             mut f,
             x + 1,
             area.y,
             fmt("“", app.filter.as_str(), "”"),
-            st = charm::fg(charm::dim()),
+            st = theme::fg(theme::dim()),
         )
         if pressed(mut f, Key.Up) or pressed(mut f, Key.K) then set app.sel -= 1
         if pressed(mut f, Key.Down) or pressed(mut f, Key.J) then set app.sel += 1
@@ -144,42 +149,45 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
             insert_at(&mut app.items, 0, it)
             set app.sel = 0
             (&mut app.filter).clear()
-            say(mut app, fmt("Added ", it.title), charm::green())
+            say(mut app, fmt("Added ", it.title), theme::green())
         }
         if (n > 0) and (pressed(mut f, Key.X) or pressed(mut f, Key.Delete)) {
             let it = remove_at(&mut app.items, shown[app.sel])
-            say(mut app, fmt("Deleted ", it.title), charm::red())
+            say(mut app, fmt("Deleted ", it.title), theme::red())
             if app.sel >= (n - 1) then set app.sel = max(n - 2, 0)
         }
         if (n > 0) and pressed(mut f, Key.Enter) then say(
             mut app,
             fmt("You chose ", app.items[shown[app.sel]].title),
-            charm::pink(),
+            theme::pink(),
         )
         if pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) then return true
     }
     // the shown set may have changed above: count again
-    set shown = Array(int).with_cap(len(app.items))
-    for i, it in app.items { if (app.filter.len() == 0) or matches(it, app.filter.as_str()) then push(&mut shown, i) }
+    set shown = shown_of(app)
     set n = len(shown)
     set app.sel = clamp(app.sel, 0, max(n - 1, 0))
     // the status line: a count, or a note fading into the background
-    let sy = area.y + 2
+    let status = Rect(x = area.x, y = area.y + 2, w = area.w, h = 1)
     let mut noted = false
     if let note = app.note {
-        let age = os::now() - note.at
-        if age < NOTE_SECS {
-            let k = max(age - (NOTE_SECS - 1.0), 0.0)
-            tui::put(mut f, area.x, sy, note.text, st = charm::fg(blend(note.color, tui::hex(0x1A1A1A), k)))
-            set noted = true
-        }
+        set noted = toast(
+            mut f,
+            status,
+            note.text,
+            os::now() - note.at,
+            life   = NOTE_SECS,
+            fade   = 1.0,
+            corner = Corner.TopLeft,
+            st     = style().fg(theme::cream()).bg(note.color).bold(),
+        )
     }
     if not noted then tui::put(
         mut f,
-        area.x,
-        sy,
+        status.x,
+        status.y,
         fmt(n, " item", if n == 1 then "" else "s"),
-        st = charm::fg(charm::dim()),
+        st = theme::fg(theme::dim()),
     )
     // the page the selection is on
     let page = app.sel / per_page
@@ -193,41 +201,53 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
         let row = Rect(x = area.x, y = y, w = area.w, h = 2)
         if clicked(mut f, row) then set app.sel = idx
         if idx == app.sel {
-            tui::put(mut f, area.x, y, "│", st = charm::fg(charm::orchid()))
-            tui::put(mut f, area.x, y + 1, "│", st = charm::fg(charm::orchid()))
-            title(mut f, area.x + 2, y, it.title, app.filter.as_str(), charm::pink())
-            tui::put(mut f, area.x + 2, y + 1, it.desc, st = charm::fg(charm::orchid()))
+            tui::put(mut f, area.x, y, "│", st = theme::fg(theme::orchid()))
+            tui::put(mut f, area.x, y + 1, "│", st = theme::fg(theme::orchid()))
+            title(mut f, area.x + 2, y, it.title, app.filter.as_str(), theme::pink())
+            tui::put(mut f, area.x + 2, y + 1, it.desc, st = theme::fg(theme::orchid()))
         } else {
-            title(mut f, area.x + 2, y, it.title, app.filter.as_str(), charm::text())
-            tui::put(mut f, area.x + 2, y + 1, it.desc, st = charm::fg(charm::dim()))
+            title(mut f, area.x + 2, y, it.title, app.filter.as_str(), theme::text())
+            tui::put(mut f, area.x + 2, y + 1, it.desc, st = theme::fg(theme::dim()))
         }
     }
     // pagination dots and the help line
     let by = (area.y + area.h) - 3
-    if pages > 1 {
-        let mut x = area.x + 2
-        for p in 0..pages {
-            set x = tui::put(mut f, x, by, "•", st = charm::fg(if p == page then charm::text() else charm::faint()))
-        }
-    }
+    if pages > 1 then paginator(
+        mut f,
+        Rect(x = area.x + 2, y = by, w = area.w - 2, h = 1),
+        page,
+        pages,
+        st     = theme::fg(theme::faint()),
+        active = theme::fg(theme::text()),
+    )
     let keys = if app.typing then ["enter", "apply", "esc", "cancel"]
         else ["↑/k", "up", "↓/j", "down", "/", "filter", "a", "add", "x", "delete", "q", "quit"]
-    charm::help(mut f, area.x, (area.y + area.h) - 1, keys)
+    help(
+        mut f,
+        Rect(x = area.x, y = (area.y + area.h) - 1, w = area.w, h = 1),
+        keys,
+        st  = theme::hint(),
+        key = theme::hint_key(),
+    )
     return false
 }
 
-// a title with what the filter matched underlined
+// a title with the letters the filter matched underlined, picked in order as fuzzy does
 fn title(f: *mut Frame, x: int, y: int, s: Str, filter: Str, color: u32) {
-    let st = charm::fg(color)
-    if filter.len() > 0 {
-        if let at = strings::to_lower(s).find(strings::to_lower(filter)) {
-            let x1 = tui::put(mut f, x, y, s.slice(0, at), st = st)
-            let x2 = tui::put(mut f, x1, y, s.slice(at, at + filter.len()), st = st.underline().bold())
-            tui::put(mut f, x2, y, s.slice(at + filter.len(), s.len()), st = st)
-            return
+    let st = theme::fg(color)
+    let mut at = 0
+    let mut x = x
+    for cp in s.chars() {
+        let mut hit = false
+        if at < filter.len() {
+            let d = utf8::decode(filter, at)
+            if unicode::lower(cp) == unicode::lower(d.cp) {
+                set hit = true
+                set at += d.n
+            }
         }
+        set x = tui::put(mut f, x, y, utf8::to_str(cp), st = if hit then st.underline().bold() else st)
     }
-    tui::put(mut f, x, y, s, st = st)
 }
 
 // the note lives in the outer arena: copy, since the frame's arena goes at its end

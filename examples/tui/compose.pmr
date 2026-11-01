@@ -2,7 +2,7 @@
 // type. tab moves between the fields, ctrl+o opens the menu, ctrl+s sends, ctrl+c quits.
 //
 //     build/pomar run examples/tui/compose.pmr
-import "charm"
+import "theme"
 import "std/os"
 import "std/strings"
 import "std/tui"
@@ -60,18 +60,18 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
     if pressed(mut f, Key.S, ctrl = true) then send(mut app)
     let area = inset(f.area, 1)
     let main = rows(area, [Size.Len(1), Size.Fill(1), Size.Len(1)], gap = 1)
-    let x = charm::badge(mut f, area.x, area.y, "Compose", charm::cream(), charm::purple())
-    tui::put(mut f, x + 1, area.y, fmt(app.sent, " sent"), st = charm::fg(charm::dim()))
+    let x = theme::badge(mut f, area.x, area.y, "Compose", theme::cream(), theme::purple())
+    tui::put(mut f, x + 1, area.y, fmt(app.sent, " sent"), st = theme::fg(theme::dim()))
     let c = cols(main[1], [Size.Percent(55), Size.Fill(1)], gap = 2)
     fields(mut f, c[0], mut app)
     let pv = block(
         mut f,
         c[1],
         title  = " preview ",
-        st     = charm::fg(if next_focused(f, c[1]) then charm::pink() else charm::faint()),
+        st     = theme::fg(if next_focused(f, c[1]) then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
-    pager(mut f, inset(pv, 1), rendered(app), &mut app.preview, st = charm::fg(charm::text()))
+    pager(mut f, inset(pv, 1), rendered(app), &mut app.preview, st = theme::fg(theme::text()))
     footer(mut f, main[2], app)
     // drawn last, so it shows over the fields; while it is up it takes every key
     if let i = menu(mut f, area.x + 2, area.y + 2, ACTIONS, &mut app.menu) {
@@ -100,7 +100,7 @@ fn fields(f: *mut Frame, r: Rect, app: *mut App) {
         rows[3].x,
         rows[3].y,
         fmt(words, " word", if words == 1 then "" else "s", " · ", text.len(), " of ", app.body.cap(), " bytes"),
-        st = charm::fg(charm::dim()),
+        st = theme::fg(theme::dim()),
     )
 }
 
@@ -111,13 +111,13 @@ fn field(f: *mut Frame, r: Rect, title: Str) -> Rect {
         mut f,
         r,
         title  = fmt(" ", title, " "),
-        st     = charm::fg(if on then charm::pink() else charm::faint()),
+        st     = theme::fg(if on then theme::pink() else theme::faint()),
         border = Border.Rounded,
     )
     return Rect(x = inner.x + 1, y = inner.y, w = inner.w - 2, h = inner.h)
 }
 
-fn label(on: bool) -> Style { return if on then charm::fg(charm::pink()).bold() else charm::fg(charm::dim()) }
+fn label(on: bool) -> Style { return if on then theme::fg(theme::pink()).bold() else theme::fg(theme::dim()) }
 
 fn rendered(app: *App) -> Str {
     let subject = if app.subject.len() > 0 then app.subject.as_str() else "(no subject)"
@@ -135,13 +135,24 @@ fn rendered(app: *App) -> Str {
 }
 
 fn footer(f: *mut Frame, r: Rect, app: *App) {
-    let age = os::now() - app.note_at
-    if age < NOTE_SECS {
-        let k = max(age - (NOTE_SECS - 1.0), 0.0)
-        tui::put(mut f, r.x, r.y, app.note, st = charm::fg(blend(charm::green(), tui::hex(0x1A1A1A), k)))
-        return
-    }
-    charm::help(mut f, r.x, r.y, ["tab", "next field", "ctrl+o", "menu", "ctrl+s", "send", "ctrl+c", "quit"])
+    let shown = toast(
+        mut f,
+        r,
+        app.note,
+        os::now() - app.note_at,
+        life   = NOTE_SECS,
+        fade   = 1.0,
+        corner = Corner.BottomLeft,
+        st     = style().fg(theme::cream()).bg(theme::green()).bold(),
+    )
+    if shown then return
+    help(
+        mut f,
+        r,
+        ["tab", "next field", "ctrl+o", "menu", "ctrl+s", "send", "ctrl+c", "quit"],
+        st  = theme::hint(),
+        key = theme::hint_key(),
+    )
 }
 
 fn send(app: *mut App) {

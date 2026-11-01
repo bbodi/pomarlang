@@ -1,4 +1,4 @@
-// What the tui demos share: Charm's colors (lipgloss, bubbles, glow), gradients, badges and a progress bar.
+// What the tui demos share: a palette, a hue wheel, gradient text, badges and a few small helpers.
 import "std/tui"
 import "std/utf8"
 
@@ -30,6 +30,11 @@ pub fn faint() -> u32 { return tui::hex(0x4A4A4A) }
 
 pub fn bar() -> u32 { return tui::hex(0x2B2B2B) }
 
+// the key and the text of a help line
+pub fn hint_key() -> tui::Style { return tui::style().fg(tui::hex(0x909090)) }
+
+pub fn hint() -> tui::Style { return tui::style().fg(tui::hex(0x5C5C5C)) }
+
 pub fn fg(c: u32) -> tui::Style { return tui::style().fg(c) }
 
 // A hue on the color wheel, h in turns (0 to 1), with saturation s and value v.
@@ -59,41 +64,14 @@ pub fn gradient(f: *mut tui::Frame, x: int, y: int, s: Str, a: u32, b: u32, bold
     return at
 }
 
-// " label " on a colored background, lipgloss's badge: where it ends.
+// " label " on a colored background: where it ends.
 pub fn badge(f: *mut tui::Frame, x: int, y: int, label: Str, fg: u32, bg: u32) -> int {
     let st = tui::style().fg(fg).bg(bg).bold()
     return tui::put(mut f, tui::put(mut f, tui::put(mut f, x, y, " ", st = st), y, label, st = st), y, " ", st = st)
 }
 
-// bubbles' progress bar: ratio of r's first row in full blocks shaded from a to b, the rest light shade, and the
-// percent after it when percent is set.
-pub fn progress(f: *mut tui::Frame, r: tui::Rect, ratio: f64, a: u32, b: u32, percent: bool = true) {
-    let w = if percent then r.w - 5 else r.w
-    if w <= 0 then return
-    let k = clamp(ratio, 0.0, 1.0)
-    let full = int(round(k * f64(w)))
-    for i in 0..w {
-        if i < full {
-            tui::put(mut f, r.x + i, r.y, "█", st = fg(tui::blend(a, b, f64(i) / f64(max(w - 1, 1)))))
-        } else {
-            tui::put(mut f, r.x + i, r.y, "░", st = fg(faint()))
-        }
-    }
-    if percent then tui::put(mut f, r.x + w + 1, r.y, fmt(int(round(k * 100.0)), "%"), st = fg(dim()))
-}
-
-// key names and what they do, as bubbles' help line: "↑/k up • q quit".
-pub fn help(f: *mut tui::Frame, x: int, y: int, pairs: *[Str]) -> int {
-    let mut at = x
-    let mut i = 0
-    while (i + 1) < len(pairs) {
-        if i > 0 then set at = tui::put(mut f, at, y, " • ", st = fg(faint()))
-        set at = tui::put(mut f, at, y, pairs[i], st = fg(tui::hex(0x909090)))
-        set at = tui::put(mut f, at + 1, y, pairs[i + 1], st = fg(tui::hex(0x5C5C5C)))
-        set i += 2
-    }
-    return at
-}
+// 0 to 1 slow at both ends.
+pub fn ease(x: f64) -> f64 { return if x < 0.5 then 4.0 * x * x * x else 1.0 - (pow((-2.0 * x) + 2.0, 3.0) / 2.0) }
 
 // Grows an Array when it is full: an Array never grows by itself.
 pub fn add[T](a: *mut Array(T), x: T) {
