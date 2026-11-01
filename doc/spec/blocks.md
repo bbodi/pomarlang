@@ -59,7 +59,7 @@ forms are the same sugar:
 | `for mut x in &mut arr` | `each(&mut arr)` | `*mut T`; `arr` is let mut (`mut arr` for a `*mut Array`) |
 | `for i, x in arr`  | `each_indexed(arr)`  | `int`, `T`     |
 | `for k, v in map`  | `each(map)`          | `K`, `V`       |
-| `for b in s`       | `each(s)`, `s: Str`  | `u8`           |
+| `for b in s.as_bytes()` | `each(s.as_bytes())`, `s: Str` | `u8`; `for cp in s.chars()` the code points |
 | `for i in 0..n`    | `range(0, n)`        | `int`          |
 
 A struct or union of your own is iterated by its `each` function, `for mut`

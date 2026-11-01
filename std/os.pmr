@@ -154,7 +154,7 @@ pub fn is_file(path: Str) -> bool { return path_kind(path, true) == 1 }
 fn name_less(a: Str, b: Str) -> bool {
     let n = min(a.len(), b.len())
     for i in 0..n {
-        if a[i] != b[i] then return a[i] < b[i]
+        if a.as_bytes()[i] != b.as_bytes()[i] then return a.as_bytes()[i] < b.as_bytes()[i]
     }
     return a.len() < b.len()
 }
@@ -247,9 +247,9 @@ pub fn remove_all(path: Str) -> Nothing or FsError {
 pub fn make_dir_all(path: Str) -> Nothing or DirFailed {
     if is_dir(path) then return ok()
     for i in 1..path.len() {
-        if path[i] == 47 {
+        if path.as_bytes()[i] == 47 {
             let up = path.slice(0, i)
-            if (path[i - 1] != 47) and (not is_dir(up)) then new_dir(up)   // a failure shows in the last step
+            if (path.as_bytes()[i - 1] != 47) and (not is_dir(up)) then new_dir(up)   // a failure shows in the last step
         }
     }
     if not new_dir(path) then return err(DirFailed(path = path))

@@ -1,0 +1,49 @@
+// The prelude walks a Str by bytes and by code points, with no import: as_bytes is a view, chars decodes
+// as it goes (a bad byte is U+FFFD, one byte), and copy(s.as_bytes()) is a writable Array(u8).
+fn main() {
+    let s = "héllo€𝄞"
+    for c in s.chars() { print(c, " ") }
+    println("")
+    for at, c in s.chars_indexed() { print(at, ":", c, " ") }
+    println("")
+    for b in s.as_bytes() { print(b, " ") }
+    println("")
+    for i, b in "ab".as_bytes() { print(i, "=", b, " ") }
+    println("")
+    let b = s.as_bytes()
+    println(b.len(), " ", b[1], " ", s.as_bytes()[0], " ", len(s.as_bytes()))
+    // a String has the same two views
+    let mut st = String.with_cap(8)
+    push_str(&mut st, "xé")
+    for c in st.chars() { print(c, " ") }
+    println(st.as_bytes()[0], " ", st.as_bytes().len())
+    // a copy can be written, the source stays
+    let mut a = copy(s.as_bytes())
+    set a[0] = c'H'
+    println(Str.from_bytes(a), " ", s)
+    // bad bytes: a lone continuation, a cut sequence, an overlong form, a surrogate, past U+10FFFF
+    let bad = [10]u8(fill = 0)
+    let mut m = copy(bad.slice(0, 10))
+    set m[0] = 0x80
+    set m[1] = 0xE2
+    set m[2] = 0x82
+    set m[3] = 0xC0
+    set m[4] = 0x80
+    set m[5] = 0xED
+    set m[6] = 0xA0
+    set m[7] = 0x80
+    set m[8] = 0xF4
+    set m[9] = 0x90
+    for at, c in Str.from_bytes(m).chars_indexed() { print(at, ":", c, " ") }
+    println("")
+    // decode_at packs the length above the code point
+    let r = Str.from_bytes(m).decode_at(1)
+    println(r >> 21, " ", r & 0x1FFFFF, " ", "€".decode_at(0) >> 21)
+    // a loop over any slice-valued call works the same way
+    let mut arr = Array(int).with_cap(3)
+    push(&mut arr, 1)
+    push(&mut arr, 2)
+    push(&mut arr, 3)
+    for i, x in arr.slice(1, 3) { print(i, ":", x, " ") }
+    println("")
+}

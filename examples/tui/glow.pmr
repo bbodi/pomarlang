@@ -270,8 +270,8 @@ fn continues(l: Str) -> bool {
 
 fn hashes(t: Str) -> int {
     let mut n = 0
-    while (n < t.len()) and (t[n] == c'#') { set n += 1 }
-    if (n == 0) or (n > 6) or (n >= t.len()) or (t[n] != c' ') then return 0
+    while (n < t.len()) and (t.as_bytes()[n] == c'#') { set n += 1 }
+    if (n == 0) or (n > 6) or (n >= t.len()) or (t.as_bytes()[n] != c' ') then return 0
     return n
 }
 
@@ -280,15 +280,15 @@ struct Item { indent: int, number: Str, text: Str }
 // "- x", "* x", "+ x" or "12. x", after any indent
 fn list_item(l: Str) -> ?Item {
     let mut i = 0
-    while (i < l.len()) and (l[i] == c' ') { set i += 1 }
+    while (i < l.len()) and (l.as_bytes()[i] == c' ') { set i += 1 }
     if (i + 1) >= l.len() then return none
-    let c = l[i]
-    if ((c == c'-') or (c == c'*') or (c == c'+')) and (l[i + 1] == c' ') {
+    let c = l.as_bytes()[i]
+    if ((c == c'-') or (c == c'*') or (c == c'+')) and (l.as_bytes()[i + 1] == c' ') {
         return some(Item(indent = i, number = "", text = l.slice(i + 2, l.len()).trim()))
     }
     let mut j = i
-    while (j < l.len()) and strings::is_digit(l[j]) { set j += 1 }
-    if (j > i) and ((j + 1) < l.len()) and (l[j] == c'.') and (l[j + 1] == c' ') {
+    while (j < l.len()) and strings::is_digit(l.as_bytes()[j]) { set j += 1 }
+    if (j > i) and ((j + 1) < l.len()) and (l.as_bytes()[j] == c'.') and (l.as_bytes()[j + 1] == c' ') {
         return some(Item(indent = i, number = l.slice(i, j + 1), text = l.slice(j + 2, l.len()).trim()))
     }
     return none
@@ -322,8 +322,8 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
     let mut start = 0
     let mut i = 0
     while i < s.len() {
-        let c = s[i]
-        let next = if (i + 1) < s.len() then s[i + 1] else 0
+        let c = s.as_bytes()[i]
+        let next = if (i + 1) < s.len() then s.as_bytes()[i + 1] else 0
         if c == c'`' {
             if let j = find_from(s, i + 1, "`") {
                 emit(mut out, s.slice(start, i), base, bold, italic)
@@ -343,7 +343,8 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
             set start = i
             continue
         }
-        if (c == c'*') or ((c == c'_') and ((i == 0) or (s[i - 1] == c' ') or (not strings::is_alnum(next)))) {
+        if (c == c'*') or
+            ((c == c'_') and ((i == 0) or (s.as_bytes()[i - 1] == c' ') or (not strings::is_alnum(next)))) {
             emit(mut out, s.slice(start, i), base, bold, italic)
             set italic = not italic
             set i += 1
@@ -400,7 +401,7 @@ fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest:
         let t = sp.text
         let mut i = 0
         while i < t.len() {
-            if t[i] == c' ' {
+            if t.as_bytes()[i] == c' ' {
                 set space = true
                 // a space inside a span keeps its look (inline code); one at a span's edge is plain
                 set space_st = if i > 0 then sp.st else tui::style()
@@ -408,7 +409,7 @@ fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest:
                 continue
             }
             let mut j = i
-            while (j < t.len()) and (t[j] != c' ') { set j += 1 }
+            while (j < t.len()) and (t.as_bytes()[j] != c' ') { set j += 1 }
             let word = t.slice(i, j)
             let ww = tui::str_width(word)
             let gap = if space and has_word then 1 else 0
@@ -488,8 +489,8 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
     let mut i = 0
     let mut start = 0
     while i < line.len() {
-        let c = line[i]
-        let next = if (i + 1) < line.len() then line[i + 1] else 0
+        let c = line.as_bytes()[i]
+        let next = if (i + 1) < line.len() then line.as_bytes()[i + 1] else 0
         if ((c == c'/') and (next == c'/')) or (shell and (c == c'#')) {
             code_span(mut out, line.slice(start, i), plain)
             code_span(mut out, line.slice(i, line.len()), charm::fg(tui::hex(0x676767)).italic())
@@ -497,7 +498,9 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
         }
         if c == c'"' {
             let mut j = i + 1
-            while (j < line.len()) and (line[j] != c'"') { set j += if line[j] == c'\\' then 2 else 1 }
+            while (j < line.len()) and (line.as_bytes()[j] != c'"') {
+                set j += if line.as_bytes()[j] == c'\\' then 2 else 1
+            }
             set j = min(j + 1, line.len())
             code_span(mut out, line.slice(start, i), plain)
             code_span(mut out, line.slice(i, j), charm::fg(tui::hex(0xC69669)))
@@ -505,9 +508,12 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             set start = i
             continue
         }
-        if strings::is_digit(c) and ((i == 0) or (not ident_byte(line[i - 1]))) {
+        if strings::is_digit(c) and ((i == 0) or (not ident_byte(line.as_bytes()[i - 1]))) {
             let mut j = i
-            while (j < line.len()) and (strings::is_alnum(line[j]) or (line[j] == c'.') or (line[j] == c'_')) {
+            while (j < line.len()) and
+                (strings::is_alnum(line.as_bytes()[j]) or
+                    (line.as_bytes()[j] == c'.') or
+                    (line.as_bytes()[j] == c'_')) {
                 set j += 1
             }
             code_span(mut out, line.slice(start, i), plain)
@@ -518,12 +524,12 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
         }
         if strings::is_alpha(c) or (c == c'_') {
             let mut j = i
-            while (j < line.len()) and ident_byte(line[j]) { set j += 1 }
+            while (j < line.len()) and ident_byte(line.as_bytes()[j]) { set j += 1 }
             let word = line.slice(i, j)
             let mut st = plain
             if is_keyword(word) {
                 set st = charm::fg(tui::hex(0x00AAFF))
-            } else if (j < line.len()) and ((line[j] == c'(') or is_path(line, j)) {
+            } else if (j < line.len()) and ((line.as_bytes()[j] == c'(') or is_path(line, j)) {
                 set st = charm::fg(tui::hex(0x00D787))
             } else if strings::is_upper(c) {
                 set st = charm::fg(tui::hex(0xFFAF5F))
@@ -551,7 +557,9 @@ fn code_span(out: *mut Array(Span), s: Str, st: tui::Style) {
 }
 
 // a :: after a name: a module
-fn is_path(line: Str, j: int) -> bool { return ((j + 1) < line.len()) and (line[j] == c':') and (line[j + 1] == c':') }
+fn is_path(line: Str, j: int) -> bool {
+    return ((j + 1) < line.len()) and (line.as_bytes()[j] == c':') and (line.as_bytes()[j + 1] == c':')
+}
 
 fn ident_byte(b: u8) -> bool { return strings::is_alnum(b) or (b == c'_') }
 

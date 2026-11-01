@@ -217,13 +217,13 @@ fn drain(own f: os::File) -> Array(u8) {
 pub fn which(program: Str) -> ?Str {
     if program.len() == 0 then return none
     for i in 0..program.len() {
-        if (program[i] == 47) or (program[i] == 92) then return find_exe("", program)   // '/' or '\'
+        if (program.as_bytes()[i] == 47) or (program.as_bytes()[i] == 92) then return find_exe("", program)   // '/' or '\'
     }
     let path = os::getenv("PATH") orelse { return none }
     let mut i = 0
     while i <= path.len() {
         let mut j = i
-        while (j < path.len()) and (path[j] != PATH_SEP) { set j += 1 }
+        while (j < path.len()) and (path.as_bytes()[j] != PATH_SEP) { set j += 1 }
         if j > i {
             if let p = find_exe(path.slice(i, j), program) { return some(p) }
         }

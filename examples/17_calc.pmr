@@ -29,14 +29,14 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
     let line = p.line
     let mut i = 0
     while i < line.len() {
-        let c = line[i]
+        let c = line.as_bytes()[i]
         if (c == c' ') or (c == c'\t') {
             set i += 1
             continue
         }
         if is_digit(c) {
             let start = i
-            while (i < line.len()) and is_digit(line[i]) { set i += 1 }
+            while (i < line.len()) and is_digit(line.as_bytes()[i]) { set i += 1 }
             let text = line.slice(start, i)
             let v = parse_float(text) orelse {
                 return err(fail(fmt("bad number '", text, "'")))
@@ -46,7 +46,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
         }
         if is_alpha(c) {
             let start = i
-            while (i < line.len()) and is_alpha(line[i]) { set i += 1 }
+            while (i < line.len()) and is_alpha(line.as_bytes()[i]) { set i += 1 }
             if (i - start) > 16 then return err(fail("name too long"))
             push(&mut p.tokens, Token.Name(at = start, n = i - start))
             continue
@@ -198,8 +198,8 @@ fn main() {
             // Trim trailing zeros and a dangling point, so 3 prints as 3.
             let s = fmt(fixed(v, 6))
             let mut end = s.len()
-            while (end > 1) and (s[end - 1] == c'0') { set end -= 1 }
-            if s[end - 1] == c'.' then set end -= 1
+            while (end > 1) and (s.as_bytes()[end - 1] == c'0') { set end -= 1 }
+            if s.as_bytes()[end - 1] == c'.' then set end -= 1
             println(s.slice(0, end))
         } else e {
             println("error: ", e.msg)

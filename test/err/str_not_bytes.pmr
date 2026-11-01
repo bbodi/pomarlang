@@ -1,0 +1,17 @@
+// a Str is UTF-8: its bytes and its code points are asked for by name, never by a bare index or loop
+fn count(s: Str) -> int {
+    let mut n = 0
+    for b in s { set n += int(b) }   // error: a Str is not iterated: for b in s.as_bytes() for the bytes, for c in s.chars() for the code points
+    for i, b in s { set n += i }     // error: a Str is not iterated
+    for b in &s { set n += 1 }       // error: a Str is not iterated
+    set n += int(s[0])               // error: a Str is not indexed: s.as_bytes()[i] for a byte
+    let t = String.with_cap(4)
+    for b in t { set n += int(b) }   // error: a Str is not iterated
+    set n += int(t[0])               // error: a Str is not indexed
+    let mut v = s.as_bytes()         // error: read-only value cannot be stored as Slice(u8): it holds a *mut
+    return n
+}
+
+fn main() {
+    println(count("abc"))
+}

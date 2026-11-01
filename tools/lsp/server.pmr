@@ -611,10 +611,10 @@ struct Here { f: int, lines: Lines, off: int }   // a file of the program and a 
 
 fn lines_of(text: Str, utf8: bool) -> Lines {
     let mut n = 1
-    for b in text { if b == c'\n' then set n += 1 }
+    for b in text.as_bytes() { if b == c'\n' then set n += 1 }
     let mut starts = Array(int).with_cap(n)
     push(&mut starts, 0)
-    for i, b in text { if b == c'\n' then push(&mut starts, i + 1) }
+    for i, b in text.as_bytes() { if b == c'\n' then push(&mut starts, i + 1) }
     return Lines(text = text, starts = starts, utf8 = utf8)
 }
 
@@ -642,7 +642,7 @@ fn pos(l: *Lines, off: int) -> Pos {
     let mut ch = 0
     let mut i = l.starts[lo]
     while i < at {
-        let n = seq_len(l.text[i])
+        let n = seq_len(l.text.as_bytes()[i])
         set ch += if n == 4 then 2 else 1
         set i += n
     }
@@ -659,7 +659,7 @@ fn offset(l: *Lines, line: int, ch: int) -> int {
     let mut i = start
     let mut units = 0
     while (i < end) and (units < ch) {
-        let n = seq_len(l.text[i])
+        let n = seq_len(l.text.as_bytes()[i])
         set units += if n == 4 then 2 else 1
         set i += n
     }
@@ -718,11 +718,14 @@ fn file_path(uri: Str) -> Str {
     let mut p = String.with_cap(u.len())
     let mut i = 0
     while i < u.len() {
-        if (u[i] == c'%') and ((i + 2) < u.len()) and (hex(u[i + 1]) >= 0) and (hex(u[i + 2]) >= 0) {
-            push(&mut p, u8((hex(u[i + 1]) * 16) + hex(u[i + 2])))
+        if (u.as_bytes()[i] == c'%') and
+            ((i + 2) < u.len()) and
+            (hex(u.as_bytes()[i + 1]) >= 0) and
+            (hex(u.as_bytes()[i + 2]) >= 0) {
+            push(&mut p, u8((hex(u.as_bytes()[i + 1]) * 16) + hex(u.as_bytes()[i + 2])))
             set i += 3
         } else {
-            push(&mut p, u[i])
+            push(&mut p, u.as_bytes()[i])
             set i += 1
         }
     }
@@ -733,14 +736,14 @@ fn file_uri(p: Str) -> String {
     let digits = "0123456789ABCDEF"
     let mut u = String.with_cap(7 + (3 * p.len()))
     push_str(&mut u, "file://")
-    for b in p {
+    for b in p.as_bytes() {
         let plain = strings::is_alnum(b) or (b == c'/') or (b == c'-') or (b == c'.') or (b == c'_') or (b == c'~')
         if plain {
             push(&mut u, b)
         } else {
             push(&mut u, c'%')
-            push(&mut u, digits[int(b >> 4)])
-            push(&mut u, digits[int(b & 15)])
+            push(&mut u, digits.as_bytes()[int(b >> 4)])
+            push(&mut u, digits.as_bytes()[int(b & 15)])
         }
     }
     return u
@@ -757,8 +760,8 @@ fn token_text(f: int, sp: pomarc::Span) -> Str {
 fn starts_line(f: int, off: int) -> bool {
     let text = pomarc::file_text(f)
     let mut i = off
-    while (i > 0) and ((text[i - 1] == c' ') or (text[i - 1] == c'\t')) { set i -= 1 }
-    return (i == 0) or (text[i - 1] == c'\n')
+    while (i > 0) and ((text.as_bytes()[i - 1] == c' ') or (text.as_bytes()[i - 1] == c'\t')) { set i -= 1 }
+    return (i == 0) or (text.as_bytes()[i - 1] == c'\n')
 }
 
 fn hover(w: *mut json::Writer, h: *Here) {
@@ -855,8 +858,8 @@ fn renamable(s: *Server, h: *Here) -> int {
 }
 
 fn is_name(x: Str) -> bool {
-    if (x.len() == 0) or strings::is_digit(x[0]) then return false
-    for b in x { if not (strings::is_alnum(b) or (b == c'_')) then return false }
+    if (x.len() == 0) or strings::is_digit(x.as_bytes()[0]) then return false
+    for b in x.as_bytes() { if not (strings::is_alnum(b) or (b == c'_')) then return false }
     return true
 }
 
@@ -930,11 +933,11 @@ fn put_decl_item(w: *mut json::Writer, d: int) {
 fn completion(w: *mut json::Writer, h: *Here) {
     let text = pomarc::file_text(h.f)
     let mut a = h.off   // where the name being typed starts
-    while (a > 0) and is_ident(text[a - 1]) { set a -= 1 }
+    while (a > 0) and is_ident(text.as_bytes()[a - 1]) { set a -= 1 }
     json::array(mut w, {
-        if (a > 0) and (text[a - 1] == c'.') {
+        if (a > 0) and (text.as_bytes()[a - 1] == c'.') {
             members(mut w, h.f, a - 1)
-        } else if (a > 1) and (text[a - 1] == c':') and (text[a - 2] == c':') {
+        } else if (a > 1) and (text.as_bytes()[a - 1] == c':') and (text.as_bytes()[a - 2] == c':') {
             qualified(mut w, h.f, a - 2)
         } else {
             plain(mut w, h.f, a)
@@ -1039,7 +1042,7 @@ fn units(l: Str, a: int, b: int, utf8: bool) -> int {
     let mut n = 0
     let mut i = a
     while i < b {
-        let k = seq_len(l[i])
+        let k = seq_len(l.as_bytes()[i])
         set n += if k == 4 then 2 else 1
         set i += k
     }
@@ -1049,11 +1052,11 @@ fn units(l: Str, a: int, b: int, utf8: bool) -> int {
 // Where the text from off on stops being a string, a char or a comment that starts at off; off itself
 // when none starts there.
 fn skip_literal(text: Str, off: int) -> int {
-    let c = text[off]
-    let next = if (off + 1) < text.len() then text[off + 1] else 0
+    let c = text.as_bytes()[off]
+    let next = if (off + 1) < text.len() then text.as_bytes()[off + 1] else 0
     if (c == c'/') and (next == c'/') {
         let mut i = off
-        while (i < text.len()) and (text[i] != c'\n') { set i += 1 }
+        while (i < text.len()) and (text.as_bytes()[i] != c'\n') { set i += 1 }
         return i
     }
     if c == c'"' {
@@ -1063,16 +1066,16 @@ fn skip_literal(text: Str, off: int) -> int {
             return off + 3 + end + 3
         }
         let mut i = off + 1
-        while (i < text.len()) and (text[i] != c'"') and (text[i] != c'\n') {
-            if text[i] == c'\\' then set i += 1
+        while (i < text.len()) and (text.as_bytes()[i] != c'"') and (text.as_bytes()[i] != c'\n') {
+            if text.as_bytes()[i] == c'\\' then set i += 1
             set i += 1
         }
         return min(i + 1, text.len())
     }
-    if (c == c'c') and (next == c'\'') and ((off == 0) or not is_ident(text[off - 1])) {
+    if (c == c'c') and (next == c'\'') and ((off == 0) or not is_ident(text.as_bytes()[off - 1])) {
         let mut i = off + 2
-        while (i < text.len()) and (text[i] != c'\'') and (text[i] != c'\n') {
-            if text[i] == c'\\' then set i += 1
+        while (i < text.len()) and (text.as_bytes()[i] != c'\'') and (text.as_bytes()[i] != c'\n') {
+            if text.as_bytes()[i] == c'\\' then set i += 1
             set i += 1
         }
         return min(i + 1, text.len())
@@ -1094,7 +1097,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
             set i = past
             continue
         }
-        let c = text[i]
+        let c = text.as_bytes()[i]
         if (c == c'(') or (c == c'[') or (c == c'{') {
             out_int(&mut opens, i)
             out_int(&mut commas, 0)
@@ -1106,7 +1109,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
         }
         set i += 1
     }
-    if (opens.len() == 0) or (text[opens[opens.len() - 1]] != c'(') {
+    if (opens.len() == 0) or (text.as_bytes()[opens[opens.len() - 1]] != c'(') {
         json::null(mut w)
         return
     }
@@ -1114,20 +1117,20 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
     let arg = commas[commas.len() - 1]
     // the callee's name, before any [type arguments]
     let mut e = paren
-    if (e > 0) and (text[e - 1] == c']') {
+    if (e > 0) and (text.as_bytes()[e - 1] == c']') {
         let mut depth = 0
         while e > 0 {
             set e -= 1
-            if text[e] == c']' then set depth += 1
-            if text[e] == c'[' then set depth -= 1
+            if text.as_bytes()[e] == c']' then set depth += 1
+            if text.as_bytes()[e] == c'[' then set depth -= 1
             if depth == 0 then break
         }
     }
     let mut a = e
-    while (a > 0) and is_ident(text[a - 1]) { set a -= 1 }
-    if (a < e) and (a > 0) and (text[a - 1] == c'.') {
+    while (a > 0) and is_ident(text.as_bytes()[a - 1]) { set a -= 1 }
+    if (a < e) and (a > 0) and (text.as_bytes()[a - 1] == c'.') {
         let mut c = a - 1
-        while (c > 0) and is_ident(text[c - 1]) { set c -= 1 }
+        while (c > 0) and is_ident(text.as_bytes()[c - 1]) { set c -= 1 }
         let u = if c < (a - 1) then pomarc::decl_at(h.f, c) else -1
         if (u >= 0) and (pomarc::decl_kind(u) == pomarc::D_TYPE) {
             variant_help(mut w, pomarc::decl_type(u), text.slice(c, e), text.slice(a, e), arg, h.lines.utf8)
@@ -1146,7 +1149,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
     let mut ends = Array(int).with_cap(16)
     if (k == pomarc::D_FN) or (k == pomarc::D_EXTERN) {
         set label = fmt(pomarc::decl_signature(d)).as_str()
-        if (a > 0) and (text[a - 1] == c'.') then set active += 1   // x.f(...): x is the first argument
+        if (a > 0) and (text.as_bytes()[a - 1] == c'.') then set active += 1   // x.f(...): x is the first argument
         params_in(label, pomarc::decl_name(d), &mut starts, &mut ends)
     } else if k == pomarc::D_TYPE {
         let t = pomarc::decl_type(d)
@@ -1181,21 +1184,21 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
 fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(int)) {
     let at = label.find(fmt(name)) orelse { return }
     let mut i = at + name.len()
-    if (i < label.len()) and (label[i] == c'[') {
+    if (i < label.len()) and (label.as_bytes()[i] == c'[') {
         let mut depth = 0
         while i < label.len() {
-            if label[i] == c'[' then set depth += 1
-            if label[i] == c']' then set depth -= 1
+            if label.as_bytes()[i] == c'[' then set depth += 1
+            if label.as_bytes()[i] == c']' then set depth -= 1
             set i += 1
             if depth == 0 then break
         }
     }
-    if (i >= label.len()) or (label[i] != c'(') then return
+    if (i >= label.len()) or (label.as_bytes()[i] != c'(') then return
     set i += 1
     let mut depth = 0
     let mut start = i
     while i < label.len() {
-        let c = label[i]
+        let c = label.as_bytes()[i]
         if (c == c'(') or (c == c'[') {
             set depth += 1
         } else if ((c == c')') or (c == c']')) and (depth > 0) {
@@ -1204,8 +1207,8 @@ fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(in
             // trimmed of spaces and newlines, empty for f()
             let mut a = start
             let mut b = i
-            while (a < b) and strings::is_space(label[a]) { set a += 1 }
-            while (b > a) and strings::is_space(label[b - 1]) { set b -= 1 }
+            while (a < b) and strings::is_space(label.as_bytes()[a]) { set a += 1 }
+            while (b > a) and strings::is_space(label.as_bytes()[b - 1]) { set b -= 1 }
             if b > a {
                 out_int(mut starts, a)
                 out_int(mut ends, b)
@@ -1230,8 +1233,8 @@ fn score(name: Str, q: Str) -> int {
     if n.starts_with(lq) then return 3
     if strings::contains(n, lq) then return 2
     let mut j = 0
-    for b in n {
-        if (j < lq.len()) and (b == lq[j]) then set j += 1
+    for b in n.as_bytes() {
+        if (j < lq.len()) and (b == lq.as_bytes()[j]) then set j += 1
     }
     return if j == lq.len() then 1 else 0
 }
@@ -1394,8 +1397,8 @@ fn inlay_hints(w: *mut json::Writer, h: *Here, a: int, b: int) {
         let t = pomarc::decl_type(d)
         if t < 0 then continue
         let mut i = sp.off + sp.len
-        while (i < text.len()) and (text[i] == c' ') { set i += 1 }
-        if (i < text.len()) and (text[i] == c':') then continue   // written
+        while (i < text.len()) and (text.as_bytes()[i] == c' ') { set i += 1 }
+        if (i < text.len()) and (text.as_bytes()[i] == c':') then continue   // written
         if hs.len() == hs.cap() then (&mut hs).grow(2 * hs.cap())
         push(&mut hs, Hint(off = sp.off + sp.len, t = t))
     }
@@ -1446,7 +1449,7 @@ fn semantic_tokens(w: *mut json::Writer, h: *Here) {
                 let end = t.off + t.len
                 while a < end {
                     let mut b = a
-                    while (b < end) and (text[b] != c'\n') { set b += 1 }
+                    while (b < end) and (text.as_bytes()[b] != c'\n') { set b += 1 }
                     if b > a {
                         let p = h.lines.pos(a)
                         json::write(mut w, p.line - line)
@@ -1588,7 +1591,7 @@ fn import_edit(text: Str, m: Str) -> Edit {
 // a comes before b, byte by byte
 fn before(a: Str, b: Str) -> bool {
     for i in 0..min(a.len(), b.len()) {
-        if a[i] != b[i] then return a[i] < b[i]
+        if a.as_bytes()[i] != b.as_bytes()[i] then return a.as_bytes()[i] < b.as_bytes()[i]
     }
     return a.len() < b.len()
 }
@@ -1728,7 +1731,7 @@ fn paren_fixes(w: *mut json::Writer, h: *Here, di: int) {
 fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
     let d = pomarc::diag(di)
     let text = pomarc::file_text(h.f)
-    if m.ends_with(", write &mut") and (text[d.off] == c'&') {
+    if m.ends_with(", write &mut") and (text.as_bytes()[d.off] == c'&') {
         let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
     } else if m.ends_with("(&mut x)") {
@@ -1749,13 +1752,13 @@ fn distance(a: Str, b: Str) -> int {
     for i in 1..(a.len() + 1) {
         set d[i * w] = i
         for j in 1..w {
-            let x = lower(a[i - 1])
-            let y = lower(b[j - 1])
+            let x = lower(a.as_bytes()[i - 1])
+            let y = lower(b.as_bytes()[j - 1])
             let mut best = min(
                 d[((i - 1) * w) + (j - 1)] + (if x == y then 0 else 1),
                 min(d[((i - 1) * w) + j], d[(i * w) + (j - 1)]) + 1,
             )
-            if (i > 1) and (j > 1) and (x == lower(b[j - 2])) and (lower(a[i - 2]) == y) {
+            if (i > 1) and (j > 1) and (x == lower(b.as_bytes()[j - 2])) and (lower(a.as_bytes()[i - 2]) == y) {
                 set best = min(best, d[((i - 2) * w) + (j - 2)] + 1)
             }
             set d[(i * w) + j] = best

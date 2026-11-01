@@ -135,7 +135,7 @@ fn map_str(s: Str, up: bool) -> Str {
     let mut i = 0
     while i < n {
         let d = utf8::decode(s, i)
-        if (d.n == 1) and (s[i] >= 0x80) {
+        if (d.n == 1) and (s.as_bytes()[i] >= 0x80) {
             set size += 1
         } else {
             let c = if up then upper(d.cp) else lower(d.cp)
@@ -149,8 +149,8 @@ fn map_str(s: Str, up: bool) -> Str {
     set i = 0
     while i < n {
         let d = utf8::decode(s, i)
-        if (d.n == 1) and (s[i] >= 0x80) {
-            push(&mut out, s[i])
+        if (d.n == 1) and (s.as_bytes()[i] >= 0x80) {
+            push(&mut out, s.as_bytes()[i])
         } else {
             utf8::encode(&mut out, if up then upper(d.cp) else lower(d.cp))
         }
@@ -167,10 +167,10 @@ pub fn equal_fold(a: Str, b: Str) -> bool {
     while (i < a.len()) and (j < b.len()) {
         let x = utf8::decode(a, i)
         let y = utf8::decode(b, j)
-        let xbad = (x.n == 1) and (a[i] >= 0x80)
-        let ybad = (y.n == 1) and (b[j] >= 0x80)
+        let xbad = (x.n == 1) and (a.as_bytes()[i] >= 0x80)
+        let ybad = (y.n == 1) and (b.as_bytes()[j] >= 0x80)
         if xbad or ybad {
-            if (not (xbad and ybad)) or (a[i] != b[j]) then return false
+            if (not (xbad and ybad)) or (a.as_bytes()[i] != b.as_bytes()[j]) then return false
         } else if fold(x.cp) != fold(y.cp) {
             return false
         }
@@ -205,9 +205,9 @@ pub fn next_grapheme(s: Str, at: int) -> int {
     let n = s.len()
     if at >= n then return n
     // ASCII then ASCII always breaks, except CR LF
-    let b = s[at]
-    if (b < 0x80) and (((at + 1) == n) or (s[at + 1] < 0x80)) {
-        if (b == 0x0D) and ((at + 1) < n) and (s[at + 1] == 0x0A) then return at + 2
+    let b = s.as_bytes()[at]
+    if (b < 0x80) and (((at + 1) == n) or (s.as_bytes()[at + 1] < 0x80)) {
+        if (b == 0x0D) and ((at + 1) < n) and (s.as_bytes()[at + 1] == 0x0A) then return at + 2
         return at + 1
     }
     let first = utf8::decode(s, at)

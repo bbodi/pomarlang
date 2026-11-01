@@ -611,6 +611,24 @@ void rt_w_bytes(RtWriter *w, const u8 *p, i64 n) {
 	memcpy((u8 *)(uintptr_t)w->ptr + w->len, p, (size_t)n);
 	w->len += n;
 }
+/* s in quotes with the escapes a literal takes, for a Str inside a printed value: "a\n\"b\"" */
+void rt_w_quoted(RtWriter *w, const u8 *p, i64 n) {
+	char b[64]; int k = 0;
+	b[k++] = '"';
+	for (i64 i = 0; i < n; i++) {
+		u8 c = p[i];
+		if (k > 56) { rt_w_bytes(w, (u8 *)b, k); k = 0; }
+		if (c == '"' || c == '\\') { b[k++] = '\\'; b[k++] = (char)c; }
+		else if (c == '\n') { b[k++] = '\\'; b[k++] = 'n'; }
+		else if (c == '\t') { b[k++] = '\\'; b[k++] = 't'; }
+		else if (c == '\r') { b[k++] = '\\'; b[k++] = 'r'; }
+		else if (c == '$' && i + 1 < n && p[i + 1] == '{') { b[k++] = '\\'; b[k++] = '$'; }
+		else if (c < 0x20 || c == 0x7f) { b[k++] = '\\'; b[k++] = 'x'; b[k++] = "0123456789abcdef"[c >> 4]; b[k++] = "0123456789abcdef"[c & 15]; }
+		else b[k++] = (char)c;
+	}
+	b[k++] = '"';
+	rt_w_bytes(w, (u8 *)b, k);
+}
 void rt_w_i64(RtWriter *w, i64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_i64(v, b)); }
 void rt_w_u64(RtWriter *w, u64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_u64(v, b)); }
 void rt_w_bool(RtWriter *w, i64 v) { if (v) rt_w_bytes(w, (const u8 *)"true", 4); else rt_w_bytes(w, (const u8 *)"false", 5); }
@@ -1604,24 +1622,6 @@ i64 rt_parse_int(const u8 *s, i64 n, i64 *out) {
 	}
 	*out = neg ? (i64)(0 - v) : (i64)v;
 	return 1;
-}
-
-/* std/utf8: the code point at s[i] (i < n), strictly as Go decodes: (bytes << 21) | code point. An overlong
-   form, a surrogate, a value past U+10FFFF, a bad continuation or a cut sequence is U+FFFD taking one byte. */
-i64 rt_utf8_decode(const u8 *s, i64 n, i64 i) {
-	const i64 bad = (1 << 21) | 0xFFFD;
-	u8 c = s[i];
-	if (c < 0x80) return (1 << 21) | c;
-	if (c < 0xC2 || c > 0xF4) return bad;
-	int len = c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
-	/* the second byte's range rules out overlongs (E0, F0), surrogates (ED) and values past U+10FFFF (F4) */
-	u8 lo = 0x80, hi = 0xBF;
-	if (c == 0xE0) lo = 0xA0; else if (c == 0xED) hi = 0x9F; else if (c == 0xF0) lo = 0x90; else if (c == 0xF4) hi = 0x8F;
-	if (i + 1 >= n || s[i + 1] < lo || s[i + 1] > hi) return bad;
-	for (int k = 2; k < len; k++) if (i + k >= n || (s[i + k] & 0xC0) != 0x80) return bad;
-	i64 v = c & (0x7F >> len);
-	for (int k = 1; k < len; k++) v = (v << 6) | (s[i + k] & 0x3F);
-	return ((i64)len << 21) | v;
 }
 
 /* ======================================================================

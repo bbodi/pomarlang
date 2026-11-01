@@ -1,9 +1,8 @@
 // utf8: UTF-8 bytes and code points, after Go's unicode/utf8 and Rust's str. `import "std/utf8"`.
-// A Str is bytes; this module reads and writes the encoding and knows nothing of what the code points
-// mean (std/unicode has letters, case and grapheme clusters). A code point is a u32.
+// This module reads and writes the encoding and knows nothing of what the code points mean (std/unicode
+// has letters, case and grapheme clusters). A code point is a u32. Walking a Str's code points needs no
+// import: `for cp in s.chars() { }` and `for at, cp in s.chars_indexed() { }` are the prelude's.
 //
-//     for cp in utf8::chars(s) { }               // each code point, decoding as it goes
-//     for at, cp in utf8::chars_indexed(s) { }   // with the byte offset where it starts
 //     let d = utf8::decode(s, i)                 // d.cp and d.n, the bytes it took
 //     utf8::encode(&mut buf, cp)                 // push 1 to 4 bytes onto a String
 //     utf8::valid(s)  utf8::count(s)  utf8::truncate(s, 80)
@@ -24,9 +23,7 @@ pub static MAX_LEN = 4
 // A decoded code point and the number of bytes it took: 1 to 4, or 0 at the end of the Str.
 pub struct Decoded { pub cp: u32, pub n: int }
 
-// the runtime decodes the longer forms: (bytes << 21) | code point
-#link("rt_utf8_decode") extern fn rt_utf8_decode(s: *u8, n: int, at: int) -> int
-
+// the prelude's decoder packs (bytes << 21) | code point
 fn unpack(r: int) -> Decoded { return Decoded(cp = #cast(u32, r & 0x1FFFFF), n = r >> 21) }
 
 // The code point that starts at byte at. A bad byte gives REPLACEMENT with n = 1; at = len(s) gives
@@ -34,20 +31,20 @@ fn unpack(r: int) -> Decoded { return Decoded(cp = #cast(u32, r & 0x1FFFFF), n =
 pub fn decode(s: Str, at: int) -> Decoded {
     let n = s.len()
     if at == n then return Decoded(cp = REPLACEMENT, n = 0)
-    let b = s[at]
+    let b = s.as_bytes()[at]
     if b < 0x80 then return Decoded(cp = #cast(u32, b), n = 1)
-    return unpack(#unsafe rt_utf8_decode(s.ptr(), n, at))
+    return unpack(s.decode_at(at))
 }
 
 // The code point that ends at byte end (exclusive), for walking backwards: n is how far it starts
 // before end. A bad byte gives REPLACEMENT with n = 1; end = 0 gives REPLACEMENT with n = 0.
 pub fn decode_last(s: Str, end: int) -> Decoded {
     if end == 0 then return Decoded(cp = REPLACEMENT, n = 0)
-    if s[end - 1] < 0x80 then return Decoded(cp = #cast(u32, s[end - 1]), n = 1)
+    if s.as_bytes()[end - 1] < 0x80 then return Decoded(cp = #cast(u32, s.as_bytes()[end - 1]), n = 1)
     // back over up to three continuation bytes to a start byte, then decode forward from it
     let mut start = end - 1
     let lim = if end > MAX_LEN then end - MAX_LEN else 0
-    while (start > lim) and (not is_start(s[start])) { set start -= 1 }
+    while (start > lim) and (not is_start(s.as_bytes()[start])) { set start -= 1 }
     let d = decode(s.slice(0, end), start)
     if (start + d.n) != end then return Decoded(cp = REPLACEMENT, n = 1)
     return d
@@ -109,50 +106,13 @@ pub fn to_str(cp: u32) -> Str {
     return out.as_str()
 }
 
-// Calls body with each code point of s, in order. Used as `for cp in utf8::chars(s) { }`.
-pub fn chars(s: Str, body: #block(cp: u32)) {
-    let n = s.len()
-    let mut i = 0
-    while i < n {
-        let b = s[i]
-        let mut cp = #cast(u32, b)
-        let mut k = 1
-        if b >= 0x80 {
-            let r = #unsafe rt_utf8_decode(s.ptr(), n, i)
-            set cp = #cast(u32, r & 0x1FFFFF)
-            set k = r >> 21
-        }
-        body(cp)
-        set i += k
-    }
-}
-
-// Calls body with the byte offset where each code point starts, and the code point. Used as
-// `for at, cp in utf8::chars_indexed(s) { }`.
-pub fn chars_indexed(s: Str, body: #block(at: int, cp: u32)) {
-    let n = s.len()
-    let mut i = 0
-    while i < n {
-        let b = s[i]
-        let mut cp = #cast(u32, b)
-        let mut k = 1
-        if b >= 0x80 {
-            let r = #unsafe rt_utf8_decode(s.ptr(), n, i)
-            set cp = #cast(u32, r & 0x1FFFFF)
-            set k = r >> 21
-        }
-        body(i, cp)
-        set i += k
-    }
-}
-
 // The number of code points in s; each bad byte counts as one. O(n).
 pub fn count(s: Str) -> int {
     let n = s.len()
     let mut k = 0
     let mut i = 0
     while i < n {
-        if s[i] < 0x80 {
+        if s.as_bytes()[i] < 0x80 {
             set i += 1
         } else {
             set i += decode(s, i).n
@@ -167,7 +127,7 @@ pub fn valid(s: Str) -> bool {
     let n = s.len()
     let mut i = 0
     while i < n {
-        if s[i] < 0x80 {
+        if s.as_bytes()[i] < 0x80 {
             set i += 1
         } else {
             let d = decode(s, i)
@@ -183,14 +143,14 @@ pub fn valid(s: Str) -> bool {
 // 0 and len(s) always are. Panics when i is outside 0..len(s).
 pub fn is_boundary(s: Str, i: int) -> bool {
     if i == s.len() then return true
-    return is_start(s[i])
+    return is_start(s.as_bytes()[i])
 }
 
 // The largest boundary at or before i (i past the end means len(s)).
 pub fn floor_boundary(s: Str, i: int) -> int {
     if i >= s.len() then return s.len()
     let mut j = i
-    while (j > 0) and (not is_start(s[j])) { set j -= 1 }
+    while (j > 0) and (not is_start(s.as_bytes()[j])) { set j -= 1 }
     return j
 }
 
@@ -199,7 +159,7 @@ pub fn ceil_boundary(s: Str, i: int) -> int {
     let n = s.len()
     if i >= n then return n
     let mut j = i
-    while (j < n) and (not is_start(s[j])) { set j += 1 }
+    while (j < n) and (not is_start(s.as_bytes()[j])) { set j += 1 }
     return j
 }
 

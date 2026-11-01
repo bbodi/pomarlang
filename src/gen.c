@@ -17,6 +17,8 @@ typedef struct { u8 kind; i32 base; } Store;
 static __thread Store *dstore;      /* per decl */
 static __thread tyg_sym *dsym;      /* per decl: functions, statics, externs */
 static __thread tyg_sym *thsym;     /* per spawn_types entry: the thread entry for that *fn type */
+static __thread tyg_sym *dfsym;     /* per deffmt_types entry: its printer pf<type>(x: *T, w: *mut Writer) */
+static __thread tyg_sig *dfsig;
 /* a thread's record (rt/rt.c's RtThread): the runtime's 64 bytes, the argument, then the result */
 #define THR_FN 64    /* the record: the runtime's 64 bytes, the *fn, the argument at THR_ARG, the result at thr_roff */
 #define THR_ARG 80
@@ -2083,7 +2085,20 @@ static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 		case PR_F64: rtcall("rt_w_f64", 'v', "pdl", wp, g.v, ic(-1)); return;
 		case PR_F32: rtcall("rt_w_f32", 'v', "pf", wp, g.v); return;
 		case PR_HEX: rtcall("rt_w_hex", 'v', "pl", wp, g.v); return;
+		case PR_QSTR: rtcall("rt_w_quoted", 'v', "ppl", wp, tyg_load(P, TYG_I64, g.a, 0), tyg_load(P, TYG_I64, addr_off(g.a, 8), 0)); return;
+		case PR_FN: put_lit(intern_c("fn"), w); return;
+		case PR_HANDLE: put_lit(intern_c("Handle("), w); rtcall("rt_w_u64", 'v', "pl", tyg_addr_of(P, w), g.v); put_lit(intern_c(")"), w); return;
+		case PR_OPAQUE: put_lit(intern_c(type_str(t)), w); return;
 		}
+		return;
+	}
+	if (op & PR_DEF) {
+		/* the generated printer takes the value's address */
+		tyg_addr a = g.a;
+		if (!g.mem) { a = temp(t); store(a, g, t); }
+		tyg_arg args[2]; memset(args, 0, sizeof args);
+		args[0].val = tyg_addr_of(P, a); args[1].val = tyg_addr_of(P, w);
+		tyg_call(P, dfsig, tyg_direct(dfsym[op & ~PR_DEF]), args, 2, NULL, NULL);
 		return;
 	}
 	if (op == PR_NAME) {
@@ -2554,17 +2569,9 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_copy(P, r, tyg_at_val(h, 0), 16);
 		return gv_mem(r);
 	}
-	case BI_BYTES: {
-		/* a copy in the arena: the Str's bytes may be a literal in read-only memory */
-		tyg_addr s = str_arg(A[0]);
-		tyg_addr r = temp(rt);
-		tyg_val len = tyg_load(P, TYG_I64, addr_off(s, 8), 0);
-		tyg_val p = rtcall("rt_alloc", 'p', "ll", len, ic(1));
-		tyg_copy_dyn(P, p, tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
-		tyg_store(P, TYG_I64, r, p, 0);
-		tyg_store(P, TYG_I64, addr_off(r, 8), len, 0);
-		tyg_store(P, TYG_I64, addr_off(r, 16), len, 0);
-		return gv_mem(r);
+	case BI_STR_AS_BYTES: {
+		/* a Str and a Slice are both { ptr, len }: the header is the slice */
+		return gv_mem(str_arg(A[0]));
 	}
 	case BI_PARSE_INT: case BI_PARSE_FLOAT: {
 		tyg_addr s = str_arg(A[0]);
@@ -3016,6 +3023,190 @@ static void gen_thunk(u32 k) {
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in the thread entry for %s)\n", tyg_error(M), type_str(ft)); exit(1); }
 }
 
+/* ---- default printers: pf<type>(x: *T, w: *mut Writer), the value as source would write it ---- */
+
+/* the name a struct prints with: Point, Box for an instance of Box[T], Packet.Welcome for a variant */
+static const char *deffmt_name(TypeId t) {
+	Type *ty = &types.v[t];
+	if ((ty->flags & TF_VARIANT) || ty->name == NONE) return type_str(t);
+	return str_of(ty->name);
+}
+
+#define DF_MAX_ITEMS 16   /* an Array or Map prints this many, then how many more there are */
+
+/* a loop over n items that prints the first DF_MAX_ITEMS, ", " between them, and ", ... N more" after;
+   item(i) prints item i. The count n is in nl. */
+typedef void (*DfItem)(TypeId t, u32 k, tyg_local xl, tyg_local wl, tyg_local il);
+static void df_items(TypeId t, u32 k, tyg_local xl, tyg_local wl, tyg_local nl, DfItem item) {
+#define W tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(wl, 0), 0), 0)
+	tyg_local il = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(il, 0), ic(0), 0);
+	tyg_block head = tyg_block_new(P), body = tyg_block_new(P), sep = tyg_block_new(P), put = tyg_block_new(P), done = tyg_block_new(P), more = tyg_block_new(P), end = tyg_block_new(P);
+	tyg_jump(P, head);
+	tyg_block_set(P, head);
+	tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0);
+	tyg_val n = tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0);
+	tyg_val go = tyg_bin(P, TYG_AND, tyg_convert(P, TYG_ZEXT, TYG_I64, tyg_cmp(P, TYG_SLT, iv, n)), tyg_convert(P, TYG_ZEXT, TYG_I64, tyg_cmp(P, TYG_SLT, iv, ic(DF_MAX_ITEMS))));
+	tyg_branch(P, tyg_cmp(P, TYG_NE, go, ic(0)), body, done);
+	tyg_block_set(P, body);
+	tyg_branch(P, tyg_cmp(P, TYG_SGT, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(0)), sep, put);
+	tyg_block_set(P, sep);
+	put_lit(intern_c(", "), W);
+	tyg_jump(P, put);
+	tyg_block_set(P, put);
+	item(t, k, xl, wl, il);
+	tyg_store(P, TYG_I64, tyg_at_local(il, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(1)), 0);
+	tyg_jump(P, head);
+	tyg_block_set(P, done);
+	tyg_branch(P, tyg_cmp(P, TYG_SGT, tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0), ic(DF_MAX_ITEMS)), more, end);
+	tyg_block_set(P, more);
+	put_lit(intern_c(", ... "), W);
+	rtcall("rt_w_i64", 'v', "pl", tyg_addr_of(P, W), tyg_bin(P, TYG_SUB, tyg_load(P, TYG_I64, tyg_at_local(nl, 0), 0), ic(DF_MAX_ITEMS)));
+	put_lit(intern_c(" more"), W);
+	tyg_jump(P, end);
+	tyg_block_set(P, end);
+}
+
+/* element il of an Array or Slice (pointer at 0), or of a [N]T (inline) */
+static void df_elem(TypeId t, u32 k, tyg_local xl, tyg_local wl, tyg_local il) {
+	TypeId et = types.v[t].a;
+	u32 es = tsize(et);
+	tyg_val x = tyg_load(P, TYG_I64, tyg_at_local(xl, 0), 0);
+	tyg_val base = types.v[t].kind == TY_FIXED ? x : tyg_load(P, TYG_I64, tyg_at_val(x, 0), 0);
+	tyg_val p = tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(il, 0), 0), ic(es)));
+	put_value(load(tyg_at_val(p, 0), et), et, deffmt_ops.v[deffmt_first.v[k]], W);
+}
+
+/* the il-th full slot of a Map: the runtime's table at the pointer, keys at 0, values at 8, used at 16;
+   il counts printed entries, the slot index walks on in the local after it */
+static __thread tyg_local df_slot;
+static void df_entry(TypeId t, u32 k, tyg_local xl, tyg_local wl, tyg_local il) {
+	(void)il;
+	TypeId kt = types.v[t].a, vt = types.v[t].b;
+	tyg_block find = tyg_block_new(P), next = tyg_block_new(P), got = tyg_block_new(P);
+	tyg_jump(P, find);
+	tyg_block_set(P, find);
+	tyg_val m = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(xl, 0), 0), 0), 0);
+	tyg_val s = tyg_load(P, TYG_I64, tyg_at_local(df_slot, 0), 0);
+	tyg_val used = tyg_load(P, TYG_I8, tyg_at_val(tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 16), 0), s), 0), 0);
+	tyg_branch(P, tyg_cmp(P, TYG_EQ, used, tyg_iconst(P, TYG_I8, 1)), got, next);
+	tyg_block_set(P, next);
+	tyg_store(P, TYG_I64, tyg_at_local(df_slot, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(df_slot, 0), 0), ic(1)), 0);
+	tyg_jump(P, find);
+	tyg_block_set(P, got);
+	m = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(xl, 0), 0), 0), 0);
+	s = tyg_load(P, TYG_I64, tyg_at_local(df_slot, 0), 0);
+	u32 first = deffmt_first.v[k];
+	tyg_val kp = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 0), 0), tyg_bin(P, TYG_MUL, s, ic(tsize(kt))));
+	put_value(load(tyg_at_val(kp, 0), kt), kt, deffmt_ops.v[first], W);
+	put_lit(intern_c(": "), W);
+	m = tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(xl, 0), 0), 0), 0);
+	s = tyg_load(P, TYG_I64, tyg_at_local(df_slot, 0), 0);
+	tyg_val vp = tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_val(m, 8), 0), tyg_bin(P, TYG_MUL, s, ic(tsize(vt))));
+	if (tsize(vt)) put_value(load(tyg_at_val(vp, 0), vt), vt, deffmt_ops.v[first + 1], W);
+	tyg_store(P, TYG_I64, tyg_at_local(df_slot, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(df_slot, 0), 0), ic(1)), 0);
+}
+
+static void gen_deffmt(u32 k) {
+	TypeId t = deffmt_types.v[k];
+	Type *ty = &types.v[t];
+	u32 first = deffmt_first.v[k];
+	P = tyg_proc_begin(M, dfsym[k], dfsig);
+	tyg_loc(P, mod_file[0], 1, 1);
+	tyg_local xl = tyg_local_new(P, 8, 8), wl = tyg_local_new(P, 8, 8);
+	tyg_store(P, TYG_I64, tyg_at_local(xl, 0), tyg_param(P, 0), 0);
+	tyg_store(P, TYG_I64, tyg_at_local(wl, 0), tyg_param(P, 1), 0);
+#define X(off) tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(xl, 0), 0), (off))
+	char buf[600];
+	switch (ty->kind) {
+	case TY_STRUCT: {
+		/* Point(x = 1, y = 2); Packet.Ping(42) for a variant that wraps one value; Packet.Empty */
+		const char *nm = deffmt_name(t);
+		if (ty->count == 0) { put_lit(intern_c(nm), W); break; }
+		int wrap = (ty->flags & TF_VARIANT) && ty->count == 1 && !strcmp(str_of(tfields.v[ty->fields].name), "value");
+		for (u32 i = 0; i < ty->count; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			if (wrap) snprintf(buf, sizeof buf, "%s(", nm);
+			else snprintf(buf, sizeof buf, "%s%s%s = ", i ? ", " : nm, i ? "" : "(", str_of(f.name));
+			put_lit(intern_c(buf), W);
+			put_value(load(X(f.offset), f.type), f.type, deffmt_ops.v[first + i], W);
+		}
+		put_lit(intern_c(")"), W);
+		break;
+	}
+	case TY_UNION: {
+		/* the tag picks the variant, which prints as the struct it is */
+		tyg_val tag = tyg_load(P, TYG_I32, X(0), 0);
+		tyg_block done = tyg_block_new(P);
+		for (u32 i = 0; i < ty->count; i++) {
+			TypeId vt = tfields.v[types.v[t].fields + i].type;
+			tyg_block yes = tyg_block_new(P), no = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_EQ, tag, tyg_iconst(P, TYG_I32, (i64)i)), yes, no);
+			tyg_block_set(P, yes);
+			put_value(gv_mem(X(ty->payload_off)), vt, deffmt_ops.v[first + i], W);
+			tyg_jump(P, done);
+			tyg_block_set(P, no);
+		}
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		break;
+	}
+	case TY_OPT: case TY_RESULT: {
+		/* some(x) or none; ok(x) or err(e). The tag: ?T's 1 is some, a Result's 1 is err */
+		int opt = ty->kind == TY_OPT;
+		tyg_block one = tyg_block_new(P), zero = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I32, X(0), 0), tyg_iconst(P, TYG_I32, 1)), one, zero);
+		for (int side = 1; side >= 0; side--) {
+			tyg_block_set(P, side ? one : zero);
+			TypeId pt = opt ? ty->a : (side ? ty->b : ty->a);
+			if (opt && !side) put_lit(intern_c("none"), W);
+			else {
+				put_lit(intern_c(opt ? "some(" : side ? "err(" : "ok("), W);
+				if (tsize(pt)) put_value(load(X(ty->payload_off), pt), pt, deffmt_ops.v[first + (!opt && side)], W);
+				put_lit(intern_c(")"), W);
+			}
+			tyg_jump(P, done);
+		}
+		tyg_block_set(P, done);
+		break;
+	}
+	case TY_ARRAY: case TY_SLICE: case TY_FIXED: {
+		/* [1, 2, 3], the first DF_MAX_ITEMS then ", ... N more" */
+		tyg_local nl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(nl, 0), ty->kind == TY_FIXED ? ic(ty->b) : tyg_load(P, TYG_I64, X(8), 0), 0);
+		put_lit(intern_c("["), W);
+		if (tsize(ty->a)) df_items(t, k, xl, wl, nl, df_elem);
+		put_lit(intern_c("]"), W);
+		break;
+	}
+	case TY_MAP: {
+		/* {"a": 1, "b": 2} in the table's order; a Map never made prints {} */
+		tyg_local nl = tyg_local_new(P, 8, 8);
+		df_slot = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(df_slot, 0), ic(0), 0);
+		tyg_val m = tyg_load(P, TYG_I64, X(0), 0);
+		tyg_block has = tyg_block_new(P), none = tyg_block_new(P), go = tyg_block_new(P);
+		tyg_store(P, TYG_I64, tyg_at_local(nl, 0), ic(0), 0);
+		tyg_branch(P, tyg_cmp(P, TYG_NE, m, ic(0)), has, none);
+		tyg_block_set(P, has);
+		tyg_store(P, TYG_I64, tyg_at_local(nl, 0), tyg_load(P, TYG_I64, tyg_at_val(tyg_load(P, TYG_I64, X(0), 0), 24), 0), 0);   /* len */
+		tyg_jump(P, go);
+		tyg_block_set(P, none);
+		tyg_jump(P, go);
+		tyg_block_set(P, go);
+		put_lit(intern_c("{"), W);
+		df_items(t, k, xl, wl, nl, df_entry);
+		put_lit(intern_c("}"), W);
+		break;
+	}
+	default: put_lit(intern_c(type_str(t)), W); break;
+	}
+#undef X
+	tyg_ret(P, 0);
+	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in the printer for %s)\n", tyg_error(M), type_str(t)); exit(1); }
+}
+#undef W
+
 /* The bytes of a static [N]T of numbers whose every element is a constant, or NULL: such a static is
    data in the object, so a generated table costs neither codegen nor startup stores. */
 static u8 *const_fixed_bytes(u32 d) {
@@ -3167,6 +3358,7 @@ static void *gen_worker(void *arg) {
 	dstore = xcalloc(dcap * sizeof *dstore);
 	dsym = xcalloc(dcap * sizeof *dsym);
 	thsym = xcalloc((spawn_types.n + 1) * sizeof *thsym);
+	dfsym = xcalloc((deffmt_types.n + 1) * sizeof *dfsym);
 	dbind = xcalloc(dcap * sizeof *dbind);
 	if (w->index == 0) static_data = xcalloc(dcap);
 	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
@@ -3202,7 +3394,15 @@ static void *gen_worker(void *arg) {
 		snprintf(name, sizeof name, "pt_fn%u", spawn_types.v[k]);
 		thsym[k] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 	}
+	/* the default printers, one per type a reached print uses: pf<type>; worker 0 writes them */
+	{ const tyg_type *ps[2] = { tyg_type_ptr(M), tyg_type_ptr(M) }; dfsig = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 2, 0); }
+	for (u32 k = 0; k < deffmt_types.n; k++) {
+		if (deffmt_live && !deffmt_live[k]) continue;
+		snprintf(name, sizeof name, "pf%u", deffmt_types.v[k]);
+		dfsym[k] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
+	}
 	for (u32 i = 0; i < w->nfns; i++) gen_fn(w->fns[i]);
+	if (w->index == 0) for (u32 k = 0; k < deffmt_types.n; k++) if (!deffmt_live || deffmt_live[k]) gen_deffmt(k);
 	if (w->index == 0) for (u32 k = 0; k < spawn_types.n; k++) gen_thunk(k);
 	if (w->index == 0) gen_entry();
 	if (tyg_module_write(M, w->path)) { fprintf(stderr, "tinygen: %s\n", tyg_error(M)); w->failed = 1; }
@@ -3255,6 +3455,7 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	u32 *fsize = xcalloc(sizeof(u32) * (decls.n + 1));
 	for (u32 i = 0; i < fn_order.n; i++) fsize[fn_order.v[i]] = decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
 	if (!getenv("POMAR_KEEP_ALL")) prune_fns();
+	else { free(deffmt_live); deffmt_live = NULL; }
 	for (u32 i = 0; i < fn_order.n; i++) work += fsize[fn_order.v[i]];
 	int count = threads;
 	/* ~40k nodes per tinygen worker before splitting pays; C compiles are ~50x slower, so the

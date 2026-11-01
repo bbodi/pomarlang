@@ -27,7 +27,7 @@ const char *bi_names[] = {
 	"last", "free", "drain", "resize", "insert_at", "remove_at",
 	"put", "has", "remove", "get_ptr",
 	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "write", "parse_int", "parse_float",
-	"trim", "bytes",
+	"trim", "#str_as_bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
 	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
@@ -692,7 +692,7 @@ static int builtin_for(int sk, StrId name) {
 	if (!strcmp(nm, "with_len")) return BI_WITH_LEN;
 	if (!strcmp(nm, "ptr")) return BI_PTR;
 	if (!strcmp(nm, "from_ptr")) return BI_FROM_PTR;
-	if (!strcmp(nm, "as_bytes")) return BI_AS_BYTES;
+	if (!strcmp(nm, "as_bytes")) return (sk == SK_STR || sk == SK_STRING) ? BI_STR_AS_BYTES : BI_AS_BYTES;   /* Str.as_bytes is a view, Array.as_bytes a *u8 for C */
 	if (!strcmp(nm, "as_bytes_mut")) return BI_AS_BYTES_MUT;
 	if (!strcmp(nm, "size")) return BI_SIZE;
 	for (int b = 1; b < BI_WITH_CAP; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) return b;
@@ -1717,9 +1717,9 @@ static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok) {
 		: "a pointer into a local variable cannot be stored here: it would outlive the function");
 }
 
-/* a.slice(i, j) without &mut or mut: a view that must not become writable */
+/* a.slice(i, j) without &mut or mut, and s.as_bytes(): a view that must not become writable */
 static int ro_view(u32 n) {
-	return (NK(n) == N_CALL || NK(n) == N_DOTCALL) && (node_cfl[n] & (C_BUILTIN | C_RO)) == (C_BUILTIN | C_RO) && node_ref[n] == BI_SLICE;
+	return (NK(n) == N_CALL || NK(n) == N_DOTCALL) && (node_cfl[n] & (C_BUILTIN | C_RO)) == (C_BUILTIN | C_RO) && (node_ref[n] == BI_SLICE || node_ref[n] == BI_STR_AS_BYTES);
 }
 static void check_launder(u32 n, TypeId t, u32 tok) {
 	if ((types.v[t].flags & TF_HAS_MUT) && (((node_cfl[n] & C_RO) && is_place(n)) || ro_view(n)))
@@ -2201,7 +2201,10 @@ static TypeId check_index(u32 n) {
 		/* a constant index is checked now */
 		if (NK(NB(n)) == N_INT && nums.v[NA(NB(n))] >= types.v[bt].b) error_at(NT(NB(n)), "index %llu is out of range for %s", (unsigned long long)nums.v[NA(NB(n))], type_str(bt));
 		break;
-	case TY_STR: case TY_STRING: et = T_U8_ID; break;
+	case TY_STR: case TY_STRING:
+		/* a Str is UTF-8, so a byte is asked for by name */
+		error_at(NT(n), "a Str is not indexed: s.as_bytes()[i] for a byte");
+		et = T_U8_ID; break;
 	case TY_BAD: return set_type(n, T_BAD_ID);
 	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
 	}
@@ -3359,8 +3362,65 @@ static int op_fmt_shape_ok(u32 d) {
 	return types.v[w].kind == TY_PTR && types.v[w].b && types.v[w].a == pr_writer_type;
 }
 
+/* ---- the default printing: a value with no op_fmt prints as source would write it ---- */
+VecU32 deffmt_types, deffmt_first, deffmt_ops;
+u8 *deffmt_live;
+static u32 deffmt_of(TypeId t);
+
+/* how a part of a composite prints (a field, an element, a payload): as at the top, except a Str quoted,
+   and everything has some text; NONE for what has none (a #block) */
+static u32 part_op(TypeId t) {
+	Type *ty = &types.v[t];
+	if (type_is_int(t)) return PR_BI | (type_is_signed(t) || ty->size < 8 ? PR_INT : PR_U64);
+	switch (ty->kind) {
+	case TY_F64: return PR_BI | PR_F64;
+	case TY_F32: return PR_BI | PR_F32;
+	case TY_BOOL: return PR_BI | PR_BOOL;
+	case TY_STR: case TY_STRING: return PR_BI | PR_QSTR;
+	case TY_PTR: return PR_BI | PR_HEX;
+	case TY_FNPTR: return PR_BI | PR_FN;
+	case TY_HANDLE: return PR_BI | PR_HANDLE;
+	case TY_THREAD: case TY_CHANNEL: case TY_POOL: return PR_BI | PR_OPAQUE;
+	default: break;
+	}
+	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;
+	if (d != NONE && op_fmt_shape_ok(d)) return d;
+	/* a name alone: an enum-like union and its variants (Green), an error (NotFound); a variant of a union
+	   with payloads prints qualified, Packet.Empty, through the default printer */
+	if (type_payloadless(t) || ty->kind == TY_ERRSET || (ty->kind == TY_STRUCT && (ty->flags & TF_ERROR) && ty->count == 0)) return PR_NAME;
+	if (ty->kind == TY_STRUCT && (ty->flags & TF_VARIANT) && ty->count == 0 && type_payloadless(ty->a)) return PR_NAME;
+	switch (ty->kind) {
+	case TY_STRUCT: case TY_UNION: case TY_OPT: case TY_RESULT: case TY_ARRAY: case TY_SLICE: case TY_FIXED: case TY_MAP: return deffmt_of(t);
+	default: return NONE;
+	}
+}
+
+/* PR_DEF | k for t, registered with the ops of its parts the first time: the fields of a struct, each variant
+   of a union (a variant prints as the struct it is), the payload of ?T, ok and err, the element, key and value */
+static u32 deffmt_of(TypeId t) {
+	for (u32 k = 0; k < deffmt_types.n; k++) if (deffmt_types.v[k] == t) return PR_DEF | k;
+	u32 k = deffmt_types.n;
+	vpush(deffmt_types, t); vpush(deffmt_first, NONE);   /* registered first: a part may be t itself again */
+	u32 n = deffmt_nparts(t), *ops = xcalloc((n + 1) * sizeof *ops);
+	for (u32 i = 0; i < n; i++) {
+		TypeId pt;
+		switch (types.v[t].kind) {
+		case TY_STRUCT: pt = tfields.v[types.v[t].fields + i].type; break;
+		case TY_UNION: pt = tfields.v[types.v[t].fields + i].type; break;
+		case TY_RESULT: case TY_MAP: pt = i ? types.v[t].b : types.v[t].a; break;
+		default: pt = types.v[t].a; break;
+		}
+		ops[i] = types.v[t].kind == TY_UNION ? deffmt_of(pt) : part_op(pt);
+	}
+	deffmt_first.v[k] = deffmt_ops.n;
+	for (u32 i = 0; i < n; i++) vpush(deffmt_ops, ops[i]);
+	free(ops);
+	return PR_DEF | k;
+}
+
 /* how a value of type t prints: PR_BI | kind for the builtin types, whose text codegen makes in place;
-   the type's own op_fmt otherwise; PR_NAME for a payload-less union, whose tag's name is printed; NONE after an error */
+   the type's own op_fmt otherwise; PR_NAME for a payload-less union, whose tag's name is printed; PR_DEF | k
+   for the rest, printed as source writes it; NONE after an error */
 static u32 fmt_decl_for(TypeId t, u32 tok) {
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) return NONE;
@@ -3375,9 +3435,9 @@ static u32 fmt_decl_for(TypeId t, u32 tok) {
 		if (!op_fmt_shape_ok(d)) { error_at(tok, "op_fmt for %s must be op_fmt(x: %s, w: *mut Writer) with no result", type_str(t), type_str(t)); return NONE; }
 		return d;
 	}
-	if (type_payloadless(t) || ty->kind == TY_ERRSET || (ty->kind == TY_STRUCT && (ty->flags & (TF_ERROR | TF_VARIANT)) && ty->count == 0)) return PR_NAME;
-	error_at(tok, "%s cannot be formatted%s", type_str(t), op_overloadable(t) ? ", write op_fmt(x, w: *mut Writer)" : "");
-	return NONE;
+	u32 op = part_op(t);
+	if (op == NONE) error_at(tok, "%s cannot be formatted", type_str(t));
+	return op;
 }
 
 /* ops gets the op_fmt of each argument; a nested print inside an argument has its own */
@@ -3602,10 +3662,14 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!((types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) && types.v[c].a == T_U8_ID) && types.v[c].kind != TY_STRING && types.v[c].kind != TY_BAD) error_at(NT(n), "as_str needs an Array(u8), a Slice(u8) or a String");
 		r = T_STR_ID; break;
 	}
-	case BI_BYTES: {
+	case BI_STR_AS_BYTES: {
+		/* the bytes as a read-only Slice(u8) sharing them: the same two words, so gen copies nothing */
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		check_value(A[0], T_STR_ID, MV_BORROW);
-		r = type_array(T_U8_ID); break;
+		r = type_slice(T_U8_ID);
+		type_seed_fields(r);
+		node_cfl[n] |= C_RO;
+		break;
 	}
 	case BI_PARSE_INT: case BI_PARSE_FLOAT: case BI_TRIM: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
@@ -4721,9 +4785,7 @@ static void check_set(u32 n) {
 	if (!is_place(place)) { error_at(NT(place), "cannot assign to this"); check_expr(val, NONE); return; }
 	if (!writable(place)) {
 		u32 root = place_root(place);
-		if (NK(place) == N_INDEX && types.v[node_type[NA(place)]].kind == TY_STR) {
-			error_at(NT(place), "a Str is read-only: write into a copy made with bytes()");
-		} else if (root != NONE && root < decls.n) {
+		if (root != NONE && root < decls.n) {
 			u32 d = root;
 			StrId nm = decls.v[d].name;
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(nm));
@@ -4868,7 +4930,11 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 		d = lookup_for_call(call, *name, rt);
 		if (d == NONE) return 1;
 	} else return 0;
-	if (decls.v[d].flags & DF_BUILTIN) return 1;   /* a for-loop source the compiler runs: free, split, each */
+	if (decls.v[d].flags & DF_BUILTIN) {
+		/* a for-loop source the compiler runs: free, split, each. Any other builtin's result is a value to loop over, as a.slice(i, j) or s.as_bytes() */
+		u32 b = decls.v[d].aux2;
+		return b == BI_EACH || b == BI_EACH_INDEXED || b == BI_SPLIT || b == BI_FREE || b == BI_DRAIN || b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE || b == BI_CHAN_EACH;
+	}
 	return decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE);
 }
 
@@ -5044,7 +5110,7 @@ static void check_for(u32 n) {
 			if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY_PTR;
 			else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED_PTR;
 			else if (types.v[c].kind == TY_MAP) kind = FK_MAP_PTR;
-			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+			else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) { error_at(NT(iter), "a Str is not iterated: for b in s.as_bytes() for the bytes, for c in s.chars() for the code points"); kind = FK_STR; }
 			else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
 		} else {
 			write_ctx = want_mut;   /* for mut writes into a place reached through a user index */
@@ -5073,7 +5139,7 @@ static void check_for(u32 n) {
 				if (types.v[c].kind == TY_ARRAY || types.v[c].kind == TY_SLICE) kind = FK_ARRAY;
 				else if (types.v[c].kind == TY_FIXED) kind = FK_FIXED;
 				else if (types.v[c].kind == TY_MAP) kind = FK_MAP;
-				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) kind = FK_STR;
+				else if (types.v[c].kind == TY_STR || types.v[c].kind == TY_STRING) { error_at(NT(iter), "a Str is not iterated: for b in s.as_bytes() for the bytes, for c in s.chars() for the code points"); kind = FK_STR; }
 				else if (types.v[c].kind == TY_POOL) kind = FK_POOL;
 				else if (types.v[c].kind == TY_CHANNEL) kind = FK_CHAN;
 			}
@@ -5454,17 +5520,28 @@ static COLD u8 *dead_mask(u32 nn, u32 nd) {
 	return dead;
 }
 
+/* a print reaches an op_fmt, or a default printer and through it the ops of its parts */
+static void reach_op(u32 d, u8 *live, VecU32 *work) {
+	if (d != NONE && (d & PR_DEF) && !(d & (PR_BI | PR_NAME))) {
+		u32 k = d & ~PR_DEF;
+		if (deffmt_live[k]) return;
+		deffmt_live[k] = 1;
+		u32 first = deffmt_first.v[k], n = deffmt_nparts(deffmt_types.v[k]);
+		for (u32 i = 0; i < n; i++) reach_op(deffmt_ops.v[first + i], live, work);
+		return;
+	}
+	if (d < decls.n && !live[d] && decls.v[d].kind == D_FN) { live[d] = 1; vpush(*work, d); }
+}
+
 /* a print call reaches the op_fmt of each of its values */
 static void reach_print(u32 k, u32 bi, u8 *live, VecU32 *work) {
 	if (bi != BI_PRINT && bi != BI_PRINTLN && bi != BI_EPRINTLN && bi != BI_FMT && bi != BI_PANIC && bi != BI_WRITE) return;
-	u32 rec = node_aux[k], cn = extra.v[rec], nd = decls.n;
-	for (u32 i = 0; i < cn; i++) {
-		u32 d = extra.v[rec + 1 + cn + i];
-		if (d < nd && !live[d] && decls.v[d].kind == D_FN) { live[d] = 1; vpush(*work, d); }
-	}
+	u32 rec = node_aux[k], cn = extra.v[rec];
+	for (u32 i = 0; i < cn; i++) reach_op(extra.v[rec + 1 + cn + i], live, work);
 }
 
 void prune_fns(void) {
+	free(deffmt_live); deffmt_live = xcalloc(deffmt_types.n + 1);
 	u32 nn = nodes.n, nd = decls.n;
 	/* each function's node intervals, as a list per decl: iv_head[d] is 1 + its first, 0 for none */
 	typedef struct { u32 lo, hi, next; } Iv;
@@ -5606,6 +5683,7 @@ void check_reset(void) {
 	main_decl = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
 	pr_writer_type = NONE;
+	deffmt_types.n = deffmt_first.n = deffmt_ops.n = 0; free(deffmt_live); deffmt_live = NULL;
 	fn_order.n = 0; spawn_types.n = 0; static_order.n = 0;
 	if (mtab_cap) memset(mtab_v, 0xff, mtab_cap * sizeof *mtab_v);
 	mtab_n = 0;

@@ -710,7 +710,7 @@ static CLOCK_SIZE = 4
 
 fn save_image() -> Array(u8) {
     let mut image = Array(u8).with_cap(4 + HEADER + VOLUME + CLOCK_SIZE)
-    for c in "GSM2" { push(&mut image, c) }
+    for c in "GSM2".as_bytes() { push(&mut image, c) }
     put32(&mut image, game.version)
     put32(&mut image, game.seed)
     putf(&mut image, game.player.feet.x)
@@ -1250,7 +1250,7 @@ static GLYPHS: Array(u8) = [
 // Row `row` of the glyph for byte `c`; anything not in the font is blank.
 fn glyph_row(c: u8, row: int) -> int {
     for i in 0..len(CHARSET) {
-        if CHARSET[i] == c then return #cast(int, GLYPHS[(i * 7) + row])
+        if CHARSET.as_bytes()[i] == c then return #cast(int, GLYPHS[(i * 7) + row])
     }
     return 0
 }
@@ -1282,7 +1282,7 @@ fn rect(out: *mut Array(HudVertex), x: f32, y: f32, w: f32, h: f32, color: Rgba)
 }
 fn text(out: *mut Array(HudVertex), x: f32, y: f32, words: Str, color: Rgba, scale: f32) {
     let mut at = x
-    for c in words {
+    for c in words.as_bytes() {
         for row in 0..7 {
             let bits = glyph_row(c, row)
             for col in 0..5 {

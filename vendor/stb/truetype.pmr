@@ -373,12 +373,12 @@ pub fn glyph(f: *Font, codepoint: int, scale: f32) -> Glyph {
 
 // Decodes the next UTF-8 codepoint of s at i; returns it and the byte length.
 fn next_codepoint(s: Str, i: int) -> struct { cp: int, n: int } {
-    let b = #cast(int, s[i])
+    let b = #cast(int, s.as_bytes()[i])
     if b < 0x80 then return struct(cp = b, n = 1)
     let n = if b >= 0xF0 then 4 else if b >= 0xE0 then 3 else 2
     if (i + n) > s.len() then return struct(cp = 63, n = 1)
     let mut cp = if n == 4 then b & 0x07 else if n == 3 then b & 0x0F else b & 0x1F
-    for k in 1..n { set cp = (cp << 6) | (#cast(int, s[i + k]) & 0x3F) }
+    for k in 1..n { set cp = (cp << 6) | (#cast(int, s.as_bytes()[i + k]) & 0x3F) }
     return struct(cp = cp, n = n)
 }
 

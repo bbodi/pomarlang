@@ -3,7 +3,7 @@ import "std/utf8"
 
 fn show(s: Str) {
     print(s.len(), " bytes, valid ", utf8::valid(s), ", ", utf8::count(s), " code points:")
-    for at, cp in utf8::chars_indexed(s) { print(" ", at, ":", cp) }
+    for at, cp in s.chars_indexed() { print(" ", at, ":", cp) }
     println("")
 }
 
@@ -22,7 +22,7 @@ fn main() {
 
     // encode round-trips, and a value that is no code point becomes U+FFFD
     let mut buf = String.with_cap(32)
-    for cp in utf8::chars("aé€𝄞") { utf8::encode(&mut buf, cp) }
+    for cp in "aé€𝄞".chars() { utf8::encode(&mut buf, cp) }
     utf8::encode(&mut buf, 0xD800)
     utf8::encode(&mut buf, 0x110000)
     println(buf, " (", buf.len(), " bytes)")
@@ -64,7 +64,7 @@ fn main() {
 
     // break and continue in the loop
     let mut seen = 0
-    for cp in utf8::chars("ab€cd") {
+    for cp in "ab€cd".chars() {
         if cp == 0x20AC then continue
         if cp == 0x64 then break
         set seen += 1

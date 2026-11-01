@@ -1,8 +1,14 @@
 // Str, the string slice, and every function the compiler runs on it. This module is the prelude: it is in
 // every program with no import, and Str is visible in every module. The compiler takes this declaration as
-// THE Str type (a pointer and a length, both private to the compiler), so literals, printing, indexing and
-// the functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes,
-// from_cstr and op_eq are ordinary code over them. They are called as s.f(...) or Str.f(...).
+// THE Str type (a pointer and a length, both private to the compiler), so literals, printing and the
+// functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes, from_cstr,
+// op_eq, decode_at and chars are ordinary code over them. They are called as s.f(...) or Str.f(...).
+//
+// A Str is UTF-8, so it is neither indexed nor iterated as such: s.as_bytes() is the bytes, a Slice(u8)
+// sharing them, and s.chars() the code points. (The constructors below do not check the bytes yet.)
+//
+//     for b in s.as_bytes() { }      s.as_bytes()[i]      copy(s.as_bytes())   // an Array(u8) of its own
+//     for cp in s.chars() { }        for at, cp in s.chars_indexed() { }        // at: the byte offset
 
 pub #builtin struct Str
 
@@ -59,10 +65,64 @@ pub #builtin fn parse_int(s: Str) -> ?int
 // The number s spells, or none when it does not. O(n).
 pub #builtin fn parse_float(s: Str) -> ?f64
 
-// A copy of the bytes of s as an Array(u8), allocated in the current arena. O(n).
-pub #builtin fn bytes(s: Str) -> Array(u8)
+// The bytes of s as a read-only Slice(u8) sharing them: no copy, the same pointer and length. A String
+// passes too. O(1). copy(s.as_bytes()) is an Array(u8) of its own, in the current arena.
+pub #builtin fn as_bytes(s: Str) -> Slice(u8)
+
+// The code point that starts at byte at of b, packed as (bytes taken << 21) | code point. Strict, as Go's
+// decoder: an overlong form, a surrogate, a value past U+10FFFF or a cut sequence gives U+FFFD with 1 byte
+// taken. Takes bytes, not a Str, so that a Str can be checked before it is one. std/utf8 unpacks it.
+// Panics when at is outside b.
+pub fn decode_at(b: *[u8], at: int) -> int {
+    let c = int(b[at])
+    if c < 0x80 then return (1 << 21) | c
+    let bad = (1 << 21) | 0xFFFD
+    if (c < 0xC2) or (c > 0xF4) then return bad
+    let n = b.len()
+    let k = if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4
+    // the second byte's range rules out overlongs (E0, F0), surrogates (ED) and values past U+10FFFF (F4)
+    let lo = if c == 0xE0 then 0xA0 else if c == 0xF0 then 0x90 else 0x80
+    let hi = if c == 0xED then 0x9F else if c == 0xF4 then 0x8F else 0xBF
+    if (at + 1) >= n then return bad
+    let c1 = int(b[at + 1])
+    if (c1 < lo) or (c1 > hi) then return bad
+    let mut v = ((c & (0x7F >> k)) << 6) | (c1 & 0x3F)
+    let mut i = 2
+    while i < k {
+        if (at + i) >= n then return bad
+        let ci = int(b[at + i])
+        if (ci & 0xC0) != 0x80 then return bad
+        set v = (v << 6) | (ci & 0x3F)
+        set i += 1
+    }
+    return (k << 21) | v
+}
+
+// Calls body with each code point of s, in order; a bad byte is U+FFFD. Used as `for cp in s.chars() { }`.
+pub fn chars(s: Str, body: #block(cp: u32)) {
+    for at, cp in s.chars_indexed() { body(cp) }
+}
+
+// Calls body with the byte offset where each code point starts, and the code point. Used as
+// `for at, cp in s.chars_indexed() { }`.
+pub fn chars_indexed(s: Str, body: #block(at: int, cp: u32)) {
+    let b = s.as_bytes()
+    let n = b.len()
+    let mut i = 0
+    while i < n {
+        let c = b[i]
+        if c < 0x80 {
+            body(i, #cast(u32, c))
+            set i += 1
+        } else {
+            let r = decode_at(b, i)
+            body(i, #cast(u32, r & 0x1FFFFF))
+            set i += r >> 21
+        }
+    }
+}
 
 // The for-loop source split_byte: `for part in split_byte(s, c',') { }` gives the pieces between separator
 // bytes, as Str, both ends included. Only for loops call it. std/strings has split (an Array) and
-// split_each (a Str separator); std/utf8 has chars, the code points.
+// split_each (a Str separator); chars above gives the code points.
 pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))

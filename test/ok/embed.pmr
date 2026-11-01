@@ -4,7 +4,7 @@ static BIN  = #embed("data/embed_bin.bin")
 
 fn sum(s: Str) -> int {
     let mut h = 0
-    for b in s { set h += int(b) }
+    for b in s.as_bytes() { set h += int(b) }
     return h
 }
 
@@ -16,15 +16,15 @@ fn main() {
     println(TEXT.len(), " ", BIN.len())
     println(TEXT.starts_with("hello"))
     println(TEXT.ends_with("two\n"))
-    println(BIN[0], " ", BIN[2], " ", BIN[3], " ", BIN[4])
+    println(BIN.as_bytes()[0], " ", BIN.as_bytes()[2], " ", BIN.as_bytes()[3], " ", BIN.as_bytes()[4])
     println(sum(BIN), " ", in_fn())
     // a nul in the middle does not end it
-    println(BIN[6], " ", BIN.slice(7, 8).eq("\""))
+    println(BIN.as_bytes()[6], " ", BIN.slice(7, 8).eq("\""))
     // brace characters in a file are data, not a format
     let e = #embed("data/embed_empty.bin")
     println("[", e, "] ", e.len())
-    // .bytes() copies into the arena
-    let copy_ = #embed("data/embed_bin.bin").bytes()
+    // copy(s.as_bytes()) copies into the arena
+    let copy_ = copy(#embed("data/embed_bin.bin").as_bytes())
     println(len(copy_), " ", copy_[5])
     // a path through ../ names the same file
     println(#embed("../ok/data/embed_text.txt").eq(TEXT))

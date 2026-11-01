@@ -192,14 +192,14 @@ fn hex(b: u8) -> int {
 
 // the code point at byte i, with an ASCII fast path
 fn rune_at(s: Str, i: int) -> utf8::Decoded {
-    let b = s[i]
+    let b = s.as_bytes()[i]
     if b < 0x80 then return utf8::Decoded(cp = #cast(u32, b), n = 1)
     return utf8::decode(s, i)
 }
 
 // the bytes the code point at i takes
 fn width(s: Str, i: int) -> int {
-    if s[i] < 0x80 then return 1
+    if s.as_bytes()[i] < 0x80 then return 1
     return utf8::decode(s, i).n
 }
 
@@ -210,7 +210,7 @@ fn hex_digits(p: *mut Parser, k: int) -> int {
     let mut v = 0
     for i in 0..k {
         if p.pos >= p.src.len() then return -1
-        let h = hex(p.src[p.pos])
+        let h = hex(p.src.as_bytes()[p.pos])
         if h < 0 then return -1
         set v = (v * 16) + h
         set p.pos += 1
@@ -262,19 +262,19 @@ fn next_rune(p: *mut Parser) -> int or BadRegex {
     }
     if c == c'c' {
         if p.pos >= n then return bad(p, "invalid escape sequence")
-        set p.ch = #cast(u32, p.src[p.pos] & 31)
+        set p.ch = #cast(u32, p.src.as_bytes()[p.pos] & 31)
         set p.pos += 1
         return 2
     }
     if c == c'x' {
-        if (p.pos < n) and (p.src[p.pos] == c'{') {
+        if (p.pos < n) and (p.src.as_bytes()[p.pos] == c'{') {
             // \x{10FFFF}
             set p.pos += 1
             let mut v = 0
             let mut digits = 0
             loop {
                 if p.pos >= n then return bad(p, "invalid escape sequence")
-                let b = p.src[p.pos]
+                let b = p.src.as_bytes()[p.pos]
                 set p.pos += 1
                 if b == c'}' then break
                 let h = hex(b)
@@ -310,7 +310,7 @@ fn next_rune(p: *mut Parser) -> int or BadRegex {
 }
 
 fn has_byte(set_: Str, b: u8) -> bool {
-    for c in set_ { if c == b then return true }
+    for c in set_.as_bytes() { if c == b then return true }
     return false
 }
 
@@ -441,13 +441,13 @@ fn lex_class(p: *mut Parser) -> int or BadRegex {
     loop {
         if (q == 0) and (p.ch == NO_CH) then return bad(p, "missing closing ]")
         if (q == 0) and (p.ch == c']') and (not first) then break
-        let posix = (q == 0) and (p.ch == c'[') and (p.pos < p.src.len()) and (p.src[p.pos] == c':')
+        let posix = (q == 0) and (p.ch == c'[') and (p.pos < p.src.len()) and (p.src.as_bytes()[p.pos] == c':')
         let mut name_end = -1
         if posix {
             // [:name:] or [:^name:]
             let mut j = p.pos + 1
             while (j + 1) < p.src.len() {
-                if (p.src[j] == c':') and (p.src[j + 1] == c']') {
+                if (p.src.as_bytes()[j] == c':') and (p.src.as_bytes()[j + 1] == c']') {
                     set name_end = j
                     break
                 }
@@ -456,7 +456,7 @@ fn lex_class(p: *mut Parser) -> int or BadRegex {
         }
         if name_end >= 0 {
             let mut from = p.pos + 1
-            let neg = p.src[from] == c'^'
+            let neg = p.src.as_bytes()[from] == c'^'
             if neg then set from += 1
             let name = p.src.slice(from, name_end)
             if not has_name(name) then return bad(p, "invalid character class range")
@@ -533,26 +533,26 @@ fn lex_count(p: *mut Parser) -> bool or BadRegex {
     let mut i = p.pos
     let mut min = 0
     let mut digits = 0
-    while (i < s.len()) and (s[i] >= 48) and (s[i] <= 57) {
-        if min <= MAX_REPEAT then set min = (min * 10) + (#cast(int, s[i]) - 48)
+    while (i < s.len()) and (s.as_bytes()[i] >= 48) and (s.as_bytes()[i] <= 57) {
+        if min <= MAX_REPEAT then set min = (min * 10) + (#cast(int, s.as_bytes()[i]) - 48)
         set i += 1
         set digits += 1
     }
     if digits == 0 then return false
     let mut max = min
-    if (i < s.len()) and (s[i] == c',') {
+    if (i < s.len()) and (s.as_bytes()[i] == c',') {
         set i += 1
         set max = INF
         let mut mdigits = 0
         let mut m = 0
-        while (i < s.len()) and (s[i] >= 48) and (s[i] <= 57) {
-            if m <= MAX_REPEAT then set m = (m * 10) + (#cast(int, s[i]) - 48)
+        while (i < s.len()) and (s.as_bytes()[i] >= 48) and (s.as_bytes()[i] <= 57) {
+            if m <= MAX_REPEAT then set m = (m * 10) + (#cast(int, s.as_bytes()[i]) - 48)
             set i += 1
             set mdigits += 1
         }
         if mdigits > 0 then set max = m
     }
-    if (i >= s.len()) or (s[i] != c'}') then return false
+    if (i >= s.len()) or (s.as_bytes()[i] != c'}') then return false
     set p.pos = i + 1
     if (min > MAX_REPEAT) or ((max != INF) and (max > MAX_REPEAT)) or (max < min) {
         return bad(p, "invalid repeat count")
@@ -567,9 +567,9 @@ fn lex_group(p: *mut Parser) -> int or BadRegex {
     let s = p.src
     let n = s.len()
     set p.gname = ""
-    if (p.pos >= n) or (s[p.pos] != c'?') then return 40
+    if (p.pos >= n) or (s.as_bytes()[p.pos] != c'?') then return 40
     if (p.pos + 1) >= n then return bad(p, "missing closing )")
-    let c = s[p.pos + 1]
+    let c = s.as_bytes()[p.pos + 1]
     if c == c'=' {
         set p.pos += 2
         return T_PLA
@@ -579,17 +579,17 @@ fn lex_group(p: *mut Parser) -> int or BadRegex {
         return T_NLA
     }
     let mut start = -1
-    if (c == c'P') and ((p.pos + 2) < n) and (s[p.pos + 2] == c'<') then set start = p.pos + 3
+    if (c == c'P') and ((p.pos + 2) < n) and (s.as_bytes()[p.pos + 2] == c'<') then set start = p.pos + 3
     if c == c'<' {
-        if ((p.pos + 2) < n) and ((s[p.pos + 2] == c'=') or (s[p.pos + 2] == c'!')) {
+        if ((p.pos + 2) < n) and ((s.as_bytes()[p.pos + 2] == c'=') or (s.as_bytes()[p.pos + 2] == c'!')) {
             return bad(p, "lookbehind is not supported")
         }
         set start = p.pos + 2
     }
     if start >= 0 {
         let mut j = start
-        while (j < n) and is_word(s[j]) { set j += 1 }
-        if (j >= n) or (s[j] != c'>') or (j == start) then return bad(p, "invalid named capture")
+        while (j < n) and is_word(s.as_bytes()[j]) { set j += 1 }
+        if (j >= n) or (s.as_bytes()[j] != c'>') or (j == start) then return bad(p, "invalid named capture")
         set p.gname = s.slice(start, j)
         set p.pos = j + 1
         return 40
@@ -602,7 +602,7 @@ fn lex_group(p: *mut Parser) -> int or BadRegex {
     let mut j = p.pos + 1
     loop {
         if j >= n then return bad(p, "missing closing )")
-        let f = s[j]
+        let f = s.as_bytes()[j]
         set j += 1
         if (f == c')') or (f == c':') {
             if neg and (not any) then return bad(p, "invalid or unsupported Perl syntax")
@@ -657,8 +657,8 @@ fn lex(p: *mut Parser) -> int or BadRegex {
         }
         if (c >= c'1') and (c <= c'9') {
             let mut g = c - 48
-            if (p.pos < p.src.len()) and (p.src[p.pos] >= 48) and (p.src[p.pos] <= 57) {
-                set g = (g * 10) + (#cast(u32, p.src[p.pos]) - 48)
+            if (p.pos < p.src.len()) and (p.src.as_bytes()[p.pos] >= 48) and (p.src.as_bytes()[p.pos] <= 57) {
+                set g = (g * 10) + (#cast(u32, p.src.as_bytes()[p.pos]) - 48)
                 set p.pos += 1
             }
             set p.ch = g
@@ -1211,7 +1211,7 @@ fn ref_len(s: Str, sp: int, a: int, b: int, fold: bool) -> int {
     if not fold {
         let len = b - a
         if (sp + len) > n then return -1
-        for i in 0..len { if s[sp + i] != s[a + i] then return -1 }
+        for i in 0..len { if s.as_bytes()[sp + i] != s.as_bytes()[a + i] then return -1 }
         return len
     }
     let mut i = a
@@ -1276,7 +1276,7 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
                 if r >= 0 then set fail = true else set pc = inst.y
             }
             Any {
-                if (sp >= n) or (s[sp] == 10) {
+                if (sp >= n) or (s.as_bytes()[sp] == 10) {
                     set fail = true
                 } else {
                     set sp += width(s, sp)
@@ -1294,8 +1294,8 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
             Char {
                 if sp >= n {
                     set fail = true
-                } else if (not inst.flag) and (s[sp] < 0x80) {
-                    if #cast(u32, s[sp]) == inst.c {
+                } else if (not inst.flag) and (s.as_bytes()[sp] < 0x80) {
+                    if #cast(u32, s.as_bytes()[sp]) == inst.c {
                         set sp += 1
                         set pc += 1
                     } else {
@@ -1351,16 +1351,16 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
             }
             Bol  { if sp == 0 then set pc += 1 else set fail = true }
             Eol  { if sp == n then set pc += 1 else set fail = true }
-            MBol { if (sp == 0) or (s[sp - 1] == 10) then set pc += 1 else set fail = true }
-            MEol { if (sp == n) or (s[sp] == 10) then set pc += 1 else set fail = true }
+            MBol { if (sp == 0) or (s.as_bytes()[sp - 1] == 10) then set pc += 1 else set fail = true }
+            MEol { if (sp == n) or (s.as_bytes()[sp] == 10) then set pc += 1 else set fail = true }
             Word {
-                let before = (sp > 0) and is_word(s[sp - 1])
-                let after = (sp < n) and is_word(s[sp])
+                let before = (sp > 0) and is_word(s.as_bytes()[sp - 1])
+                let after = (sp < n) and is_word(s.as_bytes()[sp])
                 if before != after then set pc += 1 else set fail = true
             }
             NWord {
-                let before = (sp > 0) and is_word(s[sp - 1])
-                let after = (sp < n) and is_word(s[sp])
+                let before = (sp > 0) and is_word(s.as_bytes()[sp - 1])
+                let after = (sp < n) and is_word(s.as_bytes()[sp])
                 if before == after then set pc += 1 else set fail = true
             }
             Save {
@@ -1518,14 +1518,14 @@ pub fn replace_all(re: *Regex, s: Str, template: Str) -> Str {
 
 fn append(out: *mut Array(u8), t: Str) {
     if (out.len() + t.len()) > out.cap() then (mut out).grow(max(out.cap() * 2, out.len() + t.len()))
-    for b in t { push(mut out, b) }
+    for b in t.as_bytes() { push(mut out, b) }
 }
 
 // the group a template names: digits are a number, anything else a group name; -1 when there is none
 fn group_named(re: *Regex, name: Str) -> int {
     let mut num = 0
     let mut digits = true
-    for b in name {
+    for b in name.as_bytes() {
         if (b < 48) or (b > 57) {
             set digits = false
             break
@@ -1541,28 +1541,28 @@ fn expand(re: *Regex, out: *mut Array(u8), t: Str, s: Str, caps: *[int]) {
     let n = t.len()
     let mut i = 0
     while i < n {
-        if t[i] != c'$' {
+        if t.as_bytes()[i] != c'$' {
             let mut j = i
-            while (j < n) and (t[j] != c'$') { set j += 1 }
+            while (j < n) and (t.as_bytes()[j] != c'$') { set j += 1 }
             append(mut out, t.slice(i, j))
             set i = j
-        } else if ((i + 1) < n) and (t[i + 1] == c'$') {
+        } else if ((i + 1) < n) and (t.as_bytes()[i + 1] == c'$') {
             append(mut out, "$")
             set i += 2
         } else {
             let mut name = ""
             let mut good = false
-            if ((i + 1) < n) and (t[i + 1] == c'{') {
+            if ((i + 1) < n) and (t.as_bytes()[i + 1] == c'{') {
                 let mut k = i + 2
-                while (k < n) and is_word(t[k]) { set k += 1 }
-                if (k < n) and (t[k] == c'}') and (k > (i + 2)) {
+                while (k < n) and is_word(t.as_bytes()[k]) { set k += 1 }
+                if (k < n) and (t.as_bytes()[k] == c'}') and (k > (i + 2)) {
                     set name = t.slice(i + 2, k)
                     set good = true
                     set i = k + 1
                 }
             } else {
                 let mut k = i + 1
-                while (k < n) and is_word(t[k]) { set k += 1 }
+                while (k < n) and is_word(t.as_bytes()[k]) { set k += 1 }
                 if k > (i + 1) {
                     set name = t.slice(i + 1, k)
                     set good = true
@@ -1586,7 +1586,7 @@ fn expand(re: *Regex, out: *mut Array(u8), t: Str, s: Str, caps: *[int]) {
 // s with every regex metacharacter escaped: a pattern that matches s literally. New text in the current arena.
 pub fn quote(s: Str) -> Str {
     let mut out = Array(u8).with_cap((s.len() * 2) + 1)
-    for b in s {
+    for b in s.as_bytes() {
         if has_byte("\\.+*?()|[]{}^$", b) then push(&mut out, c'\\')
         push(&mut out, b)
     }

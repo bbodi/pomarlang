@@ -96,7 +96,7 @@ fn fail(p: *Parser, at: int, why: Str) -> BadJson { return BadJson(at = at, why 
 
 fn skip_space(p: *mut Parser) {
     while p.pos < p.text.len() {
-        let c = p.text[p.pos]
+        let c = p.text.as_bytes()[p.pos]
         if (c != c' ') and (c != c'\n') and (c != c'\r') and (c != c'\t') then break
         set p.pos += 1
     }
@@ -105,7 +105,7 @@ fn skip_space(p: *mut Parser) {
 fn parse_value(p: *mut Parser) -> Value or BadJson {
     skip_space(mut p)
     if p.pos >= p.text.len() then return err(fail(p, p.pos, "unexpected end of input"))
-    let c = p.text[p.pos]
+    let c = p.text.as_bytes()[p.pos]
     if c == c'{' then return parse_object(mut p)
     if c == c'[' then return parse_array(mut p)
     if c == c'"' {
@@ -138,23 +138,25 @@ fn scan_number(p: *mut Parser) -> Nothing or BadJson {
     let t = p.text
     let start = p.pos
     let mut i = start
-    if t[i] == c'-' then set i += 1
-    if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit"))
-    if t[i] == c'0' {
+    if t.as_bytes()[i] == c'-' then set i += 1
+    if (i >= t.len()) or (not is_digit(t.as_bytes()[i])) then return err(fail(p, i, "expected a digit"))
+    if t.as_bytes()[i] == c'0' {
         set i += 1
     } else {
-        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+        while (i < t.len()) and is_digit(t.as_bytes()[i]) { set i += 1 }
     }
-    if (i < t.len()) and (t[i] == c'.') {
+    if (i < t.len()) and (t.as_bytes()[i] == c'.') {
         set i += 1
-        if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit after the ."))
-        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+        if (i >= t.len()) or (not is_digit(t.as_bytes()[i])) then return err(fail(p, i, "expected a digit after the ."))
+        while (i < t.len()) and is_digit(t.as_bytes()[i]) { set i += 1 }
     }
-    if (i < t.len()) and ((t[i] == c'e') or (t[i] == c'E')) {
+    if (i < t.len()) and ((t.as_bytes()[i] == c'e') or (t.as_bytes()[i] == c'E')) {
         set i += 1
-        if (i < t.len()) and ((t[i] == c'+') or (t[i] == c'-')) then set i += 1
-        if (i >= t.len()) or (not is_digit(t[i])) then return err(fail(p, i, "expected a digit in the exponent"))
-        while (i < t.len()) and is_digit(t[i]) { set i += 1 }
+        if (i < t.len()) and ((t.as_bytes()[i] == c'+') or (t.as_bytes()[i] == c'-')) then set i += 1
+        if (i >= t.len()) or (not is_digit(t.as_bytes()[i])) then return err(
+            fail(p, i, "expected a digit in the exponent"),
+        )
+        while (i < t.len()) and is_digit(t.as_bytes()[i]) { set i += 1 }
     }
     set p.pos = i
     return ok()
@@ -172,7 +174,7 @@ fn enter(p: *mut Parser) -> Nothing or BadJson {
 fn item_end(p: *mut Parser, close: u8, what: Str) -> bool or BadJson {
     skip_space(mut p)
     if p.pos >= p.text.len() then return err(fail(p, p.pos, fmt("unclosed ", what)))
-    let c = p.text[p.pos]
+    let c = p.text.as_bytes()[p.pos]
     set p.pos += 1
     if c == close then return true
     if c == c',' then return false
@@ -184,7 +186,7 @@ fn item_end(p: *mut Parser, close: u8, what: Str) -> bool or BadJson {
 fn parse_array(p: *mut Parser) -> Value or BadJson {
     enter(mut p) orelse e { return err(e) }
     let base = p.vals.len()
-    if (p.pos < p.text.len()) and (p.text[p.pos] == c']') {
+    if (p.pos < p.text.len()) and (p.text.as_bytes()[p.pos] == c']') {
         set p.pos += 1
     } else {
         loop {
@@ -202,15 +204,17 @@ fn parse_object(p: *mut Parser) -> Value or BadJson {
     enter(mut p) orelse e { return err(e) }
     let base = p.vals.len()
     let kbase = p.keys.len()
-    if (p.pos < p.text.len()) and (p.text[p.pos] == c'}') {
+    if (p.pos < p.text.len()) and (p.text.as_bytes()[p.pos] == c'}') {
         set p.pos += 1
     } else {
         loop {
             skip_space(mut p)
-            if (p.pos >= p.text.len()) or (p.text[p.pos] != c'"') then return err(fail(p, p.pos, "expected a key"))
+            if (p.pos >= p.text.len()) or (p.text.as_bytes()[p.pos] != c'"') then return err(
+                fail(p, p.pos, "expected a key"),
+            )
             let k = parse_string(mut p) orelse e { return err(e) }
             skip_space(mut p)
-            if (p.pos >= p.text.len()) or (p.text[p.pos] != c':') then return err(
+            if (p.pos >= p.text.len()) or (p.text.as_bytes()[p.pos] != c':') then return err(
                 fail(p, p.pos, "expected : after the key"),
             )
             set p.pos += 1
@@ -247,7 +251,7 @@ fn parse_string(p: *mut Parser) -> Str or BadJson {
     let mut i = start
     loop {
         if i >= t.len() then return err(fail(p, start - 1, "unclosed string"))
-        let c = t[i]
+        let c = t.as_bytes()[i]
         if c == c'"' {
             set p.pos = i + 1
             return t.slice(start, i)
@@ -263,14 +267,14 @@ fn parse_string(p: *mut Parser) -> Str or BadJson {
         }
     }
     let mut out = Array(u8).with_cap((i - start) + 16)
-    for k in start..i { push_grow(&mut out, t[k]) }
+    for k in start..i { push_grow(&mut out, t.as_bytes()[k]) }
     loop {
         if i >= t.len() then return err(fail(p, start - 1, "unclosed string"))
-        let c = t[i]
+        let c = t.as_bytes()[i]
         if c == c'"' then break
         if c == c'\\' {
             if (i + 1) >= t.len() then return err(fail(p, start - 1, "unclosed string"))
-            let e = t[i + 1]
+            let e = t.as_bytes()[i + 1]
             set i += 2
             if (e == c'"') or (e == c'\\') or (e == c'/') {
                 push_grow(&mut out, e)
@@ -290,7 +294,9 @@ fn parse_string(p: *mut Parser) -> Str or BadJson {
                 set i += 4
                 if (cp >= 0xD800) and (cp <= 0xDBFF) {
                     // a high surrogate pairs with a \u low one right after it
-                    let lo = if ((i + 6) <= t.len()) and (t[i] == c'\\') and (t[i + 1] == c'u') then hex4(t, i + 2)
+                    let lo = if ((i + 6) <= t.len()) and
+                        (t.as_bytes()[i] == c'\\') and
+                        (t.as_bytes()[i + 1] == c'u') then hex4(t, i + 2)
                         else -1
                     if (lo >= 0xDC00) and (lo <= 0xDFFF) {
                         set cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
@@ -313,7 +319,7 @@ fn parse_string(p: *mut Parser) -> Str or BadJson {
         } else {
             let n = utf8_len(t, i)
             if n == 0 then return err(fail(p, i, "invalid UTF-8"))
-            for k in i..(i + n) { push_grow(&mut out, t[k]) }
+            for k in i..(i + n) { push_grow(&mut out, t.as_bytes()[k]) }
             set i += n
         }
     }
@@ -326,7 +332,7 @@ fn hex4(t: Str, i: int) -> int {
     if (i + 4) > t.len() then return -1
     let mut v = 0
     for k in i..(i + 4) {
-        let c = t[k]
+        let c = t.as_bytes()[k]
         let mut d = -1
         if (c >= c'0') and (c <= c'9') {
             set d = int(c - c'0')
@@ -344,7 +350,7 @@ fn hex4(t: Str, i: int) -> int {
 // The length of the UTF-8 sequence at i, a byte of 128 or more; 0 when it is not valid UTF-8 (overlong,
 // a surrogate, past U+10FFFF, cut short).
 fn utf8_len(t: Str, i: int) -> int {
-    let b = int(t[i])
+    let b = int(t.as_bytes()[i])
     let mut n = 0
     if (b >= 0xC2) and (b <= 0xDF) {
         set n = 2
@@ -358,7 +364,7 @@ fn utf8_len(t: Str, i: int) -> int {
     if (i + n) > t.len() then return 0
     let mut cp = b & (0x7F >> n)
     for k in (i + 1)..(i + n) {
-        let d = int(t[k])
+        let d = int(t.as_bytes()[k])
         if (d & 0xC0) != 0x80 then return 0
         set cp = (cp << 6) | (d & 0x3F)
     }
@@ -473,11 +479,11 @@ pub fn pointer(v: *Value, ptr: Str) -> ?Value {
     let mut cur = *v
     let mut i = 0
     if ptr.len() == 0 then return some(cur)
-    if ptr[0] != c'/' then return none
+    if ptr.as_bytes()[0] != c'/' then return none
     while i < ptr.len() {
         let start = i + 1
         let mut end = start
-        while (end < ptr.len()) and (ptr[end] != c'/') { set end += 1 }
+        while (end < ptr.len()) and (ptr.as_bytes()[end] != c'/') { set end += 1 }
         let tok = unescape_pointer(ptr.slice(start, end))
         set i = end
         let next = if kind(&cur) == "array" then at(&cur, pointer_index(tok)) else get(&cur, tok)
@@ -491,11 +497,11 @@ fn unescape_pointer(s: Str) -> Str {
     let mut out = Array(u8).with_cap(s.len())
     let mut i = 0
     while i < s.len() {
-        let c = s[i]
-        if (c == c'~') and ((i + 1) < s.len()) and (s[i + 1] == c'1') {
+        let c = s.as_bytes()[i]
+        if (c == c'~') and ((i + 1) < s.len()) and (s.as_bytes()[i + 1] == c'1') {
             push_grow(&mut out, c'/')
             set i += 2
-        } else if (c == c'~') and ((i + 1) < s.len()) and (s[i + 1] == c'0') {
+        } else if (c == c'~') and ((i + 1) < s.len()) and (s.as_bytes()[i + 1] == c'0') {
             push_grow(&mut out, c'~')
             set i += 2
         } else {
@@ -509,9 +515,9 @@ fn unescape_pointer(s: Str) -> Str {
 // An array index as a pointer writes it: digits, no sign, no leading zero; -1 otherwise.
 fn pointer_index(s: Str) -> int {
     if (s.len() == 0) or (s.len() > 18) then return -1
-    if (s.len() > 1) and (s[0] == c'0') then return -1
+    if (s.len() > 1) and (s.as_bytes()[0] == c'0') then return -1
     let mut n = 0
-    for c in s {
+    for c in s.as_bytes() {
         if not is_digit(c) then return -1
         set n = (n * 10) + int(c - c'0')
     }
@@ -727,7 +733,7 @@ fn put_quoted(out: *mut string::Writer, s: Str) {
     let mut run = 0   // the first byte not written yet
     let mut i = 0
     while i < s.len() {
-        let c = s[i]
+        let c = s.as_bytes()[i]
         if c >= 128 {
             let n = utf8_len(s, i)
             if n > 0 {
@@ -875,7 +881,7 @@ pub fn read[T](v: *Value, key: Str, out: *mut T) -> Nothing or Mismatch {
 
 fn join_path(head: Str, rest: Str) -> Str {
     if rest.len() == 0 then return head
-    if rest[0] == c'[' then return fmt(head, rest)
+    if rest.as_bytes()[0] == c'[' then return fmt(head, rest)
     return fmt(head, ".", rest)
 }
 
@@ -941,7 +947,7 @@ pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
         let s = v.value
         let mut n: u64 = 0
         let max: u64 = 18446744073709551615
-        for c in s {
+        for c in s.as_bytes() {
             if not is_digit(c) then return err(Mismatch(path = "", why = fmt(s, " is not an integer that fits")))
             let d = #cast(u64, c - c'0')
             if n > ((max - d) / 10) then return err(Mismatch(path = "", why = fmt(s, " is out of range")))

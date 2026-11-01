@@ -140,7 +140,7 @@ enum {
 	BI_LAST, BI_FREE, BI_DRAIN, BI_RESIZE, BI_INSERT_AT, BI_REMOVE_AT,
 	BI_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
 	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_WRITE, BI_PARSE_INT, BI_PARSE_FLOAT,
-	BI_TRIM, BI_BYTES,
+	BI_TRIM, BI_STR_AS_BYTES,
 	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_COPY, BI_FORGET,
 	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE, BI_MOVE_OUT,
 	BI_MIN, BI_MAX, BI_ABS, BI_CLAMP,
@@ -205,7 +205,17 @@ extern u32 pr_writer_type;   /* std/string's Writer: the type a print call build
 /* in a print record, instead of an op_fmt decl: the union tag's name is printed, or a builtin type's text is made inline */
 #define PR_NAME 0x80000000u
 #define PR_BI 0x40000000u
-enum { PR_STR = 1, PR_BOOL, PR_INT, PR_U64, PR_F64, PR_F32, PR_HEX };
+enum { PR_STR = 1, PR_BOOL, PR_INT, PR_U64, PR_F64, PR_F32, PR_HEX, PR_QSTR, PR_FN, PR_HANDLE, PR_OPAQUE };
+/* PR_DEF | k: the k-th type of deffmt_types, printed by a function gen writes for it (pf<type>): a struct,
+   a union with payloads, ?T, T or E, an Array, a Slice, a [N]T or a Map without an op_fmt of its own */
+#define PR_DEF 0x20000000u
+extern VecU32 deffmt_types, deffmt_first, deffmt_ops;   /* per k: the type, and where its parts' ops start in deffmt_ops */
+extern u8 *deffmt_live;   /* per k, after prune_fns: a reached print uses it, so gen writes it */
+/* how many parts a default-printed type has: fields, variants, ok and err, key and value, or the one inside */
+static inline u32 deffmt_nparts(TypeId t) {
+	int k = types.v[t].kind;
+	return k == TY_STRUCT || k == TY_UNION ? types.v[t].count : k == TY_RESULT || k == TY_MAP ? 2 : 1;
+}
 void prune_fns(void);        /* drops the fns main and the tests never reach from fn_order */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

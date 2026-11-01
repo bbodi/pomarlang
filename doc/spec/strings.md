@@ -67,17 +67,19 @@ included; an absolute path is used as is. A file that cannot be read is the erro
 `#embed cannot read <resolved path>` at the directive. Any byte is allowed, nul
 and above 127 too. The bytes are never a format string, so `{}` in a file is
 data, and `println(#embed(..))` is the same error as any non-literal format. The
-`Str` is static and copies nothing; `.bytes()` of it copies into the arena like
+`Str` is static and copies nothing; `copy(s.as_bytes())` of it copies into the arena like
 any other `Str`. Editing the file means recompiling the program.
 
 ## 3. Operations
 
-No operator works on `Str` except `==`, `!=` and indexing. Ordering, search
-and concatenation are functions, so a line that does string work says so.
+No operator works on `Str` except `==` and `!=`. A `Str` is UTF-8, so it is not indexed or iterated
+as such: `s.as_bytes()` is its bytes, a read-only `Slice(u8)` sharing them, and `s.chars()` its code
+points. Ordering, search and concatenation are functions, so a line that does string work says so.
 
 ```
 s.len()                       // int, bytes
-s[i]                          // u8, bounds-checked, read-only: set s[i] is an error
+s.as_bytes()                  // Slice(u8), no copy: s.as_bytes()[i], for b in s.as_bytes(); copy(s.as_bytes()) is an Array(u8)
+for cp in s.chars() { }       // u32 code points; for at, cp in s.chars_indexed() gives the byte offset too
 s.eq(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy
 s.starts_with(t)

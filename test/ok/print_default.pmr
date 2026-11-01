@@ -1,0 +1,44 @@
+// a value with no op_fmt prints as source would write it
+import "std/time"
+struct Point { x: int, y: int }
+struct Item { sku: Str, qty: int, price: f64 }
+struct Order { id: int, customer: String, items: Array(Item), note: ?Str, paid: bool }
+union Packet {
+    Empty,
+    Ping: int,
+    Welcome { id: int, nick: ?Str },
+}
+union Color { Red, Green }
+struct Box[T] { v: T }
+struct Node { val: int, kids: Array(Node) }
+struct Timed { took: time::Duration, at: Point }   // Duration has an op_fmt: it wins inside too
+struct Odd { tab: Str, raw: [3]u8 }
+fn main() {
+    let p = Point(x = 1, y = -2)
+    println(p)
+    let mut items = Array(Item).with_cap(2)
+    push(&mut items, Item(sku = "SKU-900", qty = 2, price = 129.99))
+    let o = Order(id = 1005, customer = fmt("bob"), items = items, note = none, paid = false)
+    println(o)
+    println(Packet.Empty, " ", Packet.Ping(42), " ", Packet.Welcome(id = 7, nick = some("ann")))
+    let c = Color.Green
+    println(c, " ", [Color.Red, Color.Green])
+    println(Box(v = 3), " ", Box(v = "s"))
+    let mut kids = Array(Node).with_cap(1)
+    push(&mut kids, Node(val = 2, kids = Array(Node).with_cap(0)))
+    println(Node(val = 1, kids = kids))
+    println(Timed(took = time::from_nanos(1520000), at = p))
+    println(Odd(tab = "a\tb \"q\" \${x}", raw = [1, 2, 3]))
+    let some_n: ?int = some(5)
+    let no_n: ?int = none
+    println(some_n, " ", no_n)
+    let mut big = Array(int).with_cap(100)
+    for i in 0..100 { push(&mut big, i) }
+    println(big)
+    println(big.slice(0, 3), " ", Array(int).with_cap(0))
+    let mut m = Map(Str, int).with_cap(4)
+    put(&mut m, "a", 1)
+    println(m)
+    println("in a string: ${p}")
+    println(["x", "y"])
+}

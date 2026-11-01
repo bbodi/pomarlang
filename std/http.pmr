@@ -142,13 +142,13 @@ pub fn decode(s: Str) -> ?Str {
     let mut out = String.with_cap(s.len())
     let mut i = 0
     while i < s.len() {
-        let b = s[i]
+        let b = s.as_bytes()[i]
         if b == 43 {
             push(&mut out, 32)
         } else if b == 37 {
             if (i + 2) >= s.len() then return none
-            let hi = hex_digit(s[i + 1])
-            let lo = hex_digit(s[i + 2])
+            let hi = hex_digit(s.as_bytes()[i + 1])
+            let lo = hex_digit(s.as_bytes()[i + 2])
             if (hi < 0) or (lo < 0) then return none
             push(&mut out, u8((hi * 16) + lo))
             set i += 2
@@ -163,13 +163,13 @@ pub fn decode(s: Str) -> ?Str {
 // s with every byte but letters, digits and -._~ written as %XX, for a query value or a path part.
 pub fn encode(s: Str) -> Str {
     let mut out = String.with_cap(s.len() * 3)
-    for b in s {
+    for b in s.as_bytes() {
         if strings::is_alnum(b) or (b == 45) or (b == 46) or (b == 95) or (b == 126) {
             push(&mut out, b)
         } else {
             push(&mut out, 37)
-            push(&mut out, HEX[int(b >> 4)])
-            push(&mut out, HEX[int(b & 15)])
+            push(&mut out, HEX.as_bytes()[int(b >> 4)])
+            push(&mut out, HEX.as_bytes()[int(b & 15)])
         }
     }
     return out.as_str()
@@ -400,7 +400,7 @@ fn parse_head(head: Str) -> Head or BadMessage {
     for i, raw in lines {
         let line = strings::trim_suffix(raw, "\r")
         if (i == 0) or (line.len() == 0) then continue
-        if (line[0] == 32) or (line[0] == 9) then return BadMessage(why = "folded header line")
+        if (line.as_bytes()[0] == 32) or (line.as_bytes()[0] == 9) then return BadMessage(why = "folded header line")
         if let c = strings::cut(line, ":") {
             if (c.before.len() == 0) or strings::contains_byte(c.before, 32) or strings::contains_byte(c.before, 9) {
                 return BadMessage(why = "bad header name")
@@ -547,7 +547,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     )
     let rest = url.slice(if secure then 8 else 7, url.len())
     let mut k = rest.len()
-    for i, b in rest {
+    for i, b in rest.as_bytes() {
         if (b == 47) or (b == 63) or (b == 35) {   // / ? #
             set k = i
             break
@@ -556,7 +556,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     let authority = rest.slice(0, k)
     let mut target = rest.slice(k, rest.len())
     if let f = strings::cut(target, "#") { set target = f.before }
-    if target.len() == 0 then set target = "/" else if target[0] == 63 then set target = fmt("/", target)
+    if target.len() == 0 then set target = "/" else if target.as_bytes()[0] == 63 then set target = fmt("/", target)
     if strings::contains_byte(authority, 64) then return BadUrl(
         url = url,
         why = "user names in the URL are not supported",
@@ -569,7 +569,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
         set host = authority.slice(1, close)
         let after = authority.slice(close + 1, authority.len())
         if after.len() > 0 {
-            if after[0] != 58 then return BadUrl(url = url, why = "bad port")
+            if after.as_bytes()[0] != 58 then return BadUrl(url = url, why = "bad port")
             set port_text = after.slice(1, after.len())
         }
     } else if let c = strings::cut(authority, ":") {
@@ -644,7 +644,7 @@ fn resolve(base: *Url, loc: Str) -> Str {
     let mut path = base.target
     if let c = strings::cut(path, "?") { set path = c.before }
     let mut dir = 0
-    for i, b in path {
+    for i, b in path.as_bytes() {
         if b == 47 then set dir = i + 1   // /
     }
     return fmt(scheme, "//", base.authority, path.slice(0, dir), loc)
@@ -652,7 +652,7 @@ fn resolve(base: *Url, loc: Str) -> Str {
 
 // whether s starts with a scheme: a letter, then letters, digits, + - or ., then a colon
 fn has_scheme(s: Str) -> bool {
-    for i, b in s {
+    for i, b in s.as_bytes() {
         if b == 58 then return i > 0   // :
         let letter = ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))
         if not (letter or ((i > 0) and (strings::is_digit(b) or (b == 43) or (b == 45) or (b == 46)))) then return false

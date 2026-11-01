@@ -73,7 +73,7 @@ fn assign(nodes: *[Node], n: int, bits: u32, len: int, codes: *mut [Code]) {
 fn same(a: *[u8], b: Str) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() {
-        if a[i] != b[i] then return false
+        if a[i] != b.as_bytes()[i] then return false
     }
     return true
 }
@@ -81,7 +81,7 @@ fn same(a: *[u8], b: Str) -> bool {
 fn main() {
     // 1. Frequencies.
     let mut freq = Array(int).with_len(256)
-    for c in TEXT { set freq[int(c)] += 1 }
+    for c in TEXT.as_bytes() { set freq[int(c)] += 1 }
 
     // 2. One leaf per used symbol, all in the priority queue.
     let mut nodes = Array(Node).with_cap(512)
@@ -113,7 +113,7 @@ fn main() {
     // 4. Codes.
     let mut codes = Array(Code).with_len(256)
     assign(&nodes, root, 0, 0, &mut codes)
-    for c in "aeiost ," {
+    for c in "aeiost ,".as_bytes() {
         let mut line = String.with_cap(64)
         push(&mut line, c'\'')
         if c == c' ' then push_str(&mut line, "space") else push(&mut line, c)
@@ -131,7 +131,7 @@ fn main() {
     //    byte array; `nbits` is the real length.
     let mut packed = Array(u8).with_cap(1024)
     let mut nbits = 0
-    for c in TEXT {
+    for c in TEXT.as_bytes() {
         let code = codes[int(c)]
         let mut k = int(code.len)
         while k > 0 {

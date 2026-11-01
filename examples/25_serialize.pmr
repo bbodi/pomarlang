@@ -449,9 +449,9 @@ fn main() {
     let mut same = true
     let mut qstart = 0
     for qi in 0..(queries.len() + 1) {
-        if (qi == queries.len()) or (queries[qi] == c' ') {
+        if (qi == queries.len()) or (queries.as_bytes()[qi] == c' ') {
             let mut q = Array(u8).with_cap((qi - qstart) + 1)
-            for j in qstart..qi { push(&mut q, queries[j]) }
+            for j in qstart..qi { push(&mut q, queries.as_bytes()[j]) }
             let a = lookup(&index, &q, 0, q.len())
             let b = lookup(&loaded, &q, 0, q.len())
             if a != b then set same = false
@@ -527,7 +527,7 @@ fn main() {
     // The image is an ordinary byte array, so it also goes straight into a
     // message with a header of its own.
     let mut msg = Array(u8).with_cap(image.len() + 4)
-    for b in "GSX1" { push(&mut msg, b) }
+    for b in "GSX1".as_bytes() { push(&mut msg, b) }
     for b in image { push(&mut msg, b) }
     let wire = verify_nodes(&msg, 4)
     println(

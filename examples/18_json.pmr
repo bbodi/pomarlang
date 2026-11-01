@@ -33,7 +33,7 @@ fn fail(p: *Parser, what: Str) -> ParseError { return ParseError(msg = what, at 
 
 fn skip_space(p: *mut Parser) {
     while p.pos < p.text.len() {
-        let c = p.text[p.pos]
+        let c = p.text.as_bytes()[p.pos]
         if (c == c' ') or (c == c'\n') or (c == c'\r') or (c == c'\t') {
             set p.pos += 1
         } else {
@@ -44,7 +44,7 @@ fn skip_space(p: *mut Parser) {
 
 fn expect(p: *mut Parser, c: u8) -> Nothing or ParseError {
     skip_space(mut p)
-    if (p.pos < p.text.len()) and (p.text[p.pos] == c) {
+    if (p.pos < p.text.len()) and (p.text.as_bytes()[p.pos] == c) {
         set p.pos += 1
         return ok()
     }
@@ -85,7 +85,7 @@ fn parse_string(p: *mut Parser) -> Str or ParseError {
     let mut s = String.with_cap((p.text.len() - p.pos) + 4)
     loop {
         if p.pos >= p.text.len() then return err(fail(p, "unterminated string"))
-        let c = p.text[p.pos]
+        let c = p.text.as_bytes()[p.pos]
         set p.pos += 1
         if c == c'"' then break
         if c != c'\\' {
@@ -93,7 +93,7 @@ fn parse_string(p: *mut Parser) -> Str or ParseError {
             continue
         }
         if p.pos >= p.text.len() then return err(fail(p, "bad escape"))
-        let e = p.text[p.pos]
+        let e = p.text.as_bytes()[p.pos]
         set p.pos += 1
         if e == c'n' {
             push(&mut s, c'\n')
@@ -105,7 +105,7 @@ fn parse_string(p: *mut Parser) -> Str or ParseError {
             if (p.pos + 4) > p.text.len() then return err(fail(p, "bad \\u escape"))
             let mut cp = 0
             for i in 0..4 {
-                let d = hex_digit(p, p.text[p.pos + i]) orelse e2 { return err(e2) }
+                let d = hex_digit(p, p.text.as_bytes()[p.pos + i]) orelse e2 { return err(e2) }
                 set cp = (cp * 16) + d
             }
             set p.pos += 4
@@ -123,7 +123,7 @@ fn is_number_byte(c: u8) -> bool {
 
 fn parse_number(p: *mut Parser) -> f64 or ParseError {
     let start = p.pos
-    while (p.pos < p.text.len()) and is_number_byte(p.text[p.pos]) { set p.pos += 1 }
+    while (p.pos < p.text.len()) and is_number_byte(p.text.as_bytes()[p.pos]) { set p.pos += 1 }
     let v = parse_float(p.text.slice(start, p.pos)) orelse {
         return err(fail(p, "bad number"))
     }
@@ -163,7 +163,7 @@ fn parse_child(p: *mut Parser, is_obj: bool) -> int or ParseError {
 fn parse_value(p: *mut Parser, key: Str) -> int or ParseError {
     skip_space(mut p)
     if p.pos >= p.text.len() then return err(fail(p, "unexpected end of input"))
-    let c = p.text[p.pos]
+    let c = p.text.as_bytes()[p.pos]
     if (c == c'{') or (c == c'[') {
         let is_obj = c == c'{'
         let mut close = c']'
@@ -173,7 +173,7 @@ fn parse_value(p: *mut Parser, key: Str) -> int or ParseError {
         if p.pos >= p.text.len() then return err(fail(p, "unclosed container"))
         let mut first = -1
         let mut count = 0
-        if p.text[p.pos] != close {
+        if p.text.as_bytes()[p.pos] != close {
             // The first child, then the rest, each linked from the previous.
             let head = parse_child(mut p, is_obj) orelse e { return err(e) }
             set first = head
@@ -182,7 +182,7 @@ fn parse_value(p: *mut Parser, key: Str) -> int or ParseError {
             loop {
                 skip_space(mut p)
                 if p.pos >= p.text.len() then return err(fail(p, "unclosed container"))
-                if p.text[p.pos] == close then break
+                if p.text.as_bytes()[p.pos] == close then break
                 expect(mut p, c',') orelse e { return err(e) }
                 let child = parse_child(mut p, is_obj) orelse e { return err(e) }
                 set p.pool[last].next = child
@@ -226,7 +226,7 @@ fn parse(p: *mut Parser) -> int or ParseError {
 
 fn quote(out: *mut String, s: Str) {
     push(mut out, c'"')
-    for c in s {
+    for c in s.as_bytes() {
         if (c == c'"') or (c == c'\\') {
             push(mut out, c'\\')
             push(mut out, c)

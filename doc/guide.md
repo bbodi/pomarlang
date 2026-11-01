@@ -344,7 +344,7 @@ what may be written, as everywhere.
 `Str` is a plain struct declared in `std/str.pmr`, which every program loads
 with no import: `pub #builtin struct Str`, a declaration with no fields, because the compiler supplies the layout (a
 pointer and a length). Literals, printing,
-`for b in s`, `s[i]`, `len(s)`, `split_byte` and the builtins above work on
+`len(s)`, `split_byte` and the builtins above work on
 it. No program can forge a `Str` from fields: read the
 pointer with `s.ptr()` and the length with `s.len()` or `len(s)`, and build one
 from bytes you already have with the constructors in that file:
@@ -367,7 +367,7 @@ let cfg = #embed("../cfg/default.txt")  // also fine in a function
 The path is a string literal, relative to the folder of the `.pmr` file that
 holds the `#embed` (absolute paths work too). A missing file is a compile error
 naming the resolved path. Binary-safe; `{}` inside the file is data. No copy:
-`FONT.bytes()` copies into the arena, `FONT[i]` and `for b in FONT` read in place.
+`copy(FONT.as_bytes())` copies into the arena, `FONT.as_bytes()[i]` and `for b in FONT.as_bytes()` read in place.
 Costs nothing in programs that do not use it.
 
 ## Array and Map
@@ -441,7 +441,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s { }               // bytes; for c in utf8::chars(s) gives code points; for w in split_byte(s, c',')
+for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
@@ -604,7 +604,7 @@ strict as Go's: an overlong form, a surrogate, a value past U+10FFFF or a cut se
 (U+FFFD) taking one byte. Nothing allocates but `to_str`.
 
 ```
-for cp in utf8::chars(s) { }  for at, cp in utf8::chars_indexed(s) { }    // at: the byte offset
+for cp in s.chars() { }  for at, cp in s.chars_indexed() { }    // the prelude's, no import; at: the byte offset
 let d = utf8::decode(s, at)  utf8::decode_last(s, end)  // d.cp, d.n: bytes taken, 0 at the end
 utf8::encode(&mut buf, cp)  encode_at(&mut bytes, at, cp) -> int  to_str(cp)  encoded_len(cp)   // -1: no code point
 utf8::valid(s)  count(s)  valid_cp(cp)  is_start(b)

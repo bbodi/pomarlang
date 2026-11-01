@@ -51,13 +51,13 @@ pub fn contains(s: Str, sub: Str) -> bool {
 
 // Whether the byte b is in s. O(n).
 pub fn contains_byte(s: Str, b: u8) -> bool {
-    for c in s { if c == b then return true }
+    for c in s.as_bytes() { if c == b then return true }
     return false
 }
 
 // The index of the first byte b in s, or none. O(n).
 pub fn find_byte(s: Str, b: u8) -> ?int {
-    for i in 0..s.len() { if s[i] == b then return some(i) }
+    for i in 0..s.len() { if s.as_bytes()[i] == b then return some(i) }
     return none
 }
 
@@ -120,14 +120,14 @@ pub fn trim_suffix(s: Str, suffix: Str) -> Str {
 // s without leading bytes that are in cutset (a set of bytes, not a prefix).
 pub fn trim_left(s: Str, cutset: Str) -> Str {
     let mut i = 0
-    while (i < s.len()) and contains_byte(cutset, s[i]) { set i += 1 }
+    while (i < s.len()) and contains_byte(cutset, s.as_bytes()[i]) { set i += 1 }
     return s.slice(i, s.len())
 }
 
 // s without trailing bytes that are in cutset.
 pub fn trim_right(s: Str, cutset: Str) -> Str {
     let mut j = s.len()
-    while (j > 0) and contains_byte(cutset, s[j - 1]) { set j -= 1 }
+    while (j > 0) and contains_byte(cutset, s.as_bytes()[j - 1]) { set j -= 1 }
     return s.slice(0, j)
 }
 
@@ -139,14 +139,14 @@ pub fn trim_chars(s: Str, cutset: Str) -> Str {
 // s without leading ASCII whitespace (is_space): the left half of the prelude's trim.
 pub fn trim_space_left(s: Str) -> Str {
     let mut i = 0
-    while (i < s.len()) and is_space(s[i]) { set i += 1 }
+    while (i < s.len()) and is_space(s.as_bytes()[i]) { set i += 1 }
     return s.slice(i, s.len())
 }
 
 // s without trailing ASCII whitespace (is_space): the right half of the prelude's trim.
 pub fn trim_space_right(s: Str) -> Str {
     let mut j = s.len()
-    while (j > 0) and is_space(s[j - 1]) { set j -= 1 }
+    while (j > 0) and is_space(s.as_bytes()[j - 1]) { set j -= 1 }
     return s.slice(0, j)
 }
 
@@ -158,7 +158,7 @@ pub fn fields(s: Str) -> Array(Str) {
     let n = s.len()
     let mut k = 0
     let mut inside = false
-    for c in s {
+    for c in s.as_bytes() {
         if is_space(c) {
             set inside = false
         } else if not inside {
@@ -170,7 +170,7 @@ pub fn fields(s: Str) -> Array(Str) {
     let mut start = 0
     set inside = false
     for i in 0..n {
-        if is_space(s[i]) {
+        if is_space(s.as_bytes()[i]) {
             if inside then push(&mut out, s.slice(start, i))
             set inside = false
         } else if not inside {
@@ -213,7 +213,7 @@ pub fn split(s: Str, sep: Str) -> Array(Str) {
 pub fn lines(s: Str) -> Array(Str) {
     let n = s.len()
     let mut k = count(s, "\n")
-    if (n > 0) and (s[n - 1] != 10) then set k += 1
+    if (n > 0) and (s.as_bytes()[n - 1] != 10) then set k += 1
     let mut out = Array(Str).with_cap(k)
     let mut from = 0
     while from < n {
@@ -223,7 +223,7 @@ pub fn lines(s: Str) -> Array(Str) {
             set j = at
             set next = at + 1
         }
-        if (j > from) and (s[j - 1] == 13) then set j -= 1
+        if (j > from) and (s.as_bytes()[j - 1] == 13) then set j -= 1
         push(&mut out, s.slice(from, j))
         set from = next
     }
@@ -285,20 +285,20 @@ pub fn replace(s: Str, old: Str, new: Str) -> Str {
 // Other bytes (UTF-8 included) are kept.
 pub fn to_upper(s: Str) -> Str {
     let mut any = false
-    for c in s { if is_lower(c) then set any = true }
+    for c in s.as_bytes() { if is_lower(c) then set any = true }
     if not any then return s
     let mut out = String.with_cap(s.len())
-    for c in s { push(&mut out, upper_byte(c)) }
+    for c in s.as_bytes() { push(&mut out, upper_byte(c)) }
     return out.as_str()
 }
 
 // s with ASCII letters made lower case, as a new Str; s itself when it has no upper case letter.
 pub fn to_lower(s: Str) -> Str {
     let mut any = false
-    for c in s { if is_upper(c) then set any = true }
+    for c in s.as_bytes() { if is_upper(c) then set any = true }
     if not any then return s
     let mut out = String.with_cap(s.len())
-    for c in s { push(&mut out, lower_byte(c)) }
+    for c in s.as_bytes() { push(&mut out, lower_byte(c)) }
     return out.as_str()
 }
 
@@ -306,7 +306,7 @@ pub fn to_lower(s: Str) -> Str {
 pub fn equal_fold(a: Str, b: Str) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() {
-        if lower_byte(a[i]) != lower_byte(b[i]) then return false
+        if lower_byte(a.as_bytes()[i]) != lower_byte(b.as_bytes()[i]) then return false
     }
     return true
 }
@@ -327,7 +327,7 @@ fn digit_value(c: u8) -> u64 {
 fn parse_digits(s: Str, base: u64, max: u64) -> ?u64 {
     if s.len() == 0 then return none
     let mut acc: u64 = 0
-    for c in s {
+    for c in s.as_bytes() {
         let d = digit_value(c)
         if d >= base then return none
         // acc * base + d <= max, without overflowing
@@ -341,13 +341,13 @@ fn parse_digits(s: Str, base: u64, max: u64) -> ?u64 {
 // Otherwise s and base unchanged.
 fn base_prefix(s: Str, base: int) -> Cut2 {
     if base != 0 then return Cut2(rest = s, base = base)
-    if (s.len() > 2) and (s[0] == 48) {
-        let p = lower_byte(s[1])
+    if (s.len() > 2) and (s.as_bytes()[0] == 48) {
+        let p = lower_byte(s.as_bytes()[1])
         if p == 120 then return Cut2(rest = s.slice(2, s.len()), base = 16)
         if p == 98 then return Cut2(rest = s.slice(2, s.len()), base = 2)
         if p == 111 then return Cut2(rest = s.slice(2, s.len()), base = 8)
     }
-    if (s.len() > 1) and (s[0] == 48) then return Cut2(rest = s.slice(1, s.len()), base = 8)
+    if (s.len() > 1) and (s.as_bytes()[0] == 48) then return Cut2(rest = s.slice(1, s.len()), base = 8)
     return Cut2(rest = s, base = 10)
 }
 
@@ -369,8 +369,8 @@ pub fn parse_int_base(s: Str, base: int) -> ?int {
     if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_int_base: bad base ", base)
     let mut neg = false
     let mut body = s
-    if (s.len() > 0) and ((s[0] == 45) or (s[0] == 43)) {
-        set neg = s[0] == 45
+    if (s.len() > 0) and ((s.as_bytes()[0] == 45) or (s.as_bytes()[0] == 43)) {
+        set neg = s.as_bytes()[0] == 45
         set body = s.slice(1, s.len())
     }
     let p = base_prefix(body, base)
