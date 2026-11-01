@@ -14,6 +14,7 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar test file.pmr --run name -v   # one module's tests, those whose name has "name", with output
                                       # on a terminal, phase timings go to stderr; --time forces them, --quiet hides them
 ./build/pomar build file.pmr --release      # optimised: tinygen's C through the C compiler at -O2
+./build/pomar build file.pmr --release --unchecked   # and + - * wrap, u8(x) truncates: no overflow or conversion checks
 ./build/pomar build file.pmr --stack-trace  # panics print the call chain (on in debug already; see Panics and the call chain)
 ./build/pomar build file.pmr --no-stack-trace   # debug without the chain
 ./build/pomar build file.pmr --cc           # debug, but objects from the C compiler instead of tinygen
@@ -79,12 +80,12 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   `u8 + 100` stays `u8`. Literals joined by operators (`2 * 3`, `10.0 * 0.69`)
   fold into one constant that takes the type of what it meets, and must fit. Lossless widening is implicit (`u8` to
   `int`, any int to `f64`, `f32` to `f64`); everything else is written out.
-- `+ - *` on integers panic on overflow in a debug build and wrap in
-  `--release`. Hashes and random generators wrap on purpose with
+- `+ - *` on integers panic on overflow, in `--release` too; only
+  `--unchecked` makes them wrap. Hashes and random generators wrap on purpose with
   `wrapping_add(a, b)`, `wrapping_sub`, `wrapping_mul`, in every build.
   Division by zero always panics.
 - Lossy conversions:
-  `u8(x)` converts and panics in a debug build when `x` does not fit;
+  `u8(x)` converts and panics when `x` does not fit (truncates with `--unchecked`);
   `#cast(u8, x)` keeps the low bits on purpose, in every build (hashes,
   fixed-point maths); `#bitcast(f32, x)` reinterprets the bits.
 
@@ -181,8 +182,8 @@ static CELLS = SIZE * SIZE    // a constant made of constants is one too
 struct Board { cells: [CELLS]int }
 ```
 
-No allocation, no `==`, no own elements. Element indexes past `N` panic in a
-debug build; a constant one is a compile error.
+No allocation, no `==`, no own elements. Element indexes past `N` panic, in
+`--release` too; a constant one is a compile error.
 
 ## Generics
 
@@ -269,7 +270,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
-| Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
+| Conversions | `u8(x) i32(x) f64(x) ...` checked, unless `--unchecked` |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
 | Str constructors | `#unsafe Str.from_ptr(p, n)`, `Str.from_bytes(b)`, `#unsafe Str.from_cstr(p, maxlen)` (below) |
 

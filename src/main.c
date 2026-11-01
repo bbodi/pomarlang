@@ -15,7 +15,7 @@
 int fmt_main(int argc, char **argv);
 int api_main(int argc, char **argv);
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
-extern int gen_release;
+extern int gen_release, gen_unchecked;
 extern int gen_trace, gen_shadow, gen_trace_slots;
 extern int gen_arch, gen_os, gen_dwarf;
 
@@ -694,8 +694,9 @@ static const char *snapshot_diff(Snapshot *a, Snapshot *b) {
 
 static void usage(void) {
 	fprintf(stderr,
-		"usage: pomar build file.pmr|dir [-o out] [--release] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--flag name] [--quiet]\n"
+		"usage: pomar build file.pmr|dir [-o out] [--release] [--unchecked] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--flag name] [--quiet]\n"
 		"         --release      tinygen's C through the C compiler at -O2\n"
+		"         --unchecked    integer + - * wrap and u8(x) truncates instead of panicking\n"
 		"         --stack-trace  panics print the call chain (the default in debug builds; free until a panic on native, a few instructions per call on wasm)\n"
 		"         --no-stack-trace  no call chain (the default with --release)\n"
 		"         --cc[=name]    tinygen's C through a C compiler instead of tinygen's own object (CC, or cc)\n"
@@ -732,7 +733,7 @@ int main(int argc, char **argv) {
 	const char *file = argv[2];
 	char project_name[PATH_MAX] = "";
 	const char *out = NULL;
-	int emit_c = 0, timing = -1, run_args = argc, wasm = 0, web = 0, release = 0, use_cc = 0, jobs = 0, trace = -1;
+	int emit_c = 0, timing = -1, run_args = argc, wasm = 0, web = 0, release = 0, unchecked = 0, use_cc = 0, jobs = 0, trace = -1;
 	char **preloads = xcalloc(sizeof(char *) * (size_t)argc); int npre = 0;
 	const char *os_flag = NULL;
 	const char *cc_name = getenv("CC");
@@ -747,6 +748,7 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--time")) timing = 1;
 		else if (!strcmp(argv[i], "--quiet")) timing = 0;
 		else if (!strcmp(argv[i], "--release")) release = 1;
+		else if (!strcmp(argv[i], "--unchecked")) unchecked = 1;
 		else if (!strcmp(argv[i], "--stack-trace")) trace = 1;
 		else if (!strcmp(argv[i], "--no-stack-trace")) trace = 0;
 		else if (!strcmp(argv[i], "-j") && i + 1 < argc) jobs = atoi(argv[++i]);
@@ -911,6 +913,7 @@ int main(int argc, char **argv) {
 	int via_c = use_cc || release || emit_c || wasm;
 	char gen_out[16384];
 	gen_release = release;
+	gen_unchecked = unchecked;
 	gen_trace = trace >= 0 ? trace : !release;   /* panics print the call chain: on in debug, off in release */
 	gen_shadow = gen_trace && wasm;              /* wasm keeps a shadow stack; native walks the frame pointers at panic time */
 	gen_trace_slots = 65536;                     /* the size of the runtime's frame array under wasm */

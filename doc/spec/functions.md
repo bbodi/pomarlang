@@ -243,8 +243,8 @@ f32 f64`. `usize` exists for FFI only.
   has the literal's default type.
 - Everything lossy is written out, in one of two ways:
   - `u8(x)`, a numeric type used like a function, is the checked
-    conversion: it panics in a debug build when the value does not fit, and
-    truncates in `--release`. A numeric type keyword before `(` is always a
+    conversion: it panics when the value does not fit, in every build, and
+    truncates only with `--unchecked`. A numeric type keyword before `(` is always a
     conversion, so the grammar stays context free.
     `f32(x)` of a finite `f64` past the `f32` range panics too; NaN and
     infinity carry over. `u8(true)` is 1. Unary `-` needs a signed type:
@@ -256,8 +256,9 @@ f32 f64`. `usize` exists for FFI only.
     maths, angle wrapping.
   - `#bitcast(f32, x)` keeps the bits and changes only the type, between
     types of the same size.
-- Integer `+ - *` and unary `-` panic with `integer overflow` in a debug
-  build, signed and unsigned alike, and wrap in `--release`. Code that wraps
+- Integer `+ - *` and unary `-` panic with `integer overflow` in every
+  build, `--release` too, signed and unsigned alike, and wrap only with
+  `--unchecked`. Code that wraps
   on purpose (hashes, random number generators, checksums) says so in every
   build with `wrapping_add(a, b)`, `wrapping_sub(a, b)` and
   `wrapping_mul(a, b)`.

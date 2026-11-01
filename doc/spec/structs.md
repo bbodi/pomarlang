@@ -77,8 +77,8 @@ len(a)                             // a constant
 ```
 
 Without an expected type `[1, 2, 3]` stays an `Array(int)`. Indexing is
-checked against `N` in debug builds and unchecked in `--release`; a constant
-index past the end is a compile error. Elements must not be own types. A
+checked against `N` in every build, `--release` too; a constant index past
+the end is a compile error. Elements must not be own types. A
 struct holding only numbers and `[N]T` of them is plain data: the arena depth
 check skips it, while a `[N]Str` is checked element by element. There is no
 `==` on arrays; write a function. Big arrays are locals on the machine stack:

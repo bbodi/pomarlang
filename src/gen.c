@@ -6,7 +6,8 @@
 #include <math.h>
 
 static __thread tyg_module *M;
-int gen_release;               /* --release: unchecked casts */
+int gen_release;               /* --release: no arena depth check, no poisoning */
+int gen_unchecked;             /* --unchecked: + - * wrap and u8(x) truncates */
 int gen_arch = -1, gen_os = -1, gen_dwarf;  /* --target: a tyg_arch and tyg_os, -1 for the host; DWARF debug info on Windows */
 static __thread tyg_proc *P;
 static __thread tyg_file *mod_file;
@@ -760,8 +761,8 @@ static tyg_val int_divide(int op, tyg_val a, tyg_val b, TypeId t) {
 	return tyg_load(P, s, tyg_at_local(r, 0), 0);
 }
 
-/* debug builds: + - * on integers panic on overflow; --release and the wrapping_
-   builtins wrap. Each check runs at the operand width. */
+/* + - * on integers panic on overflow, also in --release; --unchecked and the
+   wrapping_ builtins wrap. Each check runs at the operand width. */
 static __thread int wrapping_now;
 
 static tyg_val checked(int op, tyg_val a, tyg_val b, TypeId t) {
@@ -824,7 +825,7 @@ static tyg_val checked(int op, tyg_val a, tyg_val b, TypeId t) {
 static tyg_val arith(int op, tyg_val a, tyg_val b, TypeId t) {
 	int f = type_is_float(t), s = type_is_signed(t);
 	if (!f && (op == T_SLASH || op == T_PERCENT)) return int_divide(op, a, b, t);
-	if (!f && !gen_release && !wrapping_now && arith_tok != NONE && (op == T_PLUS || op == T_MINUS || op == T_STAR)) return checked(op, a, b, t);
+	if (!f && !gen_unchecked && !wrapping_now && arith_tok != NONE && (op == T_PLUS || op == T_MINUS || op == T_STAR)) return checked(op, a, b, t);
 	switch (op) {
 	case T_PLUS: return tyg_bin(P, f ? TYG_FADD : TYG_ADD, a, b);
 	case T_MINUS: return tyg_bin(P, f ? TYG_FSUB : TYG_SUB, a, b);
@@ -1004,7 +1005,7 @@ static GV gen_expr(u32 n) {
 			return gv_val(tyg_iconst(P, sc(t), (i64)(0 - nums.v[NA(NA(n))])));
 		GV a = gen_value(NA(n));
 		if (NX(n) == T_MINUS) {
-			if (type_is_int(t) && type_is_signed(t) && !gen_release) {
+			if (type_is_int(t) && type_is_signed(t) && !gen_unchecked) {
 				/* -MIN does not fit */
 				i64 min = type_bits(t) == 64 ? INT64_MIN : -(1ll << (type_bits(t) - 1));
 				check_or_panic(tyg_cmp(P, TYG_NE, a.v, tyg_iconst(P, sc(t), min)), NT(n), "integer overflow");
@@ -1086,9 +1087,9 @@ static GV gen_expr(u32 n) {
 			return v;
 		}
 		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
-		/* u8(x) checks in debug builds; #cast never does: it keeps the low bits on purpose */
-		if (NX(n) == 2 && !gen_release && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
-		if (NX(n) == 2 && !gen_release && types.v[from].kind == TY_F64 && types.v[to].kind == TY_F32) {
+		/* u8(x) checks unless --unchecked; #cast never does: it keeps the low bits on purpose */
+		if (NX(n) == 2 && !gen_unchecked && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
+		if (NX(n) == 2 && !gen_unchecked && types.v[from].kind == TY_F64 && types.v[to].kind == TY_F32) {
 			/* a finite value past f32's range; NaN and infinity carry over */
 			tyg_val x = v.v;
 			tyg_val ax = tyg_select(P, tyg_cmp(P, TYG_FLT, x, tyg_fconst(P, TYG_F64, 0)), tyg_un(P, TYG_FNEG, x), x);
