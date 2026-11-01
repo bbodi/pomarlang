@@ -768,36 +768,56 @@ fn csi(b: *[u8], last: bool) -> Parsed {
     let fin = b[i]
     let n = i + 1
     if (b[2] == c'<') and ((fin == c'M') or (fin == c'm')) { return mouse(b, 3, i, fin == c'm') }
-    // up to three numbers split by ; (and : for kitty's sub-parameters)
+    // up to three fields split by ;, each its first number; after a : come kitty's sub-parameters: alternate keys in
+    // the first field (ignored), the event type in the second (1 press, 2 repeat, 3 release)
     let mut p = [3]int(fill = -1)
-    let mut k = 0
+    let mut field = 0
+    let mut sub = 0
+    let mut event = 1
     for j in 2..i {
         let ch = b[j]
         if (ch >= c'0') and (ch <= c'9') {
-            if k < 3 { set p[k] = (if p[k] < 0 then 0 else p[k] * 10) + int(ch - c'0') }
-        } else if (ch == c';') or (ch == c':') {
-            set k += 1
+            let d = int(ch - c'0')
+            if (sub == 0) and (field < 3) {
+                set p[field] = (if p[field] < 0 then 0 else p[field] * 10) + d
+            } else if (sub == 1) and (field == 1) {
+                set event = (event * 10) + d
+            }
+        } else if ch == c';' {
+            set field += 1
+            set sub = 0
+        } else if ch == c':' {
+            set sub += 1
+            if (sub == 1) and (field == 1) then set event = 0
         }
     }
+    // a release is no key press
+    if event == 3 then return skip(n)
     let mods = if p[1] >= 2 then mods_of(p[1]) else 0
     if fin == c'~' {
         if p[0] == 200 { return paste(b, n, last) }
+        // xterm's modifyOtherKeys: 27 ; mods ; code
+        if (p[0] == 27) and (p[2] >= 0) then return key(n, legacy_code(p[2]), mods)
         let code = if (p[0] == 1) or (p[0] == 7) then KEY_HOME else tilde_key(p[0])
         if code == 0 then return skip(n)
         return key(n, code, mods)
     }
     if fin == c'u' {
         if p[0] < 0 then return skip(n)
-        let code = if p[0] == 13 then KEY_ENTER
-            else if p[0] == 9 then KEY_TAB
-            else if p[0] == 127 then KEY_BACKSPACE
-            else u32(p[0])
-        return key(n, code, mods)
+        return key(n, legacy_code(p[0]), mods)
     }
     if fin == c'Z' then return key(n, KEY_TAB, MOD_SHIFT)
     let code = final_key(fin)
     if code == 0 then return skip(n)
     return key(n, code, mods)
+}
+
+// a key number in kitty's or xterm's encoding as the code this module gives the key
+fn legacy_code(n: int) -> u32 {
+    if (n == 13) or (n == 10) then return KEY_ENTER
+    if n == 9 then return KEY_TAB
+    if (n == 127) or (n == 8) then return KEY_BACKSPACE
+    return u32(max(n, 0))
 }
 
 // xterm's modifier parameter: 1 + shift 1, alt 2, ctrl 4, meta 8 (taken as alt)
