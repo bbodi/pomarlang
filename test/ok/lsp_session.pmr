@@ -1,0 +1,110 @@
+// The language server in tools/lsp, driven straight: messages in, the answers printed, the repo's folder
+// written as $ROOT. A session on test/lib/fixture.pmr: hover, definition, references, completion after a
+// dot and after ::, rename, symbols, an edit with errors, formatting, close and shutdown.
+import "../../tools/lsp/server"
+import "std/os"
+import "std/strings"
+
+static FIXTURE = "test/lib/fixture.pmr"
+
+fn send(s: *mut server::Server, root: Str, body: Str) {
+    for m in server::handle(mut s, body) { println("{}", strings::replace(m, root, "$ROOT")) }
+    for m in server::idle(mut s) { println("{}", strings::replace(m, root, "$ROOT")) }
+}
+
+// a request about the fixture at the position of needle, moved on by k bytes
+fn ask(s: *mut server::Server, root: Str, id: int, method: Str, needle: Str, k: int, more: Str) {
+    let text = Str.from_bytes(os::read_file(FIXTURE) orelse { panic("no fixture") })
+    let at = (text.find(needle) orelse { panic("no {}", needle) }) + k
+    let mut line = 0
+    let mut col = 0
+    for i in 0..at {
+        if text[i] == c'\n' {
+            set line += 1
+            set col = 0
+        } else {
+            set col += 1
+        }
+    }
+    println("--- {} {}", method, needle)
+    let mut m = """{"jsonrpc":"2.0","id":ID,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"position":{"line":LINE,"character":COL}MORE}}"""
+    set m = strings::replace(m, "ID", fmt("{}", id))
+    set m = strings::replace(m, "METHOD", method)
+    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, FIXTURE))
+    set m = strings::replace(m, "LINE", fmt("{}", line))
+    set m = strings::replace(m, "COL", fmt("{}", col))
+    send(mut s, root, strings::replace(m, "MORE", more))
+}
+
+fn main() {
+    let root = os::cwd() orelse { panic("no cwd") }
+    let mut s = server::Server.make(fmt("{}/std", root))
+    let uri = fmt("file://{}/{}", root, FIXTURE)
+    let text = Str.from_bytes(os::read_file(FIXTURE) orelse { panic("no fixture") })
+
+    send(&mut s, root, """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}""")
+    send(&mut s, root, """{"jsonrpc":"2.0","method":"initialized","params":{}}""")
+    println("--- didOpen")
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            strings::replace(
+                """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}""",
+                "URI",
+                uri,
+            ),
+            "TEXT",
+            strings::replace(strings::replace(text, "\"", "\\\""), "\n", "\\n"),
+        ),
+    )
+    ask(&mut s, root, 2, "textDocument/hover", "p.dist2", 3, "")
+    ask(&mut s, root, 3, "textDocument/hover", "p.x", 2, "")
+    ask(&mut s, root, 4, "textDocument/hover", "push(", 1, "")
+    ask(&mut s, root, 5, "textDocument/definition", "p.dist2", 3, "")
+    ask(&mut s, root, 6, "textDocument/definition", "strings::", 1, "")
+    ask(&mut s, root, 7, "textDocument/references", "let mut xs", 8, ""","context":{"includeDeclaration":false}""")
+    ask(&mut s, root, 8, "textDocument/documentHighlight", "fn dist2", 3, "")
+    ask(&mut s, root, 9, "textDocument/completion", "p.dist2", 2, "")
+    ask(&mut s, root, 10, "textDocument/completion", "strings::repeat", 9, "")
+    ask(&mut s, root, 11, "textDocument/prepareRename", "push(", 1, "")
+    ask(&mut s, root, 12, "textDocument/rename", "fn first", 3, ",\"newName\":\"head\"")
+    ask(&mut s, root, 13, "textDocument/rename", "fn first", 3, ",\"newName\":\"9x\"")
+    ask(&mut s, root, 14, "textDocument/documentSymbol", "fn", 0, "")
+
+    println("--- didChange with errors")
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"text":"fn  main( ) {\n    let a: Str = 1\n}\n"}]}}""",
+            "URI",
+            uri,
+        ),
+    )
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","id":15,"method":"textDocument/formatting","params":{"textDocument":{"uri":"URI"},"options":{}}}""",
+            "URI",
+            uri,
+        ),
+    )
+    println("--- didClose")
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""",
+            "URI",
+            uri,
+        ),
+    )
+    send(&mut s, root, """{"jsonrpc":"2.0","id":16,"method":"textDocument/typeDefinition","params":{}}""")
+    send(&mut s, root, """{"jsonrpc":"2.0","id":17,"method":"shutdown"}""")
+    send(&mut s, root, """{"jsonrpc":"2.0","id":18,"method":"textDocument/hover","params":{}}""")
+    send(&mut s, root, """{"jsonrpc":"2.0","method":"exit"}""")
+    send(&mut s, root, "{ not json")
+    println("shutdown {}, exit {}", s.shutdown, s.exit)
+}

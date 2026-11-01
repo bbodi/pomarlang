@@ -49,6 +49,7 @@ build/pomar fmt .                               # format every .pmr under the fo
 - `doc/spec/`: the design, chapter by chapter, with the reasons.
 - `doc/architecture.md`: how the compiler is put together.
 - `tools/pomarc/pomarc.pmr`: the compiler's front end as a library, for a language server in pomarlang.
+- `tools/lsp/lsp.pmr`: the language server, built on it. Its header says how to build and run it.
 
 ## Examples
 

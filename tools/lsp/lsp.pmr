@@ -1,0 +1,148 @@
+// pomar-lsp: a language server for pomarlang, on stdin and stdout.
+//
+//     pomar build tools/lsp/lsp.pmr -o pomar-lsp --release
+//     pomar-lsp [--std dir]
+//
+// It answers hover, definition, references, highlights, rename, completion, document symbols and
+// formatting, and sends each open file's errors as you type. std is POMAR_STD, else --std, else a std
+// folder beside or above this program, else the one of the pomar on PATH.
+//
+// Neovim, for one:
+//
+//     vim.filetype.add({ extension = { pmr = "pomar" } })
+//     vim.lsp.config("pomar", { cmd = { "pomar-lsp" }, filetypes = { "pomar" }, root_markers = { ".git" } })
+//     vim.lsp.enable("pomar")
+//
+// Each message is read, answered and forgotten in an arena of its own; server.pmr does the answering.
+import "server"
+import "std/json"
+import "std/os"
+import "std/path"
+import "std/strings"
+
+// What has been read from stdin and not yet used: buf[start..end].
+struct Reader { buf: Array(u8), start: int, end: int }
+
+// Reads more into the buffer; false at the end of input.
+fn fill(f: *mut os::File, r: *mut Reader) -> bool {
+    if r.start > 0 {   // move what is left to the front
+        for i in 0..(r.end - r.start) { set r.buf[i] = r.buf[r.start + i] }
+        set r.end -= r.start
+        set r.start = 0
+    }
+    if r.end == r.buf.len() then return false   // a header this long is no header
+    let mut room = (&mut r.buf).slice(r.end, r.buf.len())
+    let n = os::read(mut f, &mut room) orelse 0
+    if n <= 0 then return false
+    set r.end += n
+    return true
+}
+
+// The index of "\r\n\r\n" in the buffered bytes, or -1.
+fn header_end(r: *Reader) -> int {
+    let mut i = r.start
+    while (i + 3) < r.end {
+        if (r.buf[i] == c'\r') and
+            (r.buf[i + 1] == c'\n') and
+            (r.buf[i + 2] == c'\r') and
+            (r.buf[i + 3] == c'\n') then return i
+        set i += 1
+    }
+    return -1
+}
+
+// The next message's body, in the current arena; none at the end of input.
+fn read_message(f: *mut os::File, r: *mut Reader) -> ?Str {
+    let mut he = header_end(r)
+    while he < 0 {
+        if not fill(mut f, mut r) then return none
+        set he = header_end(r)
+    }
+    let mut n = -1
+    for line in strings::split(Str.from_bytes(r.buf.slice(r.start, he)), "\r\n") {
+        let kv = strings::cut(line, ":") orelse { continue }
+        if strings::equal_fold(kv.before.trim(), "content-length") then set n = kv.after.trim().parse_int() orelse -1
+    }
+    set r.start = he + 4
+    if n < 0 then return none
+    let mut body = Array(u8).with_len(n)
+    let have = min(n, r.end - r.start)
+    for i in 0..have { set body[i] = r.buf[r.start + i] }
+    set r.start += have
+    let mut got = have
+    while got < n {
+        let mut rest = (&mut body).slice(got, n)
+        let k = os::read(mut f, &mut rest) orelse 0
+        if k <= 0 then return none
+        set got += k
+    }
+    return some(Str.from_bytes(body))
+}
+
+fn send(f: *mut os::File, msgs: *[Str]) {
+    for m in msgs {
+        let head = fmt("Content-Length: {}\r\n\r\n", m.len())
+        os::write(mut f, head) orelse { os::exit(1) }
+        os::write(mut f, m) orelse { os::exit(1) }
+    }
+}
+
+fn absolute(p: Str) -> Str {
+    if path::is_abs(p) then return path::clean(p)
+    let here = os::cwd() orelse "/"
+    return path::join(here, p)
+}
+
+// The std folder: see the top of the file. "" when there is none.
+fn find_std() -> Str {
+    if let e = os::getenv("POMAR_STD") { return absolute(e) }
+    let args = os::args()
+    for i, a in args {
+        if (a == "--std") and ((i + 1) < args.len()) then return absolute(args[i + 1])
+    }
+    if let exe = os::read_link("/proc/self/exe") {
+        let mut d = path::dir(exe)
+        for _ in 0..6 {
+            if os::is_file(path::join(d, "std/core.pmr")) then return path::join(d, "std")
+            set d = path::dir(d)
+        }
+    } else e {}
+    let dirs = os::getenv("PATH") orelse ""
+    for dir in strings::split(dirs, ":") {
+        let mut pomar = path::join(dir, "pomar")
+        if not os::is_file(pomar) then continue
+        if os::is_symlink(pomar) {
+            if let t = os::read_link(pomar) {
+                set pomar = if path::is_abs(t) then t else path::join(dir, t)
+            } else e {}
+        }
+        let std = path::join(path::dir(path::dir(absolute(pomar))), "std")
+        if os::is_file(path::join(std, "core.pmr")) then return std
+    }
+    return ""
+}
+
+fn main() {
+    let std = find_std()
+    if std.len() == 0 then eprintln("pomar-lsp: no std folder found; set POMAR_STD or pass --std dir")
+    let own inp = #unsafe os::from_handle(0, "stdin")
+    let own outp = #unsafe os::from_handle(1, "stdout")
+    let mut s = server::Server.make(std)
+    let mut r = Reader(buf = Array(u8).with_len(65536), start = 0, end = 0)
+    let mut done = false
+    while not done {
+        arena {
+            if let body = read_message(&mut inp, &mut r) {
+                send(&mut outp, server::handle(&mut s, body))
+                // the check a change asked for, unless more input is here already
+                if r.start == r.end then send(&mut outp, server::idle(&mut s))
+            } else {
+                set done = true
+            }
+        }
+        if s.exit then set done = true
+    }
+    os::close(own inp)
+    os::close(own outp)
+    os::exit(if s.exit and not s.shutdown then 1 else 0)   // an exit with no shutdown before it is 1
+}

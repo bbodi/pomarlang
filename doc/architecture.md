@@ -494,3 +494,11 @@ into the program that imports it. `make lib` builds `build/libpomarc.a` for C.
   bindings to the end of the first block after them. Doc comments are the `//` lines above a
   declaration.
 - **Positions** are byte offsets; the language server turns them into lines and UTF-16 columns.
+
+`tools/lsp` is that language server. `server.pmr` turns one JSON-RPC message into the messages to
+send back, with no I/O, so `test/ok/lsp_session.pmr` drives a session straight; `lsp.pmr` frames
+them on stdin and stdout and runs each message in an arena of its own. A change overlays the buffer
+and re-checks the whole program rooted at the changed file; the check waits while more input is
+already buffered, so a burst of keystrokes checks once: about 20 ms for the 50k-line benchmark
+with `--release`.
+Diagnostics go to the open files only, and rename refuses std's names and modules.
