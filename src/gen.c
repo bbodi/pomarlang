@@ -2086,7 +2086,8 @@ static void gen_put_value(GV g, TypeId t, const char *spec, u32 speclen) {
 		else if (type_is_signed(t)) rtcall("rt_put_i64", 'v', "l", v);
 		else rtcall("rt_put_u64", 'v', "l", v);
 	} else if (type_is_float(t)) {
-		rtcall("rt_put_f64", 'v', "dl", num_convert(g.v, t, T_F64_ID), ic(prec));
+		if (types.v[t].kind == TY_F32 && prec < 0) rtcall("rt_put_f32", 'v', "f", g.v);   /* the shortest digits of the f32 itself */
+		else rtcall("rt_put_f64", 'v', "dl", num_convert(g.v, t, T_F64_ID), ic(prec));
 	} else if (ty->kind == TY_BOOL) {
 		rtcall("rt_put_bool", 'v', "l", num_convert(g.v, T_U8_ID, T_U64_ID));
 	} else if (ty->kind == TY_STR || ty->kind == TY_STRING) {

@@ -90,7 +90,7 @@ static void plat_write(int fd, const void *p, size_t n) { host_write(fd, p, (i64
 static void plat_exit(int code) { host_exit(code); __builtin_unreachable(); }
 static double plat_now(void) { return host_now(); }
 static i64 plat_now_ns(void) { return (i64)(host_now() * 1e9); }   /* the page's clock, rounded as the browser rounds it */
-static int fmt_f64(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }
+static int fmt_fixed(double v, i64 prec, char *b) { return (int)host_fmt_f64(v, prec, (u8 *)b); }   /* toFixed */
 i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n, out); }
 #else
 #include <stdio.h>
@@ -201,23 +201,15 @@ static i64 plat_now_ns(void) {
 static double plat_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec * 1e-9; }
 static i64 plat_now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (i64)ts.tv_sec * 1000000000LL + ts.tv_nsec; }
 #endif
-static int fmt_f64(double v, i64 prec, char *b) {
-	int n;
-#ifdef _WIN32
-	/* the UCRT spells these -nan(ind) and the like; print them as glibc does */
+/* v with prec digits after the point, as printf does; the UCRT spells nan and inf its own way */
+static int fmt_fixed(double v, i64 prec, char *b) {
 	if (v != v || isinf(v)) {
-		n = 0;
+		int n = 0;
 		if (signbit(v)) b[n++] = '-';
 		memcpy(b + n, v != v ? "nan" : "inf", 3);
 		return n + 3;
 	}
-#endif
-	if (prec >= 0) return snprintf(b, 64, "%.*f", (int)prec, v);
-	n = snprintf(b, 64, "%.15g", v);
-	if (strtod(b, NULL) != v) n = snprintf(b, 64, "%.17g", v);
-	int has = 0; for (int i = 0; i < n; i++) if (b[i] == '.' || b[i] == 'e' || b[i] == 'n' || b[i] == 'i') has = 1;
-	if (!has && n < 60) { b[n++] = '.'; b[n++] = '0'; }
-	return n;
+	return snprintf(b, 512, "%.*f", (int)prec, v);
 }
 #include "pow10.h"
 
@@ -483,10 +475,130 @@ static int fmt_i64(i64 v, char *b) {
 	if (v < 0) { b[0] = '-'; return 1 + fmt_u64((u64)0 - (u64)v, b + 1); }
 	return fmt_u64((u64)v, b);
 }
+
+/* ----------------------------------------------------------------------
+ * Floats to text: the fewest digits that read back as the same value, found
+ * as Schubfach does (Giulietti, "The Schubfach way to render doubles"), after
+ * the Java reference. f32 gets its own shortest digits, not those of the f64 it widens to.
+ * ---------------------------------------------------------------------- */
+#include "g10.h"
+typedef unsigned __int128 u128;
+
+/* floor(log10(2^e)), floor(log10(3/4 * 2^e)) and floor(log2(10^e)) */
+static int flog10pow2(int e) { return (int)(((i64)e * 661971961083LL) >> 41); }
+static int flog10tq2(int e) { return (int)(((i64)e * 661971961083LL - 274743187321LL) >> 41); }
+static int flog2pow10(int e) { return (int)(((i64)e * 1741647LL) >> 19); }
+
+/* cp * g / 2^128 rounded to odd, with g = g1 * 2^63 + g0 */
+static u64 rop(u64 g1, u64 g0, u64 cp) {
+	u64 x1 = (u64)(((u128)g0 * cp) >> 64);
+	u128 y = (u128)g1 * cp;
+	u64 y0 = (u64)y, y1 = (u64)(y >> 64);
+	u64 z = (y0 >> 1) + x1;
+	u64 vbp = y1 + (z >> 63);
+	return vbp | (((z & 0x7fffffffffffffffULL) + 0x7fffffffffffffffULL) >> 63);
+}
+
+/* The shortest d * 10^k that reads back as c * 2^q, for a normal or subnormal c with the hidden bit cmin
+   (2^52 or 2^23) and the smallest exponent qmin. Ties go to the even digit. */
+static u64 schubfach(u64 c, int q, u64 cmin, int qmin, int *k_out) {
+	int out = (int)(c & 1);   /* an odd c excludes the boundaries of its rounding interval */
+	u64 cb = c << 2, cbr = cb + 2, cbl;
+	int k;
+	if (c != cmin || q == qmin) { cbl = cb - 2; k = flog10pow2(q); }
+	else { cbl = cb - 1; k = flog10tq2(q); }   /* at a power of two the lower neighbour is closer */
+	int h = q + flog2pow10(-k) + 2;
+	const unsigned long long *g = g10[-k - G10_MIN];
+	u64 vb = rop(g[0], g[1], cb << h), vbl = rop(g[0], g[1], cbl << h), vbr = rop(g[0], g[1], cbr << h);
+	u64 s = vb >> 2;
+	*k_out = k;
+	if (s >= 10) {   /* one digit fewer: the interval spans under ten units, so at most one multiple of 10 is in it */
+		u64 sp10 = s / 10 * 10, tp10 = sp10 + 10;
+		int upin = vbl + out <= (sp10 << 2), wpin = (tp10 << 2) + out <= vbr;
+		if (upin != wpin) return upin ? sp10 : tp10;
+	}
+	u64 t = s + 1;
+	int uin = vbl + out <= (s << 2), win = (t << 2) + out <= vbr;
+	if (uin != win) return uin ? s : t;
+	i64 cmp = (i64)(vb - ((s + t) << 1));
+	return cmp < 0 || (cmp == 0 && (s & 1) == 0) ? s : t;
+}
+
+/* d * 10^k as text: 123.45, 100.0, 0.001, 1e+22, 1.5e-07. Decimal notation while the first digit's
+   exponent is in -4..15, as Python prints; a whole number always ends in .0 */
+static int fmt_decimal(int neg, u64 d, int k, char *b) {
+	int n = 0;
+	if (neg) b[n++] = '-';
+	if (d == 0) { memcpy(b + n, "0.0", 3); return n + 3; }
+	while (d % 10 == 0) { d /= 10; k++; }
+	char t[24]; int nd = fmt_u64(d, t);
+	int e = nd - 1 + k;
+	if (e >= -4 && e < 16) {
+		if (k >= 0) {
+			memcpy(b + n, t, (size_t)nd); n += nd;
+			for (int i = 0; i < k; i++) b[n++] = '0';
+			b[n++] = '.'; b[n++] = '0';
+		} else if (nd + k > 0) {
+			int ip = nd + k;
+			memcpy(b + n, t, (size_t)ip); n += ip;
+			b[n++] = '.';
+			memcpy(b + n, t + ip, (size_t)(nd - ip)); n += nd - ip;
+		} else {
+			b[n++] = '0'; b[n++] = '.';
+			for (int i = 0; i < -(nd + k); i++) b[n++] = '0';
+			memcpy(b + n, t, (size_t)nd); n += nd;
+		}
+		return n;
+	}
+	b[n++] = t[0];
+	if (nd > 1) { b[n++] = '.'; memcpy(b + n, t + 1, (size_t)(nd - 1)); n += nd - 1; }
+	b[n++] = 'e'; b[n++] = e < 0 ? '-' : '+';
+	int ae = e < 0 ? -e : e;
+	if (ae < 10) b[n++] = '0';
+	return n + fmt_u64((u64)ae, b + n);
+}
+
+static int fmt_special(int neg, int is_nan, char *b) {
+	if (is_nan) { memcpy(b, "nan", 3); return 3; }
+	if (neg) { memcpy(b, "-inf", 4); return 4; }
+	memcpy(b, "inf", 3); return 3;
+}
+
+/* v as text into b (at least 512 bytes): prec digits after the point, or the shortest digits when prec < 0 */
+i64 rt_fmt_f64(double v, i64 prec, u8 *b) {
+	if (prec >= 0) return fmt_fixed(v, prec > 300 ? 300 : prec, (char *)b);
+	u64 bits; memcpy(&bits, &v, 8);
+	int neg = (int)(bits >> 63), bq = (int)(bits >> 52) & 0x7ff;
+	u64 t = bits & ((1ULL << 52) - 1), d; int k;
+	if (bq == 0x7ff) return fmt_special(neg, t != 0, (char *)b);
+	if (bq) {
+		int mq = 1075 - bq; u64 c = (1ULL << 52) | t;
+		if (mq > 0 && mq < 53 && ((c >> mq) << mq) == c) { d = c >> mq; k = 0; }   /* a whole number below 2^53 */
+		else d = schubfach(c, -mq, 1ULL << 52, -1074, &k);
+	} else if (t) d = schubfach(t, -1074, 1ULL << 52, -1074, &k);
+	else { d = 0; k = 0; }
+	return fmt_decimal(neg, d, k, (char *)b);
+}
+
+i64 rt_fmt_f32(float v, u8 *b) {
+	u32 bits; memcpy(&bits, &v, 4);
+	int neg = (int)(bits >> 31), bq = (int)(bits >> 23) & 0xff;
+	u64 t = bits & 0x7fffff, d; int k;
+	if (bq == 0xff) return fmt_special(neg, t != 0, (char *)b);
+	if (bq) {
+		int mq = 150 - bq; u64 c = (1ULL << 23) | t;
+		if (mq > 0 && mq < 24 && ((c >> mq) << mq) == c) { d = c >> mq; k = 0; }
+		else d = schubfach(c, -mq, 1ULL << 23, -149, &k);
+	} else if (t) d = schubfach(t, -149, 1ULL << 23, -149, &k);
+	else { d = 0; k = 0; }
+	return fmt_decimal(neg, d, k, (char *)b);
+}
+
 void rt_put_str(const u8 *p, i64 n) { sink_write(p, (size_t)n); }
 void rt_put_i64(i64 v) { char b[32]; sink_write(b, (size_t)fmt_i64(v, b)); }
 void rt_put_u64(u64 v) { char b[32]; sink_write(b, (size_t)fmt_u64(v, b)); }
-void rt_put_f64(double v, i64 prec) { char b[400]; int n = fmt_f64(v, prec, b); sink_write(b, (size_t)n); }
+void rt_put_f64(double v, i64 prec) { u8 b[512]; sink_write(b, (size_t)rt_fmt_f64(v, prec, b)); }
+void rt_put_f32(float v) { u8 b[64]; sink_write(b, (size_t)rt_fmt_f32(v, b)); }
 void rt_put_bool(i64 v) { if (v) sink_write("true", 4); else sink_write("false", 5); }
 void rt_put_hex(u64 v) {
 	char b[24]; int n = 0; char t[20]; int k = 0;

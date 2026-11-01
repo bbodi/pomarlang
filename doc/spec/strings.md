@@ -106,6 +106,11 @@ payload-less unions and errors, and any struct or union whose module declares
 `String`; `{}` then prints what it gives. `std/time`'s `Duration` prints
 itself as `1.52ms` that way.
 
+A float prints with the fewest digits that read back as the same value, an `f32` with its own
+(`0.1`, not the `0.100000001490116` of the `f64` it widens to). A whole number ends in `.0`. The
+notation is decimal while the first digit's exponent is in -4..15 and `1.5e-07` or `1e+22` beyond, as
+Python prints. `{.3}` gives fixed digits after the point instead.
+
 ## 6. Errors
 
 | Message                                | Section |

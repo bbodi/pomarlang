@@ -44,12 +44,8 @@ export function createHost({ argv, io, libs = [], canvas = null }) {
 	const env = {
 		host_write(fd, p, n) { io.write(Number(fd) === 2 ? 2 : 1, bytes(p, n).slice()); },
 		host_exit(code) { throw new Exit(Number(code)); },
-		host_fmt_f64(v, prec, buf) {
-			let s;
-			if (prec >= 0n) s = v.toFixed(Number(prec));
-			else if (Number.isInteger(v) && Math.abs(v) < 1e21) s = v.toFixed(1);
-			else s = String(v);
-			const b = enc.encode(s);
+		host_fmt_f64(v, prec, buf) {   // fixed digits only; the shortest digits are the runtime's own
+			const b = enc.encode(v.toFixed(Number(prec)));
 			u8().set(b, Number(buf));
 			return BigInt(b.length);
 		},

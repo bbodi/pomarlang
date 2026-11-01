@@ -24,6 +24,7 @@ void rt_put_f64(double v, i64 prec) { /* only the values the tests print: multip
 	i64 w = (i64)v; rt_put_i64(w); double f = v - w; out(".", 1);
 	if (f == 0) out("0", 1); else { int first = 1; while (f > 0) { f *= 10; int d = (int)f; char c = '0' + d; out(&c, 1); f -= d; first = 0; } (void)first; }
 }
+void rt_put_f32(float v) { rt_put_f64(v, -1); }
 void rt_sink_end(void) {}
 void rt_debug_on(void) {}
 void rt_trace_init(const u8 *t, i64 n) {}
