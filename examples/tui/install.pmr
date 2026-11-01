@@ -1,0 +1,115 @@
+// Bubble Tea's package-manager example: packages install one by one under a spinner, each finished one joins the
+// log above with a check mark, and a gradient bar eases toward the count.
+//
+//     build/pomar run examples/tui/install.pmr
+import "charm"
+import "std/os"
+import "std/rand"
+import "std/tui"
+import "std/utf8"
+
+static PACKAGES: Array(Str) = [
+    "vegeutils",      "libgardening",   "currykit",                                  "spicerack",     "fullenglish",     "eggy",
+    "bad-kitty",      "chai",           "hojicha",                                   "libtacos",      "babys-monads",    "libpurring",
+    "currywurst-dev", "xmodmeow",       "licorice-utils",                            "cashew-apple",  "rock-lobster",    "standmixer",
+    "coffee-CUPS",    "libesszet",      "zeichenorientierte-benutzerschnittstellen", "schnurrkit",    "old-socks-devel",
+    "jalapeño",       "molasses-utils", "xkohlrabi",                                 "party-gherkin", "snow-peas",       "libyuzu",
+]
+
+static SPIN: Array(Str) = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]
+
+struct App {
+    at: int,
+    // when the current package started and how long it takes
+    began:    f64,
+    takes:    f64,
+    shown:    f64,
+    rng:      rand::Rng,
+    start:    f64,
+    finished: f64,
+}
+
+fn main() {
+    let own t = tui::open(mouse = false) orelse e {
+        eprintln("install: {}", e.why)
+        return
+    }
+    let now = os::now()
+    let mut app = App(at = 0, began = now, takes = 0.5, shown = 0.0, rng = rand::make(42), start = now, finished = 0.0)
+    loop {
+        let mut quit = false
+        arena {
+            let mut f = tui::frame(&mut t, wait = 1.0 / 30.0)
+            step(&mut app)
+            set quit = draw(&mut f, &app)
+            tui::show(&mut f)
+        }
+        if quit then break
+    }
+    tui::close(own t)
+}
+
+fn step(app: *mut App) {
+    let now = os::now()
+    let n = len(PACKAGES)
+    if (app.at < n) and ((now - app.began) >= app.takes) {
+        set app.at += 1
+        set app.began = now
+        set app.takes = rand::float_range(&mut app.rng, 0.15, 0.9)
+        if app.at == n then set app.finished = now
+    }
+    // the bar follows the count with a spring's ease
+    let target = f64(app.at) / f64(n)
+    set app.shown += (target - app.shown) * 0.18
+}
+
+// true to quit
+fn draw(f: *mut tui::Frame, app: *App) -> bool {
+    let n = len(PACKAGES)
+    let now = os::now()
+    let area = tui::inset(f.area, 1)
+    let done = app.at == n
+    // the log: the last ones that fit above the status line
+    let room = max(area.h - 3, 0)
+    let from = max(app.at - room, 0)
+    for i in from..app.at {
+        let y = area.y + (i - from)
+        let x = tui::put(mut f, area.x, y, "✓ ", st = charm::fg(charm::green()).bold())
+        tui::put(mut f, x, y, PACKAGES[i], st = charm::fg(charm::text()))
+    }
+    let y = (area.y + area.h) - 2
+    if done {
+        let secs = app.finished - app.start
+        let x = tui::put(mut f, area.x, y, "Done! ", st = charm::fg(charm::green()).bold())
+        tui::put(
+            mut f,
+            x,
+            y,
+            fmt("Installed {} packages in {.1}s. Press q to leave.", n, secs),
+            st = charm::fg(charm::dim()),
+        )
+    } else {
+        let spin = SPIN[int((now - app.start) * 12.0) % len(SPIN)]
+        let x = tui::put(mut f, area.x, y, spin, st = charm::fg(charm::pink()))
+        let x2 = tui::put(mut f, x + 1, y, "Installing ", st = charm::fg(charm::dim()))
+        // the name types itself in
+        let name = PACKAGES[app.at]
+        let typed = min(int(((now - app.began) * 60.0)), name.len())
+        tui::put(mut f, x2, y, utf8::truncate(name, typed), st = charm::fg(charm::pink()).bold())
+    }
+    let count = fmt(" {}/{}", app.at, n)
+    let pad = tui::str_width(count)
+    let w = min(area.w - pad, 60)
+    charm::progress(
+        mut f,
+        tui::Rect(x = area.x, y = y + 1, w = w, h = 1),
+        app.shown,
+        charm::indigo(),
+        charm::pink(),
+        percent = false,
+    )
+    tui::put(mut f, area.x + w, y + 1, count, st = charm::fg(charm::dim()))
+    return tui::pressed(mut f, tui::Key.Q) or
+        tui::pressed(mut f, tui::Key.C, ctrl = true) or
+        tui::pressed(mut f, tui::Key.Esc)
+}

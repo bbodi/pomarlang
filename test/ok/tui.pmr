@@ -60,16 +60,30 @@ fn keys() {
     tui::close(own t)
 }
 
+struct Probe { label: Str, k: tui::Key, ctrl: bool, alt: bool, shift: bool }
+
 fn names() {
     let own t = tui::headless(10, 2)
     tui::frame(&mut t)
-    for k in ["q", "\x03", "\x1b[Z", "\x1b[1;3A", "Q", "\x1b[24~", " "] {
+    let probes = [
+        Probe(label = "q", k = tui::Key.Q, ctrl = false, alt = false, shift = false),
+        Probe(label = "Q", k = tui::Key.Q, ctrl = false, alt = false, shift = true),
+        Probe(label = "ctrl+c", k = tui::Key.C, ctrl = true, alt = false, shift = false),
+        Probe(label = "shift+tab", k = tui::Key.Tab, ctrl = false, alt = false, shift = true),
+        Probe(label = "alt+up", k = tui::Key.Up, ctrl = false, alt = true, shift = false),
+        Probe(label = "f12", k = tui::Key.F12, ctrl = false, alt = false, shift = false),
+        Probe(label = "space", k = tui::Key.Space, ctrl = false, alt = false, shift = false),
+        Probe(label = "up", k = tui::Key.Up, ctrl = false, alt = false, shift = false),
+        Probe(label = "?", k = tui::Key.Question, ctrl = false, alt = false, shift = false),
+        Probe(label = "7", k = tui::Key.Digit7, ctrl = false, alt = false, shift = false),
+    ]
+    for k in ["q", "\x03", "\x1b[Z", "\x1b[1;3A", "Q", "\x1b[24~", " ", "?", "7"] {
         tui::feed(&mut t, k)
         let mut f = tui::frame(&mut t)
         let mut hits = String.with_cap(64)
-        for name in ["q", "Q", "ctrl+c", "shift+tab", "alt+up", "f12", "space", "up"] {
-            if tui::pressed(&mut f, name) {
-                (&mut hits).push_str(name)
+        for p in probes {
+            if tui::pressed(&mut f, p.k, ctrl = p.ctrl, alt = p.alt, shift = p.shift) {
+                (&mut hits).push_str(p.label)
                 (&mut hits).push(c' ')
             }
         }

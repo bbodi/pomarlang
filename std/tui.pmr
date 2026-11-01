@@ -7,7 +7,7 @@
 //         let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1)])
 //         tui::text(&mut f, r[0], "q quits", st = tui::style().bold())
 //         if tui::list(&mut f, r[1], names, &mut st) { open(names[st.sel]) }   // enter on an item
-//         if tui::pressed(&mut f, "q") or tui::pressed(&mut f, "ctrl+c") then break
+//         if tui::pressed(&mut f, tui::Key.Q) or tui::pressed(&mut f, tui::Key.C, ctrl = true) then break
 //         tui::show(&mut f)                             // writes only the cells that changed
 //     }
 //     tui::close(own t)
@@ -15,7 +15,7 @@
 // Every frame draws the whole screen again, from the program's own state: nothing is kept between frames but
 // that state, the focus and the cursor of the focused input. A frame carries the one event that woke it, and the
 // widgets read it as they are drawn: list moves its selection, input edits its String, button says it was pressed.
-// A widget that used the event marks it, so tui::pressed(&mut f, "q") after an input that took the q is false.
+// A widget that used the event marks it, so tui::pressed(&mut f, tui::Key.Q) after an input that took the q is false.
 // Check the program's own keys after the widgets.
 //
 // Focus goes to widgets in the order they are drawn: tab and shift+tab move it, a click gives it. The first one
@@ -64,6 +64,106 @@ pub static KEY_INSERT: u32    = 0x110009
 pub static KEY_DELETE: u32    = 0x11000A
 // KEY_F1 + n - 1 is Fn, up to F12
 pub static KEY_F1: u32 = 0x110011
+
+// A key for pressed: the named keys, F1 to F12, the letters (Key.J is the j key; J is Key.J with shift), the digits
+// and every other printable ASCII character by name. Text beyond ASCII comes from typed.
+pub union Key {
+    Enter,
+    Tab,
+    Backspace,
+    Esc,
+    Space,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Bang,
+    DoubleQuote,
+    Hash,
+    Dollar,
+    Percent,
+    Amp,
+    Quote,
+    LParen,
+    RParen,
+    Star,
+    Plus,
+    Comma,
+    Minus,
+    Period,
+    Slash,
+    Colon,
+    Semicolon,
+    Less,
+    Equals,
+    Greater,
+    Question,
+    At,
+    LBracket,
+    Backslash,
+    RBracket,
+    Caret,
+    Underscore,
+    Backtick,
+    LBrace,
+    Pipe,
+    RBrace,
+    Tilde,
+}
 
 pub union MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
 
@@ -124,6 +224,23 @@ pub fn color(n: int) -> u32 { return u32(clamp(n, 0, 255) + 1) }
 // A 24-bit color.
 pub fn rgb(r: int, g: int, b: int) -> u32 {
     return RGB | (u32(clamp(r, 0, 255)) << 16) | (u32(clamp(g, 0, 255)) << 8) | u32(clamp(b, 0, 255))
+}
+
+// A 24-bit color written as hex: tui::hex(0xEE6FF8).
+pub fn hex(c: int) -> u32 { return rgb((c >> 16) & 255, (c >> 8) & 255, c & 255) }
+
+// The color k of the way from a to b (k from 0 to 1), for gradients. Only between 24-bit colors: for others, a until
+// half way, then b.
+pub fn blend(a: u32, b: u32, k: f64) -> u32 {
+    let t = clamp(k, 0.0, 1.0)
+    if ((a & RGB) == 0) or ((b & RGB) == 0) then return if t < 0.5 then a else b
+    return rgb(mix(a, b, 16, t), mix(a, b, 8, t), mix(a, b, 0, t))
+}
+
+fn mix(a: u32, b: u32, shift: u32, t: f64) -> int {
+    let x = f64((a >> shift) & 255)
+    let y = f64((b >> shift) & 255)
+    return int(round(x + ((y - x) * t)))
 }
 
 pub fn fg(s: Style, c: u32) -> Style { return Style(fg = c, bg = s.bg, attrs = s.attrs) }
@@ -388,9 +505,9 @@ pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
         cursor_y = -1,
     )
     if t.focusables > 0 {
-        if pressed(&mut f, "tab") {
+        if pressed(&mut f, Key.Tab) {
             set t.focus = (t.focus + 1) % t.focusables
-        } else if pressed(&mut f, "shift+tab") {
+        } else if pressed(&mut f, Key.Tab, shift = true) {
             set t.focus = ((t.focus + t.focusables) - 1) % t.focusables
         }
     }
@@ -759,48 +876,28 @@ fn paste(b: *[u8], from: int, last: bool) -> Parsed {
 
 // ---- reading the event ----
 
-// Is the frame's event the key name, not taken by a widget? Then it is taken now. A name is the key's text ("q",
-// "Q", "?") or one of enter tab backspace esc space up down left right home end pgup pgdown insert delete f1..f12,
-// after any of "ctrl+", "alt+", "shift+" in that order: "ctrl+c", "shift+tab", "alt+enter".
-pub fn pressed(f: *mut Frame, name: Str) -> bool {
+// Is the frame's event the key k with exactly these modifiers, and not taken by a widget? Then it is taken now:
+// pressed(&mut f, tui::Key.Q), pressed(&mut f, tui::Key.C, ctrl = true), pressed(&mut f, tui::Key.Tab, shift = true).
+// An uppercase letter is its key with shift: Key.G with shift is G.
+pub fn pressed(f: *mut Frame, k: Key, ctrl: bool = false, alt: bool = false, shift: bool = false) -> bool {
     if f.used then return false
     let e = f.event orelse return false
     let mut code: u32 = 0
-    let mut emods = 0
+    let mut mods = 0
     if e as Event.Key {
         set code = e.code
-        set emods = e.mods
+        set mods = e.mods
     } else {
         return false
     }
-    let mut rest = name
-    let mut mods = 0
-    loop {
-        if rest.starts_with("ctrl+") and (rest.len() > 5) {
-            set mods += MOD_CTRL
-            set rest = rest.slice(5, rest.len())
-        } else if rest.starts_with("alt+") and (rest.len() > 4) {
-            set mods += MOD_ALT
-            set rest = rest.slice(4, rest.len())
-        } else if rest.starts_with("shift+") and (rest.len() > 6) {
-            set mods += MOD_SHIFT
-            set rest = rest.slice(6, rest.len())
-        } else {
-            break
-        }
+    if (code >= 65) and (code <= 90) {
+        set code += 32
+        if (mods & MOD_CTRL) == 0 then set mods = mods | MOD_SHIFT
     }
-    if emods != mods then return false
-    let mut hit = false
-    if let want = named_key(rest) {
-        set hit = code == want
-    } else {
-        let d = utf8::decode(rest, 0)
-        // ctrl+c arrives as c with ctrl, so ctrl+C is c too
-        let cp = if (mods & MOD_CTRL) != 0 then unicode::lower(d.cp) else d.cp
-        set hit = (d.n == rest.len()) and (code == cp)
-    }
-    if hit then set f.used = true
-    return hit
+    let want = (if ctrl then MOD_CTRL else 0) | (if alt then MOD_ALT else 0) | (if shift then MOD_SHIFT else 0)
+    if (code != code_of(k)) or (mods != want) then return false
+    set f.used = true
+    return true
 }
 
 // The text a key event types, not taken by a widget: a code point with no ctrl or alt. Then it is taken.
@@ -854,28 +951,105 @@ pub fn cursor(f: *mut Frame, x: int, y: int) {
     set f.cursor_y = clamp(y, 0, f.t.h - 1)
 }
 
-fn named_key(s: Str) -> ?u32 {
-    if s == "enter" then return some(KEY_ENTER)
-    if s == "tab" then return some(KEY_TAB)
-    if s == "backspace" then return some(KEY_BACKSPACE)
-    if s == "esc" then return some(KEY_ESC)
-    if s == "space" then return some(32)
-    if s == "up" then return some(KEY_UP)
-    if s == "down" then return some(KEY_DOWN)
-    if s == "left" then return some(KEY_LEFT)
-    if s == "right" then return some(KEY_RIGHT)
-    if s == "home" then return some(KEY_HOME)
-    if s == "end" then return some(KEY_END)
-    if s == "pgup" then return some(KEY_PGUP)
-    if s == "pgdown" then return some(KEY_PGDOWN)
-    if s == "insert" then return some(KEY_INSERT)
-    if s == "delete" then return some(KEY_DELETE)
-    if (s.len() >= 2) and (s[0] == c'f') {
-        if let n = s.slice(1, s.len()).parse_int() {
-            if (n >= 1) and (n <= 12) then return some(KEY_F1 + u32(n - 1))
-        }
+// the code a key's event has
+fn code_of(k: Key) -> u32 {
+    return if k as Key.{
+        Enter       then KEY_ENTER
+        Tab         then KEY_TAB
+        Backspace   then KEY_BACKSPACE
+        Esc         then KEY_ESC
+        Space       then 32
+        Up          then KEY_UP
+        Down        then KEY_DOWN
+        Left        then KEY_LEFT
+        Right       then KEY_RIGHT
+        Home        then KEY_HOME
+        End         then KEY_END
+        PageUp      then KEY_PGUP
+        PageDown    then KEY_PGDOWN
+        Insert      then KEY_INSERT
+        Delete      then KEY_DELETE
+        F1          then KEY_F1
+        F2          then KEY_F1 + 1
+        F3          then KEY_F1 + 2
+        F4          then KEY_F1 + 3
+        F5          then KEY_F1 + 4
+        F6          then KEY_F1 + 5
+        F7          then KEY_F1 + 6
+        F8          then KEY_F1 + 7
+        F9          then KEY_F1 + 8
+        F10         then KEY_F1 + 9
+        F11         then KEY_F1 + 10
+        F12         then KEY_F1 + 11
+        A           then 97
+        B           then 98
+        C           then 99
+        D           then 100
+        E           then 101
+        F           then 102
+        G           then 103
+        H           then 104
+        I           then 105
+        J           then 106
+        K           then 107
+        L           then 108
+        M           then 109
+        N           then 110
+        O           then 111
+        P           then 112
+        Q           then 113
+        R           then 114
+        S           then 115
+        T           then 116
+        U           then 117
+        V           then 118
+        W           then 119
+        X           then 120
+        Y           then 121
+        Z           then 122
+        Digit0      then 48
+        Digit1      then 49
+        Digit2      then 50
+        Digit3      then 51
+        Digit4      then 52
+        Digit5      then 53
+        Digit6      then 54
+        Digit7      then 55
+        Digit8      then 56
+        Digit9      then 57
+        Bang        then 33
+        DoubleQuote then 34
+        Hash        then 35
+        Dollar      then 36
+        Percent     then 37
+        Amp         then 38
+        Quote       then 39
+        LParen      then 40
+        RParen      then 41
+        Star        then 42
+        Plus        then 43
+        Comma       then 44
+        Minus       then 45
+        Period      then 46
+        Slash       then 47
+        Colon       then 58
+        Semicolon   then 59
+        Less        then 60
+        Equals      then 61
+        Greater     then 62
+        Question    then 63
+        At          then 64
+        LBracket    then 91
+        Backslash   then 92
+        RBracket    then 93
+        Caret       then 94
+        Underscore  then 95
+        Backtick    then 96
+        LBrace      then 123
+        Pipe        then 124
+        RBrace      then 125
+        Tilde       then 126
     }
-    return none
 }
 
 // ---- cells ----
@@ -1184,19 +1358,19 @@ fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, st: *mut L
     let shown = max(r.h - head, 1)
     let mut hit = false
     if focused {
-        if pressed(mut f, "up") or pressed(mut f, "k") {
+        if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
             set st.sel -= 1
-        } else if pressed(mut f, "down") or pressed(mut f, "j") {
+        } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
             set st.sel += 1
-        } else if pressed(mut f, "home") {
+        } else if pressed(mut f, Key.Home) {
             set st.sel = 0
-        } else if pressed(mut f, "end") {
+        } else if pressed(mut f, Key.End) {
             set st.sel = n - 1
-        } else if pressed(mut f, "pgup") {
+        } else if pressed(mut f, Key.PageUp) {
             set st.sel -= shown
-        } else if pressed(mut f, "pgdown") {
+        } else if pressed(mut f, Key.PageDown) {
             set st.sel += shown
-        } else if pressed(mut f, "enter") {
+        } else if pressed(mut f, Key.Enter) {
             set hit = n > 0
         }
     }
@@ -1253,28 +1427,28 @@ pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
     if let cp = typed(mut f) {
         let b = utf8::to_str(cp)
         set t.edit_at = splice(mut s, t.edit_at, t.edit_at, b)
-    } else if pressed(mut f, "enter") {
+    } else if pressed(mut f, Key.Enter) {
         set hit = true
-    } else if pressed(mut f, "backspace") {
+    } else if pressed(mut f, Key.Backspace) {
         if t.edit_at > 0 {
             let from = utf8::decode_last(text, t.edit_at)
             set t.edit_at = splice(mut s, t.edit_at - from.n, t.edit_at, "")
         }
-    } else if pressed(mut f, "delete") or pressed(mut f, "ctrl+d") {
+    } else if pressed(mut f, Key.Delete) or pressed(mut f, Key.D, ctrl = true) {
         if t.edit_at < text.len() then splice(mut s, t.edit_at, t.edit_at + utf8::decode(text, t.edit_at).n, "")
-    } else if pressed(mut f, "left") or pressed(mut f, "ctrl+b") {
+    } else if pressed(mut f, Key.Left) or pressed(mut f, Key.B, ctrl = true) {
         if t.edit_at > 0 then set t.edit_at -= utf8::decode_last(text, t.edit_at).n
-    } else if pressed(mut f, "right") or pressed(mut f, "ctrl+f") {
+    } else if pressed(mut f, Key.Right) or pressed(mut f, Key.F, ctrl = true) {
         if t.edit_at < text.len() then set t.edit_at += utf8::decode(text, t.edit_at).n
-    } else if pressed(mut f, "home") or pressed(mut f, "ctrl+a") {
+    } else if pressed(mut f, Key.Home) or pressed(mut f, Key.A, ctrl = true) {
         set t.edit_at = 0
-    } else if pressed(mut f, "end") or pressed(mut f, "ctrl+e") {
+    } else if pressed(mut f, Key.End) or pressed(mut f, Key.E, ctrl = true) {
         set t.edit_at = text.len()
-    } else if pressed(mut f, "ctrl+u") {
+    } else if pressed(mut f, Key.U, ctrl = true) {
         set t.edit_at = splice(mut s, 0, t.edit_at, "")
-    } else if pressed(mut f, "ctrl+k") {
+    } else if pressed(mut f, Key.K, ctrl = true) {
         splice(mut s, t.edit_at, text.len(), "")
-    } else if pressed(mut f, "ctrl+w") or pressed(mut f, "alt+backspace") {
+    } else if pressed(mut f, Key.W, ctrl = true) or pressed(mut f, Key.Backspace, alt = true) {
         let mut from = t.edit_at
         while (from > 0) and (text[from - 1] == c' ') { set from -= 1 }
         while (from > 0) and (text[from - 1] != c' ') { set from -= 1 }
@@ -1322,7 +1496,7 @@ fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
 // label in r, reversed while focused. True when clicked, or on enter or space while focused.
 pub fn button(f: *mut Frame, r: Rect, label: Str) -> bool {
     let focused = focusable(mut f, r)
-    let hit = clicked(mut f, r) or (focused and (pressed(mut f, "enter") or pressed(mut f, "space")))
+    let hit = clicked(mut f, r) or (focused and (pressed(mut f, Key.Enter) or pressed(mut f, Key.Space)))
     let st = if focused then style().reverse().bold() else style().bold()
     fill(mut f, r, st)
     let w = str_width(label)
@@ -1333,7 +1507,7 @@ pub fn button(f: *mut Frame, r: Rect, label: Str) -> bool {
 // [x] label, flipping v when clicked, or on enter or space while focused. True when it flipped.
 pub fn checkbox(f: *mut Frame, r: Rect, label: Str, v: *mut bool) -> bool {
     let focused = focusable(mut f, r)
-    let hit = clicked(mut f, r) or (focused and (pressed(mut f, "enter") or pressed(mut f, "space")))
+    let hit = clicked(mut f, r) or (focused and (pressed(mut f, Key.Enter) or pressed(mut f, Key.Space)))
     if hit then set *v = not *v
     let st = if focused then style().reverse() else style()
     let x = put_in(mut f, r.x, r.y, if *v then "[x] " else "[ ] ", st, r)
@@ -1346,9 +1520,9 @@ pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
     let focused = focusable(mut f, r)
     let was = *sel
     if focused {
-        if pressed(mut f, "left") {
+        if pressed(mut f, Key.Left) {
             set *sel -= 1
-        } else if pressed(mut f, "right") {
+        } else if pressed(mut f, Key.Right) {
             set *sel += 1
         }
     }
