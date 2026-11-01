@@ -1,0 +1,1393 @@
+// tui: terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets. `import "std/tui"`.
+//
+//     let own t = tui::open() orelse e { return err(e) }
+//     let mut st = tui::ListState(sel = 0, top = 0)
+//     loop {
+//         let mut f = tui::frame(&mut t)                // waits for a key, a click or a resize
+//         let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1)])
+//         tui::text(&mut f, r[0], "q quits", st = tui::style().bold())
+//         if tui::list(&mut f, r[1], names, &mut st) { open(names[st.sel]) }   // enter on an item
+//         if tui::pressed(&mut f, "q") or tui::pressed(&mut f, "ctrl+c") then break
+//         tui::show(&mut f)                             // writes only the cells that changed
+//     }
+//     tui::close(own t)
+//
+// Every frame draws the whole screen again, from the program's own state: nothing is kept between frames but
+// that state, the focus and the cursor of the focused input. A frame carries the one event that woke it, and the
+// widgets read it as they are drawn: list moves its selection, input edits its String, button says it was pressed.
+// A widget that used the event marks it, so tui::pressed(&mut f, "q") after an input that took the q is false.
+// Check the program's own keys after the widgets.
+//
+// Focus goes to widgets in the order they are drawn: tab and shift+tab move it, a click gives it. The first one
+// has it at the start. A program whose widgets come and go keeps that order stable, or focus moves with them.
+//
+// A frame allocates in the current arena (rows, cols, wrapped text), so a long-running loop puts its body in an
+// `arena { }`. The cell buffers are outside every arena, so frames and resizes cost no arena memory.
+//
+// While the UI is up stderr goes to a held file, shown after close, a panic's message included: exit, panics
+// too, restores the terminal. On Windows a panic ends the process without that, and the console keeps its mode.
+// Cells hold one code point: combining marks are dropped, and widths come from a table of the wide ranges
+// (East Asian wide, emoji), so a grapheme of several code points can come out wrong.
+//
+// headless(w, h) is a terminal with no screen, for tests: feed(t, bytes) queues input, dump(t) is the screen's
+// text, and output(t) is what the last show would have written.
+
+import "std/os"
+import "std/unicode"
+import "std/utf8"
+
+// What open returns when the terminal cannot take a UI: not a terminal, no raw mode, wasm. why says which.
+pub error NoTerminal { why: Str }
+
+// ---- keys and events ----
+
+// Bits of a key's or a click's mods.
+pub static MOD_SHIFT = 1
+pub static MOD_ALT   = 2
+pub static MOD_CTRL  = 4
+
+// A key's code is its code point for text ('a' is 97, 'A' 65, shift is in the case), the control code for these four,
+// and a number past Unicode for the rest. ctrl+a is 'a' with MOD_CTRL.
+pub static KEY_TAB: u32       = 9
+pub static KEY_ENTER: u32     = 13
+pub static KEY_ESC: u32       = 27
+pub static KEY_BACKSPACE: u32 = 127
+pub static KEY_UP: u32        = 0x110001
+pub static KEY_DOWN: u32      = 0x110002
+pub static KEY_LEFT: u32      = 0x110003
+pub static KEY_RIGHT: u32     = 0x110004
+pub static KEY_HOME: u32      = 0x110005
+pub static KEY_END: u32       = 0x110006
+pub static KEY_PGUP: u32      = 0x110007
+pub static KEY_PGDOWN: u32    = 0x110008
+pub static KEY_INSERT: u32    = 0x110009
+pub static KEY_DELETE: u32    = 0x11000A
+// KEY_F1 + n - 1 is Fn, up to F12
+pub static KEY_F1: u32 = 0x110011
+
+pub union MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
+
+pub union Event {
+    // a key; mods has MOD_SHIFT, MOD_ALT, MOD_CTRL
+    Key { code: u32, mods: int },
+    // x and y are cells from the top left, 0-based; button: 0 left, 1 middle, 2 right
+    Mouse { kind: MouseKind, button: int, x: int, y: int, mods: int },
+    // the screen's new size in cells
+    Resize { w: int, h: int },
+    // pasted text, as one event; valid until the next frame
+    Paste: Str,
+}
+
+// ---- styles ----
+
+// Colors: DEFAULT keeps what the cell has, RESET is the terminal's own color, then the 16 named ones,
+// color(n) for the 256-color palette and rgb for 24-bit.
+pub static DEFAULT: u32        = 0
+pub static BLACK: u32          = 1
+pub static RED: u32            = 2
+pub static GREEN: u32          = 3
+pub static YELLOW: u32         = 4
+pub static BLUE: u32           = 5
+pub static MAGENTA: u32        = 6
+pub static CYAN: u32           = 7
+pub static WHITE: u32          = 8
+pub static GRAY: u32           = 9
+pub static BRIGHT_RED: u32     = 10
+pub static BRIGHT_GREEN: u32   = 11
+pub static BRIGHT_YELLOW: u32  = 12
+pub static BRIGHT_BLUE: u32    = 13
+pub static BRIGHT_MAGENTA: u32 = 14
+pub static BRIGHT_CYAN: u32    = 15
+pub static BRIGHT_WHITE: u32   = 16
+pub static RESET: u32          = 0x2000000
+
+// Attribute bits
+pub static BOLD: u32      = 1
+pub static DIM: u32       = 2
+pub static ITALIC: u32    = 4
+pub static UNDERLINE: u32 = 8
+pub static REVERSE: u32   = 16
+pub static STRIKE: u32    = 32
+
+static RGB: u32 = 0x1000000
+
+// How a cell looks. fg and bg DEFAULT leave the cell's color as it is, so text keeps the background it is drawn on.
+// attrs replace the cell's.
+pub struct Style { pub fg: u32, pub bg: u32, pub attrs: u32 }
+
+// The plain style: colors kept, no attributes. Chain on it: tui::style().fg(tui::RED).bold().
+pub fn style() -> Style { return Style(fg = DEFAULT, bg = DEFAULT, attrs = 0) }
+
+// Color n of the 256-color palette; 0 to 15 are BLACK to BRIGHT_WHITE.
+pub fn color(n: int) -> u32 { return u32(clamp(n, 0, 255) + 1) }
+
+// A 24-bit color.
+pub fn rgb(r: int, g: int, b: int) -> u32 {
+    return RGB | (u32(clamp(r, 0, 255)) << 16) | (u32(clamp(g, 0, 255)) << 8) | u32(clamp(b, 0, 255))
+}
+
+pub fn fg(s: Style, c: u32) -> Style { return Style(fg = c, bg = s.bg, attrs = s.attrs) }
+
+pub fn bg(s: Style, c: u32) -> Style { return Style(fg = s.fg, bg = c, attrs = s.attrs) }
+
+pub fn bold(s: Style) -> Style { return with(s, BOLD) }
+
+pub fn dim(s: Style) -> Style { return with(s, DIM) }
+
+pub fn italic(s: Style) -> Style { return with(s, ITALIC) }
+
+pub fn underline(s: Style) -> Style { return with(s, UNDERLINE) }
+
+pub fn reverse(s: Style) -> Style { return with(s, REVERSE) }
+
+pub fn strike(s: Style) -> Style { return with(s, STRIKE) }
+
+fn with(s: Style, a: u32) -> Style { return Style(fg = s.fg, bg = s.bg, attrs = s.attrs | a) }
+
+// ---- layout ----
+
+pub struct Rect { pub x: int, pub y: int, pub w: int, pub h: int }
+
+// One part of rows or cols: Len cells, Percent of the room, at least Min cells and a share of what is left like
+// Fill(1), or Fill(weight) of what is left after the others.
+pub union Size { Len: int, Percent: int, Min: int, Fill: int }
+
+pub union Align { Left, Center, Right }
+
+// r cut into rows top to bottom, one per size, with gap empty rows between. When the sizes ask for more than
+// there is, the last ones shrink.
+pub fn rows(r: Rect, sizes: *[Size], gap: int = 0) -> Array(Rect) { return split(r, sizes, gap, true) }
+
+// r cut into columns left to right, as rows.
+pub fn cols(r: Rect, sizes: *[Size], gap: int = 0) -> Array(Rect) { return split(r, sizes, gap, false) }
+
+// r with n cells taken off each side.
+pub fn inset(r: Rect, n: int) -> Rect {
+    return Rect(x = r.x + n, y = r.y + n, w = max(r.w - (2 * n), 0), h = max(r.h - (2 * n), 0))
+}
+
+// A w by h rect in the middle of r, cut to r.
+pub fn center(r: Rect, w: int, h: int) -> Rect {
+    let cw = min(w, r.w)
+    let ch = min(h, r.h)
+    return Rect(x = r.x + ((r.w - cw) / 2), y = r.y + ((r.h - ch) / 2), w = cw, h = ch)
+}
+
+// Is the cell x, y in r?
+pub fn contains(r: Rect, x: int, y: int) -> bool {
+    return (x >= r.x) and (y >= r.y) and (x < (r.x + r.w)) and (y < (r.y + r.h))
+}
+
+fn split(r: Rect, sizes: *[Size], gap: int, vertical: bool) -> Array(Rect) {
+    let n = len(sizes)
+    let mut out = Array(Rect).with_cap(n)
+    if n == 0 then return out
+    let extent = if vertical then r.h else r.w
+    let total = max(extent - (gap * (n - 1)), 0)
+    let mut lens = Array(int).with_len(n)
+    let mut used = 0
+    let mut weights = 0
+    for i, s in sizes {
+        if s as Size.{
+            Len     then set lens[i] = max(s.value, 0)
+            Percent then set lens[i] = (total * clamp(s.value, 0, 100)) / 100
+            Min     then set lens[i] = max(s.value, 0)
+            Fill    then set lens[i] = 0
+        }
+        set used += lens[i]
+        set weights += share(s)
+    }
+    let mut rest = total - used
+    if (rest > 0) and (weights > 0) {
+        let mut left = rest
+        let mut last = -1
+        for i, s in sizes {
+            let w = share(s)
+            if w > 0 {
+                let part = (rest * w) / weights
+                set lens[i] += part
+                set left -= part
+                set last = i
+            }
+        }
+        set lens[last] += left
+    }
+    // asked for more than there is: the last ones give it back
+    let mut over = used - total
+    let mut i = n - 1
+    while (over > 0) and (i >= 0) {
+        let take = min(over, lens[i])
+        set lens[i] -= take
+        set over -= take
+        set i -= 1
+    }
+    let mut at = if vertical then r.y else r.x
+    for k in 0..n {
+        if vertical {
+            push(&mut out, Rect(x = r.x, y = at, w = r.w, h = lens[k]))
+        } else {
+            push(&mut out, Rect(x = at, y = r.y, w = lens[k], h = r.h))
+        }
+        set at += lens[k] + gap
+    }
+    return out
+}
+
+// the weight of a size in what is left over
+fn share(s: Size) -> int {
+    if s as Size.Fill { return max(s.value, 1) }
+    if s as Size.Min { return 1 }
+    return 0
+}
+
+// ---- the terminal ----
+
+// One cell of the screen. ch is a code point; WIDE_REST marks the right half of a wide one.
+struct Cell { ch: u32, fg: u32, bg: u32, attrs: u32 }
+
+static WIDE_REST: u32 = 0xFFFFFFFF
+static OUT_CAP        = 65536
+static IN_CAP         = 65536
+
+struct Size2 { w: int, h: int }
+
+// The screen and its input. Own: it ends with close, which gives the terminal back as it was.
+pub own struct Terminal {
+    real: bool,
+    w:    int,
+    h:    int,
+    // what the screen shows, and the frame being drawn
+    front: Array(Cell),
+    back:  Array(Cell),
+    // bytes for the screen, written out when full and at the end of show
+    out:   Array(u8),
+    out_n: int,
+    // input bytes not yet made into events: in[in_at..in_end]
+    input:   Array(u8),
+    in_at:   int,
+    in_end:  int,
+    color:   bool,
+    started: bool,
+    // the screen's content is unknown: show writes every cell
+    redraw:    bool,
+    cursor_on: bool,
+    // the focused widget, and how many could take focus last frame
+    focus:      int,
+    focusables: int,
+    // the focused input: its id, the cursor's byte, the first byte shown
+    edit_id:   int,
+    edit_at:   int,
+    edit_from: int,
+}
+
+// One frame: draw into it with the widgets, then show it. event is what woke it: none on the first frame and
+// when frame's wait ran out.
+pub struct Frame {
+    t: *mut Terminal,
+    // the whole screen
+    pub area:  Rect,
+    pub event: ?Event,
+    // a widget took the event
+    used: bool,
+    // the next widget's id: they count up in drawing order
+    ids:      int,
+    cursor_x: int,
+    cursor_y: int,
+}
+
+// Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
+// Fails when stdin or stdout is not a terminal.
+pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
+    if let why = sys_open(mouse) { return err(NoTerminal(why = why)) }
+    let s = sys_size()
+    let own t = make(s.w, s.h, true)
+    set t.color = wants_color()
+    return ok(own t)
+}
+
+// A terminal with no screen, w by h cells: frames never wait, input comes from feed.
+pub fn headless(w: int, h: int) -> Terminal { return make(max(w, 1), max(h, 1), false) }
+
+// Gives the terminal back: the screen as it was, the cursor, cooked input, what stderr held meanwhile.
+pub fn close(own t: Terminal) {
+    if t.real then sys_close()
+    sys_free(#cast(*u8, t.front.ptr()))
+    sys_free(#cast(*u8, t.back.ptr()))
+    sys_free(t.out.ptr())
+    sys_free(t.input.ptr())
+    #unsafe forget(own t)
+}
+
+fn make(w: int, h: int, real: bool) -> Terminal {
+    return Terminal(
+        real       = real,
+        w          = w,
+        h          = h,
+        front      = cells(w * h),
+        back       = cells(w * h),
+        out        = bytes(OUT_CAP),
+        out_n      = 0,
+        input      = bytes(IN_CAP),
+        in_at      = 0,
+        in_end     = 0,
+        color      = true,
+        started    = false,
+        redraw     = true,
+        cursor_on  = false,
+        focus      = 0,
+        focusables = 0,
+        edit_id    = -1,
+        edit_at    = 0,
+        edit_from  = 0,
+    )
+}
+
+// n cells outside every arena, blank
+fn cells(n: int) -> Array(Cell) {
+    let p = #cast(*Cell, sys_alloc(max(n, 1) * #sizeof(Cell)))
+    let mut a = #unsafe Array(Cell).from_ptr(p, max(n, 1))
+    for mut c in &mut a { set c.ch = 32 }
+    return a
+}
+
+fn bytes(n: int) -> Array(u8) { return #unsafe Array(u8).from_ptr(sys_alloc(n), n) }
+
+fn wants_color() -> bool {
+    if let v = os::getenv("NO_COLOR") { if v.len() > 0 then return false }
+    if let v = os::getenv("TERM") { if v == "dumb" then return false }
+    return true
+}
+
+fn resize(t: *mut Terminal, w: int, h: int) {
+    sys_free(#cast(*u8, t.front.ptr()))
+    sys_free(#cast(*u8, t.back.ptr()))
+    set t.w = max(w, 1)
+    set t.h = max(h, 1)
+    set t.front = cells(t.w * t.h)
+    set t.back = cells(t.w * t.h)
+    set t.redraw = true
+}
+
+// The next frame, blank. The first one comes at once; the others wait for an event, for wait seconds at most when
+// it is not negative (0.05 for an animation, 0 never waits). Tab and shift+tab move the focus here.
+pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
+    let mut ev: ?Event = none
+    if t.started {
+        set ev = next_event(mut t, wait)
+    } else {
+        set t.started = true
+    }
+    for mut c in &mut t.back { set *c = Cell(ch = 32, fg = 0, bg = 0, attrs = 0) }
+    let mut f = Frame(
+        t        = t,
+        area     = Rect(x = 0, y = 0, w = t.w, h = t.h),
+        event    = ev,
+        used     = false,
+        ids      = 0,
+        cursor_x = -1,
+        cursor_y = -1,
+    )
+    if t.focusables > 0 {
+        if pressed(&mut f, "tab") {
+            set t.focus = (t.focus + 1) % t.focusables
+        } else if pressed(&mut f, "shift+tab") {
+            set t.focus = ((t.focus + t.focusables) - 1) % t.focusables
+        }
+    }
+    return f
+}
+
+// Puts the frame on the screen: the cells that differ from the screen's, the cursor where an input put it.
+pub fn show(f: *mut Frame) {
+    let mut t = f.t
+    set t.focusables = f.ids
+    if t.focus >= f.ids then set t.focus = max(f.ids - 1, 0)
+    set t.out_n = 0
+    if t.redraw then emit(mut t, "\x1b[0m\x1b[2J")
+    let mut cx = -1
+    let mut cy = -1
+    let mut cur = Cell(ch = 0, fg = 0, bg = 0, attrs = 0)
+    let mut styled = false
+    for y in 0..t.h {
+        for x in 0..t.w {
+            let i = (y * t.w) + x
+            let c = t.back[i]
+            if c.ch == WIDE_REST then continue
+            if (not t.redraw) and same(c, t.front[i]) then continue
+            if (cy != y) or (cx != x) {
+                move_to(mut t, x, y)
+                set cy = y
+            }
+            if (not styled) or (c.fg != cur.fg) or (c.bg != cur.bg) or (c.attrs != cur.attrs) {
+                sgr(mut t, c)
+                set cur = c
+                set styled = true
+            }
+            put_cp(mut t, c.ch)
+            set cx = x + width(c.ch)
+        }
+    }
+    if styled then emit(mut t, "\x1b[0m")
+    if f.cursor_x >= 0 {
+        move_to(mut t, f.cursor_x, f.cursor_y)
+        if not t.cursor_on then emit(mut t, "\x1b[?25h")
+        set t.cursor_on = true
+    } else if t.cursor_on {
+        emit(mut t, "\x1b[?25l")
+        set t.cursor_on = false
+    }
+    flush(mut t)
+    let shown = t.back
+    set t.back = t.front
+    set t.front = shown
+    set t.redraw = false
+}
+
+// Draws every cell again at the next show, for a screen something else wrote on.
+pub fn redraw(t: *mut Terminal) { set t.redraw = true }
+
+fn same(a: Cell, b: Cell) -> bool {
+    return (a.ch == b.ch) and (a.fg == b.fg) and (a.bg == b.bg) and (a.attrs == b.attrs)
+}
+
+fn move_to(t: *mut Terminal, x: int, y: int) {
+    emit(mut t, "\x1b[")
+    emit_int(mut t, y + 1)
+    emit_byte(mut t, c';')
+    emit_int(mut t, x + 1)
+    emit_byte(mut t, c'H')
+}
+
+fn sgr(t: *mut Terminal, c: Cell) {
+    emit(mut t, "\x1b[0")
+    let names = [BOLD, DIM, ITALIC, UNDERLINE, REVERSE, STRIKE]
+    let codes = [1, 2, 3, 4, 7, 9]
+    for i, a in names {
+        if (c.attrs & a) != 0 {
+            emit_byte(mut t, c';')
+            emit_int(mut t, codes[i])
+        }
+    }
+    if t.color {
+        sgr_color(mut t, c.fg, 30)
+        sgr_color(mut t, c.bg, 40)
+    }
+    emit_byte(mut t, c'm')
+}
+
+// base 30 for the foreground, 40 for the background
+fn sgr_color(t: *mut Terminal, c: u32, base: int) {
+    if (c == 0) or (c == RESET) then return
+    emit_byte(mut t, c';')
+    if (c & RGB) != 0 {
+        emit_int(mut t, base + 8)
+        emit(mut t, ";2;")
+        emit_int(mut t, int((c >> 16) & 255))
+        emit_byte(mut t, c';')
+        emit_int(mut t, int((c >> 8) & 255))
+        emit_byte(mut t, c';')
+        emit_int(mut t, int(c & 255))
+        return
+    }
+    let n = int(c) - 1
+    if n < 8 {
+        emit_int(mut t, base + n)
+    } else if n < 16 {
+        emit_int(mut t, base + 60 + (n - 8))
+    } else {
+        emit_int(mut t, base + 8)
+        emit(mut t, ";5;")
+        emit_int(mut t, n)
+    }
+}
+
+fn put_cp(t: *mut Terminal, cp: u32) {
+    if t.out_n > (OUT_CAP - 8) then flush(mut t)
+    set t.out_n += utf8::encode_at(&mut t.out, t.out_n, cp)
+}
+
+fn emit(t: *mut Terminal, s: Str) { for b in s { emit_byte(mut t, b) } }
+
+fn emit_byte(t: *mut Terminal, b: u8) {
+    if t.out_n == OUT_CAP then flush(mut t)
+    set t.out[t.out_n] = b
+    set t.out_n += 1
+}
+
+fn emit_int(t: *mut Terminal, n: int) {
+    if n >= 10 then emit_int(mut t, n / 10)
+    emit_byte(mut t, u8(48 + (n % 10)))
+}
+
+// A real terminal gets the bytes; a headless one keeps them for output, until show starts again.
+fn flush(t: *mut Terminal) {
+    if not t.real {
+        if t.out_n == OUT_CAP then set t.out_n = 0
+        return
+    }
+    if t.out_n > 0 then sys_write(t.out.ptr(), t.out_n)
+    set t.out_n = 0
+}
+
+// ---- input ----
+
+// Queues input on a headless terminal, as the terminal would send it: "q", "\x1b[A" for up, "\r" for enter.
+pub fn feed(t: *mut Terminal, b: Str) {
+    compact(mut t)
+    let n = min(b.len(), IN_CAP - t.in_end)
+    for i in 0..n { set t.input[t.in_end + i] = b[i] }
+    set t.in_end += n
+}
+
+fn compact(t: *mut Terminal) {
+    if t.in_at == 0 then return
+    let n = t.in_end - t.in_at
+    if n > 0 then #unsafe mem::copy(&mut t.input[0], &t.input[t.in_at], n)
+    set t.in_at = 0
+    set t.in_end = n
+}
+
+// more input bytes, waiting ms at most (-1 for ever): their count, 0 for none in time, -1 when input is gone
+fn read_more(t: *mut Terminal, ms: int) -> int {
+    compact(mut t)
+    if t.in_end == IN_CAP then return 0
+    let n = sys_read(&mut t.input[t.in_end], IN_CAP - t.in_end, ms)
+    if n > 0 then set t.in_end += n
+    return n
+}
+
+fn next_event(t: *mut Terminal, wait: f64) -> ?Event {
+    let deadline = if wait < 0.0 then -1.0 else os::now() + wait
+    loop {
+        if t.real {
+            let s = sys_size()
+            if (s.w != t.w) or (s.h != t.h) {
+                resize(mut t, s.w, s.h)
+                return some(Event.Resize(w = t.w, h = t.h))
+            }
+        }
+        if t.in_at < t.in_end {
+            let mut p = parse(t.input.slice(t.in_at, t.in_end), false)
+            // a sequence cut short: the rest comes soon, or it is all there is (esc alone)
+            if p.n == 0 {
+                if (not t.real) or ((read_more(mut t, 30)) <= 0) then set p = parse(
+                    t.input.slice(t.in_at, t.in_end),
+                    true,
+                )
+            }
+            if p.n > 0 {
+                set t.in_at += p.n
+                if let e = p.ev { return some(e) }
+            }
+            continue
+        }
+        if not t.real then return none
+        let mut ms = -1
+        if deadline >= 0.0 {
+            set ms = int((deadline - os::now()) * 1000.0)
+            if ms <= 0 then return none
+        }
+        let n = read_more(mut t, ms)
+        // input is gone: nothing will come, so do not spin
+        if n < 0 {
+            os::sleep(if wait >= 0.0 then wait else 0.1)
+            return none
+        }
+    }
+}
+
+// n bytes of the input made ev; n 0: the bytes are a cut sequence, more must come. ev none: bytes to skip.
+struct Parsed { n: int, ev: ?Event }
+
+fn key(n: int, code: u32, mods: int) -> Parsed { return Parsed(n = n, ev = some(Event.Key(code = code, mods = mods))) }
+
+fn skip(n: int) -> Parsed { return Parsed(n = n, ev = none) }
+
+// One event from the start of b. With last, nothing more is coming, so a cut sequence is taken as it is.
+fn parse(b: *[u8], last: bool) -> Parsed {
+    let c = b[0]
+    if c == 0x1b {
+        if len(b) == 1 then return if last then key(1, KEY_ESC, 0) else Parsed(n = 0, ev = none)
+        let d = b[1]
+        if d == c'[' { return csi(b, last) }
+        if d == c'O' {
+            if len(b) < 3 then return if last then key(2, u32(c'O'), MOD_ALT) else Parsed(n = 0, ev = none)
+            let k = final_key(b[2])
+            if k == 0 then return skip(3)
+            return key(3, k, 0)
+        }
+        // alt and a key: esc before it
+        let p = parse(b.slice(1, len(b)), last)
+        if p.n == 0 then return p
+        if let e = p.ev {
+            if e as Event.Key { return key(p.n + 1, e.code, e.mods | MOD_ALT) }
+        }
+        return skip(1)
+    }
+    if (c == 13) or (c == 10) then return key(1, KEY_ENTER, 0)
+    if c == 9 then return key(1, KEY_TAB, 0)
+    if (c == 127) or (c == 8) then return key(1, KEY_BACKSPACE, 0)
+    if c == 0 then return key(1, 32, MOD_CTRL)
+    if c < 27 then return key(1, u32(c) + 96, MOD_CTRL)
+    if c < 32 then return key(1, u32(c) + 64, MOD_CTRL)
+    // text: one code point, its bytes all there
+    let need = if c < 0x80 then 1 else if c < 0xE0 then 2 else if c < 0xF0 then 3 else 4
+    if len(b) < need {
+        if not last then return Parsed(n = 0, ev = none)
+        return skip(len(b))
+    }
+    let d = utf8::decode(Str.from_bytes(b.slice(0, need)), 0)
+    return key(max(d.n, 1), d.cp, 0)
+}
+
+// esc [ params final: keys, SGR mouse, paste
+fn csi(b: *[u8], last: bool) -> Parsed {
+    let mut i = 2
+    while (i < len(b)) and ((b[i] < 0x40) or (b[i] > 0x7E)) { set i += 1 }
+    if i == len(b) {
+        if last then return key(2, u32(c'['), MOD_ALT)
+        return Parsed(n = 0, ev = none)
+    }
+    let fin = b[i]
+    let n = i + 1
+    if (b[2] == c'<') and ((fin == c'M') or (fin == c'm')) { return mouse(b, 3, i, fin == c'm') }
+    // up to three numbers split by ; (and : for kitty's sub-parameters)
+    let mut p = [3]int(fill = -1)
+    let mut k = 0
+    for j in 2..i {
+        let ch = b[j]
+        if (ch >= c'0') and (ch <= c'9') {
+            if k < 3 { set p[k] = (if p[k] < 0 then 0 else p[k] * 10) + int(ch - c'0') }
+        } else if (ch == c';') or (ch == c':') {
+            set k += 1
+        }
+    }
+    let mods = if p[1] >= 2 then mods_of(p[1]) else 0
+    if fin == c'~' {
+        if p[0] == 200 { return paste(b, n, last) }
+        let code = if (p[0] == 1) or (p[0] == 7) then KEY_HOME else tilde_key(p[0])
+        if code == 0 then return skip(n)
+        return key(n, code, mods)
+    }
+    if fin == c'u' {
+        if p[0] < 0 then return skip(n)
+        let code = if p[0] == 13 then KEY_ENTER
+            else if p[0] == 9 then KEY_TAB
+            else if p[0] == 127 then KEY_BACKSPACE
+            else u32(p[0])
+        return key(n, code, mods)
+    }
+    if fin == c'Z' then return key(n, KEY_TAB, MOD_SHIFT)
+    let code = final_key(fin)
+    if code == 0 then return skip(n)
+    return key(n, code, mods)
+}
+
+// xterm's modifier parameter: 1 + shift 1, alt 2, ctrl 4, meta 8 (taken as alt)
+fn mods_of(p: int) -> int {
+    let m = p - 1
+    return (m & 7) | (if (m & 8) != 0 then MOD_ALT else 0)
+}
+
+fn final_key(fin: u8) -> u32 {
+    if fin == c'A' then return KEY_UP
+    if fin == c'B' then return KEY_DOWN
+    if fin == c'C' then return KEY_RIGHT
+    if fin == c'D' then return KEY_LEFT
+    if fin == c'H' then return KEY_HOME
+    if fin == c'F' then return KEY_END
+    if (fin >= c'P') and (fin <= c'S') then return KEY_F1 + u32(fin - c'P')
+    return 0
+}
+
+fn tilde_key(n: int) -> u32 {
+    if n == 2 then return KEY_INSERT
+    if n == 3 then return KEY_DELETE
+    if (n == 4) or (n == 8) then return KEY_END
+    if n == 5 then return KEY_PGUP
+    if n == 6 then return KEY_PGDOWN
+    if (n >= 11) and (n <= 15) then return KEY_F1 + u32(n - 11)
+    if (n >= 17) and (n <= 21) then return KEY_F1 + 5 + u32(n - 17)
+    if (n >= 23) and (n <= 24) then return KEY_F1 + 10 + u32(n - 23)
+    return 0
+}
+
+// esc [ < button ; x ; y M (press) or m (release)
+fn mouse(b: *[u8], from: int, fin: int, up: bool) -> Parsed {
+    let mut p = [3]int(fill = 0)
+    let mut k = 0
+    for j in from..fin {
+        let ch = b[j]
+        if (ch >= c'0') and (ch <= c'9') {
+            if k < 3 { set p[k] = (p[k] * 10) + int(ch - c'0') }
+        } else if ch == c';' {
+            set k += 1
+        }
+    }
+    let code = p[0]
+    let mods = (if (code & 4) != 0 then MOD_SHIFT else 0) |
+        (if (code & 8) != 0 then MOD_ALT else 0) |
+        (if (code & 16) != 0 then MOD_CTRL else 0)
+    let button = code & 3
+    let mut kind = MouseKind.Down
+    if (code & 64) != 0 {
+        set kind = if (button & 1) == 0 then MouseKind.WheelUp else MouseKind.WheelDown
+    } else if (code & 32) != 0 {
+        set kind = if button == 3 then MouseKind.Move else MouseKind.Drag
+    } else if up {
+        set kind = MouseKind.Up
+    }
+    let ev = Event.Mouse(
+        kind   = kind,
+        button = if button == 3 then 0 else button,
+        x      = max(p[1] - 1, 0),
+        y      = max(p[2] - 1, 0),
+        mods   = mods,
+    )
+    return Parsed(n = fin + 1, ev = some(ev))
+}
+
+// esc [ 200 ~ text esc [ 201 ~
+fn paste(b: *[u8], from: int, last: bool) -> Parsed {
+    let s = Str.from_bytes(b.slice(from, len(b)))
+    if let end = s.find("\x1b[201~") {
+        return Parsed(n = from + end + 6, ev = some(Event.Paste(s.slice(0, end))))
+    }
+    if not last then return Parsed(n = 0, ev = none)
+    return Parsed(n = len(b), ev = some(Event.Paste(s)))
+}
+
+// ---- reading the event ----
+
+// Is the frame's event the key name, not taken by a widget? Then it is taken now. A name is the key's text ("q",
+// "Q", "?") or one of enter tab backspace esc space up down left right home end pgup pgdown insert delete f1..f12,
+// after any of "ctrl+", "alt+", "shift+" in that order: "ctrl+c", "shift+tab", "alt+enter".
+pub fn pressed(f: *mut Frame, name: Str) -> bool {
+    if f.used then return false
+    let e = f.event orelse return false
+    let mut code: u32 = 0
+    let mut emods = 0
+    if e as Event.Key {
+        set code = e.code
+        set emods = e.mods
+    } else {
+        return false
+    }
+    let mut rest = name
+    let mut mods = 0
+    loop {
+        if rest.starts_with("ctrl+") and (rest.len() > 5) {
+            set mods += MOD_CTRL
+            set rest = rest.slice(5, rest.len())
+        } else if rest.starts_with("alt+") and (rest.len() > 4) {
+            set mods += MOD_ALT
+            set rest = rest.slice(4, rest.len())
+        } else if rest.starts_with("shift+") and (rest.len() > 6) {
+            set mods += MOD_SHIFT
+            set rest = rest.slice(6, rest.len())
+        } else {
+            break
+        }
+    }
+    if emods != mods then return false
+    let mut hit = false
+    if let want = named_key(rest) {
+        set hit = code == want
+    } else {
+        let d = utf8::decode(rest, 0)
+        // ctrl+c arrives as c with ctrl, so ctrl+C is c too
+        let cp = if (mods & MOD_CTRL) != 0 then unicode::lower(d.cp) else d.cp
+        set hit = (d.n == rest.len()) and (code == cp)
+    }
+    if hit then set f.used = true
+    return hit
+}
+
+// The text a key event types, not taken by a widget: a code point with no ctrl or alt. Then it is taken.
+pub fn typed(f: *mut Frame) -> ?u32 {
+    if f.used then return none
+    let e = f.event orelse return none
+    if e as Event.Key {
+        if ((e.mods & (MOD_CTRL | MOD_ALT)) != 0) or
+            (e.code < 32) or
+            (e.code == KEY_BACKSPACE) or
+            (e.code > 0x10FFFF) then return none
+        set f.used = true
+        return some(e.code)
+    }
+    return none
+}
+
+// Was r clicked with the left button, and the click not taken? Then it is taken.
+pub fn clicked(f: *mut Frame, r: Rect) -> bool {
+    if f.used then return false
+    let e = f.event orelse return false
+    if e as Event.Mouse {
+        if (e.kind == MouseKind.Down) and (e.button == 0) and contains(r, e.x, e.y) {
+            set f.used = true
+            return true
+        }
+    }
+    return false
+}
+
+// Marks the event as taken, for a widget of the program's own.
+pub fn take(f: *mut Frame) { set f.used = true }
+
+// A widget of the program's own that takes focus, in r: true when it has the focus. A click in r gives it.
+pub fn focusable(f: *mut Frame, r: Rect) -> bool {
+    let id = f.ids
+    set f.ids += 1
+    if not f.used {
+        if let e = f.event {
+            if e as Event.Mouse {
+                if (e.kind == MouseKind.Down) and contains(r, e.x, e.y) then set f.t.focus = id
+            }
+        }
+    }
+    return f.t.focus == id
+}
+
+// Puts the terminal's cursor at x, y after show; inputs do it for themselves.
+pub fn cursor(f: *mut Frame, x: int, y: int) {
+    set f.cursor_x = clamp(x, 0, f.t.w - 1)
+    set f.cursor_y = clamp(y, 0, f.t.h - 1)
+}
+
+fn named_key(s: Str) -> ?u32 {
+    if s == "enter" then return some(KEY_ENTER)
+    if s == "tab" then return some(KEY_TAB)
+    if s == "backspace" then return some(KEY_BACKSPACE)
+    if s == "esc" then return some(KEY_ESC)
+    if s == "space" then return some(32)
+    if s == "up" then return some(KEY_UP)
+    if s == "down" then return some(KEY_DOWN)
+    if s == "left" then return some(KEY_LEFT)
+    if s == "right" then return some(KEY_RIGHT)
+    if s == "home" then return some(KEY_HOME)
+    if s == "end" then return some(KEY_END)
+    if s == "pgup" then return some(KEY_PGUP)
+    if s == "pgdown" then return some(KEY_PGDOWN)
+    if s == "insert" then return some(KEY_INSERT)
+    if s == "delete" then return some(KEY_DELETE)
+    if (s.len() >= 2) and (s[0] == c'f') {
+        if let n = s.slice(1, s.len()).parse_int() {
+            if (n >= 1) and (n <= 12) then return some(KEY_F1 + u32(n - 1))
+        }
+    }
+    return none
+}
+
+// ---- cells ----
+
+// How many cells cp takes: 0 for controls and combining marks, 2 for wide ones, else 1.
+pub fn width(cp: u32) -> int {
+    if cp < 0x7F then return if cp < 32 then 0 else 1
+    if cp == WIDE_REST then return 0
+    if cp < 0xA0 then return 0
+    if cp < 0x300 then return 1
+    if (cp == 0x200D) or ((cp >= 0xFE00) and (cp <= 0xFE0F)) or ((cp >= 0x200B) and (cp <= 0x200F)) then return 0
+    if unicode::is_mark(cp) then return 0
+    if cp < 0x1100 then return 1
+    let mut i = 0
+    while i < len(WIDE) {
+        if cp < WIDE[i] then return 1
+        if cp <= WIDE[i + 1] then return 2
+        set i += 2
+    }
+    return 1
+}
+
+// The cells s takes on one line.
+pub fn str_width(s: Str) -> int {
+    let mut n = 0
+    for cp in utf8::chars(s) { set n += if cp == 9 then 4 else width(cp) }
+    return n
+}
+
+// first and last of each wide range, sorted
+static WIDE: Array(u32) = [
+     0x1100,  0x115F,  0x231A,  0x231B,  0x2329,  0x232A,  0x23E9,  0x23EC,  0x23F0,  0x23F0,  0x23F3,  0x23F3,
+     0x25FD,  0x25FE,  0x2614,  0x2615,  0x2648,  0x2653,  0x267F,  0x267F,  0x2693,  0x2693,  0x26A1,  0x26A1,
+     0x26AA,  0x26AB,  0x26BD,  0x26BE,  0x26C4,  0x26C5,  0x26CE,  0x26CE,  0x26D4,  0x26D4,  0x26EA,  0x26EA,
+     0x26F2,  0x26F3,  0x26F5,  0x26F5,  0x26FA,  0x26FA,  0x26FD,  0x26FD,  0x2705,  0x2705,  0x270A,  0x270B,
+     0x2728,  0x2728,  0x274C,  0x274C,  0x274E,  0x274E,  0x2753,  0x2755,  0x2757,  0x2757,  0x2795,  0x2797,
+     0x27B0,  0x27B0,  0x27BF,  0x27BF,  0x2B1B,  0x2B1C,  0x2B50,  0x2B50,  0x2B55,  0x2B55,  0x2E80,  0x303E,
+     0x3041,  0x33FF,  0x3400,  0x4DBF,  0x4E00,  0x9FFF,  0xA000,  0xA4CF,  0xA960,  0xA97F,  0xAC00,  0xD7A3,
+     0xF900,  0xFAFF,  0xFE10,  0xFE19,  0xFE30,  0xFE6F,  0xFF00,  0xFF60,  0xFFE0,  0xFFE6, 0x16FE0, 0x18AFF,
+    0x1B000, 0x1B2FF, 0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF, 0x1F18E, 0x1F18E, 0x1F191, 0x1F19A, 0x1F200, 0x1F251,
+    0x1F300, 0x1F64F, 0x1F680, 0x1F6FF, 0x1F7E0, 0x1F7EB, 0x1F90C, 0x1F9FF, 0x1FA70, 0x1FAFF, 0x20000, 0x2FFFD,
+    0x30000, 0x3FFFD,
+]
+
+// one cell, cut to clip; a wide one that does not fit is a space
+fn set_cell(f: *mut Frame, x: int, y: int, cp: u32, st: Style, clip: Rect) {
+    if (not contains(clip, x, y)) or (not contains(f.area, x, y)) then return
+    let mut t = f.t
+    let i = (y * t.w) + x
+    let old = t.back[i]
+    let mut ch = cp
+    let wide = width(cp) == 2
+    if wide and ((not contains(clip, x + 1, y)) or (not contains(f.area, x + 1, y))) then set ch = 32
+    // the halves of a wide character this overwrites become spaces
+    if (old.ch == WIDE_REST) and (x > 0) then set t.back[i - 1].ch = 32
+    if (width(old.ch) == 2) and (not (wide and (ch != 32))) and ((x + 1) < t.w) then set t.back[i + 1].ch = 32
+    let c = Cell(ch = ch, fg = paint(st.fg, old.fg), bg = paint(st.bg, old.bg), attrs = st.attrs)
+    set t.back[i] = c
+    if wide and (ch != 32) {
+        if (width(t.back[i + 1].ch) == 2) and ((x + 2) < t.w) then set t.back[i + 2].ch = 32
+        set t.back[i + 1] = Cell(ch = WIDE_REST, fg = c.fg, bg = c.bg, attrs = c.attrs)
+    }
+}
+
+fn paint(want: u32, have: u32) -> u32 {
+    if want == DEFAULT then return have
+    if want == RESET then return 0
+    return want
+}
+
+// s on one line from x, cut at clip's right edge: where the next cell would go
+fn put_in(f: *mut Frame, x: int, y: int, s: Str, st: Style, clip: Rect) -> int {
+    let mut at = x
+    let end = clip.x + clip.w
+    for cp in utf8::chars(s) {
+        if at >= end then break
+        if cp == 9 {
+            for k in 0..4 { set_cell(mut f, at + k, y, 32, st, clip) }
+            set at += 4
+            continue
+        }
+        let w = width(cp)
+        if w == 0 then continue
+        set_cell(mut f, at, y, cp, st, clip)
+        set at += w
+    }
+    return at
+}
+
+// ---- drawing ----
+
+// s at x, y on one line, cut at the screen's edge: the x after it.
+pub fn put(f: *mut Frame, x: int, y: int, s: Str, st: Style = style()) -> int {
+    return put_in(mut f, x, y, s, st, f.area)
+}
+
+// r filled with spaces in st: a background.
+pub fn fill(f: *mut Frame, r: Rect, st: Style) {
+    for y in r.y..(r.y + r.h) {
+        for x in r.x..(r.x + r.w) { set_cell(mut f, x, y, 32, st, r) }
+    }
+}
+
+// s in r, a line per \n, cut to r; with wrap, long lines break between words (or inside a word longer than r).
+// The lines s takes, also those cut off: a height for rows.
+pub fn text(f: *mut Frame, r: Rect, s: Str, st: Style = style(), wrap: bool = false, align: Align = Align.Left) -> int {
+    let mut y = r.y
+    for line in lines_of(s, if wrap then r.w else -1) {
+        if y < (r.y + r.h) {
+            let w = str_width(line)
+            let x = if align as Align.{
+                Left   then r.x
+                Center then r.x + max((r.w - w) / 2, 0)
+                Right  then r.x + max(r.w - w, 0)
+            }
+            put_in(mut f, x, y, line, st, r)
+        }
+        set y += 1
+    }
+    return y - r.y
+}
+
+// The lines of s at width w (-1: no wrapping), as text draws them.
+fn lines_of(s: Str, w: int, body: #block(line: Str)) {
+    for para in split_byte(s, c'\n') {
+        if (w < 0) or (str_width(para) <= w) {
+            body(para)
+            continue
+        }
+        // greedy: as many words as fit, a word wider than w cut where it must be
+        let mut start = 0
+        let mut cells = 0
+        let mut last_space = -1
+        let mut at = 0
+        while at < para.len() {
+            let d = utf8::decode(para, at)
+            let cw = if d.cp == 9 then 4 else width(d.cp)
+            if (cells + cw) > w {
+                if last_space > start {
+                    body(para.slice(start, last_space))
+                    set at = last_space + 1
+                } else {
+                    body(para.slice(start, at))
+                }
+                // spaces at the break go
+                while (at < para.len()) and (para[at] == c' ') { set at += 1 }
+                set start = at
+                set cells = 0
+                set last_space = -1
+                continue
+            }
+            if d.cp == 32 then set last_space = at
+            set cells += cw
+            set at += d.n
+        }
+        if start < para.len() then body(para.slice(start, para.len()))
+    }
+}
+
+pub union Border { Plain, Rounded, Double, Thick }
+
+// A frame around r with title on its top edge: the rect inside it.
+pub fn block(f: *mut Frame, r: Rect, title: Str = "", st: Style = style(), border: Border = Border.Plain) -> Rect {
+    if (r.w < 2) or (r.h < 2) then return Rect(x = r.x, y = r.y, w = 0, h = 0)
+    let g = if border as Border.{
+        Plain   then "┌┐└┘─│"
+        Rounded then "╭╮╰╯─│"
+        Double  then "╔╗╚╝═║"
+        Thick   then "┏┓┗┛━┃"
+    }
+    let mut cps = [6]u32(fill = 0)
+    let mut k = 0
+    for cp in utf8::chars(g) {
+        set cps[k] = cp
+        set k += 1
+    }
+    let right = (r.x + r.w) - 1
+    let bottom = (r.y + r.h) - 1
+    set_cell(mut f, r.x, r.y, cps[0], st, r)
+    set_cell(mut f, right, r.y, cps[1], st, r)
+    set_cell(mut f, r.x, bottom, cps[2], st, r)
+    set_cell(mut f, right, bottom, cps[3], st, r)
+    for x in (r.x + 1)..right {
+        set_cell(mut f, x, r.y, cps[4], st, r)
+        set_cell(mut f, x, bottom, cps[4], st, r)
+    }
+    for y in (r.y + 1)..bottom {
+        set_cell(mut f, r.x, y, cps[5], st, r)
+        set_cell(mut f, right, y, cps[5], st, r)
+    }
+    if (title.len() > 0) and (r.w > 4) {
+        let clip = Rect(x = r.x + 1, y = r.y, w = r.w - 2, h = 1)
+        let x = put_in(mut f, r.x + 1, r.y, " ", st, clip)
+        put_in(mut f, put_in(mut f, x, r.y, title, st, clip), r.y, " ", st, clip)
+    }
+    return inset(r, 1)
+}
+
+// A bar ratio full (0 to 1) across r, label in its middle.
+pub fn gauge(f: *mut Frame, r: Rect, ratio: f64, label: Str = "", st: Style = style().fg(GREEN)) {
+    let parts = "▏▎▍▌▋▊▉█"
+    let eighths = int(floor(clamp(ratio, 0.0, 1.0) * f64(r.w) * 8.0))
+    for y in r.y..(r.y + r.h) {
+        for i in 0..r.w {
+            let e = clamp(eighths - (i * 8), 0, 8)
+            let cp = if e == 0 then 32 else utf8::decode(parts, (e - 1) * 3).cp
+            set_cell(mut f, r.x + i, y, cp, st, r)
+        }
+    }
+    if label.len() > 0 {
+        let lw = str_width(label)
+        put_in(mut f, r.x + max((r.w - lw) / 2, 0), r.y + (r.h / 2), label, style().bold(), r)
+    }
+}
+
+// values as bars along r's bottom, the last ones that fit; tallest is max or, when 0, the largest value.
+pub fn sparkline(f: *mut Frame, r: Rect, values: *[f64], max_value: f64 = 0.0, st: Style = style()) {
+    let bars = "▁▂▃▄▅▆▇█"
+    let n = min(len(values), r.w)
+    let from = len(values) - n
+    let mut top = max_value
+    if top <= 0.0 { for v in values { set top = max(top, v) } }
+    if (top <= 0.0) or (r.h <= 0) then return
+    for i in 0..n {
+        // the bar's height in eighths of a cell
+        let e = int(round(clamp(values[from + i] / top, 0.0, 1.0) * f64(r.h * 8)))
+        for row in 0..r.h {
+            let part = clamp(e - (row * 8), 0, 8)
+            if part > 0 then set_cell(
+                mut f,
+                r.x + i,
+                ((r.y + r.h) - 1) - row,
+                utf8::decode(bars, (part - 1) * 3).cp,
+                st,
+                r,
+            )
+        }
+    }
+}
+
+// A vertical bar in r's right column: where top of total rows is, visible rows shown.
+pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
+    if (r.h <= 0) or (r.w <= 0) or (total <= visible) then return
+    let x = (r.x + r.w) - 1
+    let size = max((r.h * visible) / total, 1)
+    let at = min((r.h * top) / total, r.h - size)
+    for y in 0..r.h {
+        let on = (y >= at) and (y < (at + size))
+        set_cell(mut f, x, r.y + y, if on then 0x2588 else 0x2502, if on then style() else style().dim(), r)
+    }
+}
+
+// ---- widgets that take focus ----
+
+// The selected item and the first one shown. Start with ListState(sel = 0, top = 0).
+pub struct ListState { pub sel: int, pub top: int }
+
+// items in r, one a line, st.sel highlighted. Focused, up and down (j, k), home, end, pgup and pgdown move it, and a
+// click or the wheel does too. True on enter.
+pub fn list(f: *mut Frame, r: Rect, items: *[Str], st: *mut ListState) -> bool {
+    let focused = focusable(mut f, r)
+    let hit = navigate(mut f, focused, r, 0, len(items), mut st)
+    for i in st.top..min(st.top + r.h, len(items)) {
+        let row = Rect(x = r.x, y = r.y + (i - st.top), w = r.w, h = 1)
+        if i == st.sel {
+            let hl = if focused then style().reverse() else style().bold()
+            fill(mut f, row, hl)
+            put_in(mut f, r.x, row.y, items[i], hl, row)
+        } else {
+            put_in(mut f, r.x, row.y, items[i], style(), row)
+        }
+    }
+    return hit
+}
+
+// A table: header in bold on the first row, then rows, their cells in columns of widths. Moves like list; true
+// on enter.
+pub fn table(f: *mut Frame, r: Rect, header: *[Str], rows: *[Array(Str)], widths: *[Size], st: *mut ListState) -> bool {
+    let focused = focusable(mut f, r)
+    let head = if len(header) > 0 then 1 else 0
+    let hit = navigate(mut f, focused, r, head, len(rows), mut st)
+    let cs = cols(r, widths, gap = 1)
+    for c, cell in header {
+        if c < len(cs) then put_in(mut f, cs[c].x, r.y, cell, style().bold(), Rect(
+            x = cs[c].x,
+            y = r.y,
+            w = cs[c].w,
+            h = 1,
+        ))
+    }
+    let shown = max(r.h - head, 0)
+    for i in st.top..min(st.top + shown, len(rows)) {
+        let y = r.y + head + (i - st.top)
+        let row = Rect(x = r.x, y = y, w = r.w, h = 1)
+        let s = if i == st.sel then (if focused then style().reverse() else style().bold()) else style()
+        if i == st.sel then fill(mut f, row, s)
+        for c, cell in rows[i] {
+            if c < len(cs) then put_in(mut f, cs[c].x, y, cell, s, Rect(x = cs[c].x, y = y, w = cs[c].w, h = 1))
+        }
+    }
+    return hit
+}
+
+// the keys and the mouse of list and table: head rows on top are not items. True on enter.
+fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, st: *mut ListState) -> bool {
+    let shown = max(r.h - head, 1)
+    let mut hit = false
+    if focused {
+        if pressed(mut f, "up") or pressed(mut f, "k") {
+            set st.sel -= 1
+        } else if pressed(mut f, "down") or pressed(mut f, "j") {
+            set st.sel += 1
+        } else if pressed(mut f, "home") {
+            set st.sel = 0
+        } else if pressed(mut f, "end") {
+            set st.sel = n - 1
+        } else if pressed(mut f, "pgup") {
+            set st.sel -= shown
+        } else if pressed(mut f, "pgdown") {
+            set st.sel += shown
+        } else if pressed(mut f, "enter") {
+            set hit = n > 0
+        }
+    }
+    if not f.used {
+        if let e = f.event {
+            if e as Event.Mouse {
+                if contains(r, e.x, e.y) {
+                    if (e.kind == MouseKind.Down) and (e.y >= (r.y + head)) {
+                        let i = st.top + (e.y - r.y - head)
+                        if i < n then set st.sel = i
+                        set f.used = true
+                    } else if e.kind == MouseKind.WheelUp {
+                        set st.sel -= 1
+                        set f.used = true
+                    } else if e.kind == MouseKind.WheelDown {
+                        set st.sel += 1
+                        set f.used = true
+                    }
+                }
+            }
+        }
+    }
+    set st.sel = clamp(st.sel, 0, max(n - 1, 0))
+    if st.sel < st.top then set st.top = st.sel
+    if st.sel >= (st.top + shown) then set st.top = (st.sel - shown) + 1
+    set st.top = clamp(st.top, 0, max(n - shown, 0))
+    return hit
+}
+
+// A one-line text field editing s, hint shown dim while s is empty. Focused, it takes text and paste (what fits
+// in s's capacity), left, right, home, end, backspace, delete, ctrl+a, ctrl+e, ctrl+u, ctrl+k, ctrl+w, and puts
+// the cursor in it. True on enter.
+pub fn input(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
+    let id = f.ids
+    let focused = focusable(mut f, r)
+    if r.w <= 0 then return false
+    let mut t = f.t
+    if not focused {
+        if s.len() == 0 {
+            put_in(mut f, r.x, r.y, hint, style().dim(), r)
+        } else {
+            put_in(mut f, r.x, r.y, s.as_str(), style(), r)
+        }
+        return false
+    }
+    if t.edit_id != id {
+        set t.edit_id = id
+        set t.edit_at = s.len()
+        set t.edit_from = 0
+    }
+    set t.edit_at = clamp(t.edit_at, 0, s.len())
+    let mut hit = false
+    let text = s.as_str()
+    if let cp = typed(mut f) {
+        let b = utf8::to_str(cp)
+        set t.edit_at = splice(mut s, t.edit_at, t.edit_at, b)
+    } else if pressed(mut f, "enter") {
+        set hit = true
+    } else if pressed(mut f, "backspace") {
+        if t.edit_at > 0 {
+            let from = utf8::decode_last(text, t.edit_at)
+            set t.edit_at = splice(mut s, t.edit_at - from.n, t.edit_at, "")
+        }
+    } else if pressed(mut f, "delete") or pressed(mut f, "ctrl+d") {
+        if t.edit_at < text.len() then splice(mut s, t.edit_at, t.edit_at + utf8::decode(text, t.edit_at).n, "")
+    } else if pressed(mut f, "left") or pressed(mut f, "ctrl+b") {
+        if t.edit_at > 0 then set t.edit_at -= utf8::decode_last(text, t.edit_at).n
+    } else if pressed(mut f, "right") or pressed(mut f, "ctrl+f") {
+        if t.edit_at < text.len() then set t.edit_at += utf8::decode(text, t.edit_at).n
+    } else if pressed(mut f, "home") or pressed(mut f, "ctrl+a") {
+        set t.edit_at = 0
+    } else if pressed(mut f, "end") or pressed(mut f, "ctrl+e") {
+        set t.edit_at = text.len()
+    } else if pressed(mut f, "ctrl+u") {
+        set t.edit_at = splice(mut s, 0, t.edit_at, "")
+    } else if pressed(mut f, "ctrl+k") {
+        splice(mut s, t.edit_at, text.len(), "")
+    } else if pressed(mut f, "ctrl+w") or pressed(mut f, "alt+backspace") {
+        let mut from = t.edit_at
+        while (from > 0) and (text[from - 1] == c' ') { set from -= 1 }
+        while (from > 0) and (text[from - 1] != c' ') { set from -= 1 }
+        set t.edit_at = splice(mut s, from, t.edit_at, "")
+    } else if not f.used {
+        if let e = f.event {
+            if e as Event.Paste {
+                // one line: line breaks become spaces
+                let mut at = t.edit_at
+                for line in split_byte(e.value, c'\n') {
+                    if at != t.edit_at then set at = splice(mut s, at, at, " ")
+                    set at = splice(mut s, at, at, strings_trim_cr(line))
+                }
+                set t.edit_at = at
+                set f.used = true
+            }
+        }
+    }
+    // scroll so the cursor shows
+    let shown = s.as_str()
+    if t.edit_from > t.edit_at then set t.edit_from = t.edit_at
+    while str_width(shown.slice(t.edit_from, t.edit_at)) >= r.w {
+        set t.edit_from += utf8::decode(shown, t.edit_from).n
+    }
+    fill(mut f, r, style().underline())
+    put_in(mut f, r.x, r.y, shown.slice(t.edit_from, shown.len()), style().underline(), r)
+    cursor(mut f, r.x + str_width(shown.slice(t.edit_from, t.edit_at)), r.y)
+    return hit
+}
+
+fn strings_trim_cr(s: Str) -> Str { return if s.ends_with("\r") then s.slice(0, s.len() - 1) else s }
+
+// s[from..to] replaced by b, as much of b as fits s's capacity (whole code points): where b's end landed
+fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
+    let old = s.as_str()
+    let room = s.cap() - (old.len() - (to - from))
+    let put = utf8::truncate(b, max(room, 0))
+    let tail = copy(old.slice(to, old.len()))
+    (mut s).resize(from)
+    (mut s).push_str(put)
+    (mut s).push_str(tail)
+    return from + put.len()
+}
+
+// label in r, reversed while focused. True when clicked, or on enter or space while focused.
+pub fn button(f: *mut Frame, r: Rect, label: Str) -> bool {
+    let focused = focusable(mut f, r)
+    let hit = clicked(mut f, r) or (focused and (pressed(mut f, "enter") or pressed(mut f, "space")))
+    let st = if focused then style().reverse().bold() else style().bold()
+    fill(mut f, r, st)
+    let w = str_width(label)
+    put_in(mut f, r.x + max((r.w - w) / 2, 0), r.y + (r.h / 2), label, st, r)
+    return hit
+}
+
+// [x] label, flipping v when clicked, or on enter or space while focused. True when it flipped.
+pub fn checkbox(f: *mut Frame, r: Rect, label: Str, v: *mut bool) -> bool {
+    let focused = focusable(mut f, r)
+    let hit = clicked(mut f, r) or (focused and (pressed(mut f, "enter") or pressed(mut f, "space")))
+    if hit then set *v = not *v
+    let st = if focused then style().reverse() else style()
+    let x = put_in(mut f, r.x, r.y, if *v then "[x] " else "[ ] ", st, r)
+    put_in(mut f, x, r.y, label, st, r)
+    return hit
+}
+
+// titles in a row, sel highlighted; left and right while focused, or a click, change it. True when it changed.
+pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
+    let focused = focusable(mut f, r)
+    let was = *sel
+    if focused {
+        if pressed(mut f, "left") {
+            set *sel -= 1
+        } else if pressed(mut f, "right") {
+            set *sel += 1
+        }
+    }
+    let mut x = r.x
+    for i, title in titles {
+        let tab = Rect(x = x, y = r.y, w = str_width(title) + 2, h = 1)
+        if clicked(mut f, tab) then set *sel = i
+        set x += tab.w + 1
+    }
+    set *sel = clamp(*sel, 0, max(len(titles) - 1, 0))
+    set x = r.x
+    for i, title in titles {
+        let st = if i == *sel then (if focused then style().reverse().bold() else style().reverse()) else style()
+        set x = put_in(mut f, x, r.y, " ", st, r)
+        set x = put_in(mut f, x, r.y, title, st, r)
+        set x = put_in(mut f, x, r.y, " ", st, r)
+        set x = put_in(mut f, x, r.y, " ", style(), r)
+    }
+    return *sel != was
+}
+
+// ---- for tests ----
+
+// The screen as text after the last show, a line per row, spaces at the ends dropped.
+pub fn dump(t: *Terminal) -> Str {
+    let mut s = String.with_cap((t.w * t.h * 4) + t.h)
+    for y in 0..t.h {
+        let mut line_end = s.len()
+        for x in 0..t.w {
+            let cp = t.front[(y * t.w) + x].ch
+            if cp == WIDE_REST then continue
+            utf8::encode(&mut s, cp)
+            if cp != 32 then set line_end = s.len()
+        }
+        (&mut s).resize(line_end)
+        if y < (t.h - 1) then (&mut s).push(c'\n')
+    }
+    return s.as_str()
+}
+
+// What the last show of a headless terminal would have written: escape sequences and text.
+pub fn output(t: *Terminal) -> Str { return Str.from_bytes(t.out.slice(0, t.out_n)) }

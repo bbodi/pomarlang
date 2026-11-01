@@ -1,0 +1,33 @@
+// std/tui on windows: the console in VT mode, in c/tui.c.
+#c_source("c/tui.c")
+
+#link("pmr_tui_open") extern fn c_open(mouse: int) -> int
+#link("pmr_tui_close") extern fn c_close()
+#link("pmr_tui_error") extern fn c_error() -> *u8
+#link("pmr_tui_size") extern fn c_size(w: *mut int, h: *mut int)
+#link("pmr_tui_read") extern fn c_read(buf: *mut u8, cap: int, ms: int) -> int
+#link("pmr_tui_write") extern fn c_write(p: *u8, n: int) -> int
+#link("pmr_tui_alloc") extern fn c_alloc(n: int) -> *mut u8
+#link("pmr_tui_free") extern fn c_free(p: *u8)
+
+fn sys_open(mouse: bool) -> ?Str {
+    if (#unsafe c_open(if mouse then 1 else 0)) == 0 then return none
+    return some(#unsafe Str.from_cstr(#unsafe c_error(), 200))
+}
+
+fn sys_close() { #unsafe c_close() }
+
+fn sys_size() -> Size2 {
+    let mut w = 0
+    let mut h = 0
+    #unsafe c_size(&mut w, &mut h)
+    return Size2(w = w, h = h)
+}
+
+fn sys_read(buf: *mut u8, cap: int, ms: int) -> int { return #unsafe c_read(mut buf, cap, ms) }
+
+fn sys_write(p: *u8, n: int) -> bool { return (#unsafe c_write(p, n)) == 0 }
+
+fn sys_alloc(n: int) -> *mut u8 { return #unsafe c_alloc(n) }
+
+fn sys_free(p: *u8) { #unsafe c_free(p) }

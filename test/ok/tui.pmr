@@ -1,0 +1,234 @@
+// std/tui on a headless terminal: layout, key parsing, the widgets driven by fed input, what show writes
+import "std/tui"
+
+fn screen(t: *tui::Terminal) {
+    println("+----------------------------+")
+    println("{}", tui::dump(t))
+    println("+----------------------------+")
+}
+
+fn describe(e: ?tui::Event) -> Str {
+    let ev = e orelse return "none"
+    if ev as tui::Event.{
+        Key    then return fmt("key {x} mods {}", ev.code, ev.mods)
+        Mouse  then return fmt("mouse {} button {} at {},{} mods {}", kind_name(ev.kind), ev.button, ev.x, ev.y, ev.mods)
+        Resize then return fmt("resize {}x{}", ev.w, ev.h)
+        Paste  then return fmt("paste [{}]", ev.value)
+    }
+}
+
+fn kind_name(k: tui::MouseKind) -> Str {
+    if k as tui::MouseKind.{
+        Down      then return "down"
+        Up        then return "up"
+        Drag      then return "drag"
+        Move      then return "move"
+        WheelUp   then return "wheel-up"
+        WheelDown then return "wheel-down"
+    }
+}
+
+fn layout() {
+    let r = tui::Rect(x = 0, y = 0, w = 30, h = 10)
+    for p in tui::rows(r, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(3)]) {
+        print("{},{} {}x{}  ", p.x, p.y, p.w, p.h)
+    }
+    println("")
+    for p in tui::cols(r, [tui::Size.Percent(50), tui::Size.Fill(1), tui::Size.Fill(2)], gap = 1) {
+        print("{} {}  ", p.x, p.w)
+    }
+    println("")
+    for p in tui::cols(r, [tui::Size.Len(20), tui::Size.Len(20)]) { print("{} {}  ", p.x, p.w) }
+    println("")
+    for p in tui::cols(r, [tui::Size.Min(10), tui::Size.Len(4)]) { print("{} {}  ", p.x, p.w) }
+    println("")
+    let c = tui::center(r, 10, 4)
+    println("center {},{} {}x{}", c.x, c.y, c.w, c.h)
+}
+
+fn keys() {
+    let own t = tui::headless(10, 2)
+    let first = tui::frame(&mut t)
+    println("first: {}", describe(first.event))
+    tui::feed(&mut t, "a\x01\x1b[A\x1b[1;5C\x1bx\x1b[3~\x1b[15~\x1bOP\x1b[Z\r\x7f")
+    tui::feed(&mut t, "é漢\x1b[<0;5;3M\x1b[<64;1;1M\x1b[<32;2;2M\x1b[<0;5;3m\x1b[200~hi\nthere\x1b[201~\x1b[97;5u\x1b")
+    loop {
+        let f = tui::frame(&mut t)
+        let e = f.event orelse break
+        println("{}", describe(some(e)))
+    }
+    tui::close(own t)
+}
+
+fn names() {
+    let own t = tui::headless(10, 2)
+    tui::frame(&mut t)
+    for k in ["q", "\x03", "\x1b[Z", "\x1b[1;3A", "Q", "\x1b[24~", " "] {
+        tui::feed(&mut t, k)
+        let mut f = tui::frame(&mut t)
+        let mut hits = String.with_cap(64)
+        for name in ["q", "Q", "ctrl+c", "shift+tab", "alt+up", "f12", "space", "up"] {
+            if tui::pressed(&mut f, name) {
+                (&mut hits).push_str(name)
+                (&mut hits).push(c' ')
+            }
+        }
+        println("{}", hits.as_str())
+    }
+    tui::close(own t)
+}
+
+struct App {
+    sel:     tui::ListState,
+    name:    String,
+    on:      bool,
+    tab:     int,
+    pressed: int,
+    entered: Str,
+}
+
+fn draw(f: *mut tui::Frame, app: *mut App) {
+    let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(1), tui::Size.Len(1)])
+    tui::tabs(mut f, r[0], ["one", "two"], &mut app.tab)
+    let c = tui::cols(r[1], [tui::Size.Fill(1), tui::Size.Fill(1)])
+    let inner = tui::block(mut f, c[0], title = "list", border = tui::Border.Rounded)
+    if tui::list(mut f, inner, ["alpha", "beta", "gamma", "delta"], &mut app.sel) then set app.entered = "list"
+    tui::text(mut f, c[1], "wrap these words please", wrap = true, align = tui::Align.Right)
+    let b = tui::cols(r[2], [tui::Size.Len(6), tui::Size.Fill(1)])
+    if tui::button(mut f, b[0], "go") then set app.pressed += 1
+    tui::checkbox(mut f, b[1], "on", &mut app.on)
+    if tui::input(mut f, r[3], &mut app.name, hint = "name") then set app.entered = copy(app.name.as_str())
+}
+
+fn widgets() {
+    let own t = tui::headless(28, 8)
+    let mut app = App(
+        sel     = tui::ListState(sel = 0, top = 0),
+        name    = String.with_cap(8),
+        on      = false,
+        tab     = 0,
+        pressed = 0,
+        entered = "",
+    )
+    // tab order: tabs, list, button, checkbox, input
+    let steps = [
+        "",
+        "\x1b[C",
+        "\t",
+        "j",
+        "jj",
+        "\x1b[B",
+        "\r",
+        "\t",
+        "\r",
+        " ",
+        "\t",
+        " ",
+        "\t",
+        "héllo",
+        "\x1b[D\x1b[DX",
+        "\x1b[200~ab\ncdefg\x1b[201~",
+        "\x7f",
+        "\x01\x1b[3~",
+        "\r",
+        "\x1b[<0;3;3M",
+        "\x1b[<0;4;6M",
+    ]
+    for i, s in steps {
+        tui::feed(&mut t, s)
+        let mut f = tui::frame(&mut t)
+        // more than one event queued: run a frame per event
+        loop {
+            draw(&mut f, &mut app)
+            tui::show(&mut f)
+            set f = tui::frame(&mut t, wait = 0.0)
+            if not has(f.event) then break
+        }
+        draw(&mut f, &mut app)
+        tui::show(&mut f)
+        println(
+            "step {} {}: sel {} top {} name [{}] on {} tab {} pressed {} entered [{}]",
+            i,
+            describe_input(s),
+            app.sel.sel,
+            app.sel.top,
+            app.name.as_str(),
+            app.on,
+            app.tab,
+            app.pressed,
+            app.entered,
+        )
+    }
+    screen(&t)
+    tui::close(own t)
+}
+
+fn has(e: ?tui::Event) -> bool {
+    let x = e orelse return false
+    return true
+}
+
+fn describe_input(s: Str) -> Str {
+    let mut out = String.with_cap(s.len() * 6)
+    for b in s {
+        if (b < 32) or (b == 127) {
+            (&mut out).push_str(fmt("<{}>", b))
+        } else {
+            (&mut out).push(b)
+        }
+    }
+    return out.as_str()
+}
+
+fn drawing() {
+    let own t = tui::headless(16, 6)
+    let mut f = tui::frame(&mut t)
+    let inner = tui::block(&mut f, f.area, title = "日本語 title", border = tui::Border.Double)
+    tui::put(&mut f, inner.x, inner.y, "漢字かな mixed")
+    tui::gauge(&mut f, tui::Rect(x = inner.x, y = inner.y + 1, w = inner.w, h = 1), 0.55, label = "55%")
+    tui::sparkline(&mut f, tui::Rect(x = inner.x, y = inner.y + 2, w = 8, h = 2), [
+        1.0,
+        2.0,
+        3.0,
+        4.0,
+        5.0,
+        6.0,
+        7.0,
+        8.0,
+    ])
+    tui::scrollbar(&mut f, tui::Rect(x = inner.x, y = inner.y, w = inner.w, h = 4), 0, 10, 4)
+    tui::show(&mut f)
+    screen(&t)
+    println("width {} {} {} {}", tui::str_width("abc"), tui::str_width("漢字"), tui::str_width("é"), tui::str_width("🙂"))
+    tui::close(own t)
+}
+
+// show writes the cells that changed, with as few cursor moves and style changes as it can
+fn diffing() {
+    let own t = tui::headless(8, 2)
+    let mut f = tui::frame(&mut t)
+    tui::put(&mut f, 0, 0, "ab", st = tui::style().fg(tui::RED).bold())
+    tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut f)
+    println("{}", describe_input(tui::output(&t)))
+    set f = tui::frame(&mut t, wait = 0.0)
+    tui::put(&mut f, 0, 0, "ax", st = tui::style().fg(tui::RED).bold())
+    tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut f)
+    println("{}", describe_input(tui::output(&t)))
+    set f = tui::frame(&mut t, wait = 0.0)
+    tui::put(&mut f, 0, 0, "ax", st = tui::style().fg(tui::RED).bold())
+    tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
+    tui::show(&mut f)
+    println("same frame: [{}]", describe_input(tui::output(&t)))
+    tui::close(own t)
+}
+
+fn main() {
+    layout()
+    keys()
+    names()
+    widgets()
+    drawing()
+    diffing()
+}

@@ -759,6 +759,38 @@ let id = tls::identity(cert_pem, key_pem) orelse e { ... } // chain leaf first, 
 let own c = tls::server(own raw, id) orelse e { ... }      // the handshake; set a timeout on raw first
 ```
 
+`std/tui` (`import "std/tui"`): terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets.
+Each frame draws the whole screen from the program's state; `show` writes only the cells that changed. A frame
+carries the one event that woke it, and widgets read it as they draw: they return what happened. A widget that used
+the event marks it, so check the program's own keys after the widgets. Tab and shift+tab move the focus through
+the widgets in drawing order, a click gives it. Cell buffers live outside the arenas; what a frame allocates (rows,
+`fmt`) does not, so the loop body goes in `arena { }`. While the UI is up stderr is held and shown after `close`, and
+exit, a panic included, gives the terminal back. Unix and Windows 10+ (the console in VT mode); under wasm `open`
+fails. `examples/tui.pmr` is a small app.
+
+```
+let own t = tui::open() orelse e { return err(e) }    // NoTerminal { why }; open(mouse = false)
+loop {
+    let mut f = tui::frame(&mut t)                  // waits for an event; frame(&mut t, wait = 0.1) for animation
+    let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1)])   // also cols; Len Percent Min Fill(weight), gap =
+    tui::text(&mut f, r[0], "hi", st = tui::style().fg(tui::RED).bold(), wrap = true, align = tui::Align.Center)
+    let inner = tui::block(&mut f, r[1], title = "list", border = tui::Border.Rounded)   // the rect inside
+    if tui::list(&mut f, inner, items, &mut sel) { }  // sel: tui::ListState(sel = 0, top = 0); true on enter
+    if tui::pressed(&mut f, "q") or tui::pressed(&mut f, "ctrl+c") then break   // "enter" "shift+tab" "alt+up" "f5"
+    tui::show(&mut f)
+}
+tui::close(own t)
+tui::input(&mut f, r, &mut s, hint = "name")  button(&mut f, r, "OK")  checkbox(&mut f, r, "on", &mut b)  // bool
+tui::tabs(&mut f, r, titles, &mut i)  table(&mut f, r, header, rows, widths, &mut sel)  gauge(&mut f, r, 0.4)
+tui::sparkline(&mut f, r, values)  scrollbar(&mut f, r, top, total, shown)  put(&mut f, x, y, s)  fill(&mut f, r, st)
+f.event  typed(&mut f)  clicked(&mut f, r)  focusable(&mut f, r)  take(&mut f)  cursor(&mut f, x, y)   // your own widgets
+tui::rgb(r, g, b)  color(n)  inset(r, n)  center(r, w, h)  contains(r, x, y)  width(cp)  str_width(s)
+let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)   // tests: no screen, the text, the bytes
+```
+
+An input edits a `String` in place up to its capacity. Cells hold one code point (combining marks are dropped) and
+widths come from a table of wide ranges, so a cluster of several code points can be off.
+
 `std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
 
 ```
