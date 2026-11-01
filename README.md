@@ -49,7 +49,12 @@ build/pomar build file.pmr --target macos-arm64 # cross build with zig cc: linux
 build/pomar build file.pmr --quiet              # without the phase timings (shown only on a terminal; --time forces them)
 build/pomar test . --timeout 30s                # a hung test is killed after 30s (default 10s)
 build/pomar fmt .                               # format every .pmr under the folder in place; --check only lists them
+build/pomar api std/strings                     # a module's pub names: signature and first doc sentence each
+build/pomar api std/strings split               # one name, whole doc; `pomar api .` maps a whole project
 ```
+
+To find a function, run `pomar api` before opening a file. Doc comments are short, one line where it fits,
+with `panics:` and `cost:` lines last (doc/guide.md, Doc comments and pomar api).
 
 ## Read
 

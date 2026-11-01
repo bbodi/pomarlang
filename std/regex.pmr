@@ -1,5 +1,5 @@
-// regex: regular expressions in RE2 syntax, a port of the engine in mujs (Tor Andersson's regexp.c, ISC
-// license). `import "std/regex"`.
+// Regular expressions in RE2 syntax, a port of the engine in mujs (Tor Andersson's regexp.c, ISC license).
+// `import "std/regex"`.
 //
 //     let re = regex::compile("\\b(\\w+)=(\\d+)") orelse e { panic(e.why, " at ", e.at) }
 //     if let m = re.find(line) { line.slice(m.start, m.end) }
@@ -18,9 +18,9 @@
 //
 // Matching is leftmost-first like Go, Perl and JS: the first alternative that leads to a match wins, not
 // the longest. The text is UTF-8 and matched by code point; a bad byte is one U+FFFD. Offsets are bytes.
-// \d \s \w and \b are ASCII, as in RE2; (?i) folds case by Unicode's simple mapping (std/unicode). The matcher backtracks with a stack of its own, so a long
-// line costs no native stack; a match that takes more than MAX_STEPS steps (a pattern like (x+x+)+y on a
-// long line) gives up and counts as no match.
+// \d \s \w and \b are ASCII, as in RE2; (?i) folds case by Unicode's simple mapping (std/unicode). The matcher
+// backtracks with a stack of its own, so a long line costs no native stack; a match that takes more than
+// MAX_STEPS steps (a pattern like (x+x+)+y on a long line) gives up and counts as no match.
 //
 // A Regex is plain and read-only once compiled: compile allocates it in the current arena, a match call
 // allocates nothing that outlives it, and one Regex can serve any number of threads.
@@ -1136,8 +1136,8 @@ fn build(pattern: Str) -> Regex or BadRegex {
 
 // ---- compiling: the public face ----
 
-// pattern compiled, or the place and reason it does not compile. The parse tree is built in an arena of
-// its own; only the program is kept, in the current arena.
+// pattern compiled, or the place and reason it does not compile.
+// cost: the parse tree goes in an arena of its own; only the program is kept, in the current arena
 pub fn compile(pattern: Str) -> Regex or BadRegex {
     let mut out: ?Regex = none
     let mut fail = BadRegex(at = 0, why = "")
@@ -1152,7 +1152,9 @@ pub fn compile(pattern: Str) -> Regex or BadRegex {
     return fail
 }
 
-// compile, panicking with the reason when the pattern does not compile: for patterns written in the program.
+// pattern compiled, for patterns written in the program.
+// panics: the pattern does not compile, with the reason
+// cost: as compile
 pub fn must(pattern: Str) -> Regex {
     let re = compile(pattern) orelse e { panic("regex: ", e.why, " at offset ", e.at, " in ", pattern) }
     return re
@@ -1424,6 +1426,7 @@ fn search(re: *Regex, s: Str, from: int, caps: *mut [int]) -> ?Match {
 }
 
 // Whether s holds a match anywhere.
+// cost: no allocation that outlives the call
 pub fn is_match(re: *Regex, s: Str) -> bool {
     if let m = find(re, s) { return true }
     return false
@@ -1432,26 +1435,31 @@ pub fn is_match(re: *Regex, s: Str) -> bool {
 // The leftmost match in s, or none.
 pub fn find(re: *Regex, s: Str) -> ?Match { return find_at(re, s, 0) }
 
-// The leftmost match that starts at or after byte from. The text before from still counts for ^, \b and
-// \A: they see s, not s.slice(from, len). Panics when from is outside 0..len(s).
+// The leftmost match that starts at or after byte from.
+// The text before from still counts for ^, \b and \A: they see s, not s.slice(from, len).
+// panics: from is outside 0..len(s)
 pub fn find_at(re: *Regex, s: Str, from: int) -> ?Match {
     let mut none_ = Array(int).with_cap(0)
     return search(re, s, from, &mut none_)
 }
 
-// The groups of the leftmost match: 2 * (groups(re) + 1) byte offsets, start and end of group 0 (the
-// whole match), then of each group in the order its ( appears; -1, -1 for a group that took no part. none
-// when nothing matches. The Array is allocated in the current arena.
+// The groups of the leftmost match as byte offsets, or none when nothing matches.
+// 2 * (groups(re) + 1) offsets: start and end of group 0 (the whole match), then of each group in the order
+// its ( appears; -1, -1 for a group that took no part.
+// cost: one Array in the current arena
 pub fn captures(re: *Regex, s: Str) -> ?Array(int) { return captures_at(re, s, 0) }
 
 // captures, for the leftmost match at or after from (as find_at).
+// panics: from is outside 0..len(s)
+// cost: one Array in the current arena
 pub fn captures_at(re: *Regex, s: Str, from: int) -> ?Array(int) {
     let mut caps = Array(int).with_len(re.nsub * 2)
     if let m = search(re, s, from, &mut caps) { return some(caps) }
     return none
 }
 
-// The text of group i from a captures result over s, sharing s's bytes; none when the group took no part.
+// The text of group i from a captures result over s; none when the group took no part or does not exist.
+// cost: no allocation; the result shares s's bytes
 pub fn group(re: *Regex, caps: *[int], s: Str, i: int) -> ?Str {
     if (i < 0) or (i >= re.nsub) or (caps[i * 2] < 0) then return none
     return some(s.slice(caps[i * 2], caps[(i * 2) + 1]))
@@ -1486,23 +1494,26 @@ fn each_caps(re: *Regex, s: Str, caps: *mut [int], body: #block(m: Match)) {
     }
 }
 
-// Calls body with every match in s, left to right, without overlap. Used as
-// `for m in regex::matches(&re, s) { }`. An empty match right after another is skipped, as in Go.
+// Calls body with every match in s, left to right, without overlap.
+// Used as `for m in regex::matches(&re, s) { }`. An empty match right after another is skipped, as in Go.
 pub fn matches(re: *Regex, s: Str, body: #block(m: Match)) {
     let mut none_ = Array(int).with_cap(0)
     for m in each_caps(re, s, &mut none_) { body(m) }
 }
 
-// Every match in s, left to right, as an Array in the current arena.
+// Every match in s, left to right, without overlap, as matches finds them.
+// cost: one Array in the current arena
 pub fn find_all(re: *Regex, s: Str) -> Array(Match) {
     let mut out = Array(Match).with_cap(8)
     for m in matches(re, s) { put(&mut out, m) }
     return out
 }
 
-// s with every match replaced by template, new text in the current arena. In the template $1 or ${1} is
-// a group's text, $name or ${name} a named group's, $$ a dollar; a name takes every letter, digit and _ it
-// can, so write ${1}x for group 1 then x. A group that took no part, or does not exist, is empty.
+// s with every match replaced by template, as new text.
+// In the template $1 or ${1} is a group's text, $name or ${name} a named group's, $$ a dollar; a name takes
+// every letter, digit and _ it can, so write ${1}x for group 1 then x. A group that took no part, or does not
+// exist, is empty.
+// cost: new text in the current arena
 pub fn replace_all(re: *Regex, s: Str, template: Str) -> Str {
     let mut out = Array(u8).with_cap(s.len() + 16)
     let mut caps = Array(int).with_len(re.nsub * 2)
@@ -1583,7 +1594,8 @@ fn expand(re: *Regex, out: *mut Array(u8), t: Str, s: Str, caps: *[int]) {
     }
 }
 
-// s with every regex metacharacter escaped: a pattern that matches s literally. New text in the current arena.
+// s with every regex metacharacter escaped: a pattern that matches s literally.
+// cost: new text in the current arena
 pub fn quote(s: Str) -> Str {
     let mut out = Array(u8).with_cap((s.len() * 2) + 1)
     for b in s.as_bytes() {
@@ -1593,6 +1605,7 @@ pub fn quote(s: Str) -> Str {
     return Str.from_bytes(out)
 }
 
-// The literal every match begins with ("" when there is none, also under (?i)), and whether the whole
-// pattern is that literal, so a plain search could stand in for the regex.
+// The literal every match begins with, and whether the whole pattern is that literal.
+// The literal is "" when there is none, also under (?i). A complete one means a plain search could stand
+// in for the regex.
 pub fn literal_prefix(re: *Regex) -> Prefix { return Prefix(lit = re.prefix, complete = re.complete) }

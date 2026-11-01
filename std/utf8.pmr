@@ -1,4 +1,4 @@
-// utf8: UTF-8 bytes and code points, after Go's unicode/utf8 and Rust's str. `import "std/utf8"`.
+// UTF-8 bytes and code points, after Go's unicode/utf8 and Rust's str. `import "std/utf8"`.
 // This module reads and writes the encoding and knows nothing of what the code points mean (std/unicode
 // has letters, case and grapheme clusters). A code point is a u32. Walking a Str's code points needs no
 // import: `for cp in s.chars() { }` and `for at, cp in s.chars_indexed() { }` are the prelude's.
@@ -26,8 +26,9 @@ pub struct Decoded { pub cp: u32, pub n: int }
 // the prelude's decoder packs (bytes << 21) | code point
 fn unpack(r: int) -> Decoded { return Decoded(cp = #cast(u32, r & 0x1FFFFF), n = r >> 21) }
 
-// The code point that starts at byte at. A bad byte gives REPLACEMENT with n = 1; at = len(s) gives
-// REPLACEMENT with n = 0. Panics when at is past the end or negative.
+// The code point that starts at byte at.
+// A bad byte gives REPLACEMENT with n = 1; at = len(s) gives REPLACEMENT with n = 0.
+// panics: at is past the end or negative
 pub fn decode(s: Str, at: int) -> Decoded {
     let n = s.len()
     if at == n then return Decoded(cp = REPLACEMENT, n = 0)
@@ -36,8 +37,10 @@ pub fn decode(s: Str, at: int) -> Decoded {
     return unpack(s.decode_at(at))
 }
 
-// The code point that ends at byte end (exclusive), for walking backwards: n is how far it starts
-// before end. A bad byte gives REPLACEMENT with n = 1; end = 0 gives REPLACEMENT with n = 0.
+// The code point that ends at byte end (exclusive), for walking backwards.
+// n is how far it starts before end. A bad byte gives REPLACEMENT with n = 1; end = 0 gives REPLACEMENT
+// with n = 0.
+// panics: end is past the end or negative
 pub fn decode_last(s: Str, end: int) -> Decoded {
     if end == 0 then return Decoded(cp = REPLACEMENT, n = 0)
     if s.as_bytes()[end - 1] < 0x80 then return Decoded(cp = #cast(u32, s.as_bytes()[end - 1]), n = 1)
@@ -65,8 +68,9 @@ pub fn encoded_len(cp: u32) -> int {
     return 4
 }
 
-// Writes cp into b at byte at and returns the bytes written; a value that is not a valid code point
-// writes REPLACEMENT. Panics when it does not fit.
+// Writes cp into b at byte at and returns the bytes written.
+// A value that is not a valid code point writes REPLACEMENT.
+// panics: it does not fit, or at is negative
 pub fn encode_at(b: *mut [u8], at: int, cp: u32) -> int {
     let c = if valid_cp(cp) then cp else REPLACEMENT
     if c < 0x80 {
@@ -91,22 +95,24 @@ pub fn encode_at(b: *mut [u8], at: int, cp: u32) -> int {
     return 4
 }
 
-// Pushes the encoding of cp onto buf: 1 to 4 bytes, REPLACEMENT for a value that is not a valid code
-// point. Panics when buf is full, like push.
+// Pushes the encoding of cp onto buf: 1 to 4 bytes, REPLACEMENT for a value that is not a valid code point.
+// panics: buf is full, like push
 pub fn encode(buf: *mut String, cp: u32) {
     let mut b = [4]u8(fill = 0)
     let k = encode_at(&mut b, 0, cp)
     for i in 0..k { push(mut buf, b[i]) }
 }
 
-// cp as a new Str of its 1 to 4 bytes, allocated in the current arena.
+// cp as a new Str of its 1 to 4 bytes.
+// cost: one Str in the current arena
 pub fn to_str(cp: u32) -> Str {
     let mut out = String.with_cap(MAX_LEN)
     encode(&mut out, cp)
     return out.as_str()
 }
 
-// The number of code points in s; each bad byte counts as one. O(n).
+// The number of code points in s; each bad byte counts as one.
+// cost: O(n), no allocation
 pub fn count(s: Str) -> int {
     let n = s.len()
     let mut k = 0
@@ -122,7 +128,8 @@ pub fn count(s: Str) -> int {
     return k
 }
 
-// Whether s is well-formed UTF-8: no bad byte anywhere. O(n).
+// Whether s is well-formed UTF-8: no bad byte anywhere.
+// cost: O(n), no allocation
 pub fn valid(s: Str) -> bool {
     let n = s.len()
     let mut i = 0
@@ -140,13 +147,15 @@ pub fn valid(s: Str) -> bool {
 }
 
 // Whether byte i of s starts a code point, or is len(s): a place s can be cut without splitting one.
-// 0 and len(s) always are. Panics when i is outside 0..len(s).
+// 0 and len(s) always are.
+// panics: i is outside 0..len(s)
 pub fn is_boundary(s: Str, i: int) -> bool {
     if i == s.len() then return true
     return is_start(s.as_bytes()[i])
 }
 
 // The largest boundary at or before i (i past the end means len(s)).
+// panics: i is negative
 pub fn floor_boundary(s: Str, i: int) -> int {
     if i >= s.len() then return s.len()
     let mut j = i
@@ -155,6 +164,7 @@ pub fn floor_boundary(s: Str, i: int) -> int {
 }
 
 // The smallest boundary at or after i (i past the end means len(s)).
+// panics: i is negative
 pub fn ceil_boundary(s: Str, i: int) -> int {
     let n = s.len()
     if i >= n then return n
@@ -163,7 +173,9 @@ pub fn ceil_boundary(s: Str, i: int) -> int {
     return j
 }
 
-// The longest start of s that is at most max bytes and does not split a code point, sharing s's bytes.
+// The longest start of s that is at most max bytes and does not split a code point.
+// "" when max is 0 or less.
+// cost: no allocation; the result shares s's bytes
 pub fn truncate(s: Str, max: int) -> Str {
     if max >= s.len() then return s
     if max <= 0 then return ""

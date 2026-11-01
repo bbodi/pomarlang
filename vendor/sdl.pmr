@@ -110,8 +110,10 @@ pub static KEY_LALT   = 226
 pub static KEY_RCTRL  = 228
 pub static KEY_RSHIFT = 229
 
+// SDL could not start or open the window or its renderer; reason is SDL's error message.
 pub error OpenFailed { reason: Str }
 
+// A window, from open (shows RGB frames) or open_gl (an OpenGL context), with input since the last poll.
 pub own struct Window {
     win:            *u8,
     ren:            *u8,                 // the 2D path: a renderer and a streaming texture
@@ -230,6 +232,7 @@ pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
     return struct(w = int(x), h = int(y))
 }
 
+// Destroys the window and what it holds, and shuts SDL down.
 pub fn close(own w: Window) {
     if not mem::is_null(w.ctx) then #unsafe sdl_gl_delete_context(w.ctx)
     if not mem::is_null(w.tex) then #unsafe sdl_destroy_texture(w.tex)
@@ -300,6 +303,8 @@ pub fn focused(w: *Window) -> bool {
     return ((#unsafe sdl_get_window_flags(w.win)) & 0x200) != 0
 }
 
+// Sets the window title.
+// cost: a NUL-terminated copy of title, in the current arena
 pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }
 
 // Shows a frame: w x h RGB pixels, rows top to bottom, stretched to the window.

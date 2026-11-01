@@ -1,86 +1,109 @@
-// Array, the growable buffer, and every function the compiler runs on it. This module is part of the
-// prelude, like std/str.pmr: it is in every program with no import. Every Array(X) is the compiler's
-// builtin array type of X; its layout (a pointer, a length and a capacity, all private) is the compiler's
-// too. Nothing here is compiled from source: each #builtin fn is code the compiler supplies for the call,
-// so these declarations are the reference and carry no cost. They are called as a(...) or a.f(...);
-// push, pop, len, cap, clear, get, at, slice and the rest are checked as the declarations say.
-// Indexing a[i] and for-loops over an Array are part of the language, not functions.
+// Array, the growable buffer, and Slice, and every function the compiler runs on them.
+// Part of the prelude, like std/str.pmr: it is in every program with no import. Every Array(X) is the compiler's
+// builtin array type of X; its layout (a pointer, a length and a capacity, all private) is the compiler's too. Nothing
+// here is compiled from source: each #builtin fn is code the compiler supplies for the call, so these declarations are
+// the reference and carry no cost. They are called as a(...) or a.f(...); push, pop, len, cap, clear, get, at, slice
+// and the rest are checked as the declarations say. Indexing a[i] and for-loops over an Array are part of the language,
+// not functions.
 //
 // Slice(T) is declared here too: a view of n elements, { ptr, len }, sharing someone else's buffer. The
 // functions that only read elements take *[T] (short for *Slice(T)), which an Array, a [N]T and a Slice
 // all pass to, and Str and String too for *[u8]. Those that write elements without changing the length take
 // *mut [T]; those that change len or cap take *mut Array(T).
 
+// A buffer of up to cap elements of T, len of them in use: a pointer, a length and a capacity, all private.
 pub #builtin struct Array[T]
 
-// A view of len elements at ptr: it owns nothing and has no capacity. ptr and len are public fields that
-// read and write like any struct's. Read-only through *Slice(T) or a let binding: s.ptr is then a *T and no
-// element can be set; through *mut Slice(T) or let mut they are writable. Writing len or ptr can break the
-// bounds checks of that slice header, nothing else. Made by a.slice(i, j) on an Array, a [N]T or a Slice, and
-// by the implicit conversion at a *[T] parameter. copy(s) is an Array of its own.
+// A view of len elements at ptr: it owns nothing and has no capacity.
+// ptr and len are public fields that read and write like any struct's. Read-only through *Slice(T) or a let binding:
+// s.ptr is then a *T and no element can be set; through *mut Slice(T) or let mut they are writable. Writing len or ptr
+// can break the bounds checks of that slice header, nothing else. Made by a.slice(i, j) on an Array, a [N]T or a Slice,
+// and by the implicit conversion at a *[T] parameter. copy(s) is an Array of its own.
 pub #builtin struct Slice[T]
 
-// An empty Array with room for cap elements, allocated in the current arena. It never grows: pushing
-// past cap panics. Called as Array(T).with_cap(n).
+// An empty Array with room for cap elements. It never grows: pushing past cap panics.
+// Called as Array(T).with_cap(n).
+// panics: cap is negative
+// cost: one buffer of cap elements in the current arena
 pub #builtin fn with_cap[T](cap: int) -> Array(T)
 
-// An Array of n elements, all zero, allocated in the current arena: len and cap are both n. For plain
-// element types only: own elements must be pushed. Called as Array(T).with_len(n).
+// An Array of n elements, all zero: len and cap are both n.
+// For plain element types only: own elements must be pushed. Called as Array(T).with_len(n).
+// panics: n is negative
+// cost: one buffer of n elements in the current arena
 pub #builtin fn with_len[T](n: int) -> Array(T)
 
-// An Array over n elements at p, len and cap both n. Nothing is copied or checked: p must stay valid.
-// Called as #unsafe Array(T).from_ptr(p, n).
+// An Array over n elements at p, len and cap both n.
+// Nothing is copied or checked: p must stay valid. Called as #unsafe Array(T).from_ptr(p, n).
+// cost: O(1), no allocation
 pub #unsafe #builtin fn from_ptr[T](p: *T, n: int) -> Array(T)
 
-// The address of the first element, read-only; it works on an empty Array too. To let C write into a
-// buffer, pass &mut a[0].
+// The address of the first element, read-only; it works on an empty Array too.
+// To let C write into a buffer, pass &mut a[0].
 pub #builtin fn ptr[T](a: *[T]) -> *T
 
 // The number of elements. Also len(s) of a Slice and of a [N]T.
 pub #builtin fn len[T](a: *[T]) -> int
 
-// The number of elements the buffer holds before push panics. An Array only: a Slice has no capacity.
-// Kept as *Array(T): a generic Array(T) with own elements cannot be passed by value without being consumed.
+// The number of elements the buffer holds before push panics. An Array only: a Slice has no capacity. Kept as
+// *Array(T): a generic Array(T) with own elements cannot be passed by value without being consumed.
 pub #builtin fn cap[T](a: *Array(T)) -> int
 
-// Adds x at the end. Panics when the Array is full (len == cap). O(1).
+// Adds x at the end.
+// panics: the Array is full, len == cap
+// cost: O(1), no allocation
 pub #builtin fn push[T](a: *mut Array(T), own x: T)
 
-// Takes the last element off, or none when empty. O(1).
+// Takes the last element off, or none when empty.
+// cost: O(1)
 pub #builtin fn pop[T](a: *mut Array(T)) -> ?T
 
-// The last element, or none when empty; for plain elements (own ones: use at). O(1).
+// The last element, or none when empty; for plain elements (own ones: use at).
+// cost: O(1)
 pub #builtin fn last[T](a: *[T]) -> ?T
 
-// The element at i, copied; for plain elements. Panics when i is out of range. O(1).
+// The element at i, copied; for plain elements.
+// panics: i is out of range
+// cost: O(1)
 pub #builtin fn get[T](a: *[T], i: int) -> T
 
-// A read-only pointer to the element at i. Panics when i is out of range. O(1).
+// A read-only pointer to the element at i.
+// panics: i is out of range
+// cost: O(1)
 pub #builtin fn at[T](a: *[T], i: int) -> *T
 
-// A writable pointer to the element at i. Panics when i is out of range. O(1).
+// A writable pointer to the element at i.
+// panics: i is out of range
+// cost: O(1)
 pub #builtin fn at_mut[T](a: *mut [T], i: int) -> *mut T
 
-// Sets len to 0. For plain elements only: own elements go through drain. O(1).
+// Sets len to 0. For plain elements only: own elements go through drain.
+// cost: O(1)
 pub #builtin fn clear[T](a: *mut Array(T))
 
-// Takes the element at i out and puts the last one in its place: the order changes. Panics when i is
-// out of range. O(1).
+// Takes the element at i out and puts the last one in its place: the order changes.
+// panics: i is out of range
+// cost: O(1)
 pub #builtin fn swap_remove[T](a: *mut Array(T), i: int) -> T
 
-// Takes the element at i out and moves the ones after it down, keeping the order. Panics when i is out
-// of range. O(n).
+// Takes the element at i out and moves the ones after it down, keeping the order.
+// panics: i is out of range
+// cost: O(n)
 pub #builtin fn remove_at[T](a: *mut Array(T), i: int) -> T
 
-// Puts x at i and moves the ones from i on up. Panics when i is past len or the Array is full. O(n).
+// Puts x at i and moves the ones from i on up.
+// panics: i is negative or past len, or the Array is full
+// cost: O(n)
 pub #builtin fn insert_at[T](a: *mut Array(T), i: int, own x: T)
 
-// Sets len to n, zero-filling new elements. Panics beyond cap. Plain elements only.
+// Sets len to n, zero-filling new elements. Plain elements only.
+// panics: n is negative or beyond cap
 pub #builtin fn resize[T](a: *mut Array(T), n: int)
 
-// The one way an Array gets more room, written out: a new buffer in the current arena with room for cap
-// elements, the elements copied into it, len unchanged. Nothing happens when cap is not above the
-// capacity. The old buffer belongs to its arena. Plain elements only. O(len).
+// Gives the Array room for cap elements: the one way an Array gets more room, written out.
+// A new buffer, the elements copied into it, len unchanged; nothing happens when cap is not above the
+// capacity. The old buffer belongs to its arena. Plain elements only.
+// cost: O(len), one buffer of cap elements in the current arena
 pub fn grow[T](a: *mut Array(T), cap: int) {
     if cap <= a.cap() then return
     let mut b = Array(T).with_cap(cap)
@@ -88,33 +111,38 @@ pub fn grow[T](a: *mut Array(T), cap: int) {
     set *a = b
 }
 
-// Sorts numbers or Str in place, ascending. Plain elements only. Heapsort: O(n log n), not stable.
+// Sorts numbers or Str in place, ascending. Plain elements only. Heapsort: not stable.
+// cost: O(n log n), no allocation
 pub #builtin fn sort[T](a: *mut [T])
 
 // Sorts in place by the comparator: sort_by(&mut xs, { a, b => a.key < b.key }). Plain elements only.
-// Heapsort: O(n log n), not stable; slices::stable_sort keeps equal elements in order.
+// Heapsort: not stable; slices::stable_sort keeps equal elements in order.
+// cost: O(n log n), no allocation
 pub #builtin fn sort_by[T](a: *mut [T], less: #block(a: T, b: T) -> bool)
 
-// The bytes of an Array(u8) or a Slice(u8) as a Str sharing its buffer. O(1).
+// The bytes of an Array(u8) or a Slice(u8) as a Str sharing its buffer.
+// cost: O(1), no allocation
 pub #builtin fn as_str(a: *[u8]) -> Str
 
-// The elements from..to as a Slice sharing a's buffer, no copy. Panics when the range is out of bounds. Works
-// on an Array, a [N]T and a Slice, plain elements only. The view is read-only unless the source is marked:
-// a.slice(i, j) cannot be written through, (&mut a).slice(i, j) and (mut p).slice(i, j) can. Use copy(s) for
-// an Array. O(1).
+// The elements from..to as a Slice sharing a's buffer, no copy.
+// Works on an Array, a [N]T and a Slice, plain elements only. The view is read-only unless the source is
+// marked: a.slice(i, j) cannot be written through, (&mut a).slice(i, j) and (mut p).slice(i, j) can.
+// Use copy(s) for an Array.
+// panics: from > to, or from or to is outside 0..len
+// cost: O(1), no allocation
 pub #builtin fn slice[T](a: *[T], from: int, to: int) -> Slice(T)
 
-// The for-loop sources free and drain: `for x in free(own a) { }` hands every own element out and ends
-// the Array; `for x in drain(&mut a) { }` hands them out and leaves it empty. Only for loops call them.
+// The for-loop sources that hand every own element out: free ends the Array, drain leaves it empty.
+// `for x in free(own a) { }`, `for x in drain(&mut a) { }`. Only for loops call them.
 pub #builtin fn free[T](own a: Array(T), body: #block(own x: T))
 pub #builtin fn drain[T](a: *mut Array(T), body: #block(own x: T))
 
-// The for-loop sources each and each_indexed, the long forms of `for x in a` and `for i, x in a`
-// (they take any container a for accepts: an Array, a Map, a Str, a [N]T).
+// The for-loop sources each and each_indexed, the long forms of `for x in a` and `for i, x in a`.
+// They take any container a for accepts: an Array, a Map, a Str, a [N]T.
 pub #builtin fn each[T](a: *[T], body: #block(x: T))
 pub #builtin fn each_indexed[T](a: *[T], body: #block(i: int, x: T))
 
-// The buffer's address as bytes, read-only, for C calls that take any data (GL buffers and textures).
+// The buffer's address as read-only bytes, for C calls that take any data (GL buffers and textures).
 // Pair it with size().
 pub #builtin fn as_bytes[T](a: *[T]) -> *u8
 

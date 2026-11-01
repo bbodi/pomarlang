@@ -70,6 +70,7 @@ pub static ERR_CANT_FIND_LAST_PAGE: i32              = 36
 pub static ERR_SEEK_FAILED: i32                      = 37
 pub static ERR_OGG_SKELETON_NOT_SUPPORTED: i32       = 38
 
+// The audio could not be read or decoded; path is the file, or "(memory)" / "(empty)" for bytes.
 pub error DecodeFailed { path: Str }
 
 // All of a file's audio: `frames` samples per channel, interleaved in `samples`.
@@ -100,6 +101,8 @@ pub fn decode(bytes: *[u8]) -> Audio or DecodeFailed {
     ))
 }
 
+// Reads and decodes a whole .ogg file.
+// cost: the file's bytes and all its samples, Arrays in the current arena
 pub fn load(path: Str) -> Audio or DecodeFailed {
     let bytes = os::read_file(path) orelse e { return err(DecodeFailed(path = path)) }
     let a = decode(&bytes) orelse e { return err(DecodeFailed(path = path)) }
@@ -114,6 +117,7 @@ pub own struct Stream {
     pub frames:      int,
 }
 
+// A Stream over the bytes of an .ogg file; close it on every path.
 pub fn open(bytes: *[u8]) -> Stream or DecodeFailed {
     let mut e: i32 = 0
     if bytes.len() == 0 then return err(DecodeFailed(path = "(empty)"))
@@ -139,8 +143,10 @@ pub fn read(s: *Stream, buf: *mut [i16]) -> int {
     ))
 }
 
+// Goes back to the first sample.
 pub fn rewind(s: *Stream) { #unsafe seek_start(s.h) }
 
+// Frees the decoder; the bytes stay yours.
 pub fn close(own s: Stream) {
     #unsafe close_c(s.h)
     #unsafe forget(own s)

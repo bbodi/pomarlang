@@ -29,6 +29,7 @@ make wasm                             # also builds the wasm32 runtime
 ./build/pomar build file.pmr --target macos-arm64   # another machine: zig cc compiles the runtime and links
 ./build/pomar run file.pmr --target linux-arm64     # runs under qemu-aarch64 (windows-x64 under wine)
 ./build/pomar fmt .                   # format in place, see Formatting
+./build/pomar api std/strings         # a module's pub surface, see Doc comments and pomar api
 ```
 
 `--target` takes linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 too.
@@ -255,7 +256,7 @@ a compile error. So is a `Slice` cut from a local `[N]T` (`this is a view of a l
 ## Builtins
 
 Every builtin type and function is declared in `std/`, with a doc comment: what it does, when it panics, what it
-costs. Read those files as the reference: `std/core.pmr` (the free functions: output, math, `some`, `copy`, ...),
+costs. `pomar api std/array` lists them; read the files for the rest: `std/core.pmr` (the free functions: output, math, `some`, `copy`, ...),
 `std/array.pmr`, `std/map.pmr`, `std/str.pmr`, `std/string.pmr`, `std/pool.pmr`, and `std/mem.pmr` (`mem::`). The
 declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T)` has no body, the compiler
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
@@ -1039,6 +1040,49 @@ comments, so a formatting bug can only refuse a file, never change a program.
   fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive statics, and
   the `then` of match arms.
 - `//` is followed by a space.
+
+## Doc comments and pomar api
+
+A doc comment is the `//` lines right above a declaration. Write it short and easy to parse: one line is
+best, but never drop a fact to save words.
+
+```
+// Adds x at the end.
+// panics: the Array is full, len == cap
+// cost: O(1), no allocation
+pub #builtin fn push[T](a: *mut Array(T), own x: T)
+
+// The pieces of s between the non-overlapping occurrences of sep, as slices of s.
+// A sep that is not in s gives one piece, s; the empty s gives one empty piece.
+// panics: sep is empty
+// cost: one Array in the current arena; the pieces share s's bytes
+pub fn split(s: Str, sep: Str) -> Array(Str) {
+```
+
+- The first line is one sentence: what the thing is or does. `pomar api` shows only it.
+- Then any lines of prose: edge cases, what the result shares, how to call it.
+- Then `panics:` and `cost:`, one line each, last. `panics:` says when, `cost:` says how much and
+  whether it allocates, and where (the current arena, a pool, the C heap). Leave out `panics:` only when it
+  never panics, so `grep -n "panics:" std/*.pmr` lists every way std can stop a program.
+- A comment above a run of one-line declarations, with no blank line between, serves the whole run:
+  constants, overloads, `sin cos tan`.
+- A file's module doc is the comment block at its top, followed by a blank line.
+- No history, no restating the signature, no "This function...".
+
+`pomar api` prints a module's surface: each pub declaration, its signature on one line (a struct with its pub
+fields, a union with its variants), and the first sentence of its doc, with the `panics:` line beside it.
+
+```
+pomar api std/strings            # one module; std/ and vendor/ resolve like an import
+pomar api std/strings split      # one name: the signature and the whole doc
+pomar api .                      # every module under a folder
+pomar api vendor/gl | grep -i texture
+pomar api std/strings --all      # private declarations too
+```
+
+A pub name with no doc shows `(no doc)`; an `extern` with none shows the C function it binds, `(C: glViewport)`,
+whose own reference is its doc. The full suite fails when std or vendor shows a `(no doc)`; user code is never
+asked. `--os` picks another OS's files, as for `pomar check`.
 
 ## Limits
 

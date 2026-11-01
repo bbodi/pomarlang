@@ -49,6 +49,10 @@ d=test/project_timeout
 { cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t.want"
 if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test $d"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
 
+# pomar api: a module's surface, one name's whole doc
+{ $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
+if cmp -s test/lint/api_sample.expected "$tmp/api.got"; then pass=$((pass+1)); else echo "FAIL pomar api test/lint/api_sample"; diff test/lint/api_sample.expected "$tmp/api.got" | head -20; fail=$((fail+1)); fi
+
 rm -rf "$tmp"
 [ $skip = 0 ] || echo "skipped $skip (their .skip files)"
 echo "$pass passed, $fail failed in $(($(date +%s)-t0))s"

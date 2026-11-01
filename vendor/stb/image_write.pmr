@@ -25,8 +25,11 @@
 #link("stbi_flip_vertically_on_write") pub extern fn flip_vertically_on_write(flag: i32)
 #link("free") extern fn c_free(p: *u8)
 
+// stb could not write the file at path.
 pub error WriteFailed { path: Str }
+// pixels holds fewer bytes (have) than w * h * comp (need).
 pub error BadPixels { need: int, have: int }
+// stb could not encode the image in memory.
 pub error EncodeFailed
 
 fn cstr(s: Str) -> Array(u8) {
@@ -42,6 +45,7 @@ fn check(w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or BadPixels {
     return ok()
 }
 
+// What writing a file can fail with.
 pub error SaveError = WriteFailed | BadPixels
 
 fn done(rc: i32, path: Str) -> Nothing or SaveError {
@@ -49,6 +53,8 @@ fn done(rc: i32, path: Str) -> Nothing or SaveError {
     return ok()
 }
 
+// Writes w x h pixels of comp channels, rows top to bottom, as a PNG file.
+// cost: a NUL-terminated copy of path, in the current arena
 pub fn write_png(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
@@ -58,12 +64,16 @@ pub fn write_png(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing
     )
 }
 
+// Writes w x h pixels of comp channels, rows top to bottom, as a BMP file.
+// cost: a NUL-terminated copy of path, in the current arena
 pub fn write_bmp(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
     return done(#unsafe bmp_c(p.ptr(), #cast(i32, w), #cast(i32, h), #cast(i32, comp), pixels.ptr()), path)
 }
 
+// Writes w x h pixels of comp channels, rows top to bottom, as a TGA file.
+// cost: a NUL-terminated copy of path, in the current arena
 pub fn write_tga(path: Str, w: int, h: int, comp: int, pixels: *[u8]) -> Nothing or SaveError {
     check(w, h, comp, pixels) orelse e { return err(e) }
     let p = cstr(path)
@@ -99,4 +109,5 @@ pub fn encode_png(w: int, h: int, comp: int, pixels: *[u8]) -> Array(u8) or Enco
     return ok(out)
 }
 
+// What encoding in memory can fail with.
 pub error EncodeError = BadPixels | EncodeFailed

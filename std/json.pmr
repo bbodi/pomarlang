@@ -1,4 +1,4 @@
-// json: JSON as RFC 8259 has it, read into a Value tree or straight into your types, and written from either.
+// JSON as RFC 8259 has it, read into a Value tree or straight into your types, and written from either.
 // `import "std/json"`.
 //
 //     let v = json::parse(text) orelse e { panic(e.why, " at byte ", e.at) }
@@ -55,9 +55,11 @@ pub error BadJson { at: int, why: Str }
 // JSON that does not fit the type it is read into: where, as a path like users[2].name, and why.
 pub error Mismatch { path: Str, why: Str }
 
+// Either error decode gives: text that is not JSON, or JSON that does not fit the type.
 pub error JsonError = BadJson | Mismatch
 
-// A JSON value. A number keeps its text, as written in the document or by number and integer.
+// A JSON value.
+// A number keeps its text, as written in the document or by number and integer.
 pub union Value {
     Null,
     Bool: bool,
@@ -78,6 +80,7 @@ struct Parser {
 }
 
 // The value the whole of text holds.
+// cost: the Value in the current arena; strings without escapes, keys too, share text's bytes
 pub fn parse(text: Str) -> Value or BadJson {
     let mut p = Parser(
         text  = text,
@@ -393,7 +396,7 @@ fn push_utf8(out: *mut Array(u8), cp: int) {
 
 // ---- reading a Value ----
 
-// "null", "bool", "number", "string", "array" or "object".
+// The kind of v: "null", "bool", "number", "string", "array" or "object".
 pub fn kind(v: *Value) -> Str {
     if v as Value.{
         Null { return "null" }
@@ -405,6 +408,7 @@ pub fn kind(v: *Value) -> Str {
     }
 }
 
+// Whether v is null.
 pub fn is_null(v: *Value) -> bool {
     if v as Value.Null { return true }
     return false
@@ -437,6 +441,7 @@ pub fn len(v: *Value) -> int {
     return 0
 }
 
+// The bool v holds; none for another kind.
 pub fn as_bool(v: *Value) -> ?bool {
     if v as Value.Bool { return some(v.value) }
     return none
@@ -454,6 +459,7 @@ pub fn as_f64(v: *Value) -> ?f64 {
     return none
 }
 
+// The string v holds; none for another kind.
 pub fn as_str(v: *Value) -> ?Str {
     if v as Value.Text { return some(v.value) }
     return none
@@ -473,8 +479,8 @@ pub fn members(v: *Value, body: #block(key: Str, x: Value)) {
     }
 }
 
-// The value an RFC 6901 JSON Pointer names: "" is v itself, "/a/0/b" is member a, element 0, member b, and
-// ~1 and ~0 in a name stand for / and ~.
+// The value an RFC 6901 JSON Pointer names, or none.
+// "" is v itself, "/a/0/b" is member a, element 0, member b, and ~1 and ~0 in a name stand for / and ~.
 pub fn pointer(v: *Value, ptr: Str) -> ?Value {
     let mut cur = *v
     let mut i = 0
@@ -526,21 +532,24 @@ fn pointer_index(s: Str) -> int {
 
 // ---- building a Value ----
 
-// A number Value. NaN and the infinities are not JSON: they panic.
+// A number Value.
+// panics: x is NaN or an infinity, which are not JSON
 pub fn number(x: f64) -> Value {
     check_finite(x)
     return Value.Num(fmt(x))
 }
 
+// An integer number Value.
 pub fn integer(n: int) -> Value { return Value.Num(fmt(n)) }
 
 // x as a Value, through its op_to_json.
+// panics: x's op_to_json panics, or writes bad JSON
 pub fn to_value[T](x: T) -> Value {
     return parse(encode(x)) orelse e { panic("json::to_value: op_to_json wrote bad JSON: ", e.why, " at ", e.at) }
 }
 
-// Sets member key of an object, replacing the last one of that name or adding it at the end. Panics when
-// v is not an object.
+// Sets member key of an object, replacing the last one of that name or adding it at the end.
+// panics: v is not an object
 pub fn put(v: *mut Value, key: Str, x: Value) {
     if mut v as Value.Obj {
         let mut i = v.keys.len() - 1
@@ -558,7 +567,8 @@ pub fn put(v: *mut Value, key: Str, x: Value) {
     panic("json::put on ", kind(v))
 }
 
-// Adds x at the end of an array. Panics when v is not an array.
+// Adds x at the end of an array.
+// panics: v is not an array
 pub fn append(v: *mut Value, x: Value) {
     if mut v as Value.Arr {
         push_grow(&mut v.value, x)
@@ -576,8 +586,9 @@ pub fn op_fmt(v: Value, w: *mut string::Writer) { string::put_str(mut w, encode(
 
 // ---- writing ----
 
-// Writes JSON text into a buffer of its own. Commas, colons and indentation are its business; yours is
-// the order: in an object a key, then its value.
+// Writes JSON text into a buffer of its own.
+// Commas, colons and indentation are its business; yours is the order: in an object a key, then its value.
+// cost: the buffer grows by doubling in the current arena
 pub struct Writer {
     out:       string::Writer,   // a Buffer: it grows by doubling, and takes whole runs of bytes at once
     indent:    int,
@@ -589,6 +600,7 @@ pub struct Writer {
 
 // A Writer that indents by indent spaces a level, or writes everything on one line when it is 0.
 // Called as json::Writer.make(n).
+// cost: its buffers in the current arena
 pub fn make(indent: int) -> Writer {
     return Writer(
         out       = string::Writer.Buffer(String.with_cap(256)),
@@ -600,7 +612,9 @@ pub fn make(indent: int) -> Writer {
     )
 }
 
-// The text written. Panics while a { or [ is open, after a key with no value, or when nothing was written.
+// The text written.
+// panics: a { or [ is still open, after a key with no value, or nothing was written
+// cost: no allocation; the text is the Writer's buffer
 pub fn finish(w: *Writer) -> Str {
     if w.open.len() > 0 then panic("json::finish: ", w.open.len(), " not closed")
     if not w.done then panic("json::finish: nothing written")
@@ -611,6 +625,7 @@ pub fn finish(w: *Writer) -> Str {
 }
 
 // Writes { , runs body, which writes the members, then writes }.
+// panics: a second value at the top level, or a value in an object with no key before it, or the last key has no value
 pub fn object(w: *mut Writer, body: #block()) {
     open(mut w, c'{')
     body()
@@ -618,13 +633,15 @@ pub fn object(w: *mut Writer, body: #block()) {
 }
 
 // Writes [ , runs body, which writes the elements, then writes ].
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn array(w: *mut Writer, body: #block()) {
     open(mut w, c'[')
     body()
     close(mut w, c'[', c']')
 }
 
-// The next member's key, in an object. Its value comes next.
+// The next member's key, in an object; its value comes next.
+// panics: w is not in an object, or the key before has no value
 pub fn key(w: *mut Writer, k: Str) {
     if (w.open.len() == 0) or (w.open[w.open.len() - 1] != c'{') then panic("json::key outside an object")
     if w.after_key then panic("json::key after a key: the first one has no value")
@@ -635,23 +652,30 @@ pub fn key(w: *mut Writer, k: Str) {
 }
 
 // A member: key, then x.
+// panics: as key, and as x's op_to_json
 pub fn field[T](w: *mut Writer, k: Str, x: T) {
     key(mut w, k)
     x.op_to_json(mut w)
 }
 
 // Writes x, through its op_to_json.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn write[T](w: *mut Writer, x: T) { x.op_to_json(mut w) }
 
+// Writes null.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn null(w: *mut Writer) { raw(mut w, "null") }
 
-// Writes text, which must be JSON already, as one value. Nothing checks it.
+// Writes text, which must be JSON already, as one value.
+// Nothing checks it.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn raw(w: *mut Writer, text: Str) {
     begin(mut w)
     emit(mut w, text)
 }
 
 // A whole document: a Writer with indent, handed to body, and its text.
+// panics: as finish, when body leaves the document unfinished or empty
 pub fn build(indent: int, body: #block(w: *mut Writer)) -> Str {
     let mut w = make(indent)
     body(&mut w)
@@ -659,6 +683,8 @@ pub fn build(indent: int, body: #block(w: *mut Writer)) -> Str {
 }
 
 // x as compact JSON.
+// panics: x holds NaN or an infinity, or its op_to_json leaves the text unfinished
+// cost: the text in the current arena
 pub fn encode[T](x: T) -> Str {
     let mut w = make(0)
     x.op_to_json(&mut w)
@@ -666,6 +692,8 @@ pub fn encode[T](x: T) -> Str {
 }
 
 // x as JSON indented by indent spaces a level.
+// panics: x holds NaN or an infinity, or its op_to_json leaves the text unfinished
+// cost: the text in the current arena
 pub fn encode_indent[T](x: T, indent: int) -> Str {
     let mut w = make(indent)
     x.op_to_json(&mut w)
@@ -774,6 +802,8 @@ fn put_int(w: *mut Writer, n: int) {
     core::write(&mut w.out, n)
 }
 
+// Writes x: true or false, or the integer.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json(x: bool, w: *mut Writer) { raw(mut w, if x then "true" else "false") }
 pub fn op_to_json(x: int, w: *mut Writer) { put_int(mut w, x) }
 pub fn op_to_json(x: i32, w: *mut Writer) { put_int(mut w, x) }
@@ -783,35 +813,45 @@ pub fn op_to_json(x: u8, w: *mut Writer) { put_int(mut w, x) }
 pub fn op_to_json(x: u16, w: *mut Writer) { put_int(mut w, x) }
 pub fn op_to_json(x: u32, w: *mut Writer) { put_int(mut w, x) }
 
+// Writes the integer x.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json(x: u64, w: *mut Writer) {
     begin(mut w)
     core::write(&mut w.out, x)
 }
 
-// NaN and the infinities are not JSON: they panic.
+// Writes the number x.
+// panics: x is NaN or an infinity, which are not JSON; the value is out of place, as for write
 pub fn op_to_json(x: f64, w: *mut Writer) {
     check_finite(x)
     begin(mut w)
     core::write(&mut w.out, x)
 }
 
+// Writes the number x.
+// panics: x is NaN or an infinity, which are not JSON; the value is out of place, as for write
 pub fn op_to_json(x: f32, w: *mut Writer) {
     check_finite(f64(x))
     begin(mut w)
     core::write(&mut w.out, x)
 }
 
+// Writes x as a quoted, escaped string.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json(x: Str, w: *mut Writer) {
     begin(mut w)
     put_quoted(&mut w.out, x)
 }
 
+// Writes x as a quoted, escaped string.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json(x: String, w: *mut Writer) {
     begin(mut w)
     put_quoted(&mut w.out, x.as_str())
 }
 
-// none is null.
+// Writes x, or null for none.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json[T](x: ?T, w: *mut Writer) {
     if let v = x {
         v.op_to_json(mut w)
@@ -820,25 +860,32 @@ pub fn op_to_json[T](x: ?T, w: *mut Writer) {
     }
 }
 
+// Writes x as an array.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json[T](x: Array(T), w: *mut Writer) {
     array(mut w, {
         for v in x { v.op_to_json(mut w) }
     })
 }
 
+// Writes x as an array.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json[T](x: Slice(T), w: *mut Writer) {
     array(mut w, {
         for v in x { v.op_to_json(mut w) }
     })
 }
 
-// An object, its keys in the map's order, which is not sorted.
+// Writes x as an object, its keys in the map's order, which is not sorted.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json[V](x: Map(Str, V), w: *mut Writer) {
     object(mut w, {
         for k, v in x { field(mut w, k, v) }
     })
 }
 
+// Writes x as the JSON it holds; numbers keep their text.
+// panics: a second value at the top level, or a value in an object with no key before it
 pub fn op_to_json(x: Value, w: *mut Writer) {
     if x as Value.{
         Null { null(mut w) }
@@ -853,6 +900,7 @@ pub fn op_to_json(x: Value, w: *mut Writer) {
 // ---- decoding ----
 
 // The value text holds, read into a T through its op_from_json.
+// cost: the Value tree in the current arena
 pub fn decode[T](text: Str) -> T or JsonError {
     let v = parse(text) orelse e { return err(e) }
     let x = from_value[T](&v) orelse e { return err(e) }
@@ -866,8 +914,9 @@ pub fn from_value[T](v: *Value) -> T or Mismatch {
     return a[0]
 }
 
-// Member key of the object v, read into out. A missing key reads as null: fine for a ?T, a Mismatch
-// "missing" for anything else. The error's path starts with key.
+// Member key of the object v, read into out.
+// A missing key reads as null: fine for a ?T, a Mismatch "missing" for anything else. The error's path starts
+// with key.
 pub fn read[T](v: *Value, key: Str, out: *mut T) -> Nothing or Mismatch {
     if kind(v) != "object" then return err(wrong("an object", v))
     let x = get(v, key) orelse {
@@ -900,48 +949,56 @@ fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
     return err(wrong("an integer", v))
 }
 
+// Reads an integer that fits in an int; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut int, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, -9223372036854775807 - 1, 9223372036854775807) orelse e { return err(e) }
     set *out = n
     return ok()
 }
 
+// Reads an integer that fits in an i32; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut i32, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, -2147483648, 2147483647) orelse e { return err(e) }
     set *out = #cast(i32, n)
     return ok()
 }
 
+// Reads an integer that fits in an i16; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut i16, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, -32768, 32767) orelse e { return err(e) }
     set *out = #cast(i16, n)
     return ok()
 }
 
+// Reads an integer that fits in an i8; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut i8, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, -128, 127) orelse e { return err(e) }
     set *out = #cast(i8, n)
     return ok()
 }
 
+// Reads an integer that fits in a u8; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut u8, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, 0, 255) orelse e { return err(e) }
     set *out = #cast(u8, n)
     return ok()
 }
 
+// Reads an integer that fits in a u16; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut u16, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, 0, 65535) orelse e { return err(e) }
     set *out = #cast(u16, n)
     return ok()
 }
 
+// Reads an integer that fits in a u32; a Mismatch for another kind, a fraction or a value out of range.
 pub fn op_from_json(out: *mut u32, v: *Value) -> Nothing or Mismatch {
     let n = read_int(v, 0, 4294967295) orelse e { return err(e) }
     set *out = #cast(u32, n)
     return ok()
 }
 
+// Reads an integer that fits in a u64; a Mismatch for another kind, a sign, a fraction or a value out of range.
 pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
     if v as Value.Num {
         let s = v.value
@@ -959,6 +1016,7 @@ pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
     return err(wrong("an integer", v))
 }
 
+// Reads any number, the nearest f64; a Mismatch for another kind.
 pub fn op_from_json(out: *mut f64, v: *Value) -> Nothing or Mismatch {
     if v as Value.Num {
         let x = parse_float(v.value) orelse {
@@ -970,6 +1028,7 @@ pub fn op_from_json(out: *mut f64, v: *Value) -> Nothing or Mismatch {
     return err(wrong("a number", v))
 }
 
+// Reads any number, as the nearest f64 cut to f32; a Mismatch for another kind.
 pub fn op_from_json(out: *mut f32, v: *Value) -> Nothing or Mismatch {
     let mut x = 0.0
     op_from_json(&mut x, v) orelse e { return err(e) }
@@ -977,6 +1036,7 @@ pub fn op_from_json(out: *mut f32, v: *Value) -> Nothing or Mismatch {
     return ok()
 }
 
+// Reads true or false; a Mismatch for another kind.
 pub fn op_from_json(out: *mut bool, v: *Value) -> Nothing or Mismatch {
     if v as Value.Bool {
         set *out = v.value
@@ -985,6 +1045,7 @@ pub fn op_from_json(out: *mut bool, v: *Value) -> Nothing or Mismatch {
     return err(wrong("a bool", v))
 }
 
+// Reads a string, sharing the Value's text; a Mismatch for another kind.
 pub fn op_from_json(out: *mut Str, v: *Value) -> Nothing or Mismatch {
     if v as Value.Text {
         set *out = v.value
@@ -993,6 +1054,8 @@ pub fn op_from_json(out: *mut Str, v: *Value) -> Nothing or Mismatch {
     return err(wrong("a string", v))
 }
 
+// Reads a string into a new String; a Mismatch for another kind.
+// cost: one String in the current arena
 pub fn op_from_json(out: *mut String, v: *Value) -> Nothing or Mismatch {
     if v as Value.Text {
         let mut s = String.with_cap(v.value.len())
@@ -1003,12 +1066,13 @@ pub fn op_from_json(out: *mut String, v: *Value) -> Nothing or Mismatch {
     return err(wrong("a string", v))
 }
 
+// Reads any value as it is; never a Mismatch.
 pub fn op_from_json(out: *mut Value, v: *Value) -> Nothing or Mismatch {
     set *out = *v
     return ok()
 }
 
-// null is none.
+// Reads null as none, anything else as a T.
 pub fn op_from_json[T](out: *mut ?T, v: *Value) -> Nothing or Mismatch {
     if is_null(v) {
         set *out = none
@@ -1019,6 +1083,8 @@ pub fn op_from_json[T](out: *mut ?T, v: *Value) -> Nothing or Mismatch {
     return ok()
 }
 
+// Reads an array, each element into a T; a Mismatch for another kind, its path naming the bad element.
+// cost: one Array in the current arena
 pub fn op_from_json[T](out: *mut Array(T), v: *Value) -> Nothing or Mismatch {
     if v as Value.Arr {
         let n = v.value.len()
@@ -1034,6 +1100,8 @@ pub fn op_from_json[T](out: *mut Array(T), v: *Value) -> Nothing or Mismatch {
     return err(wrong("an array", v))
 }
 
+// Reads an object, each member into a V; a Mismatch for another kind, its path naming the bad member.
+// cost: one Map in the current arena
 pub fn op_from_json[V](out: *mut Map(Str, V), v: *Value) -> Nothing or Mismatch {
     if v as Value.Obj {
         let mut m = Map(Str, V).with_cap(v.keys.len())

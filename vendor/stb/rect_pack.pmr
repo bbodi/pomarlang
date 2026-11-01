@@ -1,6 +1,7 @@
 // stb_rect_pack: pack rectangles into a bigger one, for texture and glyph atlases.
 #c_source("c/impl_rect_pack.c", include = "c")
 
+// Packing heuristics, for setup_heuristic: skyline bottom-left (the default) or best-fit, rects sorted by height.
 pub static HEURISTIC_SKYLINE_BL_SORT_HEIGHT: i32 = 0
 pub static HEURISTIC_SKYLINE_BF_SORT_HEIGHT: i32 = 1
 
@@ -31,6 +32,7 @@ pub fn context() -> Context { return Context(raw = [16]u64(fill = 0)) }
 #link("stbrp_setup_allow_out_of_mem") pub extern fn setup_allow_out_of_mem(ctx: *mut Context, allow: i32)
 #link("stbrp_setup_heuristic") pub extern fn setup_heuristic(ctx: *mut Context, heuristic: i32)
 
+// A w x h Rect to pack, with your id, not yet placed.
 pub fn rect(id: int, w: int, h: int) -> Rect {
     return Rect(id = #cast(i32, id), w = #cast(i32, w), h = #cast(i32, h), x = 0, y = 0, was_packed = 0)
 }

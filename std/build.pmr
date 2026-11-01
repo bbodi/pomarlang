@@ -1,4 +1,4 @@
-// build: what this build is, as constants the compiler sets. import "std/build".
+// What this build is, as constants the compiler sets. import "std/build".
 //
 // An if whose condition is made of these (with not, and, or) keeps only the arm the build takes: the
 // other arm is still checked, so it can't rot, but no code is made for it and the functions only it
@@ -10,37 +10,40 @@
 //
 // Code that compiles on one OS only goes in that OS's file (sys_windows.pmr), not under an if.
 
-// Not --release.
+// Whether this is a debug build: not --release.
 pub static DEBUG = #build("debug")
 
-// --release.
+// Whether this is a --release build.
 pub static RELEASE = #build("release")
 
-// A pomar test build.
+// Whether this is a pomar test build.
 pub static TEST = #build("test")
 
-// The OS: the --target's, else this machine's. pomar check --os sets it too.
+// Whether the OS is Linux, macOS or Windows: the --target's, else this machine's.
+// pomar check --os sets them too.
 pub static LINUX   = #build("linux")
 pub static MACOS   = #build("macos")
 pub static WINDOWS = #build("windows")
 
-// --target wasm or --target web.
+// Whether the build is --target wasm or --target web.
 pub static WASM = #build("wasm")
 
-// linux or macos.
+// Whether the OS is linux or macos.
 pub static UNIX = #build("unix")
 
-// The processor. Both false under wasm.
+// Whether the processor is x64 or arm64.
+// Both false under wasm.
 pub static CPU_X64   = #build("x64")
 pub static CPU_ARM64 = #build("arm64")
 
-// "linux", "macos", "windows" or "wasm", for printing.
+// The OS name for printing: "linux", "macos", "windows" or "wasm".
 pub static OS = #build("os")
 
-// "x64", "arm64" or "wasm32".
+// The processor name for printing: "x64", "arm64" or "wasm32".
 pub static ARCH = #build("arch")
 
-// Whether the build was given --flag name; the name is a string literal. Flags are on or off, a value
-// belongs in the program's arguments. A --flag no build::flag asks for is a warning, for typos.
+// Whether the build was given --flag name; the name is a string literal.
+// Flags are on or off, a value belongs in the program's arguments. A --flag no build::flag asks for is a
+// warning, for typos.
 //     if build::flag("profile") { set stats.frames += 1 }   // pomar build . --flag profile
 pub #builtin fn flag(name: Str) -> bool

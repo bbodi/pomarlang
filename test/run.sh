@@ -143,6 +143,13 @@ if POMAR_RESOLVE_DECLS=1 $POMAR check test/lint/decls.pmr --quiet 2> "$tmp/lint.
 # a call of a builtin maps to its std declaration
 POMAR_DECL_MAP=1 $POMAR check test/lint/decl_map.pmr --quiet 2>&1 | grep '^test/lint' | sed 's|[^ :]*/||g; s|\.pmr:[0-9]*$|.pmr|' > "$tmp/map.got"
 if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); else say "FAIL builtin call to declaration map"; diff test/lint/decl_map.expected "$tmp/map.got" | head; fail=$((fail+1)); fi
+# pomar api: a module's surface; and every pub name in std and vendor has a doc comment, for every OS
+{ $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
+if cmp -s test/lint/api_sample.expected "$tmp/api.got"; then pass=$((pass+1)); else say "FAIL pomar api test/lint/api_sample"; diff test/lint/api_sample.expected "$tmp/api.got" | head; fail=$((fail+1)); fi
+for os in linux macos windows wasm; do
+	{ $POMAR api std --os $os; $POMAR api vendor --os $os; } | awk '/^    \(no doc\)/ { print prev } /^[^ ].*: \(no doc\)$/ { print } { prev = $0 }' | sort -u > "$tmp/nodoc.got"
+	if [ -s "$tmp/nodoc.got" ]; then say "FAIL pomar api: std or vendor names with no doc comment for $os"; head -20 "$tmp/nodoc.got"; fail=$((fail+1)); else pass=$((pass+1)); fi
+done
 # pomar fmt: test/fmt/x.input formats to x.pmr, and every .pmr here formats (the result is checked
 # against the input's tokens and comments) to a fixed point
 begin "pomar fmt"

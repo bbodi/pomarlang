@@ -1,6 +1,7 @@
-// ======================= Safe layer =======================
-// Str-based wrappers over the raw calls above. A Window and an AudioOut are own: close them on every path.
+// The safe layer of vendor/sdl3: Str-based wrappers over the raw calls, appended to sdl3.pmr by gen.py.
+// A Window and an AudioOut are own: close them on every path.
 
+// SDL could not start, or open the window or audio device; reason is SDL's error message.
 pub error OpenFailed { reason: Str }
 
 fn cstr(s: Str) -> *u8 {
@@ -28,6 +29,7 @@ pub fn new_event() -> Event { return Event(raw = [16]u64(fill = 0)) }
 //   while sdl3::poll(&mut e) { ... sdl3::event_type(&e) ... }
 pub fn poll(e: *mut Event) -> bool { return #unsafe poll_event(mut e) }
 
+// A window with its 2D renderer, from open.
 pub own struct Window {
     pub win: *u8,
     pub ren: *u8,
@@ -44,6 +46,7 @@ pub fn open(title: Str, w: int, h: int, flags: u64) -> Window or OpenFailed {
     return ok(Window(win = win, ren = ren))
 }
 
+// Destroys the renderer and the window and shuts SDL down.
 pub fn close(own w: Window) {
     #unsafe destroy_renderer(w.ren)
     #unsafe destroy_window(w.win)
@@ -51,6 +54,8 @@ pub fn close(own w: Window) {
     #unsafe forget(own w)
 }
 
+// Sets the window title.
+// cost: a NUL-terminated copy of title, in the current arena
 pub fn set_title(w: *Window, title: Str) { #unsafe set_window_title(w.win, cstr(title)) }
 
 // The window size in pixels.
@@ -67,8 +72,10 @@ pub fn begin_frame(w: *Window, r: u8, g: u8, b: u8) {
     #unsafe render_clear(w.ren)
 }
 
+// Shows the frame drawn since begin_frame.
 pub fn end_frame(w: *Window) { #unsafe render_present(w.ren) }
 
+// Sets the draw color of fill_rect and line.
 pub fn color(w: *Window, r: u8, g: u8, b: u8, a: u8) { #unsafe set_render_draw_color(w.ren, r, g, b, a) }
 
 // A filled rectangle in the current color.
@@ -77,10 +84,13 @@ pub fn fill_rect(w: *Window, x: f32, y: f32, wd: f32, h: f32) {
     #unsafe render_fill_rect(w.ren, &r)
 }
 
+// A line in the current color.
 pub fn line(w: *Window, x1: f32, y1: f32, x2: f32, y2: f32) {
     #unsafe render_line(w.ren, x1, y1, x2, y2)
 }
 
+// Sets SDL hint name (a HINT_ constant) to value; false when SDL refused it.
+// cost: a NUL-terminated copy of name and of value, in the current arena
 pub fn hint(name: Str, value: Str) -> bool { return #unsafe set_hint(cstr(name), cstr(value)) }
 
 // Is the key held now (a SCANCODE_ constant).
@@ -96,6 +106,7 @@ pub fn text_str(e: *Event) -> Str { return #unsafe from_cstr(text_text(e)) }
 
 // ---- Audio: a mono f32 playback stream. Samples are pushed with audio_put; no callback needed.
 
+// A mono f32 playback stream at rate samples a second, from open_audio.
 pub own struct AudioOut {
     pub stream: *u8,
     pub rate:   int,
@@ -113,6 +124,7 @@ pub fn open_audio(rate: int) -> AudioOut or OpenFailed {
     return ok(AudioOut(stream = s, rate = rate))
 }
 
+// Starts or resumes playback.
 pub fn audio_resume(a: *AudioOut) { #unsafe resume_audio_stream_device(a.stream) }
 
 // Queues the samples for playback.
@@ -124,6 +136,7 @@ pub fn audio_put(a: *AudioOut, samples: *[f32]) -> bool {
 // Bytes still queued, not yet played.
 pub fn audio_queued(a: *AudioOut) -> int { return #cast(int, #unsafe get_audio_stream_queued(a.stream)) }
 
+// Destroys the stream and shuts the audio subsystem down.
 pub fn close_audio(own a: AudioOut) {
     #unsafe destroy_audio_stream(a.stream)
     #unsafe quit_sub_system(INIT_AUDIO)

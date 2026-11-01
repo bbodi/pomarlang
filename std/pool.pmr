@@ -1,4 +1,4 @@
-// Pool(T): a fixed number of slots that are handed out and reused, named by generational handles.
+// A fixed number of slots, Pool(T), that are handed out and reused, named by generational handles.
 //
 //     let mut ships: pool::Pool(Ship) = pool::make(1000)
 //     let h = pool::insert(&mut ships, Ship(hp = 10))
@@ -23,11 +23,14 @@ pub #builtin struct Handle[T]
 // The slots, the generation of each, and the free ones, all allocated in the current arena by make.
 pub #builtin struct Pool[T]
 
-// A Pool with room for cap elements, allocated in the current arena. Panics when cap is negative or
-// beyond 2^32 - 1. Called as pool::make(n) where the type is known, or Pool(T).make(n).
+// A Pool with room for cap elements.
+// Called as pool::make(n) where the type is known, or Pool(T).make(n).
+// panics: cap is negative or beyond 2^32 - 1
+// cost: the slots, generations and free list in the current arena
 pub #builtin fn make[T](cap: int) -> Pool(T)
 
-// The slot number a handle names, for printing and tests. A stale handle still has its number.
+// The slot number a handle names, for printing and tests.
+// A stale handle still has its number.
 pub #builtin fn slot[T](h: Handle(T)) -> int
 
 // Whether two handles name the same slot of the same generation.
@@ -45,25 +48,32 @@ pub #builtin fn cap[T](p: *Pool(T)) -> int
 // Whether h names a live element: false for a removed one, even when its slot is reused.
 pub #builtin fn has[T](p: *Pool(T), h: Handle(T)) -> bool
 
-// Puts x in a free slot and gives its handle. Panics with "Pool full" when every slot is in use. O(1).
+// Puts x in a free slot and gives its handle.
+// panics: "Pool full", every slot is in use
+// cost: O(1), no allocation
 pub #builtin fn insert[T](p: *mut Pool(T), own x: T) -> Handle(T)
 
-// Takes the element out and gives it back; its slot is free again and h goes stale. Panics on a stale
-// handle. O(1).
+// Takes the element out and gives it back; its slot is free again and h goes stale.
+// panics: h is stale
+// cost: O(1)
 pub #builtin fn remove[T](p: *mut Pool(T), h: Handle(T)) -> T
 
-// Frees every slot, forgetting the elements: for plain elements only (own ones go through free). O(slots).
+// Frees every slot, forgetting the elements: for plain elements only (own ones go through free).
+// cost: O(slots)
 pub #builtin fn clear[T](p: *mut Pool(T))
 
-// p[h]: a read-only pointer to the live element. Panics on a stale handle ("stale handle: its element
-// was removed"). O(1).
+// p[h]: a read-only pointer to the live element.
+// panics: "stale handle: its element was removed", h is stale
+// cost: O(1)
 pub #builtin fn index[T](p: *Pool(T), h: Handle(T)) -> *T
 
-// set p[h].x = v: a writable pointer to the live element. Panics on a stale handle. O(1).
+// set p[h].x = v: a writable pointer to the live element.
+// panics: h is stale
+// cost: O(1)
 pub #builtin fn index_mut[T](p: *mut Pool(T), h: Handle(T)) -> *mut T
 
-// `for h, x in p`: every live slot in slot order, the handle and a read-only pointer. Slots added or removed
-// by the body are seen. Only a for loop calls it.
+// `for h, x in p`: every live slot in slot order, the handle and a read-only pointer.
+// Slots added or removed by the body are seen. Only a for loop calls it.
 pub #builtin fn each[T](p: *Pool(T), body: #block(h: Handle(T), x: *T))
 
 // `for h, mut x in &mut p`: the same with writable pointers. Only a for loop calls it.

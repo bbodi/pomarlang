@@ -1,4 +1,6 @@
-// HTTP/1.1 over std/net, and HTTPS over std/tls: a client and a server. `import "std/http"`.
+// HTTP/1.1 over std/net, and HTTPS over std/tls: a client and a server.
+//
+//     import "std/http"
 //
 //     let r = http::get("https://example.com/") orelse e { ... }
 //     println(r.status, " ", Str.from_bytes(r.body))
@@ -24,9 +26,9 @@
 //     }
 //
 // The client sends one request per connection and follows redirects only when told how many
-// (redirects = 5). An https:// URL is checked
-// against tls::system_roots (SSL_CERT_FILE, else the system's CAs). It waits CLIENT_TIMEOUT seconds at
-// most for each read and write. A status of 404 or 500 is a Response, not an error.
+// (redirects = 5). An https:// URL is checked against tls::system_roots (SSL_CERT_FILE, else the
+// system's CAs). It waits CLIENT_TIMEOUT seconds at most for each read and write. A status of 404 or
+// 500 is a Response, not an error.
 //
 // serve runs the handler on `workers` threads, each in an arena block per request, and keeps
 // connections alive between requests; a connection idle for IDLE_TIMEOUT seconds is closed. A
@@ -43,10 +45,12 @@ import "std/strings"
 import "std/thread"
 import "std/tls"
 
+// One header of a request or response, its name spelled as sent.
 pub struct Header { pub name: Str, pub value: Str }
 
-// A request as the server read it. path is the target up to '?' and query what follows it, both
-// as sent (decode with http::decode). version is "HTTP/1.1" or "HTTP/1.0".
+// A request as the server read it.
+// path is the target up to '?' and query what follows it, both as sent (decode with http::decode). version is
+// "HTTP/1.1" or "HTTP/1.0".
 pub struct Request {
     pub method:  Str,
     pub path:    Str,
@@ -56,6 +60,7 @@ pub struct Request {
     pub body:    Array(u8),
 }
 
+// A response: what the client got, or what a handler gives the server to send.
 pub struct Response { pub status: int, pub headers: Array(Header), pub body: Array(u8) }
 
 // The URL is not one the client can fetch: why says what is wrong with it.
@@ -64,14 +69,17 @@ pub error BadUrl { url: Str, why: Str }
 pub error BadMessage { why: Str }
 // More redirects than the client was told to follow, starting at url.
 pub error TooManyRedirects { url: Str, redirects: int }
+// What every client and server call that can fail returns.
 pub error HttpError = tls::TlsError | BadUrl | BadMessage | TooManyRedirects
 
 // The longest head (request or status line and headers) read, in bytes.
 pub static HEAD_MAX = 65536
 // The longest body read, in bytes.
-pub static BODY_MAX       = 67108864
+pub static BODY_MAX = 67108864
+// The longest the client waits for each read and write, in seconds.
 pub static CLIENT_TIMEOUT = 30.0
-pub static IDLE_TIMEOUT   = 15.0
+// The longest serve keeps an idle connection open, in seconds.
+pub static IDLE_TIMEOUT = 15.0
 
 // ---- Messages
 
@@ -95,6 +103,7 @@ pub fn text(status: int, body: Str) -> Response { return bytes(status, "text/pla
 pub fn html(status: int, body: Str) -> Response { return bytes(status, "text/html; charset=utf-8", body) }
 
 // A response with body of the type given, copied.
+// cost: the copy and the headers in the current arena
 pub fn bytes(status: int, content_type: Str, body: *[u8]) -> Response {
     let mut hs = Array(Header).with_cap(4)
     push(&mut hs, Header(name = "Content-Type", value = content_type))
@@ -135,8 +144,7 @@ pub fn status_text(code: int) -> Str {
     return ""
 }
 
-// s with %XX and + (a space) decoded, as in a query or a form; none when a % is not followed by
-// two hex digits.
+// s with %XX and + (a space) decoded, as in a query or a form; none when a % lacks two hex digits after it.
 pub fn decode(s: Str) -> ?Str {
     if (not strings::contains_byte(s, 37)) and (not strings::contains_byte(s, 43)) then return some(s)
     let mut out = String.with_cap(s.len())
@@ -161,6 +169,7 @@ pub fn decode(s: Str) -> ?Str {
 }
 
 // s with every byte but letters, digits and -._~ written as %XX, for a query value or a path part.
+// cost: one String of up to 3 * len(s) bytes in the current arena
 pub fn encode(s: Str) -> Str {
     let mut out = String.with_cap(s.len() * 3)
     for b in s.as_bytes() {
@@ -585,21 +594,22 @@ fn parse_url(url: Str) -> Url or BadUrl {
     return Url(secure = secure, host = host, port = port, authority = authority, target = target)
 }
 
-// GET url. With redirects above 0, follows that many redirects at most.
+// Sends a GET to url and gives the response.
+// With redirects above 0, follows that many redirects at most.
 pub fn get(url: Str, redirects: int = 0) -> Response or HttpError {
     let none_given = Array(Header).with_cap(0)
     return send("GET", url, none_given, "", redirects = redirects)
 }
 
-// POST body to url, as content_type.
+// Sends body to url in a POST, as content_type, and gives the response.
 pub fn post(url: Str, content_type: Str, body: *[u8], redirects: int = 0) -> Response or HttpError {
     let hs = [Header(name = "Content-Type", value = content_type)]
     return send("POST", url, hs, body, redirects = redirects)
 }
 
-// Any request: the method, the headers to send besides Host, Content-Length and Connection (Host is
-// the URL's unless given), and the body, sent with its length when it is not empty or the method is
-// POST, PUT or PATCH.
+// Sends any request and gives the response: the method, the headers, the body.
+// headers are sent besides Host, Content-Length and Connection; Host is the URL's unless given. The body is
+// sent with its length when it is not empty or the method is POST, PUT or PATCH.
 //
 // With redirects above 0, a 301, 302, 303, 307 or 308 with a Location is followed, that many times
 // at most, then TooManyRedirects. 303, and 301 or 302 after a POST, go on as a GET with no body;
@@ -713,11 +723,13 @@ fn has_header(hs: *[Header], name: Str) -> bool {
 
 // ---- Server
 
-// A request read by next, with the connection to answer it on. Own: respond ends it.
+// A request read by next, with the connection to answer it on.
+// Own: respond ends it.
 pub own struct Exchange { conn: Stream, pub req: Request }
 
-// Waits for the next connection to l and reads its request, over TLS with tls given. A broken
-// request gets a 400 here and comes back as the error, as does a failed handshake; keep calling next.
+// Waits for the next connection to l and reads its request, over TLS with tls given.
+// A broken request gets a 400 here and comes back as the error, as does a failed handshake; keep calling next.
+// cost: the request in the current arena
 pub fn next(l: *net::Listener, tls: ?tls::Identity = none) -> Exchange or HttpError {
     let own raw = net::accept(l) orelse e { return e }
     let own c = s_open(own raw, tls) orelse e { return e }
@@ -732,15 +744,15 @@ pub fn next(l: *net::Listener, tls: ?tls::Identity = none) -> Exchange or HttpEr
     return BadMessage(why = "connection closed before a request")
 }
 
-// Sends resp for x's request and closes the connection. A client that left is not an error here:
-// there is nobody to tell.
+// Sends resp for x's request and closes the connection.
+// A client that left is not an error here: there is nobody to tell.
 pub fn respond(own x: Exchange, resp: Response) {
     write_response(&mut x.conn, &resp, false, x.req.method == "HEAD")
     s_close(own x.conn)
 }
 
-// Listens on host at port and answers every request with handler, on `workers` threads (1 to 32),
-// over TLS with tls given (https). Returns only when it cannot listen.
+// Listens on host at port and answers every request with handler, on `workers` threads.
+// workers is kept to 1 to 32. With tls given it speaks https. Returns only when it cannot listen.
 pub fn serve(
     host: Str,
     port: int,
@@ -752,7 +764,8 @@ pub fn serve(
     serve_on(&l, handler, workers = workers, tls = tls)
 }
 
-// serve on a listener of your own, such as one on port 0. Never returns.
+// Answers every request on a listener of your own, such as one on port 0, as serve does.
+// Never returns.
 pub fn serve_on(
     l: *net::Listener,
     handler: *fn(*Request) -> Response,

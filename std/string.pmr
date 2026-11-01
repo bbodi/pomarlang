@@ -1,13 +1,16 @@
-// String, the growable text buffer, and every function the compiler runs on it. This module is part of
-// the prelude, like std/str.pmr: it is in every program with no import. Every String is the compiler's
-// builtin string type (a pointer, a length and a capacity, private to the compiler). Nothing here is
-// compiled from source; the #builtin fns are the reference. A String passes as a Str where one is wanted
-// (as_str says so explicitly).
+// String, the growable text buffer, and every function the compiler runs on it.
+// This module is part of the prelude, like std/str.pmr: it is in every program with no import. Every String is the
+// compiler's builtin string type (a pointer, a length and a capacity, private to the compiler). Nothing here is
+// compiled from source; the #builtin fns are the reference. A String passes as a Str where one is wanted (as_str says
+// so explicitly).
 
+// A text buffer of up to cap bytes, len of them in use: a pointer, a length and a capacity, all private.
 pub #builtin struct String
 
-// An empty String with room for cap bytes, allocated in the current arena. It never grows: pushing
-// past cap panics. Called as String.with_cap(n).
+// An empty String with room for cap bytes. It never grows: pushing past cap panics.
+// Called as String.with_cap(n).
+// panics: cap is negative
+// cost: one buffer of cap bytes in the current arena
 pub #builtin fn with_cap(cap: int) -> String
 
 // The address of the first byte, read-only; it works on an empty String too.
@@ -19,36 +22,47 @@ pub #builtin fn len(s: String) -> int
 // The number of bytes the buffer holds before push panics.
 pub #builtin fn cap(s: String) -> int
 
-// Adds one byte. Panics when the String is full. O(1).
+// Adds one byte.
+// panics: the String is full
+// cost: O(1), no allocation
 pub #builtin fn push(s: *mut String, b: u8)
 
-// Adds the bytes of text. Panics when they do not fit. O(len of text).
+// Adds the bytes of text.
+// panics: they do not fit
+// cost: O(len of text), no allocation
 pub #builtin fn push_str(s: *mut String, text: Str)
 
-// The bytes as a Str sharing the String's buffer. O(1).
+// The bytes as a Str sharing the String's buffer.
+// cost: O(1), no allocation
 pub #builtin fn as_str(s: String) -> Str
 
-// The bytes as a read-only Slice(u8) sharing the String's buffer, as Str's as_bytes. O(1).
+// The bytes as a read-only Slice(u8) sharing the String's buffer, as Str's as_bytes.
+// cost: O(1), no allocation
 pub #builtin fn as_bytes(s: String) -> Slice(u8)
 
 // The code points, as Str's chars and chars_indexed: `for cp in s.chars() { }`.
 pub fn chars(s: String, body: #block(cp: u32)) { s.as_str().chars(body) }
 pub fn chars_indexed(s: String, body: #block(at: int, cp: u32)) { s.as_str().chars_indexed(body) }
 
-// Sets len to 0. O(1).
+// Sets len to 0.
+// cost: O(1)
 pub #builtin fn clear(s: *mut String)
 
-// Sets len to n, zero-filling new bytes. Panics beyond cap.
+// Sets len to n, zero-filling new bytes.
+// panics: n is negative or beyond cap
 pub #builtin fn resize(s: *mut String, n: int)
 
-// The bytes from..to as a Str sharing the String's buffer. Panics when the range is out of bounds.
+// The bytes from..to as a Str sharing the String's buffer.
+// panics: from > to, or from or to is outside 0..len
+// cost: O(1), no allocation
 pub #builtin fn slice(s: String, from: int, to: int) -> Str
 
 // ---- Writer: where printed text goes ----
 
-// fmt, println and eprintln make a Writer and print every value into it: the builtin types as the
-// compiler knows them, a struct or union through the `pub fn op_fmt(x: T, w: *mut Writer)` its module
-// declares. An op_fmt writes with put_str, or write(mut w, x) for any value that prints.
+// Where printed text goes: a String buffer, stdout or stderr.
+// fmt, println and eprintln make a Writer and print every value into it: the builtin types as the compiler knows them,
+// a struct or union through the `pub fn op_fmt(x: T, w: *mut Writer)` its module declares. An op_fmt writes with
+// put_str, or write(mut w, x) for any value that prints.
 pub union Writer {
     Buffer: String,   // the text so far, in the current arena; it moves to a bigger String when full (the runtime knows this layout)
     Stdout,
@@ -60,18 +74,20 @@ pub union Writer {
 #link("rt_w_f64") extern fn rt_w_f64(w: *mut u8, v: f64, prec: int)
 #link("rt_w_hex") extern fn rt_w_hex(w: *mut u8, v: u64)
 
-// Adds the bytes of s. The runtime appends to the Buffer, or writes to the stream; a full Buffer moves to a
-// String twice the size, and the old one is left to the arena.
+// Adds the bytes of s: appends to the Buffer, or writes to the stream.
+// A full Buffer moves to a String twice the size, and the old one is left to the arena.
+// cost: O(len of s); a full Buffer allocates the new String in the current arena
 pub fn put_str(w: *mut Writer, s: Str) { #unsafe rt_w_bytes(mut #cast(*mut u8, w), s.ptr(), s.len()) }
 
-// x with digits after the point: println("took ", fixed(ms, 2), "ms"). At most 300 digits.
+// A float that prints with digits after the point: println("took ", fixed(ms, 2), "ms"). At most 300 digits.
 pub struct Fixed { v: f64, digits: int }
 pub fn fixed(v: f64, digits: int) -> Fixed { return Fixed(v = v, digits = digits) }
 pub fn op_fmt(x: Fixed, w: *mut Writer) {
     #unsafe rt_w_f64(mut #cast(*mut u8, w), x.v, if x.digits < 0 then 0 else x.digits)
 }
 
-// n in hex with a 0x, for any integer type: println("id ", hex(id)). A pointer prints this way by itself.
+// An integer of any type that prints in hex with a 0x: println("id ", hex(id)).
+// A pointer prints this way by itself.
 pub struct Hex { v: u64 }
 pub fn hex[T](v: T) -> Hex { return Hex(v = #cast(u64, v)) }
 pub fn op_fmt(x: Hex, w: *mut Writer) { #unsafe rt_w_hex(mut #cast(*mut u8, w), x.v) }

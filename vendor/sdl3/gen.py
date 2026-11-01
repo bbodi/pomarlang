@@ -29,6 +29,22 @@ VALUE_STRUCTS = ["SDL_Point", "SDL_FPoint", "SDL_Rect", "SDL_FRect", "SDL_Color"
                  "SDL_MessageBoxColor"]
 # Bound as a struct, but only ever used through a pointer from SDL.
 HANDLE_STRUCTS = ["SDL_Surface"]
+# One-line doc of each bound struct.
+STRUCT_DOC = {
+    "SDL_Point": "An integer point, SDL_Point.",
+    "SDL_FPoint": "A float point, SDL_FPoint.",
+    "SDL_Rect": "An integer rectangle, SDL_Rect: top-left x, y and w, h.",
+    "SDL_FRect": "A float rectangle, SDL_FRect: top-left x, y and w, h.",
+    "SDL_Color": "An RGBA color, 8 bits a channel, SDL_Color.",
+    "SDL_FColor": "An RGBA color, a float a channel, SDL_FColor.",
+    "SDL_Vertex": "A vertex for render_geometry: position, color and texture coordinate, SDL_Vertex.",
+    "SDL_AudioSpec": "An audio format: sample format, channel count and sample rate, SDL_AudioSpec.",
+    "SDL_GUID": "A 16-byte GUID, SDL_GUID.",
+    "SDL_DisplayMode": "A display mode: size, pixel format, density and refresh rate, SDL_DisplayMode.",
+    "SDL_PathInfo": "A file's type, size and times, SDL_PathInfo.",
+    "SDL_MessageBoxColor": "An RGB color of a message box color scheme, SDL_MessageBoxColor.",
+    "SDL_Surface": "Pixels in CPU memory, SDL_Surface; only ever used through a pointer from SDL.",
+}
 
 # Event structs and the prefix of their accessors. "" means no prefix.
 EVENT_STRUCTS = [
@@ -414,7 +430,9 @@ def main():
         w('pub static %s: Str = "%s"' % (pn, strs[n]))
     w("")
     w("// ---- Structs, C layout.")
+    w("")
     for cname, fields, lay, size, al in ordered:
+        w("// " + STRUCT_DOC[cname])
         w("pub struct %s {" % pom_type_name(cname))
         for n, t, off in lay:
             w("    pub %s: %s" % (ident(snake(n)), t))

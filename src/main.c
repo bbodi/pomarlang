@@ -13,6 +13,7 @@
 #include <signal.h>
 
 int fmt_main(int argc, char **argv);
+int api_main(int argc, char **argv);
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap);
 extern int gen_release;
 extern int gen_trace, gen_shadow, gen_trace_slots;
@@ -709,7 +710,8 @@ static void usage(void) {
 		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files\n"
 		"         --timeout d    a test running longer is killed and fails (default 10s; ms, s or m; 0 is no limit)\n"
 		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n"
-		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n");
+		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n"
+		"       pomar api module|dir [name] [--all] [--os name]   the pub declarations, signatures and doc summaries; with name, its whole doc\n");
 	exit(2);
 }
 
@@ -724,6 +726,7 @@ int main(int argc, char **argv) {
 	else snprintf(vendor_dir, sizeof vendor_dir, "%s/../vendor", exe_dir);
 
 	if (argc >= 2 && !strcmp(argv[1], "fmt")) return fmt_main(argc - 2, argv + 2);
+	if (argc >= 2 && !strcmp(argv[1], "api")) return api_main(argc - 2, argv + 2);
 	if (argc < 3) usage();
 	const char *cmd = argv[1];
 	const char *file = argv[2];

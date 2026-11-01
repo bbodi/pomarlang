@@ -1,9 +1,9 @@
-// time: the monotonic clock for measuring, after Go's time.Since and Rust's Instant. `import "std/time"`.
-// An Instant is a point on the clock, a Duration a length of time; both hold whole nanoseconds, so the
-// difference of two Instants loses nothing, and a Duration prints itself in the unit that fits. The clock
-// is the one os::now reads (seconds, as an f64): use that for a plain number, this for arithmetic and output.
-// unix_nanos and utc_offset are the wall clock and the time zone, for dates and log lines; a Date is a calendar day
-// (proleptic Gregorian, no time zone) that today() reads from them.
+// The monotonic clock for measuring, after Go's time.Since and Rust's Instant, and the wall clock and dates.
+// `import "std/time"`. An Instant is a point on the clock, a Duration a length of time; both hold whole
+// nanoseconds, so the difference of two Instants loses nothing, and a Duration prints itself in the unit that
+// fits. The clock is the one os::now reads (seconds, as an f64): use that for a plain number, this for
+// arithmetic and output. unix_nanos and utc_offset are the wall clock and the time zone, for dates and log
+// lines; a Date is a calendar day (proleptic Gregorian, no time zone) that today() reads from them.
 //
 //     let start = time::now()
 //     work()
@@ -18,16 +18,18 @@ import "std/strings"
 
 #link("rt_now_ns") extern fn rt_now_ns() -> int
 
-// The wall clock: nanoseconds since 1970-01-01 UTC. Setting the system clock moves it; measure with now().
+// The wall clock: nanoseconds since 1970-01-01 UTC.
+// Setting the system clock moves it; measure with now().
 pub fn unix_nanos() -> int { return wall_nanos() }
 
 // How many seconds local time is ahead of UTC right now: 3600 in Berlin in winter, -18000 in New York.
 pub fn utc_offset() -> int { return zone_offset() }
 
-// A point on the monotonic clock. Only the difference of two means anything; it is not a date.
+// A point on the monotonic clock.
+// Only the difference of two means anything; it is not a date.
 pub struct Instant { n: int }
 
-// A length of time in whole nanoseconds. It may be negative.
+// A length of time in whole nanoseconds, maybe negative.
 pub struct Duration { n: int }
 
 // The clock now.
@@ -42,8 +44,8 @@ pub fn op_sub(a: Instant, b: Instant) -> Duration { return Duration(n = a.n - b.
 // a + d: the instant d later.
 pub fn op_add(a: Instant, d: Duration) -> Instant { return Instant(n = a.n + d.n) }
 
+// Instants compare in clock order.
 pub fn op_eq(a: Instant, b: Instant) -> bool { return a.n == b.n }
-
 pub fn op_cmp(a: Instant, b: Instant) -> int { return cmp(a.n, b.n) }
 
 fn cmp(a: int, b: int) -> int {
@@ -53,40 +55,30 @@ fn cmp(a: int, b: int) -> int {
 }
 
 // A Duration from a count of nanoseconds, microseconds, milliseconds, or seconds (which may be fractional).
+// panics: the length does not fit in int nanoseconds (about 292 years), or s is NaN
 pub fn from_nanos(n: int) -> Duration { return Duration(n = n) }
-
 pub fn from_us(n: int) -> Duration { return Duration(n = n * 1000) }
-
 pub fn from_ms(n: int) -> Duration { return Duration(n = n * 1000000) }
-
 pub fn from_secs(s: f64) -> Duration { return Duration(n = int(s * 1000000000.0)) }
 
 // The length as whole nanoseconds, and as microseconds, milliseconds and seconds with a fraction.
 pub fn nanos(d: Duration) -> int { return d.n }
-
 pub fn us(d: Duration) -> f64 { return f64(d.n) / 1000.0 }
-
 pub fn ms(d: Duration) -> f64 { return f64(d.n) / 1000000.0 }
-
 pub fn secs(d: Duration) -> f64 { return f64(d.n) / 1000000000.0 }
 
-// Arithmetic: d + d, d - d, -d, d * k and d / k with an int k (the division rounds toward zero and panics
-// on 0, like /), and the comparisons.
+// Duration arithmetic: d + d, d - d, -d, d * k and d / k with an int k, and the comparisons.
+// The division rounds toward zero, like /.
+// panics: k is 0 in d / k; the result overflows int nanoseconds
 pub fn op_add(a: Duration, b: Duration) -> Duration { return Duration(n = a.n + b.n) }
-
 pub fn op_sub(a: Duration, b: Duration) -> Duration { return Duration(n = a.n - b.n) }
-
 pub fn op_neg(d: Duration) -> Duration { return Duration(n = 0 - d.n) }
-
 pub fn op_mul(d: Duration, k: int) -> Duration { return Duration(n = d.n * k) }
-
 pub fn op_div(d: Duration, k: int) -> Duration { return Duration(n = d.n / k) }
-
 pub fn op_eq(a: Duration, b: Duration) -> bool { return a.n == b.n }
-
 pub fn op_cmp(a: Duration, b: Duration) -> int { return cmp(a.n, b.n) }
 
-// A Duration prints in the unit that fits, with up to three decimals and no trailing zeros:
+// A Duration prints in the unit that fits, with up to three decimals and no trailing zeros.
 // 830ns, 12.5us, 1.52ms, 2.001s, -4ms.
 pub fn op_fmt(d: Duration, w: *mut Writer) {
     let neg = d.n < 0
@@ -126,11 +118,13 @@ fn scaled(out: *mut String, n: int, scale: int, unit: Str) {
 
 // ---- dates ----
 
-// A calendar day: month 1 to 12, day 1 to 31. Compare two with ==.
+// A calendar day: month 1 to 12, day 1 to 31.
+// Compare two with ==.
 pub struct Date { pub year: int, pub month: int, pub day: int }
 
+// The Date year-month-day, and whether two Dates are the same day.
+// The parts are not checked.
 pub fn date(year: int, month: int, day: int) -> Date { return Date(year = year, month = month, day = day) }
-
 pub fn op_eq(a: Date, b: Date) -> bool { return (a.year == b.year) and (a.month == b.month) and (a.day == b.day) }
 
 // Today's date by the local clock.
@@ -142,7 +136,7 @@ pub fn from_unix(secs: int) -> Date {
     return from_days(days)
 }
 
-// Is year a leap year?
+// Whether year is a leap year.
 pub fn is_leap(year: int) -> bool { return ((year % 4) == 0) and (((year % 100) != 0) or ((year % 400) == 0)) }
 
 // How many days month (1 to 12) of year has.

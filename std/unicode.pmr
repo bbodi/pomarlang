@@ -1,4 +1,4 @@
-// unicode: what code points mean, after Go's unicode package and Rust's char methods. `import "std/unicode"`.
+// What code points mean, after Go's unicode package and Rust's char methods. `import "std/unicode"`.
 // Classes, simple case mapping and grapheme clusters, from the Unicode Character Database. A code point is a
 // u32; std/utf8 reads and writes the bytes.
 //
@@ -77,7 +77,8 @@ pub fn is_control(cp: u32) -> bool { return (cp < 0x20) or ((cp >= 0x7F) and (cp
 
 // ---- case ----
 
-// The upper case form of cp, or cp when it has none. Simple mapping: one code point to one.
+// The upper case form of cp, or cp when it has none.
+// Simple mapping: one code point to one.
 pub fn upper(cp: u32) -> u32 {
     if cp < 0x80 {
         if (cp >= 0x61) and (cp <= 0x7A) then return cp - 32
@@ -120,11 +121,14 @@ fn fold(cp: u32) -> u32 {
     return lower(upper(cp))
 }
 
-// s in upper case, code point by code point, as a new Str; s itself when nothing changes. Bytes that are
-// not UTF-8 are kept as they are.
+// s in upper case, code point by code point, as a new Str.
+// s itself when nothing changes. Bytes that are not UTF-8 are kept as they are.
+// cost: one Str in the current arena; no allocation when nothing changes
 pub fn to_upper(s: Str) -> Str { return map_str(s, true) }
 
-// s in lower case, as a new Str; s itself when nothing changes.
+// s in lower case, code point by code point, as a new Str.
+// s itself when nothing changes. Bytes that are not UTF-8 are kept as they are.
+// cost: one Str in the current arena; no allocation when nothing changes
 pub fn to_lower(s: Str) -> Str { return map_str(s, false) }
 
 fn map_str(s: Str, up: bool) -> Str {
@@ -159,8 +163,9 @@ fn map_str(s: Str, up: bool) -> Str {
     return out.as_str()
 }
 
-// Whether a and b are equal when case is ignored, by simple case folding: "Straße" matches "STRAßE" but
-// not "STRASSE". Bytes that are not UTF-8 must match exactly. O(n), no allocation.
+// Whether a and b are equal when case is ignored, by simple case folding.
+// "Straße" matches "STRAßE" but not "STRASSE". Bytes that are not UTF-8 must match exactly.
+// cost: O(n), no allocation
 pub fn equal_fold(a: Str, b: Str) -> bool {
     let mut i = 0
     let mut j = 0
@@ -199,8 +204,9 @@ fn grapheme_class(cp: u32) -> int {
 // Extend in the GB property's sense: plain, InCB=Extend and InCB=Linker are all of it.
 fn is_extend(c: int) -> bool { return (c == GB_EXTEND) or (c == GB_EXTEND_CB) or (c == GB_LINKER) }
 
-// The byte offset where the grapheme cluster that starts at byte at ends: the start of the next one, or
-// len(s). at must be a cluster boundary, such as 0 or a value this returned. Panics past the end.
+// The byte offset where the grapheme cluster that starts at byte at ends: the start of the next one, or len(s).
+// at must be a cluster boundary, such as 0 or a value this returned; at at or past the end gives len(s).
+// panics: at is negative
 pub fn next_grapheme(s: Str, at: int) -> int {
     let n = s.len()
     if at >= n then return n
@@ -256,8 +262,9 @@ fn joins(a: int, b: int, ri: int, emoji_zwj: bool, linked: bool) -> bool {
     return (a == GB_RI) and (b == GB_RI) and ((ri % 2) == 1)
 }
 
-// Calls body with each grapheme cluster of s, in order, as a slice of s. Used as
-// `for g in unicode::graphemes(s) { }`.
+// Calls body with each grapheme cluster of s, in order, as a slice of s.
+// Used as `for g in unicode::graphemes(s) { }`.
+// cost: no allocation
 pub fn graphemes(s: Str, body: #block(g: Str)) {
     let mut at = 0
     while at < s.len() {
@@ -267,7 +274,8 @@ pub fn graphemes(s: Str, body: #block(g: Str)) {
     }
 }
 
-// The number of grapheme clusters in s: what a reader counts as characters. O(n).
+// The number of grapheme clusters in s: what a reader counts as characters.
+// cost: O(n), no allocation
 pub fn grapheme_count(s: Str) -> int {
     let mut k = 0
     let mut at = 0

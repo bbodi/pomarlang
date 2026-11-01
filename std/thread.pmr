@@ -26,44 +26,53 @@
 #link("rt_atomic_load") extern fn rt_atomic_load(p: *int) -> int
 #link("rt_atomic_store") extern fn rt_atomic_store(p: *mut int, v: int)
 
-// A running thread whose function returns R. Own: it ends with join.
+// A running thread whose function returns R.
+// Own: it ends with join.
 pub #builtin struct Thread[R]
 
-// A queue of messages between threads, with room for a fixed number of them. A Channel is a handle:
-// copies of it are the same channel. It lives in the arena it was made in.
+// A queue of messages between threads, with room for a fixed number of them.
+// A Channel is a handle: copies of it are the same channel. It lives in the arena it was made in.
 pub #builtin struct Channel[T]
 
-// Runs f(arg) on a new thread: thread::spawn(work, job), with a function's name or any *fn of one
-// parameter. arg is passed as in a call of f, with its marks: own x when f takes own A, &mut x for a
-// *mut A. Panics when 63 threads are running already.
+// Runs f(arg) on a new thread: thread::spawn(work, job), with a function's name or any *fn of one parameter.
+// arg is passed as in a call of f, with its marks: own x when f takes own A, &mut x for a *mut A.
+// panics: 63 threads are running already, or the OS cannot start one
+// cost: an arena of the thread's own and a 64 MiB stack
 pub #builtin fn spawn[A, R](f: *fn(A) -> R, arg: A) -> Thread(R)
 
 // Waits for the thread to end and gives its function's result, moved into the current arena.
+// cost: copies the result into the current arena, frees the thread's arena
 pub #builtin fn join[R](own t: Thread(R)) -> R
 
-// A channel with room for cap messages, in the current arena: Channel(Row).make(64). When T holds
-// memory (a Str, an Array, a struct with one), bytes is the room for what the queued messages hold,
-// their capacity included. A send waits while either is full. Panics when cap is below 1.
+// A channel with room for cap messages, in the current arena: Channel(Row).make(64).
+// When T holds memory (a Str, an Array, a struct with one), bytes is the room for what the queued messages
+// hold, their capacity included. A send waits while either is full.
+// panics: cap is below 1, or bytes is negative
+// cost: cap slots and bytes of room in the current arena
 pub #builtin fn make[T](cap: int, bytes: int = 0) -> Channel(T)
 
-// Puts a copy of x on the channel, waiting while it is full. Panics on a closed channel, and when x
-// alone holds more memory than the channel has bytes.
+// Puts a copy of x on the channel, waiting while it is full.
+// panics: closed channel; x holds more than the channel's bytes or points into the sender's arena; wasm deadlock
+// cost: copies x and what it holds into the channel, no allocation
 pub #builtin fn send[T](ch: Channel(T), x: T)
 
 // The oldest message, waiting while the channel is empty; none once it is closed and empty.
+// panics: under wasm, the channel is empty and open (deadlock)
+// cost: copies the message into the current arena
 pub #builtin fn recv[T](ch: Channel(T)) -> ?T
 
 // The oldest message, or none when there is none right now.
 pub #builtin fn try_recv[T](ch: Channel(T)) -> ?T
 
-// No more sends: a recv on the empty channel gives none, and a for loop over it ends. Panics when the
-// channel is closed already.
+// No more sends: a recv on the empty channel gives none, and a for loop over it ends.
+// panics: the channel is closed already
 pub #builtin fn close[T](ch: Channel(T))
 
 // The number of messages waiting.
 pub #builtin fn len[T](ch: Channel(T)) -> int
 
 // Every message, as recv gives them, until the channel is closed and empty: for x in ch { }.
+// panics: under wasm, the channel is empty and open (deadlock)
 pub #builtin fn each[T](ch: Channel(T), body: #block(x: T))
 
 // The number of processors that can run threads (1 under wasm).

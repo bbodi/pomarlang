@@ -1,4 +1,5 @@
-// tui: terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets. `import "std/tui"`.
+// Terminal UIs in immediate mode, after ratatui's cell buffer and Dear ImGui's widgets.
+// `import "std/tui"`
 //
 //     let own t = tui::open() orelse e { return err(e) }
 //     let mut state = tui::list_state()
@@ -59,7 +60,8 @@ import "std/time"
 import "std/unicode"
 import "std/utf8"
 
-// What open returns when the terminal cannot take a UI: not a terminal, no raw mode, wasm. why says which.
+// What open returns when the terminal cannot take a UI: not a terminal, no raw mode, wasm.
+// why says which.
 pub error NoTerminal { why: Str }
 
 // ---- keys and events ----
@@ -69,8 +71,8 @@ pub static MOD_SHIFT = 1
 pub static MOD_ALT   = 2
 pub static MOD_CTRL  = 4
 
-// A key's code is its code point for text ('a' is 97, 'A' 65, shift is in the case), the control code for these four,
-// and a number past Unicode for the rest. ctrl+a is 'a' with MOD_CTRL.
+// Codes of the keys that have no text: the control code for the first four, a number past Unicode for the rest.
+// A key's code is its code point for text ('a' is 97, 'A' 65, shift is in the case); ctrl+a is 'a' with MOD_CTRL.
 pub static KEY_TAB: u32       = 9
 pub static KEY_ENTER: u32     = 13
 pub static KEY_ESC: u32       = 27
@@ -85,11 +87,11 @@ pub static KEY_PGUP: u32      = 0x110007
 pub static KEY_PGDOWN: u32    = 0x110008
 pub static KEY_INSERT: u32    = 0x110009
 pub static KEY_DELETE: u32    = 0x11000A
-// KEY_F1 + n - 1 is Fn, up to F12
+// The code of F1; KEY_F1 + n - 1 is Fn, up to F12.
 pub static KEY_F1: u32 = 0x110011
 
-// A key for pressed: the named keys, F1 to F12, the letters (Key.J is the j key; J is Key.J with shift), the digits
-// and every other printable ASCII character by name. Text beyond ASCII comes from typed.
+// A key for pressed: the named keys, F1 to F12, the letters, the digits and every other printable ASCII character.
+// Key.J is the j key; J is Key.J with shift. Text beyond ASCII comes from typed.
 pub union Key {
     Enter,
     Tab,
@@ -188,8 +190,10 @@ pub union Key {
     Tilde,
 }
 
+// What a mouse event was: a button down or up, a drag, a move, or the wheel.
 pub union MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
 
+// What woke a frame: a key, the mouse, a resize or a paste.
 pub union Event {
     // a key; mods has MOD_SHIFT, MOD_ALT, MOD_CTRL
     Key { code: u32, mods: int },
@@ -203,8 +207,8 @@ pub union Event {
 
 // ---- styles ----
 
-// Colors: DEFAULT keeps what the cell has, RESET is the terminal's own color, then the 16 named ones,
-// color(n) for the 256-color palette and rgb for 24-bit.
+// The colors: DEFAULT keeps what the cell has, RESET is the terminal's own color, then the 16 named ones.
+// color(n) gives the 256-color palette and rgb 24-bit.
 pub static DEFAULT: u32        = 0
 pub static BLACK: u32          = 1
 pub static RED: u32            = 2
@@ -224,7 +228,7 @@ pub static BRIGHT_CYAN: u32    = 15
 pub static BRIGHT_WHITE: u32   = 16
 pub static RESET: u32          = 0x2000000
 
-// Attribute bits
+// The attribute bits of a style.
 pub static BOLD: u32      = 1
 pub static DIM: u32       = 2
 pub static ITALIC: u32    = 4
@@ -234,21 +238,24 @@ pub static STRIKE: u32    = 32
 
 static RGB: u32 = 0x1000000
 
-// What the terminal shows of colors. open guesses from COLORTERM and TERM (NO_COLOR is Mono); colors it cannot
+// What the terminal shows of colors.
+// open guesses from COLORTERM and TERM (NO_COLOR is Mono); colors it cannot
 // show come out as the nearest it can.
 pub union Colors { Mono, Ansi16, Ansi256, Rgb }
 
-// How a cell looks. fg and bg DEFAULT leave the cell's color as it is, so text keeps the background it is drawn on.
+// How a cell looks.
+// fg and bg DEFAULT leave the cell's color as it is, so text keeps the background it is drawn on.
 // attrs replace the cell's.
 pub struct Style { pub fg: u32, pub bg: u32, pub attrs: u32 }
 
-// The plain style: colors kept, no attributes. Chain on it: tui::style().fg(tui::RED).bold().
+// The plain style: colors kept, no attributes.
+// Chain on it: tui::style().fg(tui::RED).bold().
 pub fn style() -> Style { return Style(fg = DEFAULT, bg = DEFAULT, attrs = 0) }
 
 // Color n of the 256-color palette; 0 to 15 are BLACK to BRIGHT_WHITE.
 pub fn color(n: int) -> u32 { return u32(clamp(n, 0, 255) + 1) }
 
-// A 24-bit color.
+// A 24-bit color; each channel is clamped to 0..255.
 pub fn rgb(r: int, g: int, b: int) -> u32 {
     return RGB | (u32(clamp(r, 0, 255)) << 16) | (u32(clamp(g, 0, 255)) << 8) | u32(clamp(b, 0, 255))
 }
@@ -256,8 +263,8 @@ pub fn rgb(r: int, g: int, b: int) -> u32 {
 // A 24-bit color written as hex: tui::hex(0xEE6FF8).
 pub fn hex(c: int) -> u32 { return rgb((c >> 16) & 255, (c >> 8) & 255, c & 255) }
 
-// The color k of the way from a to b (k from 0 to 1), for gradients. Only between 24-bit colors: for others, a until
-// half way, then b.
+// The color k of the way from a to b (k from 0 to 1), for gradients.
+// Only between 24-bit colors: for others, a until half way, then b.
 pub fn blend(a: u32, b: u32, k: f64) -> u32 {
     let t = clamp(k, 0.0, 1.0)
     if ((a & RGB) == 0) or ((b & RGB) == 0) then return if t < 0.5 then a else b
@@ -270,42 +277,54 @@ fn mix(a: u32, b: u32, shift: u32, t: f64) -> int {
     return int(round(x + ((y - x) * t)))
 }
 
+// s with foreground c.
 pub fn fg(s: Style, c: u32) -> Style { return Style(fg = c, bg = s.bg, attrs = s.attrs) }
 
+// s with background c.
 pub fn bg(s: Style, c: u32) -> Style { return Style(fg = s.fg, bg = c, attrs = s.attrs) }
 
+// s in bold.
 pub fn bold(s: Style) -> Style { return with(s, BOLD) }
 
+// s dimmed.
 pub fn dim(s: Style) -> Style { return with(s, DIM) }
 
+// s in italics.
 pub fn italic(s: Style) -> Style { return with(s, ITALIC) }
 
+// s underlined.
 pub fn underline(s: Style) -> Style { return with(s, UNDERLINE) }
 
+// s with foreground and background swapped.
 pub fn reverse(s: Style) -> Style { return with(s, REVERSE) }
 
+// s struck through.
 pub fn strike(s: Style) -> Style { return with(s, STRIKE) }
 
 fn with(s: Style, a: u32) -> Style { return Style(fg = s.fg, bg = s.bg, attrs = s.attrs | a) }
 
 // ---- layout ----
 
+// A rectangle of cells, w by h, its top left cell at x, y.
 pub struct Rect { pub x: int, pub y: int, pub w: int, pub h: int }
 
-// One part of rows or cols: Len cells, Percent of the room, at least Min cells and a share of what is left like
-// Fill(1), or Fill(weight) of what is left after the others.
+// One part of rows or cols: Len cells, Percent of the room, Min cells or more, or Fill(weight) of what is left.
+// Min also takes a share of what is left, like Fill(1); Fill shares what the others leave.
 pub union Size { Len: int, Percent: int, Min: int, Fill: int }
 
+// Where a box or a line sits in a rect from left to right.
 pub union Align { Left, Center, Right }
 
 // Where a box sits in a rect from top to bottom.
 pub union VAlign { Top, Middle, Bottom }
 
-// r cut into rows top to bottom, one per size, with gap empty rows between. When the sizes ask for more than
-// there is, the last ones shrink.
+// r cut into rows top to bottom, one per size, with gap empty rows between.
+// When the sizes ask for more than there is, the last ones shrink.
+// cost: an Array of Rect in the current arena
 pub fn rows(r: Rect, sizes: *[Size], gap: int = 0) -> Array(Rect) { return split(r, sizes, gap, true) }
 
-// r cut into columns left to right, as rows.
+// r cut into columns left to right, as rows does.
+// cost: an Array of Rect in the current arena
 pub fn cols(r: Rect, sizes: *[Size], gap: int = 0) -> Array(Rect) { return split(r, sizes, gap, false) }
 
 // r with n cells taken off each side.
@@ -313,12 +332,14 @@ pub fn inset(r: Rect, n: int) -> Rect {
     return Rect(x = r.x + n, y = r.y + n, w = max(r.w - (2 * n), 0), h = max(r.h - (2 * n), 0))
 }
 
-// r with each side's cells taken off: Name the sides you want: pad(r, left = 2, top = 1).
+// r with the given cells taken off each side.
+// Name the sides you want: pad(r, left = 2, top = 1).
 pub fn pad(r: Rect, top: int = 0, right: int = 0, bottom: int = 0, left: int = 0) -> Rect {
     return Rect(x = r.x + left, y = r.y + top, w = max(r.w - (left + right), 0), h = max(r.h - (top + bottom), 0))
 }
 
-// A w by h rect inside r, put by horizontal and vertical, cut to r. The default is the middle of both.
+// A w by h rect inside r, put by horizontal and vertical, cut to r.
+// The default is the middle of both.
 pub fn place(r: Rect, w: int, h: int, horizontal: Align = Align.Center, vertical: VAlign = VAlign.Middle) -> Rect {
     let cw = min(max(w, 0), r.w)
     let ch = min(max(h, 0), r.h)
@@ -413,7 +434,8 @@ static IN_CAP         = 65536
 
 struct Size2 { w: int, h: int }
 
-// The screen and its input. Own: it ends with close, which gives the terminal back as it was.
+// The screen and its input.
+// Own: it ends with close, which gives the terminal back as it was.
 pub own struct Terminal {
     real: bool,
     w:    int,
@@ -469,8 +491,8 @@ struct Edit { pos: int, cut: int, put: int, data: Array(u8), before: int, after:
 static HIST_MAX   = 128
 static HIST_BYTES = 262144
 
-// One frame: draw into it with the widgets, then show it. event is what woke it: none on the first frame and
-// when frame's wait ran out.
+// One frame: draw into it with the widgets, then show it.
+// event is what woke it: none on the first frame and when frame's wait ran out.
 pub struct Frame {
     t: *mut Terminal,
     // the whole screen
@@ -493,7 +515,8 @@ pub struct Frame {
 }
 
 // Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
-// Fails when stdin or stdout is not a terminal.
+// Fails when stdin or stdout is not a terminal, and always under wasm.
+// cost: the screen's cells twice and 128 KB of I/O buffers, outside the arenas (the C heap)
 pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
     if let why = sys_open(mouse) { return err(NoTerminal(why = why)) }
     let s = sys_size()
@@ -502,10 +525,12 @@ pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
     return ok(own t)
 }
 
-// A terminal with no screen, w by h cells: frames never wait, input comes from feed.
+// A terminal with no screen, w by h cells (at least 1 by 1): frames never wait, input comes from feed.
+// cost: the cells twice and 128 KB of I/O buffers, outside the arenas (the C heap; the current arena under wasm)
 pub fn headless(w: int, h: int) -> Terminal { return make(max(w, 1), max(h, 1), false) }
 
 // Gives the terminal back: the screen as it was, the cursor, cooked input, what stderr held meanwhile.
+// It frees the terminal's memory too.
 pub fn close(own t: Terminal) {
     if t.real then sys_close()
     sys_free(#cast(*u8, t.front.ptr()))
@@ -604,8 +629,9 @@ fn resize(t: *mut Terminal, w: int, h: int) {
     set t.redraw = true
 }
 
-// The next frame, blank. The first one comes at once; the others wait for an event, for wait seconds at most when
-// it is not negative (0.05 for an animation, 0 never waits). Tab and shift+tab move the focus here.
+// The next frame, blank, with the event that woke it.
+// The first one comes at once; the others wait for an event, for wait seconds at most when it is not negative
+// (0.05 for an animation, 0 never waits). Tab and shift+tab move the focus here.
 pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
     let mut ev: ?Event = none
     if t.again {
@@ -694,8 +720,8 @@ pub fn show(f: *mut Frame) {
     set t.redraw = false
 }
 
-// The next frame comes at once, with no event: for a state change this frame was already drawn without, like a
-// key that opens a panel above where it is read.
+// Makes the next frame come at once, with no event.
+// For a state change this frame was already drawn without, like a key that opens a panel above where it is read.
 pub fn again(f: *mut Frame) {
     let mut t = f.t
     set t.again = true
@@ -861,6 +887,7 @@ fn flush(t: *mut Terminal) {
 // ---- input ----
 
 // Queues input on a headless terminal, as the terminal would send it: "q", "\x1b[A" for up, "\r" for enter.
+// What does not fit the 64 KB input buffer is dropped.
 pub fn feed(t: *mut Terminal, b: Str) {
     compact(mut t)
     let n = min(b.len(), IN_CAP - t.in_end)
@@ -1108,7 +1135,7 @@ fn paste(b: *[u8], from: int, last: bool) -> Parsed {
 
 // ---- reading the event ----
 
-// Is the frame's event the key k with exactly these modifiers, and not taken by a widget? Then it is taken now:
+// Whether the frame's event is the key k with exactly these modifiers, not taken by a widget; this takes it.
 // pressed(&mut f, tui::Key.Q), pressed(&mut f, tui::Key.C, ctrl = true), pressed(&mut f, tui::Key.Tab, shift = true).
 // An uppercase letter is its key with shift: Key.G with shift is G.
 pub fn pressed(f: *mut Frame, k: Key, ctrl: bool = false, alt: bool = false, shift: bool = false) -> bool {
@@ -1132,7 +1159,7 @@ pub fn pressed(f: *mut Frame, k: Key, ctrl: bool = false, alt: bool = false, shi
     return true
 }
 
-// The text a key event types, not taken by a widget: a code point with no ctrl or alt. Then it is taken.
+// The code point a key event types (no ctrl or alt), if no widget took the event; this takes it.
 pub fn typed(f: *mut Frame) -> ?u32 {
     if f.used then return none
     let e = f.event orelse return none
@@ -1147,7 +1174,7 @@ pub fn typed(f: *mut Frame) -> ?u32 {
     return none
 }
 
-// Was r clicked with the left button, and the click not taken? Then it is taken.
+// Whether r was clicked with the left button and no widget took the click; this takes it.
 pub fn clicked(f: *mut Frame, r: Rect) -> bool {
     if f.used then return false
     let e = f.event orelse return false
@@ -1163,10 +1190,12 @@ pub fn clicked(f: *mut Frame, r: Rect) -> bool {
 // Marks the event as taken, for a widget of the program's own.
 pub fn take(f: *mut Frame) { set f.used = true }
 
-// Has a widget already taken the event? A widget of the program's own checks it before reading f.event.
+// Whether a widget already took the event.
+// A widget of the program's own checks it before reading f.event.
 pub fn taken(f: *Frame) -> bool { return f.used }
 
-// A widget of the program's own that takes focus, in r: true when it has the focus. A click in r gives it.
+// Gives a widget of the program's own, in r, its turn in the focus order: true when it has the focus.
+// A click in r gives it the focus.
 pub fn focusable(f: *mut Frame, r: Rect) -> bool {
     let id = f.ids
     set f.ids += 1
@@ -1180,7 +1209,8 @@ pub fn focusable(f: *mut Frame, r: Rect) -> bool {
     return f.t.focus == id
 }
 
-// Will the next widget drawn, in r, have the focus? For a border or a label that shows it, drawn before the widget.
+// Whether the next widget drawn, in r, will have the focus.
+// For a border or a label that shows it, drawn before the widget.
 pub fn next_focused(f: *Frame, r: Rect) -> bool {
     if f.t.focus == f.ids then return true
     if f.used then return false
@@ -1189,7 +1219,7 @@ pub fn next_focused(f: *Frame, r: Rect) -> bool {
     return false
 }
 
-// Puts the terminal's cursor at x, y after show; inputs do it for themselves.
+// Puts the terminal's cursor at x, y after show, kept on the screen; inputs do it for themselves.
 pub fn cursor(f: *mut Frame, x: int, y: int) {
     set f.cursor_x = clamp(x, 0, f.t.w - 1)
     set f.cursor_y = clamp(y, 0, f.t.h - 1)
@@ -1316,7 +1346,7 @@ pub fn width(cp: u32) -> int {
     return 1
 }
 
-// The cells s takes on one line.
+// The cells s takes on one line; a tab counts 4.
 pub fn str_width(s: Str) -> int {
     let mut n = 0
     for cp in s.chars() { set n += if cp == 9 then 4 else width(cp) }
@@ -1399,8 +1429,9 @@ pub fn fill(f: *mut Frame, r: Rect, st: Style) {
     }
 }
 
-// s in r, a line per \n, cut to r; with wrap, long lines break between words (or inside a word longer than r).
-// The lines s takes, also those cut off: a height for rows.
+// Draws s in r, a line per \n, cut to r, and returns the lines it takes, also those cut off: a height for rows.
+// With wrap, long lines break between words (or inside a word longer than r).
+// cost: no allocation
 pub fn text(f: *mut Frame, r: Rect, s: Str, st: Style = style(), wrap: bool = false, align: Align = Align.Left) -> int {
     let mut y = r.y
     for line in lines_of(s, if wrap then r.w else -1) {
@@ -1457,7 +1488,8 @@ fn lines_of(s: Str, w: int, body: #block(line: Str)) {
 
 // ---- styled text ----
 
-// A piece of text in one style. A slice of them is a paragraph: see spans.
+// A piece of text in one style.
+// A slice of them is a paragraph: see spans.
 pub struct Span { pub text: Str, pub st: Style }
 
 // A span of text in st: tui::span("error", tui::style().fg(tui::RED)).
@@ -1536,10 +1568,11 @@ fn glyph_width(glyphs: *[Glyph], from: int, to: int) -> int {
     return w
 }
 
-// The spans in r, one after the other, each in its own style. Lines break at \n and, with
-// wrap, between words wherever a line gets too wide, also across the edge of a span; a line is cut at r's right
-// edge without it. align puts each line in r. The lines the spans take, also those cut off at the bottom: a height
-// for rows.
+// Draws the spans in r, one after the other, each in its own style, and returns the lines they take.
+// Lines break at \n and, with wrap, between words wherever a line gets too wide, also across the edge of a span;
+// without wrap a line is cut at r's right edge. align puts each line in r. The count includes lines cut off at the
+// bottom: a height for rows.
+// cost: the laid out text in the current arena
 pub fn spans(f: *mut Frame, r: Rect, items: *[Span], wrap: bool = true, align: Align = Align.Left) -> int {
     let lay = lay_out(items, if wrap then r.w else -1)
     for k, ln in lay.lines {
@@ -1565,10 +1598,12 @@ pub fn spans(f: *mut Frame, r: Rect, items: *[Span], wrap: bool = true, align: A
 }
 
 // How many lines spans takes in a rect w cells wide (with wrap; w < 0 counts only the \n).
+// cost: the laid out text in the current arena
 pub fn spans_height(items: *[Span], w: int) -> int { return len(lay_out(items, w).lines) }
 
-// The spans broken in lines as spans does, for a program that keeps them: each line the parts of the spans on it,
-// views into their text. w < 0 breaks only at \n.
+// The spans broken in lines as spans does, for a program that keeps them.
+// Each line holds the parts of the spans on it, views into their text. w < 0 breaks only at \n.
+// cost: the lines and the laid out text in the current arena
 pub fn wrap_spans(items: *[Span], w: int) -> Array(Array(Span)) {
     let lay = lay_out(items, w)
     let mut out = Array(Array(Span)).with_cap(len(lay.lines))
@@ -1591,6 +1626,7 @@ pub fn wrap_spans(items: *[Span], w: int) -> Array(Array(Span)) {
 }
 
 // The widest line of the spans when only \n breaks them, in cells.
+// cost: the laid out text in the current arena
 pub fn spans_width(items: *[Span]) -> int {
     let lay = lay_out(items, -1)
     let mut w = 0
@@ -1598,9 +1634,11 @@ pub fn spans_width(items: *[Span]) -> int {
     return w
 }
 
+// The lines a block's frame is drawn with.
 pub union Border { Plain, Rounded, Double, Thick }
 
-// A frame around r with title on its top edge: the rect inside it.
+// Draws a frame around r with title on its top edge, and returns the rect inside it.
+// An r smaller than 2 by 2 draws nothing and gives an empty rect.
 pub fn block(f: *mut Frame, r: Rect, title: Str = "", st: Style = style(), border: Border = Border.Plain) -> Rect {
     if (r.w < 2) or (r.h < 2) then return Rect(x = r.x, y = r.y, w = 0, h = 0)
     let g = if border as Border.{
@@ -1637,8 +1675,9 @@ pub fn block(f: *mut Frame, r: Rect, title: Str = "", st: Style = style(), borde
     return inset(r, 1)
 }
 
-// A bar ratio full (0 to 1) across r, label in its middle. With to set, the filled part shades from st's color to to
-// along r (a gradient needs 24-bit colors, else it jumps half way).
+// A bar ratio full (0 to 1) across r, label in its middle.
+// With to set, the filled part shades from st's color to to along r (a gradient needs 24-bit colors, else it jumps
+// half way).
 pub fn gauge(f: *mut Frame, r: Rect, ratio: f64, label: Str = "", st: Style = style().fg(GREEN), to: u32 = DEFAULT) {
     let parts = "▏▎▍▌▋▊▉█"
     let eighths = int(floor(clamp(ratio, 0.0, 1.0) * f64(r.w) * 8.0))
@@ -1656,7 +1695,7 @@ pub fn gauge(f: *mut Frame, r: Rect, ratio: f64, label: Str = "", st: Style = st
     }
 }
 
-// values as bars along r's bottom, the last ones that fit; tallest is max or, when 0, the largest value.
+// values as bars along r's bottom, the last ones that fit; the tallest is max_value or, when 0, the largest value.
 pub fn sparkline(f: *mut Frame, r: Rect, values: *[f64], max_value: f64 = 0.0, st: Style = style()) {
     let bars = "▁▂▃▄▅▆▇█"
     let n = min(len(values), r.w)
@@ -1681,7 +1720,8 @@ pub fn sparkline(f: *mut Frame, r: Rect, values: *[f64], max_value: f64 = 0.0, s
     }
 }
 
-// A vertical bar in r's right column: where top of total rows is, visible rows shown.
+// A scrollbar in r's right column: where row top of total rows is, visible rows shown.
+// Nothing is drawn when all the rows are visible.
 pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
     if (r.h <= 0) or (r.w <= 0) or (total <= visible) then return
     let x = (r.x + r.w) - 1
@@ -1699,15 +1739,16 @@ pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
 
 static NO_STRS: Array(Str) = []
 
-// The selected item and the first one shown. Start with list_state(). With a filter, both count the items shown, not
-// the program's own: see filtered.
+// The selected item and the first one shown.
+// Start with list_state(). With a filter, both count the items shown, not the program's own: see filtered.
 pub struct ListState { pub sel: int, pub top: int }
 
 // A list's start: the first item selected.
 pub fn list_state() -> ListState { return ListState(sel = 0, top = 0) }
 
-// Does s hold the letters of pat in order, not necessarily next to each other, ignoring case? How good the match
-// is, higher for letters that follow each other and start words, or -1 for no match. An empty pat matches all.
+// How well s holds the letters of pat in order, ignoring case: -1 for no match, else 0 or more.
+// The letters need not be next to each other; the score is higher for letters that follow each other and start
+// words. An empty pat matches all.
 pub fn fuzzy(pat: Str, s: Str) -> int {
     let mut score = 0
     let mut at = 0
@@ -1739,8 +1780,10 @@ pub fn fuzzy(pat: Str, s: Str) -> int {
     return max(score, 0)
 }
 
-// The indexes of the items that match filter (see fuzzy), in the order a list shows them: the program's own, or with
-// rank the best match first. With this, the selected item of a filtered list is items[filtered(...)[state.sel]].
+// The indexes of the items that match filter (see fuzzy), in the order a list shows them.
+// That is the program's order, or with rank the best match first. The selected item of a filtered list is
+// items[filtered(...)[state.sel]].
+// cost: an Array of int in the current arena
 pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
     let mut out = Array(int).with_cap(len(items))
     if filter.len() == 0 {
@@ -1756,12 +1799,13 @@ pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
     return out
 }
 
-// items in r, one a line, state.sel highlighted. Focused, up and down (j, k), home, end, pgup and pgdown move it, and a
-// click or the wheel does too. True on enter.
+// items in r, one a line, state.sel highlighted; true on enter.
+// Focused, up and down (j, k), home, end, pgup and pgdown move it, and a click or the wheel does too.
 //
 // filter shows only the items that match it as fuzzy does, the matched letters in hit, and rank puts the best match
 // first. An item takes height lines: its own lines (it may hold \n), then those of desc[i], dim: a title and a
 // description (height 2 is implied when desc is given).
+// cost: the indexes of the items shown, in the current arena
 pub fn list(
     f: *mut Frame,
     r: Rect,
@@ -1777,9 +1821,10 @@ pub fn list(
     return list_view(mut f, r, items, desc, mut state, filter, rank, height, hit, &mut none, false)
 }
 
-// A list whose items have a box in front, [x] or [ ], that space flips in checked (checked[i] is for items[i]; the
-// program owns the flags and needs at least as many as items). A click on the box flips it too. Everything else is
-// as list, which has the options. True on enter.
+// A list whose items have a box in front, [x] or [ ], that space flips in checked; true on enter.
+// checked[i] is for items[i]; the program owns the flags and needs at least as many as items. A click on the box
+// flips it too. Everything else is as list, which has the options.
+// cost: the indexes of the items shown, in the current arena
 pub fn checklist(
     f: *mut Frame,
     r: Rect,
@@ -1895,9 +1940,9 @@ fn draw_matched(f: *mut Frame, x: int, y: int, s: Str, filter: Str, base: Style,
     }
 }
 
-// options as a group of radio buttons, (•) for options[*sel] and ( ) for the others, one a row (side by side with
-// horizontal). Focused, up and down (k, j; left and right, h, l with horizontal) change *sel, and a click on an
-// option does. True when *sel changed.
+// options as a group of radio buttons, (•) for options[*sel] and ( ) for the others; true when *sel changed.
+// One a row, or side by side with horizontal. Focused, up and down (k, j; left and right, h, l with horizontal)
+// change *sel, and a click on an option does.
 pub fn radio(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int, horizontal: bool = false) -> bool {
     let focused = focusable(mut f, r)
     let was = *sel
@@ -1935,17 +1980,19 @@ pub fn radio(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int, horizontal:
 
 // ---- table ----
 
-// Where a table is: the selected row (of the rows as shown, sorted), its first row shown, the selected column, the first
-// column shown, and the column the rows are sorted by (1 is the first column, 0 the program's order) and whether
-// downwards. Start with table_state(); all zero and false is the same.
+// Where a table is: its selection, scroll and sort order.
+// sel is the selected row (of the rows as shown, sorted), top its first row shown, col the selected column, left the
+// first column shown, sort the column the rows are sorted by (1 is the first column, 0 the program's order) and
+// desc whether downwards. Start with table_state(); all zero and false is the same.
 pub struct TableState { pub sel: int, pub top: int, pub col: int, pub left: int, pub sort: int, pub desc: bool }
 
 // A table's start: the first cell selected, the rows in the program's order.
 pub fn table_state() -> TableState { return TableState(sel = 0, top = 0, col = 0, left = 0, sort = 0, desc = false) }
 
-// The indexes of rows in the order a table shows them: sorted by column state.sort, as numbers when both cells read as
-// numbers and else as text, and the program's order among equals. The selected row of the program's rows is
-// rows[sorted_rows(rows, state)[state.sel]].
+// The indexes of rows in the order a table shows them, sorted by column state.sort.
+// Cells compare as numbers when both read as numbers, else as text, and equals keep the program's order. The
+// selected row of the program's rows is rows[sorted_rows(rows, state)[state.sel]].
+// cost: an Array of int in the current arena
 pub fn sorted_rows(rows: *[Array(Str)], state: *TableState) -> Array(int) {
     let mut order = Array(int).with_cap(len(rows))
     for i in 0..len(rows) { push(&mut order, i) }
@@ -1959,7 +2006,8 @@ pub fn sorted_rows(rows: *[Array(Str)], state: *TableState) -> Array(int) {
     return order
 }
 
-// the index in rows of the table's selected row, or -1 for no rows
+// The index in rows of the table's selected row, or -1 for no rows.
+// cost: sorts the rows: an Array of int in the current arena
 pub fn selected_row(rows: *[Array(Str)], state: *TableState) -> int {
     let order = sorted_rows(rows, state)
     if len(order) == 0 then return -1
@@ -2002,13 +2050,14 @@ fn clip_to(a: Rect, b: Rect) -> Rect {
     return Rect(x = x0, y = y0, w = max(x1 - x0, 0), h = max(y1 - y0, 0))
 }
 
-// A table: the header in bold on the first row, then rows in the columns of widths; state says where it is and what
-// the rows' order is (see sorted_rows and selected_row for the program's row). Focused: up and down (k, j), home, end, pgup and pgdown move the row; left and right (h, l) the
-// column, or with cells false they scroll the columns; s sorts by the column: up, then down, then the program's order.
-// A click on a header sorts by it, a click on a cell selects it. When the widths (Len and Min as they are, Percent of
-// r, Fill as 8) do not fit r, the columns scroll to keep the selected one in view; else they are laid out as cols
-// does. True on enter. With cells, the selection is one cell (left and right move it) instead of a row; with
-// sortable, s and a click on a header sort.
+// A table: the header in bold on the first row, then rows in the columns of widths; true on enter.
+// state says where it is and what the rows' order is (see sorted_rows and selected_row for the program's row).
+// Focused: up and down (k, j), home, end, pgup and pgdown move the row; left and right (h, l) move the column, or
+// with cells false scroll the columns. With cells, the selection is one cell instead of a row. A click on a cell
+// selects it. With sortable, s and a click on a header sort by that column: up, then down, then the program's order.
+// When the widths (Len and Min as they are, Percent of r, Fill as 8) do not fit r, the columns scroll to keep the
+// selected one in view; else they are laid out as cols does.
+// cost: the row order and column places in the current arena
 pub fn table(
     f: *mut Frame,
     r: Rect,
@@ -2179,9 +2228,9 @@ fn navigate(f: *mut Frame, focused: bool, r: Rect, head: int, n: int, ih: int, s
     return hit
 }
 
-// A one-line text field editing s, hint shown dim while s is empty. Focused, it takes text and paste (what fits
-// in s's capacity), left, right, home, end, backspace, delete, ctrl+a, ctrl+e, ctrl+u, ctrl+k, ctrl+w, and puts
-// the cursor in it. True on enter.
+// A one-line text field editing s, hint shown dim while s is empty; true on enter.
+// Focused, it takes text and paste (what fits in s's capacity), left, right, home, end, backspace, delete, ctrl+a,
+// ctrl+e, ctrl+u, ctrl+k, ctrl+w, and puts the cursor in it.
 //
 // mask shows that code point for every character, for a password (s itself is not changed). suggest are the
 // completions on offer: with the cursor at the end of text that starts one of them, the rest of the first such one
@@ -2354,7 +2403,7 @@ fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
     return from + put.len()
 }
 
-// label in r, reversed while focused. True when clicked, or on enter or space while focused.
+// A button showing label in r, reversed while focused: true when clicked, or on enter or space while focused.
 pub fn button(f: *mut Frame, r: Rect, label: Str) -> bool {
     let focused = focusable(mut f, r)
     let hit = clicked(mut f, r) or (focused and (pressed(mut f, Key.Enter) or pressed(mut f, Key.Space)))
@@ -2365,7 +2414,7 @@ pub fn button(f: *mut Frame, r: Rect, label: Str) -> bool {
     return hit
 }
 
-// [x] label, flipping v when clicked, or on enter or space while focused. True when it flipped.
+// A checkbox, [x] label, flipping v when clicked, or on enter or space while focused: true when it flipped.
 pub fn checkbox(f: *mut Frame, r: Rect, label: Str, v: *mut bool) -> bool {
     let focused = focusable(mut f, r)
     let hit = clicked(mut f, r) or (focused and (pressed(mut f, Key.Enter) or pressed(mut f, Key.Space)))
@@ -2376,7 +2425,7 @@ pub fn checkbox(f: *mut Frame, r: Rect, label: Str, v: *mut bool) -> bool {
     return hit
 }
 
-// titles in a row, sel highlighted; left and right while focused, or a click, change it. True when it changed.
+// titles in a row, *sel highlighted; left and right while focused, or a click, change it: true when it changed.
 pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
     let focused = focusable(mut f, r)
     let was = *sel
@@ -2407,15 +2456,16 @@ pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
 
 // ---- scrolling ----
 
-// How far a viewport is scrolled. Start with scroll_state().
+// How far a viewport is scrolled.
+// Start with scroll_state().
 pub struct ScrollState { pub top: int }
 
 // A viewport's start: scrolled to the top.
 pub fn scroll_state() -> ScrollState { return ScrollState(top = 0) }
 
-// A view of total rows in r, from row state.top. Focused, up and down (k, j), pgup and pgdown (b, space), home and
-// end (g, G) scroll it, and the wheel over it does too. When the rows do not fit, a scrollbar takes r's right
-// column. Returns where the rows go: row i at y = inner.y + (i - state.top), for the rows inside it.
+// A view of total rows in r, from row state.top: the rect the rows go in, row i at y = inner.y + (i - state.top).
+// Focused, up and down (k, j), pgup and pgdown (b, space), home and end (g, G) scroll it, and the wheel over it
+// does too. When the rows do not fit, a scrollbar takes r's right column.
 pub fn viewport(f: *mut Frame, r: Rect, total: int, state: *mut ScrollState) -> Rect {
     let focused = focusable(mut f, r)
     let page = max(r.h - 1, 1)
@@ -2441,8 +2491,9 @@ pub fn viewport(f: *mut Frame, r: Rect, total: int, state: *mut ScrollState) -> 
     return Rect(x = r.x, y = r.y, w = max(r.w - 1, 0), h = r.h)
 }
 
-// s wrapped to r's width in a viewport: for help, a log, a preview. The scrollbar's column is left out of the
-// width when s does not fit.
+// s wrapped to r's width in a viewport: for help, a log, a preview.
+// The scrollbar's column is left out of the width when s does not fit.
+// cost: the wrapped lines in the current arena
 pub fn pager(f: *mut Frame, r: Rect, s: Str, state: *mut ScrollState, st: Style = style()) {
     let mut lines = wrapped(s, r.w)
     if len(lines) > r.h then set lines = wrapped(s, r.w - 1)
@@ -2460,7 +2511,7 @@ fn wrapped(s: Str, w: int) -> Array(Str) {
     return lines
 }
 
-// The wheel over r, if the event is one and not taken: -1 up, 1 down, else 0. Then it is taken.
+// The wheel over r, if the event is one and not taken: -1 up, 1 down, else 0; this takes it.
 pub fn wheel(f: *mut Frame, r: Rect) -> int {
     if f.used then return 0
     let e = f.event orelse return 0
@@ -2480,12 +2531,13 @@ pub fn wheel(f: *mut Frame, r: Rect) -> int {
 
 // ---- a log ----
 
-// The last cap lines of a log, kept in memory outside the arenas: lines pushed from any arena are copied in, the
-// oldest dropped when it is full. Make it with log_make, end it with log_close. Keep it in the program's state,
-// not in a frame's arena.
+// The last cap lines of a log, kept in memory outside the arenas.
+// Lines pushed from any arena are copied in, the oldest dropped when it is full. Make it with log_make, end it with
+// log_close. Keep it in the program's state, not in a frame's arena.
 pub struct Log { cap: int, total: int, lines: Array(Str) }
 
-// An empty log for the last cap lines.
+// An empty log for the last cap lines (at least 1).
+// cost: cap slots outside the arenas (the C heap)
 pub fn log_make(cap: int) -> Log {
     let n = max(cap, 1)
     let p = #cast(*Str, sys_alloc(n * #sizeof(Str)))
@@ -2495,6 +2547,7 @@ pub fn log_make(cap: int) -> Log {
 }
 
 // Adds a line (a copy of it) at the end, dropping the oldest when the log is full.
+// cost: the copy outside the arenas (the C heap); the dropped line is freed
 pub fn log_push(l: *mut Log, line: Str) {
     let slot = l.total % l.cap
     let old = l.lines[slot]
@@ -2512,7 +2565,9 @@ pub fn log_push(l: *mut Log, line: Str) {
 // How many lines it holds.
 pub fn log_len(l: *Log) -> int { return min(l.total, l.cap) }
 
-// Line i, the oldest being 0. Valid until the log is pushed to or closed.
+// Line i, the oldest being 0.
+// Valid until the log is pushed to or closed. i past the end wraps around to other lines.
+// panics: i is below 0 by more than the lines dropped so far
 pub fn log_get(l: *Log, i: int) -> Str { return l.lines[((l.total - log_len(l)) + i) % l.cap] }
 
 // Drops every line.
@@ -2524,7 +2579,8 @@ pub fn log_clear(l: *mut Log) {
     set l.total = 0
 }
 
-// Gives its memory back. The log is empty after it.
+// Gives its memory back.
+// The log is empty after it, with room for one line.
 pub fn log_close(l: *mut Log) {
     log_clear(mut l)
     sys_free(#cast(*u8, l.lines.ptr()))
@@ -2533,16 +2589,16 @@ pub fn log_close(l: *mut Log) {
     set l.cap = 1
 }
 
-// Where a log view is: its first line shown, whether it follows the end, and how many lines the log had last time.
+// Where a log view is: its first line shown, whether it follows the end, how many lines the log had last time.
 // Start with log_state().
 pub struct LogState { pub top: int, pub follow: bool, seen: int }
 
 // A log view's start: at the end, following.
 pub fn log_state() -> LogState { return LogState(top = 0, follow = true, seen = 0) }
 
-// The log in r, a line to a row, cut at r's right edge, in a viewport (so it scrolls like one: up and down, pgup, pgdown,
-// home, end, the wheel, a scrollbar). While at the end it follows new lines; scrolling up stops that, and getting
-// to the end again starts it.
+// The log in r, a line to a row, cut at r's right edge, in a viewport.
+// It scrolls like one: up and down, pgup, pgdown, home, end, the wheel, a scrollbar. While at the end it follows
+// new lines; scrolling up stops that, and getting to the end again starts it.
 pub fn log_view(f: *mut Frame, r: Rect, l: *Log, state: *mut LogState, st: Style = style()) {
     let n = log_len(l)
     if not state.follow {
@@ -2565,14 +2621,15 @@ pub fn log_view(f: *mut Frame, r: Rect, l: *Log, state: *mut LogState, st: Style
 // s[from..to], one row of a text area: a line, or the part of one that fits. first: the row starts a line of s.
 struct Row { from: int, to: int, first: bool }
 
-// A text field of several lines editing s, wrapped at r's width, hint shown dim while s is empty. Focused, it
-// takes text, enter (a new line) and paste (what fits in s's capacity); the arrows, home, end, pgup and pgdown
-// move the cursor, backspace, delete, ctrl+k, ctrl+u and ctrl+w delete, ctrl+z undoes and ctrl+y redoes; it
-// scrolls to the cursor and puts the cursor there. A click puts the cursor where it is. True when s changed.
+// A text field of several lines editing s, wrapped at r's width, hint shown dim while s is empty: true when s changed.
+// Focused, it takes text, enter (a new line) and paste (what fits in s's capacity); the arrows, home, end, pgup and
+// pgdown move the cursor, backspace, delete, ctrl+k, ctrl+u and ctrl+w delete, ctrl+z undoes and ctrl+y redoes; it
+// scrolls to the cursor and puts the cursor there. A click puts the cursor where it is.
 //
 // numbers adds a gutter with the line numbers (a wrapped line has its number on its first row). words wraps
 // at spaces instead of anywhere. The undo history is kept for the focused area only (the last 128 edits, 256KB),
 // and starts again when another widget has the focus, or when s was changed by something else.
+// cost: the wrapped rows in the current arena; the undo history outside the arenas (the C heap)
 pub fn textarea(
     f: *mut Frame,
     r: Rect,
@@ -2962,10 +3019,10 @@ static MENU_ID = -2
 static POP_OPEN   = -1
 static POP_CLOSED = -2
 
-// options in a one-line field, options[*sel] shown. Enter, space or down while focused, or a click, open the list
-// under it (above it near the bottom), and the list takes every key until it closes: up and down (k, j) move,
-// enter or a click picks, esc or a click outside closes. The list covers what was drawn before it and stays
-// above what comes after. True when *sel changed.
+// options in a one-line field, options[*sel] shown, that opens a list to pick from: true when *sel changed.
+// Enter, space or down while focused, or a click, open the list under it (above it near the bottom), and the list
+// takes every key until it closes: up and down (k, j) move, enter or a click picks, esc or a click outside closes.
+// The list covers what was drawn before it and stays above what comes after.
 pub fn select(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int) -> bool {
     let id = f.ids
     let focused = focusable(mut f, r)
@@ -3008,9 +3065,9 @@ pub fn select(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int) -> bool {
     return *sel != was
 }
 
-// A popup menu of items at x, y while *open, moved in to fit the screen. Like select's list it takes every key
-// while up and stays above what comes after it: up and down (k, j) move, enter or a click picks the item (its
-// index, and *open goes false), esc or a click outside closes it.
+// A popup menu of items at x, y while *open, moved in to fit the screen: the index of the item picked.
+// Like select's list it takes every key while up and stays above what comes after it: up and down (k, j) move,
+// enter or a click picks the item (and *open goes false), esc or a click outside closes it.
 pub fn menu(f: *mut Frame, x: int, y: int, items: *[Str], open: *mut bool) -> ?int {
     let mut t = f.t
     if not *open {
@@ -3117,12 +3174,12 @@ pub union Reply { Pending, Picked: int, Cancelled }
 // the popup id of the first dialog of a frame, the next ones count down from it
 static DIALOG_ID = -3
 
-// A box in the middle of the screen with a title, the spans as its body and a row of buttons, while *open. Like a
-// popup it takes every key and click until it closes, and stays above what is drawn after it: left, right, h, l, tab and
-// shift+tab move between the buttons (focus is the one that is lit, first to start), enter or space picks it, esc
-// cancels, a click on a button picks it. The reply is Picked or Cancelled once (and *open goes false); the program acts
-// on it after drawing, the next frame shows it. width is the body's wish in cells, 0 for 50; st the box's border
-// and title, active the lit button.
+// A box in the middle of the screen with a title, the spans as its body and a row of buttons, while *open.
+// Like a popup it takes every key and click until it closes, and stays above what is drawn after it: left, right,
+// h, l, tab and shift+tab move between the buttons (focus is the one that is lit, first to start), enter or space
+// picks it, esc cancels, a click on a button picks it. The reply is Picked or Cancelled once (and *open goes false);
+// the program acts on it after drawing, the next frame shows it. width is the body's wish in cells, 0 for 50; st
+// the box's border and title, active the lit button.
 pub fn dialog(
     f: *mut Frame,
     title: Str,
@@ -3221,7 +3278,7 @@ pub fn dialog(
     return Reply.Pending
 }
 
-// dialog with a plain text body.
+// A dialog with a plain text body.
 pub fn dialog_text(
     f: *mut Frame,
     title: Str,
@@ -3236,8 +3293,9 @@ pub fn dialog_text(
     return dialog(mut f, title, [span(body)], buttons, mut open, focus = focus, width = width, st = st, active = active)
 }
 
-// A yes or no question as a dialog with the buttons Yes and No while *open: some(true) for Yes, some(false) for No or
-// esc, none while it is up. yes false lights No to start. The rest is dialog's.
+// A yes or no question as a dialog with the buttons Yes and No, while *open.
+// some(true) for Yes, some(false) for No or esc, none while it is up. yes false lights No to start. The rest is
+// dialog's.
 pub fn confirm(
     f: *mut Frame,
     title: Str,
@@ -3321,7 +3379,8 @@ fn spin_index(kind: Spinner) -> int {
     }
 }
 
-// The frame kind shows at time t, in seconds (the program's clock, os::now()). The same t always gives the same frame.
+// The frame kind shows at time t, in seconds (the program's clock, os::now()).
+// The same t always gives the same frame.
 pub fn spinner_frame(kind: Spinner, t: f64) -> Str {
     let sp = &SPIN_SETS[spin_index(kind)]
     return sp.frames[int(max(t, 0.0) * sp.fps) % len(sp.frames)]
@@ -3334,9 +3393,9 @@ pub fn spinner(f: *mut Frame, x: int, y: int, kind: Spinner, t: f64, st: Style =
 
 // ---- help line ----
 
-// Key and description pairs on r's first row, like "q quit • ? more". What does not fit is left out and the line ends
-// in "…". pairs is key, description, key, description...; keys are drawn in key, the rest in st. Returns the x after
-// the last thing drawn.
+// Key and description pairs on r's first row, like "q quit • ? more": the x after the last thing drawn.
+// pairs is key, description, key, description...; keys are drawn in key, the rest in st. What does not fit is left
+// out and the line ends in "…".
 pub fn help(f: *mut Frame, r: Rect, pairs: *[Str], st: Style = style().dim(), key: Style = style()) -> int {
     let end = r.x + r.w
     let mut at = r.x
@@ -3368,8 +3427,8 @@ fn help_part(f: *mut Frame, r: Rect, x: int, s: Str, st: Style) -> int {
 
 // ---- paginator ----
 
-// Where the program is among count pages (page is 0-based) on r's first row: a dot per page with the current one in
-// active and the rest in st, or with dots false "n/m" in st. The x after it.
+// Where the program is among count pages (page is 0-based), on r's first row: the x after it.
+// A dot per page with the current one in active and the rest in st, or with dots false "n/m" in st.
 pub fn paginator(
     f: *mut Frame,
     r: Rect,
@@ -3394,9 +3453,9 @@ pub fn paginator(
 // A corner of an area.
 pub union Corner { TopLeft, TopRight, BottomLeft, BottomRight }
 
-// A note in a corner of area for life seconds, age seconds after it was shown: the program counts age from its own
-// clock and stops calling when the toast is over. In the last fade seconds the text sinks into the box's color when
-// st has 24-bit colors for both, else the toast simply ends at life. True while it shows.
+// A note in a corner of area for life seconds, age seconds after it was shown: true while it shows.
+// The program counts age from its own clock and stops calling when the toast is over. In the last fade seconds the
+// text sinks into the box's color when st has 24-bit colors for both, else the toast simply ends at life.
 pub fn toast(
     f: *mut Frame,
     area: Rect,
@@ -3429,10 +3488,12 @@ pub fn toast(
 
 // ---- tree ----
 
-// One line of the tree. open only matters for a node that has children.
+// One line of the tree.
+// open only matters for a node that has children.
 pub struct Node { pub label: Str, pub depth: int, pub open: bool }
 
-// The selected node and the first row shown. sel is an index into the program's nodes array, closed branches
+// The selected node and the first row shown.
+// sel is an index into the program's nodes array, closed branches
 // included; top counts the rows shown, so it is not. Start with tree_state().
 pub struct TreeState { pub sel: int, pub top: int }
 
@@ -3461,11 +3522,12 @@ fn shown_nodes(nodes: *[Node]) -> Array(int) {
     return out
 }
 
-// The nodes in r, one a line, indented two cells a level, with ▸ and ▾ for closed and open ones. Focused: up and
-// down (k, j) move, right and l open (or go to the first child), left and h close (or go to the parent), enter
-// opens or closes, home, end, pgup and pgdown jump. A click selects, a click on the arrow also flips it, the
-// wheel moves the selection. True when enter is pressed on a node without children. The nodes belong to the
+// The nodes in r, one a line, indented two cells a level, with ▸ and ▾ for closed and open ones.
+// True when enter is pressed on a node without children. Focused: up and down (k, j) move, right and l open (or go
+// to the first child), left and h close (or go to the parent), enter opens or closes, home, end, pgup and pgdown
+// jump. A click selects, a click on the arrow also flips it, the wheel moves the selection. The nodes belong to the
 // program; the widget flips `open` itself.
+// cost: the indexes of the nodes shown, in the current arena
 pub fn tree(f: *mut Frame, r: Rect, nodes: *mut [Node], state: *mut TreeState) -> bool {
     let focused = focusable(mut f, r)
     if (r.w <= 0) or (r.h <= 0) then return false
@@ -3572,9 +3634,10 @@ fn parent_of(nodes: *[Node], i: int) -> int {
 
 // ---- file picker ----
 
-// A folder being browsed: where it is, the selection in it, and the extension files must have. Make one with
-// file_state(). The folder and its listing are kept in the state itself, so a frame's strings are fine to pass in; the
-// listing is read when the folder changes (or file_refresh), and file_close gives its memory back.
+// A folder being browsed: where it is, the selection in it, and the extension files must have.
+// Make one with file_state(). The folder and its listing are kept in the state itself, so a frame's strings are
+// fine to pass in; the listing is read when the folder changes (or file_refresh), and file_close gives its memory
+// back.
 pub struct FileState {
     dir: String,
     // the entries, one a line: "../", then folders with a trailing "/", then files. Memory outside the arenas.
@@ -3584,8 +3647,9 @@ pub struct FileState {
     pub hidden: bool,
 }
 
-// A picker in folder dir (up to 1000 bytes) showing the files that end in ext (".pmr"; "" shows all). Names that
-// start with a dot are hidden unless hidden is set. ext must outlive the state: a literal is fine.
+// A picker in folder dir (up to 1000 bytes) showing the files that end in ext (".pmr"; "" shows all).
+// Names that start with a dot are hidden unless hidden is set. ext must outlive the state: a literal is fine.
+// cost: 1000 bytes for the path in the current arena; the listing outside the arenas (the C heap)
 pub fn file_state(dir: Str, ext: Str = "", hidden: bool = false) -> FileState {
     let mut state = FileState(
         dir     = String.with_cap(1000),
@@ -3609,7 +3673,8 @@ pub fn file_go(state: *mut FileState, dir: Str) {
     file_refresh(mut state)
 }
 
-// Reads the folder again, for a program that knows files came or went. The selection stays where it is.
+// Reads the folder again, for a program that knows files came or went.
+// The selection stays where it is.
 pub fn file_refresh(state: *mut FileState) {
     let dir = state.dir.as_str()
     let mut out = String.with_cap(256)
@@ -3660,9 +3725,10 @@ fn file_forget(state: *mut FileState) {
 // the folder above dir: "a/b" is "a", "/" stays "/", "a" is "."
 fn file_above(dir: Str) -> Str { return path::clean(path::join(dir, "..")) }
 
-// The folder's entries in r under a line with its path. Focused: the list's keys move, enter or right (l) goes into
-// a folder or picks a file, left (h) and backspace go up. Clicking an entry selects it. The picked file's path
-// comes back once, in the current arena: copy it to keep it.
+// The folder's entries in r under a line with its path: the path of the file picked, once.
+// Focused: the list's keys move, enter or right (l) goes into a folder or picks a file, left (h) and backspace go
+// up. Clicking an entry selects it.
+// cost: the entry names and the picked path in the current arena: copy the path to keep it
 pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
     if (r.h < 2) or (r.w <= 0) then return none
     let parts = rows(r, [Size.Len(1), Size.Fill(1)])
@@ -3701,7 +3767,8 @@ pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
 
 // ---- calendar ----
 
-// The selected day, whose month is the one shown. Make one with calendar_state(day).
+// The selected day, whose month is the one shown.
+// Make one with calendar_state(day).
 pub struct CalendarState { pub sel: time::Date }
 
 // A calendar's start: day selected.
@@ -3726,10 +3793,10 @@ fn month_name(month: int) -> Str {
     return names[clamp(month, 1, 12) - 1]
 }
 
-// A month in r: a header with the month and year between ‹ and ›, the weekday names and the days, 20 cells wide
-// and up to 8 rows, in the middle of r. The day today is bold and underlined, the selected one reversed. Focused: the
-// arrows (h j k l) move the selection by a day or a week, pgup and pgdown by a month, t goes to today, enter
-// says true. A click selects a day, a click on ‹ or › changes the month. With monday_first, weeks start on Monday.
+// A month in r: a header with the month and year between ‹ and ›, the weekday names and the days; true on enter.
+// It is 20 cells wide and up to 8 rows, in the middle of r. The day today is bold and underlined, the selected one
+// reversed. Focused: the arrows (h j k l) move the selection by a day or a week, pgup and pgdown by a month, t goes
+// to today. A click selects a day, a click on ‹ or › changes the month. With monday_first, weeks start on Monday.
 // st is the base style of all of it.
 pub fn calendar(
     f: *mut Frame,
@@ -3801,12 +3868,13 @@ pub fn calendar(
 
 // ---- canvas ----
 
-// A surface of dots, 2 across and 4 down in every cell, drawn with braille characters. x grows to the right and y
-// downwards from the top left dot. w and h count cells, dots_w and dots_h dots. A cell has one style: the last one
-// plotted in it.
+// A surface of dots, 2 across and 4 down in every cell, drawn with braille characters.
+// x grows to the right and y downwards from the top left dot. w and h count cells, dots_w and dots_h dots. A cell
+// has one style: the last one plotted in it.
 pub struct Canvas { pub w: int, pub h: int, pub dots_w: int, pub dots_h: int, bits: Array(u8), styles: Array(Style) }
 
-// An empty canvas w by h cells, that is 2w by 4h dots. Everything it needs comes from the current arena.
+// An empty canvas w by h cells, that is 2w by 4h dots.
+// cost: two Arrays of w * h in the current arena
 pub fn canvas(w: int, h: int) -> Canvas {
     let cw = max(w, 0)
     let ch = max(h, 0)
@@ -3834,8 +3902,8 @@ fn braille_bit(dx: int, dy: int) -> int {
     return if dy < 3 then base << dy else if dx == 0 then 0x40 else 0x80
 }
 
-// Turns the dot x, y on in st (where st has no color, the style given to draw_canvas shows). Outside the canvas
-// nothing happens.
+// Turns the dot x, y on in st (where st has no color, the style given to draw_canvas shows).
+// Outside the canvas nothing happens.
 pub fn plot(c: *mut Canvas, x: int, y: int, st: Style = style()) {
     if (x < 0) or (y < 0) or (x >= c.dots_w) or (y >= c.dots_h) then return
     let i = ((y / 4) * c.w) + (x / 2)
@@ -3843,7 +3911,7 @@ pub fn plot(c: *mut Canvas, x: int, y: int, st: Style = style()) {
     set c.styles[i] = st
 }
 
-// Is the dot x, y on?
+// Whether the dot x, y is on; false outside the canvas.
 pub fn plotted(c: *Canvas, x: int, y: int) -> bool {
     if (x < 0) or (y < 0) or (x >= c.dots_w) or (y >= c.dots_h) then return false
     return (int(c.bits[((y / 4) * c.w) + (x / 2)]) & braille_bit(x % 2, y % 4)) != 0
@@ -3913,8 +3981,8 @@ pub fn plot_circle(c: *mut Canvas, cx: int, cy: int, r: int, st: Style = style()
     }
 }
 
-// Draws the canvas with its top left cell at r's, cut to r. A cell with no dots is left alone. Dots take their own
-// style over st.
+// Draws the canvas with its top left cell at r's, cut to r.
+// A cell with no dots is left alone. Dots take their own style over st.
 pub fn draw_canvas(f: *mut Frame, r: Rect, c: *Canvas, st: Style = style()) {
     for j in 0..min(c.h, r.h) {
         for i in 0..min(c.w, r.w) {
@@ -3934,9 +4002,10 @@ pub struct Bar { pub label: Str, pub value: f64, pub st: Style }
 // Bars that stand together under one label.
 pub struct BarGroup { pub label: Str, pub bars: Array(Bar) }
 
-// Bars side by side in r, each bar_w cells wide with gap cells between. They grow from r's bottom, a label under
-// each, the value on top; the tallest value (or max_value, when set) fills the height. Eighth blocks make the
-// tops finer than a row. Bars that do not fit are left out.
+// Bars side by side in r, each bar_w cells wide with gap cells between.
+// They grow from r's bottom, a label under each, the value on top; the tallest value (or max_value, when set) fills
+// the height. Eighth blocks make the tops finer than a row. Bars that do not fit are left out.
+// cost: a copy of bars in the current arena
 pub fn bar_chart(
     f: *mut Frame,
     r: Rect,
@@ -4045,8 +4114,8 @@ pub union ChartKind { Line, Scatter }
 // Points drawn in one style, named in the legend.
 pub struct Dataset { pub name: Str, pub points: Array(Point), pub st: Style, pub kind: ChartKind }
 
-// An axis: the range it shows, a title, and labels spread evenly from min to max. With no labels it shows min and
-// max.
+// An axis: the range it shows, a title, and labels spread evenly from min to max.
+// With no labels it shows min and max.
 pub struct Axis { pub title: Str, pub min: f64, pub max: f64, pub labels: Array(Str) }
 
 // An axis from min to max with no title and the default labels.
@@ -4054,9 +4123,11 @@ pub fn axis(min: f64, max: f64) -> Axis {
     return Axis(title = "", min = min, max = max, labels = Array(Str).with_cap(2))
 }
 
-// Datasets in r on the axes x and y. The y axis' labels are on the left, the x axis' under the plot, braille dots
-// in between; later datasets draw over earlier ones. The first row has the y title and the legend (when legend is
-// set and a dataset has a name); an x title takes the last row.
+// Datasets in r on the axes x and y.
+// The y axis' labels are on the left, the x axis' under the plot, braille dots in between; later datasets draw over
+// earlier ones. The first row has the y title and the legend (when legend is set and a dataset has a name); an x
+// title takes the last row.
+// cost: a canvas of the plot's size in the current arena
 pub fn line_chart(
     f: *mut Frame,
     r: Rect,
@@ -4163,7 +4234,6 @@ fn axis_labels(a: *Axis) -> Array(Str) {
 // ---- line gauge ----
 
 // A one-line progress bar: the label, then a heavy line filled to ratio in st and a thin one for the rest in unfilled.
-// The label sits left of the line.
 pub fn line_gauge(
     f: *mut Frame,
     r: Rect,
@@ -4190,7 +4260,8 @@ pub fn line_gauge(
 
 // ---- big text ----
 
-// The rows a line of big text takes. A glyph is 5 by 7 dots drawn with half blocks, so 5 cells wide and 4 rows high,
+// The rows a line of big text takes.
+// A glyph is 5 by 7 dots drawn with half blocks, so 5 cells wide and 4 rows high,
 // with one empty column between letters. A to Z (lower case too), 0 to 9, space and most punctuation are there;
 // anything else, a character beyond ASCII too, shows as ?.
 pub static BIG_TEXT_H = 4
@@ -4759,8 +4830,8 @@ pub fn big_text_width(s: Str, scale: int = 1) -> int {
     return ((n * 6) - 1) * max(scale, 1)
 }
 
-// s in big letters in r, cut to r, placed left, center or right in it from r's top row. Every dot is scale cells
-// wide (not higher). With to set, the color runs from st's fg to to across the text.
+// s in big letters in r, cut to r, placed left, center or right in it from r's top row.
+// Every dot is scale cells wide (not higher). With to set, the color runs from st's fg to to across the text.
 pub fn big_text(
     f: *mut Frame,
     r: Rect,
@@ -4805,6 +4876,7 @@ pub fn big_text(
 // ---- for tests ----
 
 // The screen as text after the last show, a line per row, spaces at the ends dropped.
+// cost: one String in the current arena
 pub fn dump(t: *Terminal) -> Str {
     let mut s = String.with_cap((t.w * t.h * 4) + t.h)
     for y in 0..t.h {
@@ -4822,4 +4894,5 @@ pub fn dump(t: *Terminal) -> Str {
 }
 
 // What the last show of a headless terminal would have written: escape sequences and text.
+// A view into the terminal's buffer, valid until the next show.
 pub fn output(t: *Terminal) -> Str { return Str.from_bytes(t.out.slice(0, t.out_n)) }

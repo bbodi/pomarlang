@@ -16,6 +16,10 @@ URL = f"https://raw.githubusercontent.com/KhronosGroup/OpenGL-Registry/{COMMIT}/
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAX_VERSION = (4, 6)
 
+def without_module_doc(src):
+    """The source minus its module doc: the top comment block when a blank line follows it."""
+    return re.sub(r"\A(?://[^\n]*\n)+\n", "", src)
+
 def fetch():
     if len(sys.argv) > 1:
         return sys.argv[1]
@@ -128,7 +132,7 @@ def main():
         defs[name_el.text] = (c, proto, name_el)
 
     # --- hand-written names win
-    base_src = open(os.path.join(HERE, "base.pmr")).read()
+    base_src = without_module_doc(open(os.path.join(HERE, "base.pmr")).read())
     taken_consts = set(re.findall(r"^pub static (\w+)", base_src, re.M))
     taken_fns = set(re.findall(r"extern fn (\w+)", base_src))
     base_links = set(re.findall(r'#link\("(gl\w+)"\)', base_src))
@@ -195,7 +199,7 @@ def main():
     out.append(f"// --- functions: {len(fns)} more from gl.xml")
     out.extend(fns)
     out.append("")
-    out.append(open(os.path.join(HERE, "helpers.pmr")).read().rstrip())
+    out.append(without_module_doc(open(os.path.join(HERE, "helpers.pmr")).read()).rstrip())
     out.append("")
     open(os.path.join(HERE, "..", "gl.pmr"), "w").write("\n".join(out))
 

@@ -1,24 +1,31 @@
-// mem::, the raw memory functions and the arena counters. They work without importing this file: mem::at,
-// mem::alloc and the others are always there, and an `import "std/mem"` only brings these declarations
-// (the reference) into view. The raw functions read or write memory the compiler cannot check, so a call
-// carries the mark: `#unsafe mem::at(p, 3)`; is_null and the counters (used, peak, allocs, depth) only
+// The raw memory functions and the arena counters, under mem::.
+// They work without importing this file: mem::at, mem::alloc and the others are always there, and an `import "std/mem"`
+// only brings these declarations (the reference) into view. The raw functions read or write memory the compiler cannot
+// check, so a call carries the mark: `#unsafe mem::at(p, 3)`; is_null and the counters (used, peak, allocs, depth) only
 // read and need none. Nothing here is compiled from source.
 
 // The address of element i from p, counted in elements of T: a *T gives a *T, a *mut T a *mut T.
 // Nothing is checked.
+// cost: O(1), no allocation
 pub #unsafe #builtin fn at[T](p: *T, i: int) -> *T
 
-// Room for n zeroed values of T in the current arena. The type is written: mem::alloc[T](n).
+// Room for n zeroed values of T. The type is written: mem::alloc[T](n).
+// panics: n is negative
+// cost: n values of T in the current arena
 pub #unsafe #builtin fn alloc[T](n: int) -> *mut T
 
 // The same as alloc: the memory is zero. (Arena memory always is; the name keeps the promise visible.)
+// panics: n is negative
+// cost: n values of T in the current arena
 pub #unsafe #builtin fn alloc_zeroed[T](n: int) -> *mut T
 
 // Moves x into the memory at p. What was there is neither read nor ended.
 pub #unsafe #builtin fn write[T](p: *mut T, own x: T)
 
-// Copies n values from src to dst, overlapping or not. Plain values only: own ones are moved one by one
-// with move_out and write.
+// Copies n values from src to dst, overlapping or not.
+// Plain values only: own ones are moved one by one with move_out and write.
+// panics: n is negative
+// cost: O(n), no allocation
 pub #unsafe #builtin fn copy[T](dst: *mut T, src: *T, n: int)
 
 // Whether p is the null pointer. Nothing is read, so no mark.
@@ -33,13 +40,13 @@ pub #unsafe #builtin fn move_out[T](p: *mut T) -> T
 // The bytes the current arena block holds now, alignment padding included.
 pub #builtin fn used() -> int
 
-// The most bytes the current arena block has held since it was entered (since the program started, for
-// the global arena).
+// The most bytes the current arena block has held since it was entered.
+// For the global arena: since the program started.
 pub #builtin fn peak() -> int
 
-// The allocations this thread has made since it started: every with_cap, with_len, fmt, copy, push past
-// nothing (an Array never grows by itself), string concatenation and mem::alloc. The difference between
-// two reads is the allocations in between.
+// The number of allocations this thread has made since it started.
+// Every with_cap, with_len, fmt, copy, push past nothing (an Array never grows by itself), string
+// concatenation and mem::alloc counts. The difference between two reads is the allocations in between.
 pub #builtin fn allocs() -> int
 
 // The arena depth: 0 in the global arena, one more for each enclosing arena block.

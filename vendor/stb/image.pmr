@@ -71,8 +71,10 @@ pub static GREY_ALPHA: i32 = 2
 pub static RGB: i32        = 3
 pub static RGBA: i32       = 4
 
+// stb could not read or decode the image; reason is stb's failure reason.
 pub error LoadFailed { reason: Str }
 
+// Decoded 8-bit pixels in memory from stb's malloc, rows top to bottom; free it on every path.
 pub own struct Image {
     px:           *u8,   // malloc'd by stb, w * h * channels bytes, rows top to bottom
     pub w:        int,
@@ -138,6 +140,7 @@ pub #unsafe fn pixels(img: *Image) -> Array(u8) {
     return #unsafe Array(u8).from_ptr(img.px, img.w * img.h * img.channels)
 }
 
+// Gives the pixels back to stb.
 pub fn free(own img: Image) {
     #unsafe image_free(img.px)
     #unsafe forget(own img)

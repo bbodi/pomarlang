@@ -1,4 +1,4 @@
-// log: leveled messages on stderr, in color when stderr is a terminal. `import "std/log"`.
+// Leveled messages on stderr, in color when stderr is a terminal. `import "std/log"`.
 //
 //     log::debug({ fmt("frame ", n, " took ", ms, "ms") })   // debug builds only: --release drops it, block and all
 //     log::info("listening")
@@ -26,11 +26,12 @@ import "std/strings"
 import "std/thread"
 import "std/time"
 
-// How much to print: a level shows itself and everything more severe. Off shows nothing.
+// How much to print: a level shows itself and everything more severe.
+// Off shows nothing.
 pub union Level { Debug, Info, Warn, Error, Off }
 
-// A message only a debug build prints. The block makes the text; in --release it never runs, and
-// below the level it is not called.
+// A message only a debug build prints.
+// The block makes the text; in --release it never runs, and below the level it is not called.
 pub fn debug(msg: #block() -> Str, loc: SourceLoc = #here) {
     if build::DEBUG {
         if shown(0) then put(0, msg(), loc)
@@ -49,12 +50,14 @@ pub fn fail(msg: Str, loc: SourceLoc = #here) { if shown(3) then put(3, msg, loc
 // Shows `level` and above from now on, whatever LOG_LEVEL says.
 pub fn set_level(level: Level) { set min_rank = rank(level) }
 
-// Whether lines start with the time (on at first). Off for output that must not change between runs.
+// Whether lines start with the time (on at first).
+// Off for output that must not change between runs.
 pub fn set_time(on: bool) { set time_on = on }
 
-// Appends the lines to the file at path from now on, in place of stderr. Each line reaches the file whole
-// when it is logged, so a crash loses none; the file is opened for every line. The error when it cannot
-// be opened now; a line that fails later goes to stderr.
+// Appends the lines to the file at path from now on, in place of stderr.
+// Each line reaches the file whole when it is logged, so a crash loses none. The error when it cannot be
+// opened now; a line that fails later goes to stderr.
+// cost: the file is opened for every line
 pub fn to_file(path: Str) -> Nothing or os::FsError {
     os::append_file(path, "") orelse e { return err(e) }
     set file_path = some(copy(path))

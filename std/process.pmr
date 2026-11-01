@@ -1,5 +1,6 @@
-// Other programs: start them, talk to them through pipes, wait for them. `import "std/process"`.
+// Other programs: start them, talk to them through pipes, wait for them.
 //
+//     import "std/process"
 //     let o = process::output(process::cmd("git", ["status", "--porcelain"])) orelse e { ... }
 //     if not o.status.success() then println(Str.from_bytes(o.stderr))
 //
@@ -37,13 +38,15 @@ pub error NoProgram { program: Str }
 // The OS could not start the program; reason is its message.
 pub error SpawnFailed { program: Str, reason: Str }
 
+// What spawn, run and output return when the program does not start.
 pub error SpawnError = NoProgram | SpawnFailed
 
-// Where a stream of the child goes: this program's own, a pipe to take with take_stdin and the others,
-// or nowhere (/dev/null, NUL).
+// Where a stream of the child goes: this program's own, a pipe, or nowhere.
+// Pipe is taken with take_stdin and the others; Null is /dev/null, NUL.
 pub union Stdio { Inherit, Pipe, Null }
 
-// What to run. Make one with cmd and set the fields that differ.
+// What to run.
+// Make one with cmd and set the fields that differ.
 pub struct Cmd {
     pub program:   Str,          // a path, or a name looked up on this program's PATH
     pub args:      Array(Str),   // without the program name
@@ -58,10 +61,11 @@ pub struct Cmd {
 // How a program ended: code is its exit code, or -1 when signal (linux and macos) ended it.
 pub struct Status { pub code: int, pub signal: int }
 
-// What output collected.
+// What output collected: the Status and the child's standard output and error.
 pub struct Output { pub status: Status, pub stdout: Array(u8), pub stderr: Array(u8) }
 
-// A running program. Own: it ends with wait, on every path.
+// A running program.
+// Own: it ends with wait, on every path.
 pub own struct Child {
     pid:    int,
     handle: int,    // the process handle under windows, 0 elsewhere
@@ -109,7 +113,8 @@ fn add(a: *mut Array(Str), s: Str) {
     push(mut a, s)
 }
 
-// Starts the program. The pipes it asked for are open in the Child: take them before wait.
+// Starts the program.
+// The pipes it asked for are open in the Child: take them before wait.
 pub fn spawn(c: *Cmd) -> Child or SpawnError {
     let s = start(c) orelse e { return err(e) }
     return Child(
@@ -128,20 +133,23 @@ fn pipe_file(fd: int, which: Str, program: Str) -> ?os::File {
     return some(#unsafe os::from_handle(fd, fmt(which, " of ", program)))
 }
 
-// The pipe to the child's standard input. Close it to end the child's input. Panics when stdin was not
-// Stdio.Pipe or was taken already.
+// The pipe to the child's standard input.
+// Close it to end the child's input.
+// panics: stdin was not Stdio.Pipe, or was taken already
 pub fn take_stdin(c: *mut Child) -> os::File {
     let own f = take(&mut c.stdin) orelse { panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
-// The pipe from the child's standard output. Panics as take_stdin does.
+// The pipe from the child's standard output.
+// panics: stdout was not Stdio.Pipe, or was taken already
 pub fn take_stdout(c: *mut Child) -> os::File {
     let own f = take(&mut c.stdout) orelse { panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
-// The pipe from the child's standard error. Panics as take_stdin does.
+// The pipe from the child's standard error.
+// panics: stderr was not Stdio.Pipe, or was taken already
 pub fn take_stderr(c: *mut Child) -> os::File {
     let own f = take(&mut c.stderr) orelse { panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)") }
     return f
@@ -150,13 +158,14 @@ pub fn take_stderr(c: *mut Child) -> os::File {
 // The child's process id.
 pub fn pid(c: *Child) -> int { return c.pid }
 
-// Ends the child at once: SIGKILL, TerminateProcess. Nothing happens when it has ended already.
-// wait for it after.
+// Ends the child at once: SIGKILL, TerminateProcess.
+// Nothing happens when it has ended already. wait for it after.
 pub fn kill(c: *mut Child) {
     if not c.done then terminate(c.pid, c.handle)
 }
 
-// The child's Status when it has ended, none while it runs. Never waits.
+// The child's Status when it has ended, none while it runs.
+// Never waits.
 pub fn poll(c: *mut Child) -> ?Status {
     if c.done then return some(c.status)
     if let s = reap(c.pid, c.handle, false) {
@@ -168,6 +177,7 @@ pub fn poll(c: *mut Child) -> ?Status {
 }
 
 // Waits for the child to end, closes the pipes still in it, and gives its Status.
+// panics: the OS lost the child
 pub fn wait(own c: Child) -> Status {
     // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
     if let f = take(&mut c.stdin) { os::close(own f) }
@@ -190,6 +200,7 @@ pub fn run(c: *Cmd) -> Status or SpawnError {
 }
 
 // Runs the program and collects its standard output and error; stdin is as c says, Inherit unless set.
+// cost: a thread to drain stderr; both outputs in the current arena
 pub fn output(c: *Cmd) -> Output or SpawnError {
     let mut cc = *c
     set cc.stdout = Stdio.Pipe
@@ -212,8 +223,9 @@ fn drain(own f: os::File) -> Array(u8) {
     return r
 }
 
-// The path of the program as spawn would find it: a name with a slash as it is when a file is there,
-// else the first match on PATH. Under windows a name without an extension is tried as .exe and .com.
+// The path of the program as spawn would find it, or none.
+// A name with a slash is taken as it is when a file is there, else the first match on PATH counts. Under windows
+// a name without an extension is tried as .exe and .com.
 pub fn which(program: Str) -> ?Str {
     if program.len() == 0 then return none
     for i in 0..program.len() {
@@ -232,5 +244,5 @@ pub fn which(program: Str) -> ?Str {
     return none
 }
 
-// The program exited with 0: st.success().
+// Whether the program exited with 0: st.success().
 pub fn success(st: Status) -> bool { return (st.code == 0) and (st.signal == 0) }

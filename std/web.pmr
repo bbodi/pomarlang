@@ -1,5 +1,5 @@
-// A program that runs in a browser: a frame loop and input by polling. Built with
-// `pomar build prog.pmr --target web -o outdir/`; natively and under --target wasm the same
+// A program that runs in a browser: a frame loop and input by polling.
+// Built with `pomar build prog.pmr --target web -o outdir/`; natively and under --target wasm the same
 // code runs, with no events.
 
 #link("rt_web_poll") extern fn rt_web_poll(out: *mut RawEvent) -> int
@@ -10,25 +10,27 @@
 #link("rt_web_frame_bytes") extern fn rt_web_frame_bytes() -> int
 #link("rt_web_frame_allocs") extern fn rt_web_frame_allocs() -> int
 
-// Calls frame(dt) once per frame, dt the seconds since the previous one (0 the first time), until
-// it returns false: web::run(frame), with a function's name or any *fn(f64) -> bool.
-// Each call runs in an arena block of its own, so what a frame allocates is gone
-// before the next one; state that lasts goes in statics, and an allocation kept there needs copy
-// into an outer arena first (the depth check says so in a debug build).
+// Calls frame(dt) once per frame until it returns false, dt the seconds since the previous frame.
+// dt is 0 the first time. Call it as web::run(frame), with a function's name or any *fn(f64) -> bool.
+// Each call runs in an arena block of its own, so what a frame allocates is gone before the next one;
+// state that lasts goes in statics, and an allocation kept there needs copy into an outer arena first
+// (the depth check says so in a debug build).
 // Natively and under node it loops here and returns when frame returns false. In a browser it
 // never returns: the page calls frame on every animation frame, and the program ends when frame
 // returns false. So write nothing after it.
 pub #builtin fn run(frame: *fn(f64) -> bool)
 
+// Where a touch is: just down, moving, or lifted.
 pub union TouchPhase { Start, Move, End }
 
-// MOD_SHIFT and the rest, or-ed together in mods
+// Modifier key bits, or-ed together in an Event.Key's mods.
 pub static MOD_SHIFT = 1
 pub static MOD_CTRL  = 2
 pub static MOD_ALT   = 4
 pub static MOD_META  = 8
 
-// Key codes are the browser's keyCode: letters and digits are their uppercase ASCII code.
+// Key codes for Event.Key's code, the browser's keyCode values.
+// Letters and digits are their uppercase ASCII code.
 pub static KEY_BACKSPACE = 8
 pub static KEY_TAB       = 9
 pub static KEY_ENTER     = 13
@@ -42,6 +44,7 @@ pub static KEY_UP        = 38
 pub static KEY_RIGHT     = 39
 pub static KEY_DOWN      = 40
 
+// An input event of the page, from poll_event.
 pub union Event {
     Key { code: int, down: bool, mods: int },
     MouseMove { x: f64, y: f64 },
@@ -58,9 +61,9 @@ pub union Event {
 // One record of the runtime's ring, as the page writes it
 struct RawEvent { kind: i32, a: i32, b: i32, c: i32, x: f64, y: f64 }
 
-// The next input event, or none when there is no more this frame. Mouse and touch positions are
-// in canvas pixels. The page keeps up to 256 events between polls, merges mouse moves, and drops
-// what does not fit. Natively and under node there are no events: always none.
+// The next input event, or none when there is no more this frame.
+// Mouse and touch positions are in canvas pixels. The page keeps up to 256 events between polls, merges
+// mouse moves, and drops what does not fit. Natively and under node there are no events: always none.
 pub fn poll_event() -> ?Event {
     let mut r = RawEvent(kind = 0, a = 0, b = 0, c = 0, x = 0.0, y = 0.0)
     loop {
@@ -79,14 +82,16 @@ pub fn poll_event() -> ?Event {
     }
 }
 
+// A size in pixels, w wide and h high.
 pub struct Size { pub w: int, pub h: int }
 
-// What the last frame cost: its time in milliseconds, the bytes its arena block held when it ended,
-// and the allocations it made. All zero before the first frame has run.
+// What the last frame cost: its milliseconds, the bytes its arena block held at its end, its allocations.
+// All zero before the first frame has run.
 pub struct Frame { pub ms: f64, pub bytes: int, pub allocs: int }
 
-// The frame that ran last, as web::run measured it: read it at the start of the next frame, or after
-// run returns natively. Cheap: three reads of what the runtime recorded anyway.
+// The frame that ran last, as web::run measured it.
+// Read it at the start of the next frame, or after run returns natively.
+// cost: three reads of what the runtime recorded anyway, no allocation
 pub fn frame() -> Frame {
     return Frame(
         ms     = #unsafe rt_web_frame_ms(),
@@ -95,8 +100,8 @@ pub fn frame() -> Frame {
     )
 }
 
-// The canvas's size in pixels (its backing store: CSS size times devicePixelRatio). 0 by 0
-// natively and under node.
+// The canvas's size in pixels (its backing store: CSS size times devicePixelRatio).
+// 0 by 0 natively and under node.
 pub fn canvas_size() -> Size {
     return Size(w = #unsafe rt_web_canvas_w(), h = #unsafe rt_web_canvas_h())
 }

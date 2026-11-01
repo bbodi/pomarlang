@@ -1,12 +1,14 @@
-// rand: a seeded pseudo-random generator, with no global state. Like Go's math/rand but you hold the
-// generator: `let mut r = rand::make(42)`, then `rand::intn(&mut r, 10)` or `(&mut r).intn(10)`.
+// A seeded pseudo-random generator, with no global state.
+// Like Go's math/rand but you hold the generator: `let mut r = rand::make(42)`, then `rand::intn(&mut r, 10)`
+// or `(&mut r).intn(10)`.
 // The same seed gives the same sequence on every OS and target. Names: Go's Intn is intn here, because
 // `int` is a type name and cannot name a function.
 //
 // The algorithm is xoshiro256** (Blackman and Vigna), its 256 bits of state filled from the seed with
 // splitmix64. It is fast and good for games and simulations; it is NOT for cryptography.
 
-// The generator: four words of state, private. It is a plain value: copy it to fork a sequence.
+// The generator: four words of state, private.
+// It is a plain value: copy it to fork a sequence.
 pub struct Rng { s0: u64, s1: u64, s2: u64, s3: u64 }
 
 // One step of splitmix64: moves the state on and gives the next mixed word.
@@ -22,7 +24,8 @@ fn rotl(x: u64, k: int) -> u64 {
     return (x << k) | (x >> (64 - k))
 }
 
-// A generator seeded from seed (any value, 0 included). Called as rand::make(seed) or rand::Rng.make(seed).
+// A generator seeded from seed (any value, 0 included).
+// Called as rand::make(seed) or rand::Rng.make(seed).
 pub fn make(seed: u64) -> Rng {
     let mut st = seed
     let a = splitmix(&mut st)
@@ -45,8 +48,9 @@ pub fn next_u64(r: *mut Rng) -> u64 {
     return result
 }
 
-// An int in 0..n, every value equally likely (no modulo bias: draws from the short last bucket are
-// redrawn). Panics when n <= 0.
+// An int in 0..n, every value equally likely.
+// No modulo bias: draws from the short last bucket are redrawn.
+// panics: n <= 0
 pub fn intn(r: *mut Rng, n: int) -> int {
     assert(n > 0, "rand::intn: n must be positive")
     let un = u64(n)
@@ -58,7 +62,8 @@ pub fn intn(r: *mut Rng, n: int) -> int {
     }
 }
 
-// An int in lo..hi (lo included, hi not). Panics when lo >= hi, or when hi - lo overflows.
+// An int in lo..hi (lo included, hi not).
+// panics: lo >= hi, or hi - lo overflows
 pub fn range(r: *mut Rng, lo: int, hi: int) -> int {
     assert(lo < hi, "rand::range: lo must be below hi")
     return lo + intn(mut r, hi - lo)
@@ -79,15 +84,17 @@ pub fn chance(r: *mut Rng, p: f64) -> bool {
     return float(mut r) < p
 }
 
-// A normally distributed f64 (mean 0, standard deviation 1), by the Box-Muller transform. It spends
-// two draws per value.
+// A normally distributed f64 (mean 0, standard deviation 1), by the Box-Muller transform.
+// It spends two draws per value.
 pub fn normal(r: *mut Rng) -> f64 {
     let u1 = 1.0 - float(mut r)   // in (0, 1], so log is finite
     let u2 = float(mut r)
     return sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2)
 }
 
-// Shuffles the elements in place, uniformly (Fisher-Yates). Plain elements only.
+// Shuffles the elements in place, uniformly (Fisher-Yates).
+// Plain elements only.
+// cost: O(n), no allocation
 pub fn shuffle[T](r: *mut Rng, a: *mut [T]) {
     let mut i = a.len() - 1
     while i > 0 {
@@ -99,7 +106,9 @@ pub fn shuffle[T](r: *mut Rng, a: *mut [T]) {
     }
 }
 
-// A random element, copied. Panics when the Array is empty. Plain elements only.
+// A random element, copied.
+// Plain elements only.
+// panics: a is empty
 pub fn pick[T](r: *mut Rng, a: *[T]) -> T {
     assert(a.len() > 0, "rand::pick: empty array")
     return a[intn(mut r, a.len())]

@@ -1,7 +1,7 @@
-// Str, the string slice, and every function the compiler runs on it. This module is the prelude: it is in
-// every program with no import, and Str is visible in every module. The compiler takes this declaration as
-// THE Str type (a pointer and a length, both private to the compiler), so literals, printing and the
-// functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes, from_cstr,
+// Str, the string slice, and every function the compiler runs on it.
+// This module is the prelude: it is in every program with no import, and Str is visible in every module. The compiler
+// takes this declaration as THE Str type (a pointer and a length, both private to the compiler), so literals, printing
+// and the functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes, from_cstr,
 // op_eq, decode_at and chars are ordinary code over them. They are called as s.f(...) or Str.f(...).
 //
 // A Str is UTF-8, so it is neither indexed nor iterated as such: s.as_bytes() is the bytes, a Slice(u8)
@@ -10,9 +10,11 @@
 //     for b in s.as_bytes() { }      s.as_bytes()[i]      copy(s.as_bytes())   // an Array(u8) of its own
 //     for cp in s.chars() { }        for at, cp in s.chars_indexed() { }        // at: the byte offset
 
+// Read-only UTF-8 text: a pointer and a length, sharing bytes it does not own.
 pub #builtin struct Str
 
-// A Str over n bytes at p. Nothing is copied or checked: p must stay valid. Called as #unsafe Str.from_ptr(p, n).
+// A Str over n bytes at p.
+// Nothing is copied or checked: p must stay valid. Called as #unsafe Str.from_ptr(p, n).
 pub #unsafe #builtin fn from_ptr(p: *u8, n: int) -> Str
 
 // The address of the first byte.
@@ -21,13 +23,16 @@ pub #builtin fn ptr(s: Str) -> *u8
 // The number of bytes.
 pub #builtin fn len(s: Str) -> int
 
-// A Str over all of b, sharing its bytes: an Array(u8), a [N]u8 or a slice of bytes. Use b.slice(from, to) for a part.
+// A Str over all of b, sharing its bytes: an Array(u8), a [N]u8 or a slice of bytes.
+// Use b.slice(from, to) for a part.
+// cost: O(1), no allocation
 pub fn from_bytes(b: *[u8]) -> Str {
     return #unsafe Str.from_ptr(array::ptr(b), array::len(b))
 }
 
-// The bytes at p up to the first nul, looking at no more than maxlen of them. A null p gives "". Unsafe:
-// it trusts that maxlen bytes at p can be read. Called as #unsafe Str.from_cstr(p, maxlen).
+// The bytes at p up to the first nul, looking at no more than maxlen of them, sharing them.
+// A null p gives "". Unsafe: it trusts that maxlen bytes at p can be read. Called as #unsafe Str.from_cstr(p, maxlen).
+// cost: O(n), no allocation
 pub #unsafe fn from_cstr(p: *u8, maxlen: int) -> Str {
     if mem::is_null(p) then return ""
     let mut n = 0
@@ -38,41 +43,51 @@ pub #unsafe fn from_cstr(p: *u8, maxlen: int) -> Str {
     return #unsafe Str.from_ptr(p, n)
 }
 
-// The bytes from..to as a Str sharing s's bytes. Panics when the range is out of bounds. O(1).
+// The bytes from..to as a Str sharing s's bytes.
+// panics: from > to, or from or to is outside 0..len
+// cost: O(1), no allocation
 pub #builtin fn slice(s: Str, from: int, to: int) -> Str
 
-// Whether a and b hold the same bytes. O(n).
+// Whether a and b hold the same bytes.
+// cost: O(n)
 pub #builtin fn eq(a: Str, b: Str) -> bool
 
 // a == b and a != b on two Str (or a String, which passes as a Str): the same as eq.
 pub fn op_eq(a: Str, b: Str) -> bool { return a.eq(b) }
 
-// Whether s begins with prefix. O(len of prefix).
+// Whether s begins with prefix.
+// cost: O(len of prefix)
 pub #builtin fn starts_with(s: Str, prefix: Str) -> bool
 
-// Whether s ends with suffix. O(len of suffix).
+// Whether s ends with suffix.
+// cost: O(len of suffix)
 pub #builtin fn ends_with(s: Str, suffix: Str) -> bool
 
-// The index of the first occurrence of needle in s, or none. O(n * m).
+// The index of the first occurrence of needle in s, or none.
+// cost: O(n * m)
 pub #builtin fn find(s: Str, needle: Str) -> ?int
 
-// s without leading and trailing ASCII whitespace (space, \t \n \v \f \r); shares s's bytes. O(n).
+// s without leading and trailing ASCII whitespace (space, \t \n \v \f \r), sharing s's bytes.
+// cost: O(n), no allocation
 pub #builtin fn trim(s: Str) -> Str
 
-// The integer s spells (optional minus, digits), or none when it spells anything else. O(n).
+// The integer s spells (an optional + or -, digits), or none when it spells anything else or overflows int.
+// cost: O(n)
 pub #builtin fn parse_int(s: Str) -> ?int
 
-// The number s spells, or none when it does not. O(n).
+// The number s spells, or none when it does not.
+// cost: O(n)
 pub #builtin fn parse_float(s: Str) -> ?f64
 
-// The bytes of s as a read-only Slice(u8) sharing them: no copy, the same pointer and length. A String
-// passes too. O(1). copy(s.as_bytes()) is an Array(u8) of its own, in the current arena.
+// The bytes of s as a read-only Slice(u8) sharing them: no copy, the same pointer and length.
+// A String passes too. copy(s.as_bytes()) is an Array(u8) of its own, in the current arena.
+// cost: O(1), no allocation
 pub #builtin fn as_bytes(s: Str) -> Slice(u8)
 
-// The code point that starts at byte at of b, packed as (bytes taken << 21) | code point. Strict, as Go's
-// decoder: an overlong form, a surrogate, a value past U+10FFFF or a cut sequence gives U+FFFD with 1 byte
+// The code point that starts at byte at of b, packed as (bytes taken << 21) | code point. Strict, as Go's decoder: an
+// overlong form, a surrogate, a value past U+10FFFF or a cut sequence gives U+FFFD with 1 byte
 // taken. Takes bytes, not a Str, so that a Str can be checked before it is one. std/utf8 unpacks it.
-// Panics when at is outside b.
+// panics: at is outside b
 pub fn decode_at(b: *[u8], at: int) -> int {
     let c = int(b[at])
     if c < 0x80 then return (1 << 21) | c
@@ -98,13 +113,14 @@ pub fn decode_at(b: *[u8], at: int) -> int {
     return (k << 21) | v
 }
 
-// Calls body with each code point of s, in order; a bad byte is U+FFFD. Used as `for cp in s.chars() { }`.
+// Calls body with each code point of s, in order; a bad byte is U+FFFD.
+// Used as `for cp in s.chars() { }`.
 pub fn chars(s: Str, body: #block(cp: u32)) {
     for at, cp in s.chars_indexed() { body(cp) }
 }
 
-// Calls body with the byte offset where each code point starts, and the code point. Used as
-// `for at, cp in s.chars_indexed() { }`.
+// Calls body with the byte offset where each code point starts, and the code point.
+// Used as `for at, cp in s.chars_indexed() { }`.
 pub fn chars_indexed(s: Str, body: #block(at: int, cp: u32)) {
     let b = s.as_bytes()
     let n = b.len()
@@ -122,7 +138,7 @@ pub fn chars_indexed(s: Str, body: #block(at: int, cp: u32)) {
     }
 }
 
-// The for-loop source split_byte: `for part in split_byte(s, c',') { }` gives the pieces between separator
-// bytes, as Str, both ends included. Only for loops call it. std/strings has split (an Array) and
+// The for-loop source that gives the pieces of s between separator bytes, as Str sharing s, both ends included.
+// `for part in split_byte(s, c',') { }`. Only for loops call it. std/strings has split (an Array) and
 // split_each (a Str separator); chars above gives the code points.
 pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))

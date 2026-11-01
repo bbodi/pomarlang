@@ -347,6 +347,7 @@ src/
   types.c       type table, flags, size and align, interning
   check.c       the single checking walk, ownership, arena depth
   gen.c         tinygen emission
+  apicmd.c      pomar api: a module's pub declarations, signatures and doc comments, from the parse alone
   fmt.c         pomar fmt: a second descent over the tokens into a pretty-printer document
   diag.c        error list, line lookup, printing
   rt/rt.c       runtime linked into programs

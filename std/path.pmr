@@ -17,13 +17,16 @@ fn last_slash(s: Str) -> int {
 }
 
 // Splits after the last '/': split("a/b.txt") is ("a/", "b.txt"), split("b.txt") is ("", "b.txt").
+// cost: no allocation; both halves share p's bytes
 pub fn split(p: Str) -> Split {
     let i = last_slash(p)
     return Split(dir = p.slice(0, i + 1), file = p.slice(i + 1, p.len()))
 }
 
-// The shortest equal path: no "//", no ".", ".." resolved against the element before it (dropped at the
-// root, kept in front of a relative path), no trailing '/'. "" becomes ".". Allocates.
+// The shortest equal path: no "//", no ".", ".." resolved, no trailing '/'.
+// A ".." cancels the element before it; it is dropped at the root and kept in front of a relative path.
+// "" becomes ".".
+// cost: the result in the current arena
 pub fn clean(p: Str) -> Str {
     let n = p.len()
     if n == 0 then return "."
@@ -78,7 +81,9 @@ pub fn clean(p: Str) -> Str {
     return Str.from_bytes(out.slice(0, w))
 }
 
-// a and b with a '/' between, cleaned; empty ones are skipped, and "" when both are empty. Allocates.
+// a and b with a '/' between, cleaned.
+// Empty ones are skipped, and "" when both are empty.
+// cost: the result in the current arena
 pub fn join(a: Str, b: Str) -> Str {
     if a.len() == 0 then return if b.len() == 0 then "" else clean(b)
     if b.len() == 0 then return clean(a)
@@ -86,6 +91,7 @@ pub fn join(a: Str, b: Str) -> Str {
 }
 
 // All the parts joined as join does: join_all(["a", "", "b/", "../c"]) is "a/c".
+// cost: the result in the current arena
 pub fn join_all(parts: *[Str]) -> Str {
     let mut total = 0
     for s in parts { set total += s.len() + 1 }
@@ -100,7 +106,9 @@ pub fn join_all(parts: *[Str]) -> Str {
     return clean(buf.as_str())
 }
 
-// The last element: base("a/b.txt") is "b.txt". Trailing '/' are ignored, "" gives ".", all slashes "/".
+// The last element: base("a/b.txt") is "b.txt".
+// Trailing '/' are ignored, "" gives ".", all slashes "/".
+// cost: no allocation; the result shares p's bytes
 pub fn base(p: Str) -> Str {
     if p.len() == 0 then return "."
     let mut end = p.len()
@@ -111,10 +119,12 @@ pub fn base(p: Str) -> Str {
 }
 
 // Everything but the last element, cleaned: dir("a/b/c") is "a/b", dir("c") is ".", dir("/c") is "/".
+// cost: the result in the current arena
 pub fn dir(p: Str) -> Str { return clean(split(p).dir) }
 
-// The file extension of the last element with its dot, or "": ext("a/b.tar.gz") is ".gz",
-// ext(".bashrc") is ".bashrc", ext("a.b/c") is "".
+// The file extension of the last element with its dot, or "".
+// ext("a/b.tar.gz") is ".gz", ext(".bashrc") is ".bashrc", ext("a.b/c") is "".
+// cost: no allocation; the result shares p's bytes
 pub fn ext(p: Str) -> Str {
     let mut i = p.len() - 1
     while (i >= 0) and (p.as_bytes()[i] != 47) {
@@ -125,6 +135,7 @@ pub fn ext(p: Str) -> Str {
 }
 
 // The last element without its extension: stem("a/b.tar.gz") is "b.tar", stem(".bashrc") is "".
+// cost: no allocation; the result shares p's bytes
 pub fn stem(p: Str) -> Str {
     let b = base(p)
     return b.slice(0, b.len() - ext(b).len())

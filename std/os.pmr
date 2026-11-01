@@ -12,15 +12,22 @@
 #link("rt_now") extern fn rt_now() -> f64
 #link("rt_exit") extern fn rt_exit(code: int)
 
+// Nothing at path, or a file there that could not be read.
 pub error NotFound { path: Str }
+// The file at path could not be written.
 pub error WriteFailed { path: Str }
+// The folder at path could not be made.
 pub error DirFailed { path: Str }
+// The OS refused op on path.
 pub error OpFailed { op: Str, path: Str }
+// What the whole-file functions return.
 pub error IoError = NotFound | WriteFailed
-// What the folder and File functions return: IoError and the failures of other calls. IoError widens to it.
+// What the folder and File functions return: IoError and the failures of other calls.
+// IoError widens to it.
 pub error FsError = NotFound | WriteFailed | OpFailed
-// What create_new returns: Exists when something is at the path already.
+// Something is at the path already, so create_new made nothing.
 pub error Exists { path: Str }
+// What create_new returns.
 pub error CreateError = FsError | Exists
 
 // One entry of a folder. A link is never a folder here (a link to a folder has is_dir false).
@@ -40,7 +47,8 @@ pub fn args() -> Array(Str) {
     return out
 }
 
-// The whole file, in the current arena.
+// The whole file.
+// cost: one Array in the current arena
 pub fn read_file(path: Str) -> Array(u8) or IoError {
     if let b = file_bytes(path) { return ok(b) }
     return err(NotFound(path = path))
@@ -59,7 +67,9 @@ pub fn file_mtime(path: Str) -> f64 or IoError {
     return err(NotFound(path = path))
 }
 
-// Up to n bytes of the file from byte offset, fewer at its end, in the current arena.
+// Up to n bytes of the file from byte offset, fewer at its end.
+// panics: offset or n is negative
+// cost: one Array in the current arena
 pub fn read_file_at(path: Str, offset: int, n: int) -> Array(u8) or IoError {
     if (offset < 0) or (n < 0) then panic("read_file_at: negative offset or length")
     if let b = bytes_at(path, offset, n) { return ok(b) }
@@ -72,6 +82,7 @@ pub fn make_dir(path: Str) -> Nothing or DirFailed {
     return ok()
 }
 
+// Writes data to the file at path, making it or replacing what was there.
 pub fn write_file(path: Str, data: Str) -> Nothing or IoError {
     if not put_file(path, data) then return err(WriteFailed(path = path))
     return ok()
@@ -91,7 +102,9 @@ pub fn append_file(path: Str, data: Str) -> Nothing or FsError {
     return r
 }
 
-// Copies a file's bytes to dst, replacing it. The new file gets the default permissions, not src's.
+// Copies a file's bytes to dst, replacing it.
+// The new file gets the default permissions, not src's.
+// cost: a 64 KiB buffer in the current arena
 pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
     let own a = open(src) orelse e { return err(e) }
     let own b = create(dst) orelse e {
@@ -118,16 +131,18 @@ pub fn copy_file(src: Str, dst: Str) -> Nothing or FsError {
     return ok()
 }
 
-// All of standard input, in the current arena.
+// All of standard input.
+// cost: one Str in the current arena
 pub fn read_stdin() -> Str { return stdin_bytes() }
 
-// Seconds on a monotonic clock, as an f64. For measuring, std/time reads the same clock in whole
-// nanoseconds: time::now(), and a Duration that prints itself.
+// Seconds on a monotonic clock, as an f64.
+// For measuring, std/time reads the same clock in whole nanoseconds: time::now(), and a Duration that prints itself.
 pub fn now() -> f64 { return #unsafe rt_now() }
 
 // Waits; returns at once under wasm, which cannot block.
 pub fn sleep(seconds: f64) { pause(seconds) }
 
+// Ends the program with code as its exit status, after writing out buffered output.
 pub fn exit(code: int) -> Never {
     #unsafe rt_exit(code)
     panic("exit returned")
@@ -159,7 +174,9 @@ fn name_less(a: Str, b: Str) -> bool {
     return a.len() < b.len()
 }
 
-// The entries of a folder, sorted by name, without . and .., in the current arena.
+// The entries of a folder, sorted by name.
+// The entries . and .. are left out.
+// cost: one Array and the names in the current arena
 pub fn read_dir(path: Str) -> Array(DirEntry) or FsError {
     let raw = dir_bytes(path) orelse { return err(fail("read_dir", path)) }
     // the bytes are repeated: 'd' or 'f', the name, a nul
@@ -179,16 +196,16 @@ pub fn read_dir(path: Str) -> Array(DirEntry) or FsError {
 
 // ---- permissions and links ----
 
-// The permission bits of path, its mode & 0o7777, a link followed. Windows knows only read-only: 0o444 or
-// 0o666, plus 0o111 for a folder. wasm has no permissions: 0o644.
+// The permission bits of path, its mode & 0o7777, a link followed.
+// Windows knows only read-only: 0o444 or 0o666, plus 0o111 for a folder. wasm has no permissions: 0o644.
 pub fn file_mode(path: Str) -> int or FsError {
     let m = fs_mode(path)
     if m < 0 then return err(fail("file_mode", path))
     return ok(m)
 }
 
-// Sets the permission bits of path, like chmod(2): os::chmod(path, 0o755). On Windows only the owner's write
-// bit counts, and without it the file is read-only. Fails on wasm.
+// Sets the permission bits of path, like chmod(2): os::chmod(path, 0o755).
+// On Windows only the owner's write bit counts, and without it the file is read-only. Fails on wasm.
 pub fn chmod(path: Str, mode: int) -> Nothing or FsError {
     if not fs_chmod(path, mode) then return err(fail("chmod", path))
     return ok()
@@ -197,8 +214,9 @@ pub fn chmod(path: Str, mode: int) -> Nothing or FsError {
 // Whether path is a symbolic link itself; on Windows any reparse point, junctions too.
 pub fn is_symlink(path: Str) -> bool { return fs_is_link(path) }
 
-// Where the link at path points, as written in the link, in the current arena; on Windows a junction too.
+// Where the link at path points, as written in the link; on Windows a junction too.
 // Fails on wasm.
+// cost: one Str in the current arena
 pub fn read_link(path: Str) -> Str or FsError {
     let t = fs_read_link(path) orelse {
         if path_kind(path, false) == 0 then return err(NotFound(path = path))
@@ -207,8 +225,9 @@ pub fn read_link(path: Str) -> Str or FsError {
     return ok(t)
 }
 
-// Makes a symbolic link at link that points to target, which need not exist; a relative target counts from
-// the link's folder. Windows needs developer mode or the right to make links. Fails on wasm.
+// Makes a symbolic link at link that points to target, which need not exist.
+// A relative target counts from the link's folder. Windows needs developer mode or the right to make links.
+// Fails on wasm.
 pub fn symlink(target: Str, link: Str) -> Nothing or FsError {
     if not fs_symlink(target, link) then return err(OpFailed(op = "symlink", path = link))
     return ok()
@@ -226,7 +245,8 @@ pub fn remove_dir(path: Str) -> Nothing or FsError {
     return ok()
 }
 
-// Deletes path and everything under it. Nothing there is fine. Links are removed, not followed.
+// Deletes path and everything under it.
+// Nothing there is fine. Links are removed, not followed.
 pub fn remove_all(path: Str) -> Nothing or FsError {
     let k = path_kind(path, false)
     if k == 0 then return ok()
@@ -268,19 +288,21 @@ pub fn chdir(path: Str) -> Nothing or FsError {
     return ok()
 }
 
-// The folder for scratch files, without a trailing slash: $TMPDIR or /tmp, the user's temp folder on
-// Windows, /tmp under wasm.
+// The folder for scratch files, without a trailing slash.
+// $TMPDIR or /tmp; the user's temp folder on Windows; /tmp under wasm.
 pub fn temp_dir() -> Str { return tmp_dir() }
 
-// The value of an environment variable, or none when it is not set. A copy, in the current arena.
+// The value of an environment variable, or none when it is not set.
 // Under a browser there is no environment: it only holds what setenv put there.
+// cost: a copy in the current arena
 pub fn getenv(name: Str) -> ?Str { return env_get(name) }
 
-// Is fd (0 stdin, 1 stdout, 2 stderr) a terminal? On Windows a console that is one also starts reading
-// ANSI color codes. Never under a browser or node.
+// Whether fd (0 stdin, 1 stdout, 2 stderr) is a terminal.
+// On Windows a console that is one also starts reading ANSI color codes. Never under a browser or node.
 pub fn is_terminal(fd: int) -> bool { return fd_is_tty(fd) }
 
-// Sets an environment variable for this program and the ones it starts. OpFailed when the OS refuses.
+// Sets an environment variable for this program and the ones it starts.
+// OpFailed when the OS refuses.
 pub fn setenv(name: Str, value: Str) -> Nothing or FsError {
     if not env_set(name, value) then return OpFailed(op = "setenv", path = name)
     return ok()
@@ -288,16 +310,18 @@ pub fn setenv(name: Str, value: Str) -> Nothing or FsError {
 
 // ---- streaming files ----
 
-// Opens a file to read, from its start. NotFound when it is not there.
+// Opens a file to read, from its start.
+// NotFound when it is not there.
 pub fn open(path: Str) -> File or FsError {
     let h = fh_open(path, 0)
     if h < 0 then return err(fail("open", path))
     return ok(File(h = h, path = path))
 }
 
-// A File over a handle this program got some other way: a descriptor (linux, macos, windows, where it is
-// the C library's) or a handle of the wasm host. The File owns it from now on and close closes it; name is
-// what its errors say for a path. std/process makes its pipes with it.
+// A File over a handle this program got some other way.
+// h is a descriptor (linux, macos, windows, where it is the C library's) or a handle of the wasm host. The File
+// owns it from now on and close closes it; name is what its errors say for a path. std/process makes its pipes
+// with it.
 pub #unsafe fn from_handle(h: int, name: Str) -> File { return File(h = h, path = name) }
 
 // Makes a file to write, or empties the one there.
@@ -314,8 +338,8 @@ pub fn open_append(path: Str) -> File or FsError {
     return ok(File(h = h, path = path))
 }
 
-// Makes a file to write only when nothing is at path, a dangling link included: Exists then. The check and
-// the making are one step, so two programs racing for the path never both get it.
+// Makes a file to write only when nothing is at path, a dangling link included: Exists then.
+// The check and the making are one step, so two programs racing for the path never both get it.
 pub fn create_new(path: Str) -> File or CreateError {
     let h = fh_create_new(path)
     if h == -2 then return err(Exists(path = path))
@@ -323,20 +347,21 @@ pub fn create_new(path: Str) -> File or CreateError {
     return ok(File(h = h, path = path))
 }
 
-// The OS handle under f: a file descriptor on linux and macos, a C runtime descriptor on windows, a host
-// handle on wasm. f still owns it: use it for calls std/os lacks, and do not close it.
+// The OS handle under f, for calls std/os lacks; f still owns it, so do not close it.
+// A file descriptor on linux and macos, a C runtime descriptor on windows, a host handle on wasm.
 pub fn handle(f: *File) -> int { return f.h }
 
-// Waits until what was written to f is on the disk, like fsync(2). On wasm the bytes reach the host at close.
+// Waits until what was written to f is on the disk, like fsync(2).
+// On wasm the bytes reach the host at close.
 pub fn sync(f: *mut File) -> Nothing or FsError {
     if not fh_sync(f.h) then return err(OpFailed(op = "sync", path = f.path))
     return ok()
 }
 
-// Reads up to len(buf) bytes into buf from the current position, and says how many: 0 means the end of the
-// file (also for an empty buf). Nothing grows: buf is an Array, a [N]u8 or a slice, written through
-// &mut buf, and its length does not change; use buf.slice(0, n) for what was read. The count may be below
-// len(buf) before the end.
+// Reads up to len(buf) bytes into buf from the current position and gives the count, 0 at the end of the file.
+// An empty buf gives 0 too. The count may be below len(buf) before the end. Nothing grows: buf is an Array,
+// a [N]u8 or a slice, written through &mut buf, and its length does not change; use buf.slice(0, n).
+// cost: no allocation
 pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
     if buf.len() == 0 then return ok(0)
     let n = fh_read(f.h, &mut buf[0], buf.len())
@@ -344,7 +369,8 @@ pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
     return ok(n)
 }
 
-// The rest of the file from the current position, in the current arena.
+// The rest of the file from the current position.
+// cost: one Array in the current arena
 pub fn read_all(f: *mut File) -> Array(u8) or FsError {
     // one byte beyond the bytes left, so the read that finds the end does not need to grow
     let left = (size(f) orelse 0) - (tell(f) orelse 0)
@@ -364,8 +390,8 @@ pub fn read_all(f: *mut File) -> Array(u8) or FsError {
     return ok(buf)
 }
 
-// Writes all of data at the current position (at the end for a file from open_append). data is bytes:
-// a Str, a String, an Array(u8), a [N]u8 or a slice of bytes.
+// Writes all of data at the current position (at the end for a file from open_append).
+// data is bytes: a Str, a String, an Array(u8), a [N]u8 or a slice of bytes.
 pub fn write(f: *mut File, data: *[u8]) -> Nothing or FsError {
     let mut done = 0
     while done < data.len() {
@@ -376,8 +402,9 @@ pub fn write(f: *mut File, data: *[u8]) -> Nothing or FsError {
     return ok()
 }
 
-// Moves the position by offset from the start, the current position or the end; the new position, counted
-// from the start. Panics on a negative result. Seeking past the end is fine: a write there leaves a hole of zeros.
+// Moves the position by offset from the start, the current position or the end, and gives the new one.
+// The result counts from the start. A negative one gives OpFailed. Seeking past the end is fine: a write there
+// leaves a hole of zeros.
 pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
     let mut w = 0
     if from as Whence.{
@@ -390,14 +417,16 @@ pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
     return ok(r)
 }
 
-// The position, in bytes from the start. OpFailed when the file cannot tell (a pipe).
+// The position, in bytes from the start.
+// OpFailed when the file cannot tell (a pipe).
 pub fn tell(f: *File) -> int or FsError {
     let at = fh_seek(f.h, 0, 1)
     if at < 0 then return OpFailed(op = "tell", path = f.path)
     return at
 }
 
-// The file's size in bytes; the position stays. OpFailed when the file cannot tell (a pipe).
+// The file's size in bytes; the position stays.
+// OpFailed when the file cannot tell (a pipe).
 pub fn size(f: *File) -> int or FsError {
     let at = fh_seek(f.h, 0, 1)
     if at < 0 then return OpFailed(op = "size", path = f.path)
@@ -407,18 +436,19 @@ pub fn size(f: *File) -> int or FsError {
     return end
 }
 
-// Closes the file and ends it; false when the OS reported a problem (data not written, for a file made
-// with create or open_append). The file is closed either way. A bool rather than a Result on purpose:
-// every reader of a file closes it, and a failure there has nothing to tell them.
+// Closes the file and ends it; false when the OS reported a problem.
+// A problem is data not written, for a file made with create or open_append. The file is closed either way.
+// A bool, not a Result: every reader of a file closes it, and a failure there has nothing to tell them.
 pub fn close(own f: File) -> bool {
     let closed = fh_close(f.h)
     #unsafe forget(own f)
     return closed
 }
 
-// The lines of the rest of the file, without their \n or \r\n; the last one only when not empty. A read
-// error ends it like the end of the file. A line is valid inside the block only, copy it to keep it.
+// The lines of the rest of the file, without their \n or \r\n; the last one only when not empty.
+// A read error ends it like the end of the file. A line is valid inside the block only, copy it to keep it.
 //     for line in os::lines(&mut f) { println(line) }
+// cost: a 64 KiB buffer in the current arena, doubled for a longer line
 pub fn lines(f: *mut File, body: #block(line: Str)) {
     let mut buf = Array(u8).with_len(65536)
     let mut start = 0   // the unread bytes are buf[start..end]

@@ -1,11 +1,12 @@
-// slices: generic helpers over Array(T), [N]T and slices, like Go's slices package. Each is checked per
-// element type, so the ones that use `==` or `<` work for numbers (and bools) but not for Str or structs: for
-// those use the `_where` variants, which take a block ({ x => ... }, { x, y => ... }) instead. The ones that
-// read take `*[T]` (pass `a`), the ones that write elements in place take `*mut [T]` (pass `&mut a`); only
-// extend, compact and compact_where change the length, so they take an `Array(T)` (`&mut a`). Elements are
-// plain values (copied, never owned).
+// Generic helpers over Array(T), [N]T and slices, like Go's slices package.
+// Each is checked per element type, so the ones that use `==` or `<` work for numbers (and bools) but not for Str or
+// structs: for those use the `_where` variants, which take a block ({ x => ... }, { x, y => ... }) instead. The ones
+// that read take `*[T]` (pass `a`), the ones that write elements in place take `*mut [T]` (pass `&mut a`); only extend,
+// compact and compact_where change the length, so they take an `Array(T)` (`&mut a`). Elements are plain values
+// (copied, never owned).
 
 // The index of the first element equal to x, or none.
+// cost: O(n)
 pub fn index[T](a: *[T], x: T) -> ?int {
     for i in 0..a.len() { if a[i] == x then return i }
     return none
@@ -68,7 +69,9 @@ pub fn fill[T](a: *mut [T], x: T) {
     for i in 0..a.len() { set a[i] = x }
 }
 
-// Appends the elements of src to dst. Panics, copying nothing, when they do not fit in dst's capacity.
+// Appends the elements of src to dst.
+// panics: they do not fit in dst's capacity; nothing is copied then
+// cost: O(len of src), no allocation
 pub fn extend[T](dst: *mut Array(T), src: *[T]) {
     assert((dst.len() + src.len()) <= dst.cap(), "slices::extend: not enough capacity")
     for i in 0..src.len() { push(mut dst, src[i]) }
@@ -132,8 +135,9 @@ pub fn max_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> ?T {
     return some(m)
 }
 
-// The smallest i in 0..n for which the block is true, or n when it never is (Go's sort.Search). The
-// block must be false up to some point and true from there on. Calls it O(log n) times.
+// The smallest i in 0..n for which the block is true, or n when it never is (Go's sort.Search).
+// The block must be false up to some point and true from there on.
+// cost: O(log n) calls of the block
 pub fn search(n: int, pred: #block(i: int) -> bool) -> int {
     let mut lo = 0
     let mut hi = n
@@ -144,7 +148,8 @@ pub fn search(n: int, pred: #block(i: int) -> bool) -> int {
     return lo
 }
 
-// The index of the first element equal to x in an Array sorted ascending, or none. O(log n).
+// The index of the first element equal to x in an Array sorted ascending, or none.
+// cost: O(log n)
 pub fn binary_search[T](a: *[T], x: T) -> ?int {
     let i = search(a.len(), { k => not (a[k] < x) })
     if (i < a.len()) and (a[i] == x) then return some(i)
@@ -163,10 +168,11 @@ pub fn is_sorted_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> bool {
     return true
 }
 
-// Sorts in place by the block { x, y => x < y }, keeping equal elements in their order (the prelude's
-// sort is an unstable heapsort). Merge sort, O(n log n), on an Array of indexes that lives in a temporary
-// arena (so it works for Str and other elements that cannot be copied into an inner arena); then the
-// elements are moved into place along the permutation's cycles.
+// Sorts in place by the block { x, y => x < y }, keeping equal elements in their order.
+// The prelude's sort is an unstable heapsort. This one merge sorts an Array of indexes in a temporary arena
+// (so it works for Str and other elements that cannot be copied into an inner arena), then moves the
+// elements into place along the permutation's cycles.
+// cost: O(n log n); two Arrays of n ints in a temporary arena, freed on return
 pub fn stable_sort[T](a: *mut [T], less: #block(x: T, y: T) -> bool) {
     let n = a.len()
     if n < 2 then return
@@ -226,7 +232,9 @@ pub fn stable_sort[T](a: *mut [T], less: #block(x: T, y: T) -> bool) {
     }
 }
 
-// The sum of the elements (0 for an empty Array). Panics on integer overflow like `+`.
+// The sum of the elements, 0 for an empty Array.
+// panics: integer overflow, as `+` does
+// cost: O(n)
 pub fn sum[T](a: *[T]) -> T {
     let mut s: T = 0
     for i in 0..a.len() { set s += a[i] }

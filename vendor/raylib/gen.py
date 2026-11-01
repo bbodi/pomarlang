@@ -24,6 +24,70 @@ PRIM = {"void": "u8", "char": "u8", "unsigned char": "u8", "signed char": "i8", 
         "unsigned long": "u64", "long long": "i64", "unsigned long long": "u64", "float": "f32",
         "double": "f64", "bool": "bool", "size_t": "usize"}
 
+# one-line docs for the generated declarations
+STRUCT_DOC = {
+    "Vector2": "A 2D vector, raylib's Vector2.",
+    "Vector3": "A 3D vector, raylib's Vector3.",
+    "Vector4": "A 4D vector, raylib's Vector4; also its Quaternion.",
+    "Matrix": "A 4x4 float matrix, column major, OpenGL style, right-handed.",
+    "Color": "An RGBA color, 8 bits per channel.",
+    "Rectangle": "A rectangle: top-left corner x, y and its width and height.",
+    "Image": "Pixel data in CPU memory.",
+    "Texture": "A texture in GPU memory; also raylib's Texture2D and TextureCubemap.",
+    "RenderTexture": "A framebuffer with a color and a depth texture, to draw into; also RenderTexture2D.",
+    "NPatchInfo": "How to stretch a texture region as a 9-patch or 3-patch.",
+    "GlyphInfo": "One font character: its code point, offsets, advance and image.",
+    "Font": "A font: its texture atlas and the GlyphInfo of each character.",
+    "Camera3D": "A 3D camera: position, target, up vector, fovy and projection; also raylib's Camera.",
+    "Camera2D": "A 2D camera: offset, target, rotation and zoom.",
+    "Mesh": "Vertex data in CPU memory and its vao/vbo ids on the GPU.",
+    "Shader": "A shader program id and its uniform locations.",
+    "MaterialMap": "One map of a Material: texture, color and value.",
+    "Material": "A shader with its maps and parameters.",
+    "Transform": "A translation, rotation and scale.",
+    "BoneInfo": "A skeleton bone: its name and parent index.",
+    "ModelSkeleton": "A model's bones and their bind pose.",
+    "Model": "Meshes, materials, a transform and the skeleton for animation.",
+    "ModelAnimation": "A named animation: one pose of bone transforms per keyframe.",
+    "Ray": "A ray for raycasting: position and direction.",
+    "RayCollision": "Where a ray hit: whether it did, distance, point and normal.",
+    "BoundingBox": "An axis-aligned box: min and max corners.",
+    "Wave": "Audio samples in CPU memory.",
+    "AudioStream": "A stream of audio fed to the device.",
+    "Sound": "A short sound, loaded whole into an AudioStream.",
+    "Music": "Streamed audio, for anything longer than about 10 seconds.",
+    "VrDeviceInfo": "A head-mounted display's parameters, for the VR simulator.",
+    "VrStereoConfig": "The VR simulator's stereo rendering configuration.",
+    "FilePathList": "A list of file paths, from load_directory_files or load_dropped_files.",
+    "AutomationEvent": "One recorded input event: frame, type and parameters.",
+    "AutomationEventList": "A list of recorded input events, for replay.",
+}
+ENUM_DOC = {
+    "ConfigFlags": "Window config flags, bits for set_config_flags and set_window_state.",
+    "TraceLogLevel": "Log levels, for set_trace_log_level, from most to least verbose.",
+    "KeyboardKey": "Keyboard keys, US layout, for is_key_down and friends.",
+    "MouseButton": "Mouse buttons, for is_mouse_button_down and friends.",
+    "MouseCursor": "Mouse cursor shapes, for set_mouse_cursor.",
+    "GamepadButton": "Gamepad buttons, for is_gamepad_button_down and friends.",
+    "GamepadAxis": "Gamepad axes, for get_gamepad_axis_movement.",
+    "MaterialMapIndex": "Indexes into Material.maps.",
+    "ShaderLocationIndex": "Indexes into Shader.locs.",
+    "ShaderUniformDataType": "Uniform types, for set_shader_value.",
+    "ShaderAttributeDataType": "Vertex attribute types.",
+    "PixelFormat": "Pixel formats of Image and Texture.",
+    "TextureFilter": "Texture filter modes, for set_texture_filter.",
+    "TextureWrap": "Texture wrap modes, for set_texture_wrap.",
+    "CubemapLayout": "Cubemap image layouts, for load_texture_cubemap.",
+    "FontType": "Font generation methods.",
+    "BlendMode": "Color blending modes, for begin_blend_mode.",
+    "Gesture": "Touch gestures, bits for set_gestures_enabled.",
+    "CameraMode": "Camera modes, for update_camera.",
+    "CameraProjection": "Camera projections, for Camera3D.projection.",
+    "NPatchLayout": "N-patch layouts, for NPatchInfo.layout.",
+    "#version": "raylib's version as numbers.",
+    "#alias": "Old names raylib.h keeps for some of the constants above.",
+}
+
 def snake(n):
     n = re.sub(r"([a-z])([A-Z])", r"\1_\2", n)
     n = re.sub(r"([0-9])([A-Z][a-z])", r"\1_\2", n)
@@ -95,14 +159,14 @@ for m in re.finditer(r"typedef struct (\w+) \{(.*?)\n\} (\w+);", hdr, re.S):
     struct_out.append((name, fields))
 
 # ---- enums and defines
-consts = []      # (NAME, type, value text)
+consts = []      # (NAME, type, value text, group)
 known = {}       # NAME -> (type, value)
 enum_names = set()
-def add_const(name, ty, val):
+def add_const(name, ty, val, group):
     if name in known:
         raise SystemExit("duplicate constant " + name)
     known[name] = (ty, val)
-    consts.append((name, ty, val))
+    consts.append((name, ty, val, group))
 
 for m in re.finditer(r"typedef enum \{(.*?)\} (\w+);", hdr, re.S):
     ename = m.group(2)
@@ -119,7 +183,7 @@ for m in re.finditer(r"typedef enum \{(.*?)\} (\w+);", hdr, re.S):
                 nxt = eval(v)
             else:
                 n = ent
-            add_const(n.upper() if re.search(r'[0-9]x[0-9]', n) else n, ty, nxt)
+            add_const(n.upper() if re.search(r'[0-9]x[0-9]', n) else n, ty, nxt, ename)
             nxt += 1
 
 defines = []
@@ -128,9 +192,9 @@ for m in re.finditer(r"^#define (\w+)\s+(\S+)\s*(?://.*)?$", hdr, re.M):
     if n.startswith(("RL_", "RAYLIB_H")) or n in ("PI", "DEG2RAD", "RAD2DEG") or not re.fullmatch(r"[A-Z][A-Z0-9_]+", n):
         continue
     if re.fullmatch(r"\d+", v):
-        add_const(n, "i32", int(v))
+        add_const(n, "i32", int(v), "#version")
     elif v in known:
-        add_const(n, known[v][0], known[v][1])
+        add_const(n, known[v][0], known[v][1], "#alias")
 
 colors = []
 for m in re.finditer(r"^#define (\w+)\s+CLITERAL\(Color\)\{ (\d+), (\d+), (\d+), (\d+) \}", hdr, re.M):
@@ -183,20 +247,28 @@ def gen_main():
     w("// Not bound: variadic functions and the ones taking C callbacks (listed at the bottom).")
     w('#library("raylib")')
     w("")
+    w("// Pi and the factors from degrees to radians and back.")
     w("pub static PI: f32 = 3.14159265358979323846")
     w("pub static DEG2RAD: f32 = 0.017453292519943295")
     w("pub static RAD2DEG: f32 = 57.29577951308232")
     w("")
     for n, f in struct_out:
+        w("// " + STRUCT_DOC[n])
         w("pub struct %s {" % n)
         for fn, ft in f:
             w("    pub %s: %s" % (fn, ft))
         w("}")
         w("")
     last = None
-    for n, ty, v in consts:
+    for n, ty, v, group in consts:
+        if group != last:
+            if last is not None:
+                w("")
+            w("// " + ENUM_DOC[group])
+            last = group
         w("pub static %s: %s = %s" % (n, ty, v))
     w("")
+    w("// raylib's predefined colors.")
     for n, (r, g, b, a) in colors:
         w("pub static %s: Color = Color(r = %s, g = %s, b = %s, a = %s)" % (n, r, g, b, a))
     w("")
@@ -218,7 +290,7 @@ def gen_main():
     w("// A NUL-terminated copy of s for C.")
     w("pub fn cstr(s: Str) -> *u8 {")
     w("    let mut b = Array(u8).with_cap(s.len() + 1)")
-    w("    for c in s { push(&mut b, c) }")
+    w("    for c in s.as_bytes() { push(&mut b, c) }")
     w("    push(&mut b, 0)")
     w("    return b.ptr()")
     w("}")
@@ -232,13 +304,15 @@ def gen_main():
             if b == "*u8" and a not in ("text", "title", "file_name", "dir_path", "url", "vs_file_name", "fs_file_name", "dir", "file_type"):
                 raise SystemExit("wrapper %s: unhandled *u8 param %s" % (name, a))
         sn = snake(name)
+        w("// %s_c with Str in place of the C strings." % sn)
+        w("// cost: a NUL-terminated copy of each Str, in the current arena")
         w("pub fn %s(%s)%s {" % (sn, params, rt(ret)))
         w("    %s#unsafe %s_c(%s)" % ("return " if ret else "", sn, call))
         w("}")
         w("")
     w("// Bytes of a C string as a Str, no copy. Valid while the C memory is.")
     w("pub #unsafe fn str_from_c(p: *u8) -> Str {")
-    w("    return Str.from_cstr(p, 1 << 30)")
+    w("    return #unsafe Str.from_cstr(p, 1 << 30)")
     w("}")
     w("")
     w("// Left out:")
@@ -256,6 +330,7 @@ def gen_math():
     w("")
     w('import "vendor/raylib"')
     w("")
+    w("// The tolerance of raymath's float comparisons.")
     w("pub static EPSILON: f32 = 0.000001")
     w("")
     g = []

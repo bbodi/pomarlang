@@ -1,8 +1,8 @@
-// core: the functions every program has, with no import. This module is part of the prelude like std/str.pmr,
-// and its names are visible unqualified in every module. Nothing here is compiled from source: each #builtin fn is
-// code the compiler supplies for the call, so this file is the reference (the signatures, the panics, the cost)
-// and costs nothing. The functions that belong to one type are in its module: std/array.pmr, std/map.pmr,
-// std/str.pmr, std/string.pmr and std/pool.pmr; the mem:: functions are in std/mem.pmr.
+// The functions every program has, with no import: print, panic, ok, copy, min, the math and the bit counts.
+// Part of the prelude like std/str.pmr; its names are visible unqualified in every module. Nothing here is compiled
+// from source: each #builtin fn is code the compiler supplies for the call, so this file is the reference (the
+// signatures, the panics, the cost) and costs nothing. The functions that belong to one type are in its module:
+// std/array.pmr, std/map.pmr, std/str.pmr, std/string.pmr and std/pool.pmr; the mem:: functions are in std/mem.pmr.
 //
 // Two notations exist only in #builtin fn declarations in std:
 //     values: ...   any number of values of any printable type (numbers, bool, Str, String, enum-like
@@ -19,63 +19,69 @@
 //     none                      the empty ?T, a value: let x: ?int = none
 //     range                     a..b is the range; there is no range function
 
-// Prints its values to stdout, one after another, with nothing in between: print("a = ", a, ", b = ", b).
+// Prints its values to stdout one after another, nothing in between: print("a = ", a, ", b = ", b).
 pub #builtin fn print(values: ...)
 
-// print and a newline: println("x = ", x).
+// Prints its values to stdout and a newline: println("x = ", x).
 pub #builtin fn println(values: ...)
 
-// println to stderr.
+// Prints its values to stderr and a newline, as println.
 pub #builtin fn eprintln(values: ...)
 
-// The same text as println would print, as a String allocated in the current arena (no newline).
+// The text println would print, without the newline, as a String.
+// cost: one String in the current arena
 pub #builtin fn fmt(values: ...) -> String
 
-// Ends the program with the values printed as println would, and in a debug build the call chain.
+// Ends the program, printing the values as println would, and in a debug build the call chain.
+// panics: always
 pub #builtin fn panic(values: ...) -> Never
 
-// Panics with "assertion failed", or with message, unless cond holds.
+// Checks that cond holds.
+// panics: cond is false, with message, or "assertion failed" when there is none
 pub #builtin fn assert(cond: bool, message: Str = "")
 
-// x printed into the Writer as println would print it: for the body of an op_fmt.
+// Prints x into the Writer as println would: for the body of an op_fmt.
 pub #builtin fn write[T](w: *mut string::Writer, x: T)
 
 // x as a ?T that holds a value.
 pub #builtin fn some[T](x: T) -> ?T
 
-// A Result that holds the value x. The Result is the one the context asks for (the function's return
-// type, a let with a type), which no signature can name: its error type is not a parameter here, hence #any.
+// A Result that holds the value x, of the Result type the context asks for (return type, a typed let).
+// No signature can name that type, as its error type is not a parameter here, hence #any.
 // ok() with no argument is the Nothing value of a Nothing or E.
 pub #builtin fn ok[T](x: T) -> #any
 
 // A Result that holds the error e; the value type comes from the context, as for ok.
 pub #builtin fn err[E](e: E) -> #any
 
-// A deep copy of x in the enclosing arena: it holds no memory of an inner arena block, so it may leave
-// the block. For plain values only (not own, no *mut inside). The copy of a Slice(T) is an Array(T) of its own.
+// A deep copy of x that holds no memory of an inner arena block, so it may leave the block.
+// For plain values only (not own, no *mut inside). The copy of a Slice(T) is an Array(T) of its own.
+// cost: O(size of x), allocated in the enclosing arena
 pub #builtin fn copy[T](x: T) -> T
 
-// Ends an own value without running anything: the value is gone and what it owned is leaked. Written
-// #unsafe forget(own x).
+// Ends an own value without running anything: the value is gone and what it owned is leaked.
+// Written #unsafe forget(own x).
 pub #unsafe #builtin fn forget[T](own x: T)
 
-// Puts x in the place and gives back what was there. Written replace(&mut place, x).
+// Puts x in the place and gives back what was there.
+// Written replace(&mut place, x).
 pub #builtin fn replace[T](p: *mut T, own x: T) -> T
 
-// Empties an optional place and gives back what was in it. Written take(&mut place).
+// Empties an optional place and gives back what was in it.
+// Written take(&mut place).
 pub #builtin fn take[T](p: *mut ?T) -> ?T
 
 // The smaller and the larger of two numbers of one type.
 pub #builtin fn min[T](a: T, b: T) -> T
 pub #builtin fn max[T](a: T, b: T) -> T
 
-// The absolute value of a number. Panics on the smallest integer in a debug build.
+// The absolute value of a number; the smallest integer of its type stays itself (it wraps, no panic).
 pub #builtin fn abs[T](x: T) -> T
 
 // x limited to lo..hi, numbers of one type.
 pub #builtin fn clamp[T](x: T, lo: T, hi: T) -> T
 
-// The math functions take a float and give a float of the same type (an integer argument becomes f64).
+// The math functions: a float in, a float of the same type out (an integer argument becomes f64).
 pub #builtin fn sqrt[T](x: T) -> T
 pub #builtin fn sin[T](x: T) -> T
 pub #builtin fn cos[T](x: T) -> T
@@ -86,7 +92,7 @@ pub #builtin fn atan[T](x: T) -> T
 pub #builtin fn exp[T](x: T) -> T
 pub #builtin fn log[T](x: T) -> T
 pub #builtin fn log2[T](x: T) -> T
-// Round down, up, to the nearest.
+// Rounds down, up, to the nearest.
 pub #builtin fn floor[T](x: T) -> T
 pub #builtin fn ceil[T](x: T) -> T
 pub #builtin fn round[T](x: T) -> T
@@ -96,12 +102,13 @@ pub #builtin fn pow[T](a: T, b: T) -> T
 pub #builtin fn hypot[T](x: T, y: T) -> T
 pub #builtin fn fmod[T](a: T, b: T) -> T
 
-// Arithmetic that wraps on purpose, in every build: hashes and random generators. Integers of one type.
+// Arithmetic on two integers of one type that wraps on purpose, in every build: hashes and random generators.
 pub #builtin fn wrapping_add[T](a: T, b: T) -> T
 pub #builtin fn wrapping_sub[T](a: T, b: T) -> T
 pub #builtin fn wrapping_mul[T](a: T, b: T) -> T
 
-// The number of 1 bits, of trailing and of leading zero bits of an integer. ctz and clz of 0 are its width.
+// The number of 1 bits, of trailing and of leading zero bits of an integer.
+// ctz and clz of 0 are its width.
 pub #builtin fn popcount[T](x: T) -> int
 pub #builtin fn ctz[T](x: T) -> int
 pub #builtin fn clz[T](x: T) -> int
