@@ -2,7 +2,7 @@
 # back through a small VT model, and checks what it shows. Standard library only.
 #     python3 test/tui/pty.py DIR     (DIR holds the built demos, by name)
 # Prints failures, then "N passed, M failed".
-import fcntl, os, pty, select, signal, struct, sys, termios, time, unicodedata
+import concurrent.futures, fcntl, os, pty, select, signal, struct, sys, termios, time, unicodedata
 
 LEAVE = b"\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l"
 
@@ -289,11 +289,12 @@ def run(name, prog, args, steps):
 def main():
     bin_dir = sys.argv[1]
     only = sys.argv[2:]
+    todo = [(name, os.path.join(bin_dir, name), args, steps) for name, (args, steps) in DEMOS.items() if not only or name in only]
+    # all demos at once, a thread each: the run is mostly waiting on the screen
+    with concurrent.futures.ThreadPoolExecutor(len(todo) or 1) as pool:
+        results = list(pool.map(lambda t: run(*t), todo))
     passed = failed = 0
-    for name, (args, steps) in DEMOS.items():
-        if only and name not in only:
-            continue
-        fails = run(name, os.path.join(bin_dir, name), args, steps)
+    for fails in results:
         for f in fails:
             print("FAIL tui pty:", f)
         if fails:

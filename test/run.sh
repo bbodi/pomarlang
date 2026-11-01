@@ -21,7 +21,7 @@ part=""; t0=$(date +%s)
 # starts a part of the run; the previous one gets its summary line
 begin() {
 	done_part
-	part=$1; part_p=$pass; part_f=$fail; part_t=$(date +%s)
+	part=$1; part_p=$pass; part_f=$fail; part_t=$(date +%s); part_dt=""
 	prog "$part ..."
 }
 done_part() {
@@ -30,7 +30,7 @@ done_part() {
 	p=$((pass-part_p)); f=$((fail-part_f)); st=ok; [ $f = 0 ] || st=FAIL
 	printf '%-4s %-38s %5d passed' $st "$part" $p
 	[ $f = 0 ] || printf ', %d failed' $f
-	printf '  %ds\n' $(($(date +%s)-part_t))
+	printf '  %ds\n' ${part_dt:-$(($(date +%s)-part_t))}
 	part=""
 }
 # the OS the programs are built for: the --target in FLAGS, else this machine's
@@ -39,33 +39,59 @@ case "$FLAGS" in
 	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
-# runs one test through test/one.sh and counts it
-one() {
-	sh test/one.sh "$1" "$2" > "$tmp/one.out"
-	case $(tail -n 1 "$tmp/one.out") in
-		"@@ pass "*) pass=$((pass+1)) ;; "@@ skip "*) skip=$((skip+1)) ;; *) fail=$((fail+1)) ;;
-	esac
-	if [ $(wc -l < "$tmp/one.out") -gt 1 ]; then clr; sed '$d' "$tmp/one.out"; fi
+jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+# the long scripts run in three lanes beside everything else, one heavy thing per lane (a wine run
+# takes GBs); bg leaves the output in $tmp/bg/NAME, the status in NAME.code, the seconds in NAME.time
+mkdir "$tmp/bg"
+bg() {
+	n=$1; shift; s=$(date +%s)
+	"$@" > "$tmp/bg/$n" 2>&1
+	echo $? > "$tmp/bg/$n.code"
+	echo $(($(date +%s)-s)) > "$tmp/bg/$n.time"
+}
+{ bg abi sh test/abi.sh; } &
+lanes=$!
+{ bg tui sh test/tui.sh; bg float sh test/float_fmt.sh 300000; } &
+lanes="$lanes $!"
+{ bg wasm sh test/wasm.sh; bg web sh test/web.sh; bg webgl sh test/webgl.sh; } &
+lanes="$lanes $!"
+# background jobs ignore Ctrl-C here: on an interrupt the lanes go down, children first
+killtree() { for c in $(pgrep -P "$1"); do killtree "$c"; done; kill "$1" 2>/dev/null; }
+trap 'for l in $lanes; do killtree $l; done; rm -rf "$tmp"; exit 130' INT TERM
+# waits for a background script, then takes its seconds as the part's
+await() {
+	while [ ! -f "$tmp/bg/$1.time" ]; do sleep 0.2; done
+	part_dt=$(cat "$tmp/bg/$1.time")
+}
+# a script's log: its lines but the last, then the last line, "N passed, M failed", into the counts
+tally() {   # log, name
+	clr; sed '$d' "$1" | grep -v '^$'
+	r=$(tail -n 1 "$1"); rp=${r%% passed*}; rf=${r#*, }; rf=${rf%% failed*}
+	case "$rp$rf" in *[!0-9]*|"") say "FAIL $2: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+rp)); fail=$((fail+rf)) ;; esac
+}
+# runs the "kind path" lines of $tmp/jobs through test/one.sh on all cores; one.sh ends each with "@@ status path"
+pool() {
+	n=$(wc -l < "$tmp/jobs")
+	xargs -P "$jobs" -L 1 sh test/one.sh < "$tmp/jobs" 2>&1 | {
+		p=0; f=0; s=0; i=0
+		while IFS= read -r line; do
+			case "$line" in
+				"@@ pass "*) p=$((p+1)) ;; "@@ skip "*) s=$((s+1)) ;; "@@ fail "*) f=$((f+1)) ;;
+				*) clr; echo "$line"; continue ;;
+			esac
+			i=$((i+1)); prog "$part [$i/$n] ${line#@@ * }"
+		done
+		echo "$p $f $s" > "$tmp/counts"
+	}
+	read p f s < "$tmp/counts"; pass=$((pass+p)); fail=$((fail+f)); skip=$((skip+s))
 }
 begin "test/ok: build, run, compare"
-n=$(ls test/ok/*.pmr | wc -l); i=0
-for f in test/ok/*.pmr; do
-	i=$((i+1)); prog "$part [$i/$n] $(basename "$f" .pmr)"
-	one ok "$f"
-done
+for f in test/ok/*.pmr; do echo "ok $f"; done > "$tmp/jobs"; pool
 begin "test/err: compile errors"
-n=$(ls test/err/*.pmr | wc -l); i=0
-for f in test/err/*.pmr; do
-	i=$((i+1)); prog "$part [$i/$n] $(basename "$f")"
-	one err "$f"
-done
+for f in test/err/*.pmr; do echo "err $f"; done > "$tmp/jobs"; pool
 # project directories (test/project, test/project_*): pomar build dir finds the one file with fn main
 begin "test/project*: directory builds"
-for dir in test/project test/project_*; do
-	[ -f "$dir/expected.out" ] || continue
-	prog "$part $dir"
-	one project "$dir"
-done
+for d in test/project test/project_*; do [ -f "$d/expected.out" ] && echo "project $d"; done > "$tmp/jobs"; pool
 # pomar test: _test files join their module, one process per test, a Go-style report. The time of a
 # failure and the call chain lines are dropped, they vary.
 begin "pomar test"
@@ -120,84 +146,43 @@ if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); els
 # pomar fmt: test/fmt/x.input formats to x.pmr, and every .pmr here formats (the result is checked
 # against the input's tokens and comments) to a fixed point
 begin "pomar fmt"
-for f in test/fmt/*.input; do
-	prog "$part $f"
-	one fmtin "$f"
-done
-files=$(find std examples vendor test/ok test/fmt -name '*.pmr' | sort)
-n=$(echo "$files" | wc -l); i=0
-for f in $files; do
-	i=$((i+1)); prog "$part: fixed point [$i/$n] $f"
-	one fmt "$f"
-done
+{
+	for f in test/fmt/*.input; do echo "fmtin $f"; done
+	for f in $(find std examples vendor test/ok test/fmt -name '*.pmr' | sort); do echo "fmt $f"; done
+} > "$tmp/jobs"; pool
 # the library starts over between runs: a second front end run in one process equals the first
 begin "test/check_twice.sh: front end twice"
 sh test/check_twice.sh > "$tmp/twice.out" 2>&1
-clr; sed '$d' "$tmp/twice.out"
-tr=$(tail -n 1 "$tmp/twice.out")
-tp=${tr%% passed*}
-tf=${tr#*, }; tf=${tf%% failed*}
-case "$tp$tf" in *[!0-9]*|"") say "FAIL test/check_twice.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+tp)); fail=$((fail+tf)) ;; esac
+tally "$tmp/twice.out" test/check_twice.sh
 # the library on broken code: cut and damaged versions of every file load and check without a crash
 begin "test/lib_fuzz.sh: broken code"
 sh test/lib_fuzz.sh > "$tmp/fuzz.out" 2>&1
-clr; sed '$d' "$tmp/fuzz.out"
-zr=$(tail -n 1 "$tmp/fuzz.out")
-zp=${zr%% passed*}
-zf=${zr#*, }; zf=${zf%% failed*}
-case "$zp$zf" in *[!0-9]*|"") say "FAIL test/lib_fuzz.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+zp)); fail=$((fail+zf)) ;; esac
-# release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
+tally "$tmp/fuzz.out" test/lib_fuzz.sh
+# release builds (wrapping, truncation)
 begin "test/release.sh: release builds"
 sh test/release.sh > "$tmp/release.out" 2>&1
-clr; sed '$d' "$tmp/release.out"
-rel=$(tail -n 1 "$tmp/release.out")
-rp=${rel%% passed*}
-rf=${rel#*, }; rf=${rf%% failed*}
-case "$rp$rf" in *[!0-9]*|"") say "FAIL test/release.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+rp)); fail=$((fail+rf)) ;; esac
+tally "$tmp/release.out" test/release.sh
 # the runtime's float printing against glibc: round trip, fewest digits, closest text
 begin "test/float_fmt.sh: float printing"
-if sh test/float_fmt.sh 300000 > "$tmp/float.out" 2>&1 && grep -q '^ok: 0 failures' "$tmp/float.out"; then pass=$((pass+1))
-else say "FAIL test/float_fmt.sh"; tail -n 5 "$tmp/float.out"; fail=$((fail+1)); fi
+await float
+if [ "$(cat "$tmp/bg/float.code")" = 0 ] && grep -q '^ok: 0 failures' "$tmp/bg/float"; then pass=$((pass+1))
+else say "FAIL test/float_fmt.sh"; tail -n 5 "$tmp/bg/float"; fail=$((fail+1)); fi
 # wasm: a few programs again under node (skipped without `make wasm` and node)
 begin "test/wasm.sh: wasm under node"
-sh test/wasm.sh > "$tmp/wasm.out" 2>&1
-clr; sed '$d' "$tmp/wasm.out" | grep -v '^$'
-wr=$(tail -n 1 "$tmp/wasm.out")
-wp=${wr%% passed*}
-wf=${wr#*, }; wf=${wf%% failed*}
-case "$wp$wf" in *[!0-9]*|"") say "FAIL test/wasm.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
+await wasm; tally "$tmp/bg/wasm" test/wasm.sh
 # --target web: the event ring and preload under a node stand-in, and Firefox when there is one
 begin "test/web.sh: --target web"
-sh test/web.sh > "$tmp/web.out" 2>&1
-clr; sed '$d' "$tmp/web.out" | grep -v '^$'
-wr=$(tail -n 1 "$tmp/web.out")
-wp=${wr%% passed*}
-wf=${wr#*, }; wf=${wf%% failed*}
-case "$wp$wf" in *[!0-9]*|"") say "FAIL test/web.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+wp)); fail=$((fail+wf)) ;; esac
+await web; tally "$tmp/bg/web" test/web.sh
 # vendor/gl on a fake WebGL2 under node (skipped like wasm.sh)
 begin "test/webgl.sh: vendor/gl"
-sh test/webgl.sh > "$tmp/webgl.out" 2>&1
-clr; sed '$d' "$tmp/webgl.out" | grep -v '^$'
-gr=$(tail -n 1 "$tmp/webgl.out")
-gp=${gr%% passed*}
-gf=${gr#*, }; gf=${gf%% failed*}
-case "$gp$gf" in *[!0-9]*|"") say "FAIL test/webgl.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+gp)); fail=$((fail+gf)) ;; esac
+await webgl; tally "$tmp/bg/webgl" test/webgl.sh
 # the std/tui demos in a pty: keys in xterm and kitty encodings, resizes, quitting (skipped without python3)
 begin "test/tui.sh: tui demos in a pty"
-sh test/tui.sh > "$tmp/tui.out" 2>&1
-clr; sed '$d' "$tmp/tui.out" | grep -v '^$'
-ur=$(tail -n 1 "$tmp/tui.out")
-up=${ur%% passed*}
-uf=${ur#*, }; uf=${uf%% failed*}
-case "$up$uf" in *[!0-9]*|"") say "FAIL test/tui.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+up)); fail=$((fail+uf)) ;; esac
+await tui; tally "$tmp/bg/tui" test/tui.sh
 # the C ABI matrix: structs by value to C, in every native build mode
 begin "test/abi.sh: C ABI matrix"
-sh test/abi.sh > "$tmp/abi.out" 2>&1
-clr; sed '$d' "$tmp/abi.out" | grep -v '^$'
-ar=$(tail -n 1 "$tmp/abi.out")
-ap=${ar%% passed*}
-af=${ar#*, }; af=${af%% failed*}
-case "$ap$af" in *[!0-9]*|"") say "FAIL test/abi.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+ap)); fail=$((fail+af)) ;; esac
+await abi; tally "$tmp/bg/abi" test/abi.sh
+wait
 done_part
 rm -rf "$tmp"
 [ $skip = 0 ] || echo "skipped $skip on $tos${RUN:+ under $RUN} (their .skip files)"

@@ -16,30 +16,29 @@ case "$FLAGS" in
 	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
-for f in test/release/*.pmr; do
-	[ -f "$f" ] || continue
-	name=$(basename "$f" .pmr)
-	[ -f "test/release/$name.skip" ] && grep -qxE "$skips" "test/release/$name.skip" && continue
+# one test: prints its failures, returns 1 on a failure
+one() {
+	f=$1; name=$(basename "$f" .pmr); d="$tmp/$name"; mkdir "$d"
 	exp="test/release/$name.out"
 	flags=""; [ -f "test/release/$name.flags" ] && flags=$(cat "test/release/$name.flags")
-	if ! $POMAR build "$f" --release --quiet $flags $FLAGS -o "$tmp/$name" 2> "$tmp/$name.err"; then
-		echo "FAIL $f: does not compile with --release"; sed 's/^/    /' "$tmp/$name.err" | head -20; fail=$((fail+1)); continue
+	if ! $POMAR build "$f" --release --quiet $flags $FLAGS -o "$d/prog" 2> "$d/err"; then
+		echo "FAIL $f: does not compile with --release"; sed 's/^/    /' "$d/err" | head -20; return 1
 	fi
-	$RUN "$tmp/$name" > "$tmp/$name.got" 2> "$tmp/$name.stderr"
+	$RUN "$d/prog" > "$d/got" 2> "$d/stderr"
 	code=$?
 	if [ -f "test/release/$name.aborts" ]; then
-		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; fail=$((fail+1)); continue; fi
+		if [ $code = 0 ]; then echo "FAIL $f: should abort but exited 0"; return 1; fi
 	elif [ $code != 0 ]; then
-		echo "FAIL $f: exited with $code"; sed 's/^/    /' "$tmp/$name.stderr" | head -5; fail=$((fail+1)); continue
+		echo "FAIL $f: exited with $code"; sed 's/^/    /' "$d/stderr" | head -5; return 1
 	fi
-	if ! cmp -s "$exp" "$tmp/$name.got"; then
-		echo "FAIL $f: output differs"; diff "$exp" "$tmp/$name.got" | head -20; fail=$((fail+1)); continue
+	if ! cmp -s "$exp" "$d/got"; then
+		echo "FAIL $f: output differs"; diff "$exp" "$d/got" | head -20; return 1
 	fi
 	bad=0
 	if [ -f "test/release/$name.stderr" ]; then
 		while IFS= read -r want; do
 			case "$want" in *[![:space:]]*) ;; *) continue ;; esac
-			if ! grep -qF -- "$want" "$tmp/$name.stderr"; then
+			if ! grep -qF -- "$want" "$d/stderr"; then
 				echo "FAIL $f: stderr lacks: $want"; bad=1
 			fi
 		done < "test/release/$name.stderr"
@@ -47,7 +46,7 @@ for f in test/release/*.pmr; do
 	if [ -f "test/release/$name.nostderr" ]; then
 		while IFS= read -r unwanted; do
 			case "$unwanted" in *[![:space:]]*) ;; *) continue ;; esac
-			if grep -qF -- "$unwanted" "$tmp/$name.stderr"; then
+			if grep -qF -- "$unwanted" "$d/stderr"; then
 				echo "FAIL $f: stderr has: $unwanted"; bad=1
 			fi
 		done < "test/release/$name.nostderr"
@@ -55,13 +54,26 @@ for f in test/release/*.pmr; do
 	if [ -f "test/release/$name.nobin" ]; then
 		while IFS= read -r unwanted; do
 			case "$unwanted" in *[![:space:]]*) ;; *) continue ;; esac
-			if grep -aqF -- "$unwanted" "$tmp/$name"*; then
+			if grep -aqF -- "$unwanted" "$d/prog"*; then
 				echo "FAIL $f: the program holds: $unwanted"; bad=1
 			fi
 		done < "test/release/$name.nobin"
 	fi
-	if [ $bad = 1 ]; then fail=$((fail+1)); continue; fi
-	pass=$((pass+1))
+	[ $bad = 0 ]
+}
+mkdir "$tmp/res"
+# all at once, each into its own file; then the counts in name order
+for f in test/release/*.pmr; do
+	[ -f "$f" ] || continue
+	name=$(basename "$f" .pmr)
+	[ -f "test/release/$name.skip" ] && grep -qxE "$skips" "test/release/$name.skip" && continue
+	{ one "$f" > "$tmp/res/$name" 2>&1; echo $? > "$tmp/res/$name.code"; } &
+done
+wait
+for c in "$tmp"/res/*.code; do
+	[ -f "$c" ] || continue
+	cat "${c%.code}"
+	if [ "$(cat "$c")" = 0 ]; then pass=$((pass+1)); else fail=$((fail+1)); fi
 done
 rm -rf "$tmp"
 echo "$pass passed, $fail failed"
