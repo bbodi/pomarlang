@@ -132,6 +132,24 @@ fn load(path: Str) -> Result(Config, AppError) {
 failures the caller could handle. Bounds checks, full containers, and
 `#cast` misuse panic.
 
+`assert(cond)` and `assert(cond, msg)` panic when `cond` is false, with
+`assertion failed: cond` or `msg`, then one line per part of `cond`: the two
+sides of each comparison, then each name, field, call and index, in source
+order. Literals, variant names, moved values (`own x`) and lent ones
+(`&mut x`) are left out, and so is a part whose type does not print.
+
+```
+assert((a + b) == 12)
+// t.pmr:3: panic: assertion failed: (a + b) == 12
+//   a + b = 13
+//   a = 1
+//   b = 12
+```
+
+Each value is the one the condition saw: it is kept as it is computed, never
+computed again. A `Str` prints in quotes, a value longer than 200 bytes is cut
+with `…`, and a part that `and` or `or` skipped reads `b: not evaluated`.
+
 ## 8. Errors
 
 | Message                                        | Section |

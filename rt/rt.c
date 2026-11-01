@@ -629,6 +629,15 @@ void rt_w_quoted(RtWriter *w, const u8 *p, i64 n) {
 	b[k++] = '"';
 	rt_w_bytes(w, (u8 *)b, k);
 }
+/* a Buffer's text written since start, cut to max bytes and an ellipsis; a cut never splits a UTF-8 sequence */
+void rt_w_cap(RtWriter *w, i64 start, i64 max) {
+	if (w->tag != 0 || w->len - start <= max + 3) return;
+	const u8 *b = (const u8 *)(uintptr_t)w->ptr;
+	i64 cut = start + max;
+	while (cut > start && (b[cut] & 0xC0) == 0x80) cut--;
+	w->len = cut;
+	rt_w_bytes(w, (const u8 *)"\xe2\x80\xa6", 3);
+}
 void rt_w_i64(RtWriter *w, i64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_i64(v, b)); }
 void rt_w_u64(RtWriter *w, u64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_u64(v, b)); }
 void rt_w_bool(RtWriter *w, i64 v) { if (v) rt_w_bytes(w, (const u8 *)"true", 4); else rt_w_bytes(w, (const u8 *)"false", 5); }

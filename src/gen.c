@@ -2161,11 +2161,6 @@ static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 	call_fmt(op, g, sparams.v[sg->pstart].type, w);
 }
 
-static void put_cstr(const char *a, const char *b, tyg_addr w) {
-	char buf[512];
-	int k = snprintf(buf, sizeof buf, "%s%s", a, b);
-	put_lit(intern(buf, k < (int)sizeof buf ? (u32)k : (u32)sizeof buf - 1), w);
-}
 /* assert(cond) and assert(cond, msg): the parts check.c's assert_record lists are kept as the condition
    runs, and a failure writes each one that ran, a Str in quotes, below the message */
 static __attribute__((noinline)) GV gen_assert(u32 n, u32 *A, u32 na, u32 tok) {
@@ -2189,16 +2184,17 @@ static __attribute__((noinline)) GV gen_assert(u32 n, u32 *A, u32 na, u32 tok) {
 	tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
 	tyg_branch(P, cv, good, bad);
 	tyg_block_set(P, bad);
-	const char *ct = ctext != NONE ? str_of(ctext) : "";
+	StrId ct = ctext != NONE ? ctext : intern_c("");
 	if (nc == 0) {
 		if (na == 2) {
 			tyg_addr m = str_arg(A[1]);
 			rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
 			tyg_unreachable(P);
 		} else {
-			char buf[512];
-			snprintf(buf, sizeof buf, "assertion failed: %s", ct);
+			char *buf = xrealloc(NULL, str_len(ct) + 32);
+			sprintf(buf, "assertion failed: %s", str_of(ct));
 			panic_at(tok, buf);
+			free(buf);
 		}
 	} else {
 		/* Writer.Buffer(String.with_cap(128)) */
@@ -2211,20 +2207,23 @@ static __attribute__((noinline)) GV gen_assert(u32 n, u32 *A, u32 na, u32 tok) {
 		if (na == 2) {
 			tyg_addr m = str_arg(A[1]);
 			rtcall("rt_w_bytes", 'v', "ppl", tyg_addr_of(P, w), tyg_load(P, TYG_I64, m, 0), tyg_load(P, TYG_I64, addr_off(m, 8), 0));
-		} else put_cstr("assertion failed: ", ct, w);
+		} else { put_lit(intern_c("assertion failed: "), w); put_lit(ct, w); }
 		for (u32 i = 0; i < nc; i++) {
 			TypeId t = node_type[node[i]];
 			u32 op = part[4 * i + 1];
-			const char *text = str_of(part[4 * i + 3]);
+			StrId text = part[4 * i + 3];
 			tyg_block yes = tyg_block_new(P), no = tyg_block_new(P), next = tyg_block_new(P);
 			tyg_branch(P, tyg_cmp(P, TYG_NE, tyg_load(P, TYG_I8, tyg_at_local(ran[i], 0), 0), tyg_iconst(P, TYG_I8, 0)), yes, no);
 			tyg_block_set(P, yes);
-			put_cstr("\n  ", text, w);
-			put_lit(intern_c(" = "), w);
+			put_lit(intern_c("\n  "), w); put_lit(text, w); put_lit(intern_c(" = "), w);
+			/* a long value is cut at 200 bytes, so one big struct does not bury the rest */
+			tyg_local start = tyg_local_new(P, 8, 8);
+			tyg_store(P, TYG_I64, tyg_at_local(start, 0), tyg_load(P, TYG_I64, addr_off(w, off + 8), 0), 0);
 			put_value(load(slot[i], t), t, op == (PR_BI | PR_STR) ? PR_BI | PR_QSTR : op, w);
+			rtcall("rt_w_cap", 'v', "pll", tyg_addr_of(P, w), tyg_load(P, TYG_I64, tyg_at_local(start, 0), 0), ic(200));
 			tyg_jump(P, next);
 			tyg_block_set(P, no);
-			if (part[4 * i + 2]) { put_cstr("\n  ", text, w); put_lit(intern_c(": not evaluated"), w); }   /* an and/or skipped it */
+			if (part[4 * i + 2]) { put_lit(intern_c("\n  "), w); put_lit(text, w); put_lit(intern_c(": not evaluated"), w); }   /* an and/or skipped it */
 			tyg_jump(P, next);
 			tyg_block_set(P, next);
 		}
