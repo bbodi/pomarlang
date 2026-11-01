@@ -509,3 +509,9 @@ Semantic tokens come from `pc_tokens`: each token of a file with what it is, fro
 it names (`tok_decl`, then the best node's `node_ref`), the field tables, or its kind; comments come
 back from the gaps between tokens. A generic body no one instantiates was never checked, so its
 names go by their looks. Edits arrive as ranges and are applied to the overlay's text.
+
+A file is checked from its project's main file, found as `pomar build dir` finds it (`main.pmr`, or the
+folder's one file with `fn main`) in the file's folder or the ones above, up to a `.git` or a workspace
+folder, and kept when loading it reaches the file. So references and rename see a module's users, and
+an edit to a module shows the errors it causes in the files that import it. Test files, files for another
+OS, std's and files with their own `main` are their own roots.

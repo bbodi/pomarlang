@@ -9,6 +9,7 @@ import "std/build"
 import "std/json"
 import "std/os"
 import "std/path"
+import "std/process"
 import "std/strings"
 
 pub struct Server {
@@ -17,6 +18,7 @@ pub struct Server {
     std:          Str,          // the std folder, to keep rename out of it
     utf8:         bool,         // positions count bytes; else UTF-16 units, the protocol's default
     open:         Array(Str),   // the paths of the open files
+    roots:        Array(Str),   // and the root of each one's project: its main file, or itself
     folders:      Array(Str),   // the workspace's folders, for workspace symbols
     root:         String,       // the root of the program loaded now, "" for none
     pending:      String,       // the root to check before the next answer
@@ -32,6 +34,7 @@ pub fn make(std: Str) -> Server {
         std      = std,
         utf8     = false,
         open     = Array(Str).with_cap(1024),
+        roots    = Array(Str).with_cap(1024),
         folders  = Array(Str).with_cap(64),
         root     = String.with_cap(8192),
         pending  = String.with_cap(8192),
@@ -131,8 +134,11 @@ fn notification(s: *mut Server, o: *mut Array(Str), method: Str, msg: *json::Val
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
         if p.len() == 0 then return
         pomarc::overlay(p, text_at(msg, "/params/textDocument/text"))
-        // the list lives across messages: it does not grow in a message's arena
-        if (find_open(s, p) < 0) and (s.open.len() < s.open.cap()) then push(&mut s.open, copy(p))
+        // the lists live across messages: they do not grow in a message's arena
+        if (find_open(s, p) < 0) and (s.open.len() < s.open.cap()) {
+            push(&mut s.open, copy(p))
+            push(&mut s.roots, copy(project_root(mut s, p)))
+        }
         changed(mut s, p)
     } else if method == "textDocument/didChange" {
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
@@ -161,6 +167,7 @@ fn notification(s: *mut Server, o: *mut Array(Str), method: Str, msg: *json::Val
         let i = find_open(s, p)
         if i < 0 then return
         (&mut s.open).swap_remove(i)
+        (&mut s.roots).swap_remove(i)
         pomarc::overlay_drop(p)
         notify(mut o, "textDocument/publishDiagnostics", { mut w =>
             json::object(mut w, {
@@ -195,6 +202,13 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         let ru = file_path(text_at(msg, "/params/rootUri"))
         if (s.folders.len() == 0) and (ru.len() > 0) then push(&mut s.folders, copy(ru))
         reply(mut o, id, { mut w => capabilities(mut w, s.utf8) })
+        return
+    }
+    if (method == "workspace/executeCommand") and not s.shutdown {
+        if text_at(msg, "/params/command") == "pomar.runTest" {
+            run_test(s, mut o, text_at(msg, "/params/arguments/0"), text_at(msg, "/params/arguments/1"))
+        }
+        reply(mut o, id, { mut w => json::null(mut w) })
         return
     }
     if (method == "workspace/symbol") and not s.shutdown {
@@ -232,6 +246,9 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         "textDocument/inlayHint",
         "textDocument/semanticTokens/full",
         "textDocument/codeAction",
+        "textDocument/foldingRange",
+        "textDocument/codeLens",
+        "textDocument/typeDefinition",
     ]
     let mut is_known = false
     for k in known { if k == method then set is_known = true }
@@ -288,6 +305,12 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         let a = lines.offset(int_at(msg, "/params/range/start/line"), int_at(msg, "/params/range/start/character"))
         let b = lines.offset(int_at(msg, "/params/range/end/line"), int_at(msg, "/params/range/end/character"))
         reply(mut o, id, { mut w => code_actions(mut w, s, &here, a, b) })
+    } else if method == "textDocument/foldingRange" {
+        reply(mut o, id, { mut w => folding(mut w, &here) })
+    } else if method == "textDocument/codeLens" {
+        reply(mut o, id, { mut w => code_lens(mut w, &here) })
+    } else if method == "textDocument/typeDefinition" {
+        reply(mut o, id, { mut w => type_definition(mut w, &here, s.utf8) })
     } else if method == "textDocument/formatting" {
         reply(mut o, id, { mut w => formatting(mut w, &here) })
     }
@@ -311,6 +334,15 @@ fn capabilities(w: *mut json::Writer, utf8: bool) {
             json::field(mut w, "documentFormattingProvider", true)
             json::field(mut w, "workspaceSymbolProvider", true)
             json::field(mut w, "inlayHintProvider", true)
+            json::field(mut w, "foldingRangeProvider", true)
+            json::field(mut w, "typeDefinitionProvider", true)
+            json::key(mut w, "codeLensProvider")
+            json::object(mut w, { json::field(mut w, "resolveProvider", false) })
+            json::key(mut w, "executeCommandProvider")
+            json::object(mut w, {
+                json::key(mut w, "commands")
+                json::array(mut w, { json::write(mut w, "pomar.runTest") })
+            })
             json::key(mut w, "codeActionProvider")
             json::object(mut w, {
                 json::key(mut w, "codeActionKinds")
@@ -363,8 +395,15 @@ fn find_open(s: *Server, p: Str) -> int {
     return -1
 }
 
+// The root of p's program: its project's main file when p is open and has one, else p.
+fn root_of(s: *Server, p: Str) -> Str {
+    let i = find_open(s, p)
+    return if i >= 0 then s.roots[i] else p
+}
+
 // p's text changed: check its program before the next answer
-fn changed(s: *mut Server, p: Str) {
+fn changed(s: *mut Server, p0: Str) {
+    let p = root_of(s, p0)
     if p.len() > s.pending.cap() then return
     if s.pending.as_str() != p {
         clear(&mut s.pending)
@@ -384,21 +423,97 @@ fn prepare(s: *mut Server, o: *mut Array(Str), p: Str) -> int {
     flush(mut s, mut o)
     let f = pomarc::file_find(p)
     if f >= 0 then return f
+    let root = root_of(s, p)
+    check_root(mut s, mut o, root)
+    let g = pomarc::file_find(p)
+    if (g >= 0) or (root == p) then return g
     check_root(mut s, mut o, p)
     return pomarc::file_find(p)
 }
 
+// ---- the project ----
+
+// the OS a file is for by its name, x_linux.pmr, x_unix.pmr; "" for every OS
+fn os_of(stem: Str) -> Str {
+    for x in ["linux", "macos", "windows", "wasm", "unix"] {
+        if stem.ends_with(fmt("_{}", x)) then return x
+    }
+    return ""
+}
+
+fn os_here(os: Str) -> bool {
+    return (os.len() == 0) or (os == build::OS) or ((os == "unix") and build::UNIX)
+}
+
+// Sets the build a root file loads in: x_test.pmr a test build, x_windows.pmr one for windows.
+fn configure(p: Str) {
+    let stem = strings::trim_suffix(path::stem(p), "_test")
+    pomarc::set_test(path::stem(p).ends_with("_test"))
+    let os = os_of(stem)
+    pomarc::set_os(if (os.len() == 0) or (os == "unix") then build::OS else os)
+}
+
+// Does the file at p declare fn main? A look at its lines, as pomar build does.
+fn declares_main(p: Str) -> bool {
+    let mut text = pomarc::overlay_text(p) orelse ""
+    if text.len() == 0 {
+        let bytes = os::read_file(p) orelse { return false }
+        set text = Str.from_bytes(bytes)
+    }
+    for line in strings::split(text, "\n") {
+        let l = strings::trim_prefix(strings::trim_left(line, " \t"), "pub ")
+        if l.starts_with("fn main(") or l.starts_with("fn main (") then return true
+    }
+    return false
+}
+
+// The main file of the project in folder d, as pomar build d finds it: main.pmr, else the one file with
+// fn main. "" for none, "?" for several.
+fn main_in(d: Str) -> Str {
+    let m = path::join(d, "main.pmr")
+    if declares_main(m) then return m
+    let es = os::read_dir(d) orelse { return "" }
+    let mut found: Str = ""
+    for e in es {
+        if e.is_dir or not e.name.ends_with(".pmr") or e.name.ends_with("_test.pmr") then continue
+        if not os_here(os_of(path::stem(e.name))) then continue
+        let f = path::join(d, e.name)
+        if not declares_main(f) then continue
+        if found.len() > 0 then return "?"
+        set found = f
+    }
+    return found
+}
+
+// The root to check p from: the main file of the project p is in, looked for in p's folder and the ones
+// above it, up to a .git or a workspace folder, when loading it reaches p. Else p: a test file, a file for
+// another OS, a std file, a file with its own main, one no project imports.
+fn project_root(s: *mut Server, p: Str) -> Str {
+    let stem = path::stem(p)
+    if stem.ends_with("_test") or not os_here(os_of(stem)) then return p
+    if p.starts_with(fmt("{}/", s.std)) or declares_main(p) then return p
+    let mut d = path::dir(p)
+    for _ in 0..8 {
+        let m = main_in(d)
+        if m == "?" then break
+        if m.len() > 0 {
+            configure(m)
+            pomarc::load(m)
+            clear(&mut s.root)   // loaded, not checked: the next answer loads again
+            if pomarc::file_find(p) >= 0 then return m
+            break
+        }
+        let mut top = os::exists(path::join(d, ".git")) or (d == "/") or (d == path::dir(d))
+        for f in s.folders { if f == d then set top = true }
+        if top then break
+        set d = path::dir(d)
+    }
+    return p
+}
+
 // Loads and checks the program rooted at p, then sends the open files' diagnostics.
 fn check_root(s: *mut Server, o: *mut Array(Str), p: Str) {
-    // x_test.pmr checks as a test build, x_windows.pmr as one for windows
-    let mut stem = path::stem(p)
-    pomarc::set_test(stem.ends_with("_test"))
-    set stem = strings::trim_suffix(stem, "_test")
-    let mut os = build::OS
-    for x in ["linux", "macos", "windows", "wasm"] {
-        if stem.ends_with(fmt("_{}", x)) then set os = x
-    }
-    pomarc::set_os(os)
+    configure(p)
     pomarc::load(p)
     pomarc::check()
     if (p.len() <= s.root.cap()) and (s.root.as_str() != p) {
@@ -830,14 +945,7 @@ fn qualified(w: *mut json::Writer, f: int, colons: int) {
 
 // anywhere else: the locals in scope, the module's names, the prelude's, the keywords
 fn plain(w: *mut json::Writer, f: int, off: int) {
-    let mut ds = pomarc::scope(f, off)
-    for d in pomarc::module_decls(pomarc::file_module(f)) { out_int(&mut ds, d) }
-    for m in pomarc::prelude_modules() {
-        for d in pomarc::module_decls(m) {
-            if ((pomarc::decl_flags(d) & pomarc::DF_PUB) != 0) and
-                (pomarc::decl_kind(d) != pomarc::D_IMPORT) then out_int(&mut ds, d)
-        }
-    }
+    let ds = visible(f, off)
     let mut seen = Map(Str, bool).with_cap((2 * ds.len()) + 64)
     for d in ds {
         if (pomarc::decl_flags(d) & pomarc::DF_INSTANCE) != 0 then continue
@@ -1381,6 +1489,17 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
                 mut_fix(mut w, h, i, strings::trim_suffix(name, ": it"))
             } else if m.ends_with(" is not an imported module") {
                 import_fix(mut w, s, h, i, m.slice(0, m.len() - 26))
+            } else if strings::contains(m, " takes *mut ") {
+                mark_fix(mut w, h, i, m)
+            } else if strings::contains(m, " is own, write let own ") {
+                let text = pomarc::file_text(h.f)
+                if (d.off >= 4) and (text.slice(d.off - 4, d.off) == "let ") {
+                    let edits = [Edit(off = d.off, len = 0, text = "own ")]
+                    put_action(mut w, h, "Write let own", &edits, true, i)
+                }
+            } else if m.starts_with("unknown name ") or m.starts_with("unknown function ") {
+                let name = strings::trim_prefix(strings::trim_prefix(m, "unknown name "), "unknown function ")
+                name_fixes(mut w, s, h, i, name)
             }
         }
     })
@@ -1402,9 +1521,14 @@ fn mut_fix(w: *mut json::Writer, h: *Here, di: int, name: Str) {
 // m is not an imported module: import std's m, among the imports in order
 fn import_fix(w: *mut json::Writer, s: *Server, h: *Here, di: int, m: Str) {
     if not is_name(m) or not os::is_file(path::join(s.std, fmt("{}.pmr", m))) then return
-    let text = pomarc::file_text(h.f)
+    let edits = [import_edit(pomarc::file_text(h.f), m)]
+    put_action(mut w, h, fmt("Import std/{}", m), &edits, true, di)
+}
+
+// The edit that imports std's m: before the first import that sorts after it, else after the last,
+// else after the comments at the top.
+fn import_edit(text: Str, m: Str) -> Edit {
     let line = fmt("import \"std/{}\"\n", m)
-    // before the first import that sorts after it, else after the last; else after the header comments
     let mut at = -1
     let mut after_last = -1
     let mut header_end = 0
@@ -1430,8 +1554,7 @@ fn import_fix(w: *mut json::Writer, s: *Server, h: *Here, di: int, m: Str) {
         set at = header_end
         set ins = fmt("{}\n", line).as_str()
     }
-    let edits = [Edit(off = at, len = 0, text = ins)]
-    put_action(mut w, h, fmt("Import std/{}", m), &edits, true, di)
+    return Edit(off = at, len = 0, text = ins)
 }
 
 // a comes before b, byte by byte
@@ -1571,4 +1694,294 @@ fn paren_fixes(w: *mut json::Writer, h: *Here, di: int) {
         put_action(mut w, h, fmt("Add parentheses: {}", lt), &left, true, di)
         put_action(mut w, h, fmt("Add parentheses: {}", rt), &right, false, di)
     }
+}
+
+// f takes *mut T: the mark the argument lacks
+fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
+    let d = pomarc::diag(di)
+    let text = pomarc::file_text(h.f)
+    if m.ends_with(", write &mut") and (text[d.off] == c'&') {
+        let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
+        put_action(mut w, h, "Write &mut", &edits, true, di)
+    } else if m.ends_with("(&mut x)") {
+        let edits = [Edit(off = d.off, len = 0, text = "&mut ")]
+        put_action(mut w, h, "Write &mut", &edits, true, di)
+    } else if m.ends_with("(mut p)") {
+        let edits = [Edit(off = d.off, len = 0, text = "mut ")]
+        put_action(mut w, h, "Pass it on with mut", &edits, true, di)
+    }
+}
+
+// The edits it takes to turn a into b: inserting, deleting or changing a byte, or swapping two next to
+// each other, either case alike.
+fn distance(a: Str, b: Str) -> int {
+    let w = b.len() + 1
+    let mut d = Array(int).with_len((a.len() + 1) * w)   // d[i * w + j]: a's first i bytes to b's first j
+    for j in 0..w { set d[j] = j }
+    for i in 1..(a.len() + 1) {
+        set d[i * w] = i
+        for j in 1..w {
+            let x = lower(a[i - 1])
+            let y = lower(b[j - 1])
+            let mut best = min(
+                d[((i - 1) * w) + (j - 1)] + (if x == y then 0 else 1),
+                min(d[((i - 1) * w) + j], d[(i * w) + (j - 1)]) + 1,
+            )
+            if (i > 1) and (j > 1) and (x == lower(b[j - 2])) and (lower(a[i - 2]) == y) {
+                set best = min(best, d[((i - 2) * w) + (j - 2)] + 1)
+            }
+            set d[(i * w) + j] = best
+        }
+    }
+    return d[(a.len() * w) + b.len()]
+}
+
+fn lower(b: u8) -> u8 { return if strings::is_upper(b) then b + 32 else b }
+
+// The declarations a name at off can reach without a module: locals, the module's, the prelude's.
+fn visible(f: int, off: int) -> Array(int) {
+    let mut ds = pomarc::scope(f, off)
+    for d in pomarc::module_decls(pomarc::file_module(f)) { out_int(&mut ds, d) }
+    for m in pomarc::prelude_modules() {
+        for d in pomarc::module_decls(m) {
+            let shown = ((pomarc::decl_flags(d) & pomarc::DF_PUB) != 0) and (pomarc::decl_kind(d) != pomarc::D_IMPORT)
+            if shown then out_int(&mut ds, d)
+        }
+    }
+    return ds
+}
+
+struct Near { name: Str, dist: int }
+
+// unknown name x: the names in reach that x is a slip of, then std's modules that declare x
+fn name_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str) {
+    let d = pomarc::diag(di)
+    let most = max(1, name.len() / 3)
+    let mut near = Array(Near).with_cap(16)
+    for x in visible(h.f, d.off) {
+        if (pomarc::decl_flags(x) & pomarc::DF_INSTANCE) != 0 then continue
+        let n = pomarc::decl_name(x)
+        if (n == name) or ((n.len() - name.len()) > most) or ((name.len() - n.len()) > most) then continue
+        let k = distance(n, name)
+        if k > most then continue
+        let mut seen = false
+        for y in near { if y.name == n then set seen = true }
+        if seen then continue
+        if near.len() == near.cap() then (&mut near).grow(2 * near.cap())
+        push(&mut near, Near(name = n, dist = k))
+    }
+    sort_by(&mut near, { a, b => (a.dist < b.dist) or ((a.dist == b.dist) and before(a.name, b.name)) })
+    for i, x in near {
+        if i == 3 then break
+        let edits = [Edit(off = d.off, len = name.len(), text = x.name)]
+        put_action(mut w, h, fmt("Change to {}", x.name), &edits, i == 0, di)
+    }
+    std_fixes(mut w, s, h, di, name, near.len() == 0)
+}
+
+// x is pub in std's module m: write m::x, importing m when the file does not yet
+fn std_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str, preferred: bool) {
+    let d = pomarc::diag(di)
+    let text = pomarc::file_text(h.f)
+    // the prelude's modules: their names are in reach already
+    let mut prelude = Array(Str).with_cap(8)
+    for m in pomarc::prelude_modules() { out(&mut prelude, path::stem(pomarc::file_path(m))) }
+    let es = os::read_dir(s.std) orelse { return }
+    let mut files = Array(Str).with_cap(es.len())
+    for e in es {
+        let stem = path::stem(e.name)
+        if e.is_dir or not e.name.ends_with(".pmr") or stem.ends_with("_test") or (os_of(stem).len() > 0) then continue
+        let mut skip = false
+        for x in prelude { if x == stem then set skip = true }
+        if not skip then push(&mut files, stem)
+    }
+    sort(&mut files)
+    let mut n = 0
+    for m in files {
+        if n == 3 then break
+        let bytes = os::read_file(path::join(s.std, fmt("{}.pmr", m))) orelse { continue }
+        let src = Str.from_bytes(bytes)
+        let mut has = false
+        for x in pomarc::outline(src) {
+            if (x.is_pub != 0) and (src.slice(x.off, x.off + x.len) == name) then set has = true
+        }
+        if not has then continue
+        set n += 1
+        let mut imported = false
+        for x in pomarc::module_decls(pomarc::file_module(h.f)) {
+            if (pomarc::decl_kind(x) == pomarc::D_IMPORT) and (pomarc::decl_name(x) == m) then set imported = true
+        }
+        let use = Edit(off = d.off, len = name.len(), text = fmt("{}::{}", m, name))
+        if imported {
+            let edits = [use]
+            put_action(mut w, h, fmt("Write {}::{}", m, name), &edits, preferred and (n == 1), di)
+        } else {
+            let edits = [import_edit(text, m), use]
+            put_action(mut w, h, fmt("Import std/{} and write {}::{}", m, m, name), &edits, preferred and (n == 1), di)
+        }
+    }
+}
+
+// ---- folding ----
+
+// Brackets that span lines, runs of comment lines, runs of imports.
+fn folding(w: *mut json::Writer, h: *Here) {
+    let text = pomarc::file_text(h.f)
+    let mut opens = Array(int).with_cap(64)   // the line of each open bracket
+    let mut run_start = -1                    // a run of comment lines
+    let mut run_end = -1
+    json::array(mut w, {
+        for t in pomarc::tokens(h.f) {
+            let x = text.slice(t.off, t.off + t.len)
+            let line = h.lines.pos(t.off).line
+            if t.sem == pomarc::SEM_COMMENT {
+                if (run_end >= 0) and (line == (run_end + 1)) {
+                    set run_end = line
+                } else {
+                    if run_end > run_start then put_fold(mut w, run_start, run_end, "comment")
+                    set run_start = line
+                    set run_end = line
+                }
+                continue
+            }
+            if is_open(x) {
+                out_int(&mut opens, line)
+            } else if is_close(x) and (opens.len() > 0) {
+                let from = (&mut opens).pop() orelse 0
+                if (line - 1) > from then put_fold(mut w, from, line - 1, "")
+            } else if (t.sem == pomarc::SEM_STRING) and strings::contains_byte(x, c'\n') {
+                put_fold(mut w, line, h.lines.pos(t.off + t.len).line, "")
+            }
+        }
+        if run_end > run_start then put_fold(mut w, run_start, run_end, "comment")
+        // imports: lines that start with import, one after another
+        let mut first = -1
+        let mut last = -1
+        for i in 0..h.lines.starts.len() {
+            let a = h.lines.starts[i]
+            if text.slice(a, text.len()).starts_with("import ") {
+                if first < 0 then set first = i
+                set last = i
+            } else if first >= 0 {
+                if last > first then put_fold(mut w, first, last, "imports")
+                set first = -1
+            }
+        }
+        if (first >= 0) and (last > first) then put_fold(mut w, first, last, "imports")
+    })
+}
+
+fn put_fold(w: *mut json::Writer, from: int, to: int, kind: Str) {
+    json::object(mut w, {
+        json::field(mut w, "startLine", from)
+        json::field(mut w, "endLine", to)
+        if kind.len() > 0 then json::field(mut w, "kind", kind)
+    })
+}
+
+// ---- tests ----
+
+// In a _test file: run all of them at the top, run this one at each test_ function.
+fn code_lens(w: *mut json::Writer, h: *Here) {
+    let p = pomarc::file_path(h.f)
+    json::array(mut w, {
+        if path::stem(p).ends_with("_test") {
+            let text = pomarc::file_text(h.f)
+            put_lens(mut w, h, 0, p, "", "run the tests")
+            for x in pomarc::outline(text) {
+                let name = text.slice(x.off, x.off + x.len)
+                if (x.kind == pomarc::D_FN) and name.starts_with("test_") then put_lens(
+                    mut w,
+                    h,
+                    x.off,
+                    p,
+                    name,
+                    "run test",
+                )
+            }
+        }
+    })
+}
+
+fn put_lens(w: *mut json::Writer, h: *Here, off: int, p: Str, name: Str, title: Str) {
+    json::object(mut w, {
+        json::key(mut w, "range")
+        put_range(mut w, &h.lines, off, 0)
+        json::key(mut w, "command")
+        json::object(mut w, {
+            json::field(mut w, "title", title)
+            json::field(mut w, "command", "pomar.runTest")
+            json::key(mut w, "arguments")
+            json::array(mut w, {
+                json::write(mut w, p)
+                json::write(mut w, name)
+            })
+        })
+    })
+}
+
+// The pomar beside std: in the build folder of a checkout, or bin; else the one on PATH.
+fn pomar_exe(s: *Server) -> Str {
+    let top = path::dir(s.std)
+    for x in ["build/pomar", "bin/pomar"] {
+        let c = path::join(top, x)
+        if os::is_file(c) then return c
+    }
+    return "pomar"
+}
+
+// pomar test file [--run name]: the last line it prints as a message, all of it to the log. The server
+// waits for the tests.
+fn run_test(s: *Server, o: *mut Array(Str), file: Str, name: Str) {
+    let mut c = process::cmd(pomar_exe(s), ["test", file, "--quiet"])
+    if name.len() > 0 {
+        process::arg(&mut c, "--run")
+        process::arg(&mut c, name)
+    }
+    set c.stdin = process::Stdio.Null   // stdin is the editor's
+    let mut kind = 1
+    let mut msg: Str = ""
+    let mut log: Str = ""
+    if let r = process::output(&c) {
+        let all = fmt("{}{}", Str.from_bytes(r.stdout), Str.from_bytes(r.stderr)).as_str()
+        set log = all
+        for l in strings::lines(all) { if l.trim().len() > 0 then set msg = l.trim() }
+        if r.status.success() then set kind = 3
+    } else e {
+        set msg = fmt("cannot run {}", pomar_exe(s)).as_str()
+    }
+    if msg.len() == 0 then set msg = "no output"
+    notify(mut o, "window/logMessage", { mut w =>
+        json::object(mut w, {
+            json::field(mut w, "type", 4)
+            json::field(mut w, "message", log)
+        })
+    })
+    notify(mut o, "window/showMessage", { mut w =>
+        json::object(mut w, {
+            json::field(mut w, "type", kind)
+            json::field(mut w, "message", fmt("{}: {}", if name.len() > 0 then name else path::base(file), msg))
+        })
+    })
+}
+
+// ---- type definition ----
+
+// Where the type of what is at h is declared, through pointers, ?T, arrays and results.
+fn type_definition(w: *mut json::Writer, h: *Here, utf8: bool) {
+    let mut t = pomarc::node_type(pomarc::node_at(h.f, h.off))
+    if t < 0 {
+        let d = pomarc::decl_at(h.f, h.off)
+        if d >= 0 then set t = pomarc::decl_type(d)
+    }
+    for _ in 0..8 {
+        if (t < 0) or (pomarc::type_decl(t) >= 0) then break
+        set t = pomarc::type_inner(t)
+    }
+    if (t < 0) or (pomarc::type_decl(t) < 0) {
+        json::null(mut w)
+        return
+    }
+    let mut c = LineCache(f = -1, lines = lines_of("", utf8), utf8 = utf8)
+    put_span(mut w, &mut c, pomarc::decl_span(pomarc::type_decl(t)))
 }

@@ -1,21 +1,30 @@
 // The language server in tools/lsp, driven straight: messages in, the answers printed, the repo's folder
 // written as $ROOT. A session on test/lib/fixture.pmr: hover, definition, references, completion after a
-// dot and after ::, rename, symbols, signature help, workspace symbols, an edit with errors, formatting,
-// close and shutdown.
+// dot and after ::, rename, symbols, signature help, workspace symbols, inlay hints, semantic tokens,
+// edits of ranges, quick fixes, an edit with errors, formatting; then test/lib/proj, a project whose
+// lib/geom.pmr is checked from its main.pmr: references across it, a type's definition, folding, a test
+// run from its code lens; close and shutdown.
 import "../../tools/lsp/server"
 import "std/os"
 import "std/strings"
 
 static FIXTURE = "test/lib/fixture.pmr"
 
+// the log of a test run holds timings: it is left out
 fn send(s: *mut server::Server, root: Str, body: Str) {
-    for m in server::handle(mut s, body) { println("{}", strings::replace(m, root, "$ROOT")) }
+    for m in server::handle(mut s, body) {
+        if not strings::contains(m, "window/logMessage") then println("{}", strings::replace(m, root, "$ROOT"))
+    }
     for m in server::idle(mut s) { println("{}", strings::replace(m, root, "$ROOT")) }
 }
 
 // a request about the fixture at the position of needle, moved on by k bytes
 fn ask(s: *mut server::Server, root: Str, id: int, method: Str, needle: Str, k: int, more: Str) {
-    let text = Str.from_bytes(os::read_file(FIXTURE) orelse { panic("no fixture") })
+    ask_at(mut s, root, id, method, FIXTURE, needle, k, more)
+}
+
+fn ask_at(s: *mut server::Server, root: Str, id: int, method: Str, file: Str, needle: Str, k: int, more: Str) {
+    let text = Str.from_bytes(os::read_file(file) orelse { panic("no {}", file) })
     let at = (text.find(needle) orelse { panic("no {}", needle) }) + k
     let mut line = 0
     let mut col = 0
@@ -31,10 +40,19 @@ fn ask(s: *mut server::Server, root: Str, id: int, method: Str, needle: Str, k: 
     let mut m = """{"jsonrpc":"2.0","id":ID,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"position":{"line":LINE,"character":COL}MORE}}"""
     set m = strings::replace(m, "ID", fmt("{}", id))
     set m = strings::replace(m, "METHOD", method)
-    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, FIXTURE))
+    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, file))
     set m = strings::replace(m, "LINE", fmt("{}", line))
     set m = strings::replace(m, "COL", fmt("{}", col))
     send(mut s, root, strings::replace(m, "MORE", more))
+}
+
+// didOpen of a file as it is on disk
+fn open_doc(s: *mut server::Server, root: Str, file: Str) {
+    let text = Str.from_bytes(os::read_file(file) orelse { panic("no {}", file) })
+    let mut m = """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}"""
+    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, file))
+    println("--- didOpen {}", file)
+    send(mut s, root, strings::replace(m, "TEXT", strings::replace(strings::replace(text, "\"", "\\\""), "\n", "\\n")))
 }
 
 fn main() {
@@ -143,6 +161,25 @@ fn main() {
             uri,
         ),
     )
+    // a project: geom.pmr is checked from main.pmr, which imports it
+    let geom = "test/lib/proj/lib/geom.pmr"
+    open_doc(&mut s, root, geom)
+    ask_at(&mut s, root, 30, "textDocument/references", geom, "area", 0, ",\"context\":{\"includeDeclaration\":true}")
+    ask_at(&mut s, root, 31, "textDocument/typeDefinition", "test/lib/proj/main.pmr", "&r", 1, "")
+    ask_at(&mut s, root, 32, "textDocument/foldingRange", geom, "pub", 0, "")
+    open_doc(&mut s, root, "test/lib/proj/lib/geom_test.pmr")
+    ask_at(&mut s, root, 33, "textDocument/codeLens", "test/lib/proj/lib/geom_test.pmr", "fn", 0, "")
+    println("--- workspace/executeCommand pomar.runTest")
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","id":34,"method":"workspace/executeCommand","params":{"command":"pomar.runTest","arguments":["ROOT/test/lib/proj/lib/geom_test.pmr","test_area"]}}""",
+            "ROOT",
+            root,
+        ),
+    )
+
     println("--- didClose")
     send(
         &mut s,
@@ -153,7 +190,7 @@ fn main() {
             uri,
         ),
     )
-    send(&mut s, root, """{"jsonrpc":"2.0","id":16,"method":"textDocument/typeDefinition","params":{}}""")
+    send(&mut s, root, """{"jsonrpc":"2.0","id":16,"method":"textDocument/implementation","params":{}}""")
     send(&mut s, root, """{"jsonrpc":"2.0","id":17,"method":"shutdown"}""")
     send(&mut s, root, """{"jsonrpc":"2.0","id":18,"method":"textDocument/hover","params":{}}""")
     send(&mut s, root, """{"jsonrpc":"2.0","method":"exit"}""")
