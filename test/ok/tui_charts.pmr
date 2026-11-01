@@ -1,0 +1,145 @@
+// std/tui/charts on a headless terminal: the braille canvas, bar and group charts, line and scatter charts, gauge
+import "std/tui"
+import "std/tui/charts"
+
+fn show(t: *tui::Terminal, label: Str) {
+    println("== ", label)
+    println(tui::dump(t))
+}
+
+fn canvas() {
+    let own t = tui::headless(20, 6)
+    let mut f = tui::frame(&mut t)
+    let mut c = charts::canvas(8, 3)
+    println("dots ", charts::dots_w(&c), "x", charts::dots_h(&c))
+    charts::plot(&mut c, 0, 0)
+    charts::plot(&mut c, 1, 3)
+    charts::plot(&mut c, 99, 99)
+    charts::plot(&mut c, -1, 0)
+    println(
+        charts::is_on(&c, 0, 0),
+        " ",
+        charts::is_on(&c, 1, 0),
+        " ",
+        charts::is_on(&c, 1, 3),
+        " ",
+        charts::is_on(&c, 99, 99),
+    )
+    charts::rect(&mut c, 2, 0, 8, 6)
+    charts::line(&mut c, 10, 0, 15, 11, color = tui::RED)
+    charts::circle(&mut c, 12, 6, 4, color = tui::CYAN)
+    charts::render(&mut f, &c, tui::Rect(x = 1, y = 1, w = 8, h = 3))
+    charts::clear(&mut c)
+    charts::rect_fill(&mut c, 0, 0, 3, 5)
+    charts::render(&mut f, &c, tui::Rect(x = 10, y = 1, w = 8, h = 3))
+    tui::show(&mut f)
+    show(&t, "canvas")
+    tui::close(own t)
+}
+
+fn bars() {
+    let own t = tui::headless(36, 9)
+    let mut f = tui::frame(&mut t)
+    let items = [
+        charts::Bar(label = "mon", value = 3.0, color = tui::GREEN),
+        charts::Bar(label = "tue", value = 8.0, color = tui::GREEN),
+        charts::Bar(label = "wed", value = 5.5, color = tui::DEFAULT),
+        charts::Bar(label = "thu", value = 0.0, color = tui::DEFAULT),
+        charts::Bar(label = "fri", value = 10.0, color = tui::RED),
+    ]
+    charts::bar_chart(&mut f, tui::Rect(x = 0, y = 0, w = 24, h = 9), items)
+    // narrower than the bars: the last ones are left out
+    charts::bar_chart(&mut f, tui::Rect(x = 24, y = 0, w = 12, h = 9), items, bar_w = 2, max_value = 20.0)
+    tui::show(&mut f)
+    show(&t, "bars")
+    tui::close(own t)
+}
+
+fn groups() {
+    let own t = tui::headless(34, 10)
+    let mut f = tui::frame(&mut t)
+    let gs = [
+        charts::Group(label = "Q1", bars = [
+            charts::Bar(label = "a", value = 4.0, color = tui::BLUE),
+            charts::Bar(label = "b", value = 7.0, color = tui::MAGENTA),
+        ]),
+        charts::Group(label = "Q2", bars = [
+            charts::Bar(label = "a", value = 9.0, color = tui::BLUE),
+            charts::Bar(label = "b", value = 2.5, color = tui::MAGENTA),
+        ]),
+        charts::Group(label = "Q3", bars = [
+            charts::Bar(label = "a", value = 6.0, color = tui::BLUE),
+            charts::Bar(label = "b", value = 1.0, color = tui::MAGENTA),
+        ]),
+    ]
+    charts::group_chart(&mut f, f.area, gs, bar_w = 3)
+    tui::show(&mut f)
+    show(&t, "groups")
+    tui::close(own t)
+}
+
+fn lines() {
+    let own t = tui::headless(44, 14)
+    let mut f = tui::frame(&mut t)
+    let mut up = Array(charts::Point).with_cap(8)
+    let mut wave = Array(charts::Point).with_cap(40)
+    let mut dots = Array(charts::Point).with_cap(8)
+    for i in 0..8 { push(&mut up, charts::Point(x = f64(i), y = f64(i) * 1.5)) }
+    for i in 0..40 { push(&mut wave, charts::Point(x = f64(i) * 0.175, y = 5.0 + (4.0 * sin(f64(i) * 0.4)))) }
+    for i in 0..5 { push(&mut dots, charts::Point(x = f64(i) + 1.5, y = 11.0 - f64(i))) }
+    let data = [
+        charts::Dataset(name = "rise", points = up, color = tui::YELLOW, kind = charts::Kind.Line),
+        charts::Dataset(name = "wave", points = wave, color = tui::CYAN, kind = charts::Kind.Line),
+        charts::Dataset(name = "dots", points = dots, color = tui::RED, kind = charts::Kind.Scatter),
+    ]
+    let mut x = charts::axis(0.0, 7.0)
+    set x.title = "time (s)"
+    let mut y = charts::axis(0.0, 12.0)
+    set y.title = "load"
+    set y.labels = ["0", "4", "8", "12"]
+    charts::line_chart(&mut f, tui::Rect(x = 0, y = 0, w = 44, h = 14), data, &x, &y)
+    tui::show(&mut f)
+    show(&t, "line chart")
+    // no titles, no names, a plot too small to draw
+    let mut g = tui::frame(&mut t)
+    let plain = [charts::Dataset(name = "", points = up, color = tui::DEFAULT, kind = charts::Kind.Scatter)]
+    charts::line_chart(
+        &mut g,
+        tui::Rect(x = 0, y = 0, w = 20, h = 6),
+        plain,
+        &charts::axis(0.0, 7.0),
+        &charts::axis(0.0, 10.5),
+    )
+    charts::line_chart(
+        &mut g,
+        tui::Rect(x = 24, y = 0, w = 6, h = 3),
+        plain,
+        &charts::axis(0.0, 7.0),
+        &charts::axis(0.0, 10.5),
+    )
+    tui::show(&mut g)
+    show(&t, "plain chart")
+    tui::close(own t)
+}
+
+fn at(y: int, w: int) -> tui::Rect { return tui::Rect(x = 0, y = y, w = w, h = 1) }
+
+fn gauges() {
+    let own t = tui::headless(30, 5)
+    let mut f = tui::frame(&mut t)
+    charts::line_gauge(&mut f, at(0, 30), 0.0, label = "disk")
+    charts::line_gauge(&mut f, at(1, 30), 0.42, label = "cpu 42%")
+    charts::line_gauge(&mut f, at(2, 30), 1.0)
+    charts::line_gauge(&mut f, at(3, 10), 0.5, label = "a longer label")
+    tui::show(&mut f)
+    show(&t, "line gauge")
+    tui::close(own t)
+}
+
+fn main() {
+    canvas()
+    bars()
+    groups()
+    lines()
+    gauges()
+}
