@@ -1149,32 +1149,52 @@ static void path_assign(u32 p, u32 tok) {
 	for (u32 q = paths.v[p].parent; q != NONE; q = paths.v[q].parent) setbit(q, 0);
 }
 
-/* after "x not consumed": the functions that take x's type as an own parameter */
-static void list_consumers(TypeId t, u32 tok) {
-	char buf[1024]; size_t l = 0; int shown = 0, more = 0;
-	buf[0] = 0;
+/* the functions that take t as an own parameter, into buf: those this module can call (sees[mod] 2 for
+   its own, 1 for pub ones), or with hidden, the pub ones of modules it does not import */
+static int add_consumers(TypeId t, const u8 *sees, int hidden, char *buf, size_t *l, size_t cap, int *more) {
+	int shown = 0;
 	for (u32 s = 0; s < sigs.n; s++) {
 		Sig *sg = &sigs.v[s];
 		if (sg->decl == NONE || decls.v[sg->decl].kind != D_FN || (decls.v[sg->decl].flags & DF_INSTANCE)) continue;
+		u32 dm = decls.v[sg->decl].mod;
+		int pub = (decls.v[sg->decl].flags & DF_PUB) != 0;
+		if (hidden ? sees[dm] || !pub : !sees[dm] || (sees[dm] == 1 && !pub)) continue;
 		for (u32 i = 0; i < sg->np; i++) {
 			SigParam *sp = &sparams.v[sg->pstart + i];
 			if (sp->type != t || !sp->own) continue;
 			if (shown < 6) {
-				const char *mn = decls.v[sg->decl].mod != cur_mod ? str_of(mods.v[decls.v[sg->decl].mod].name) : NULL;
-				l += (size_t)snprintf(buf + l, sizeof buf - l, "%s%s%s%s(own %s)", shown ? ", " : "", mn ? mn : "", mn ? "::" : "",
+				const char *mn = dm == cur_mod ? NULL : hidden ? str_of(mods.v[dm].name) : mod_shown(dm);
+				*l += (size_t)snprintf(buf + *l, cap - *l, "%s%s%s%s(own %s)", shown ? ", " : "", mn ? mn : "", mn ? "::" : "",
 					str_of(decls.v[sg->decl].name), str_of(sp->name));
 				shown++;
-			} else more++;
+			} else (*more)++;
 			break;
 		}
 	}
+	return shown;
+}
+
+/* after "x not consumed": the functions that take x's type as an own parameter */
+static void list_consumers(TypeId t, u32 tok) {
+	char buf[1024]; size_t l = 0; int more = 0;
+	buf[0] = 0;
+	u8 *sees = xcalloc(mods.n);
+	sees[cur_mod] = 2;
+	for (u32 d = 0; d < decls.n; d++)
+		if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod && decls.v[d].aux < mods.n) sees[decls.v[d].aux] = 1;
+	u32 pre[] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
+	for (u32 i = 0; i < 5; i++) if (pre[i] < mods.n && !sees[pre[i]]) sees[pre[i]] = 1;
+	int shown = add_consumers(t, sees, 0, buf, &l, sizeof buf, &more);
 	int k = types.v[t].kind;
 	if (k == TY_ARRAY && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
 	if (k == TY_RESULT || k == TY_OPT) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sif let x = own ... or orelse", shown++ ? ", " : "");
 	if (k == TY_THREAD) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sthread::join(own ...)", shown++ ? ", " : "");
+	int hidden = 0;
+	if (!shown) shown = hidden = add_consumers(t, sees, 1, buf, &l, sizeof buf, &more);
+	free(sees);
 	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str(t)); return; }
-	if (more) snprintf(buf + l, sizeof buf - l, ", and %d more", more);
-	note_at(tok, "%s is consumed by: %s", type_str(t), buf);
+	if (more) l += (size_t)snprintf(buf + l, sizeof buf - l, ", and %d more", more);
+	note_at(tok, "%s is consumed by: %s%s", type_str(t), buf, hidden ? ", in a module not imported here" : "");
 }
 
 /* own bindings of the scopes from `mark` up must be consumed */
