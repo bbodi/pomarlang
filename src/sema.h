@@ -73,6 +73,7 @@ TypeId type_opt(TypeId t);
 TypeId type_result(TypeId ok, TypeId err);
 TypeId type_new(int kind, StrId name);
 void type_layout(TypeId t, u32 tok);
+extern int type_cycle;   /* a type contains itself by value: a walk over its fields would not end */
 const char *type_str(TypeId t);
 int type_is_int(TypeId t);
 int type_is_float(TypeId t);
@@ -196,6 +197,7 @@ void sema_tables_grow(void);
 
 /* the program */
 extern u32 main_decl;
+extern int check_need_main;   /* the main module must have fn main: not for the library */
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */

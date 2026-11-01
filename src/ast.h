@@ -99,6 +99,9 @@ extern int parsed_use;   /* some file has a use: without one, the checker never 
    instantiation can parse them again into fresh nodes */
 int generic_params(u32 decl_node, u32 *rec, u32 *first_tok);
 u32 reparse_decl(u32 first_tok);
+extern int parse_no_embed;
+void parse_marks(u32 *nn, u32 *ne, u32 *ng);
+void parse_truncate(u32 nn, u32 ne, u32 ng);
 
 #define NK(n) (nodes.v[n].kind)
 #define NA(n) (nodes.v[n].a)

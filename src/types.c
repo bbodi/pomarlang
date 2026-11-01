@@ -8,6 +8,7 @@ VecDecl decls;
 VecSigParam sparams;
 VecSig sigs;
 TypeId T_SOURCELOC;
+int type_cycle;
 
 static u32 *ttab; static u32 ttab_cap, ttab_n;
 
@@ -221,7 +222,7 @@ void type_layout(TypeId id, u32 tok) {
 	Type *t = &types.v[id];
 	if (t->flags & TF_DONE) return;
 	if (t->flags & TF_BUSY) {
-		if (t->kind == TY_STRUCT || t->kind == TY_UNION) error_at(tok, "%s contains itself by value", type_str(id));
+		if (t->kind == TY_STRUCT || t->kind == TY_UNION) { error_at(tok, "%s contains itself by value", type_str(id)); type_cycle = 1; }
 		return;
 	}
 	t->flags |= TF_BUSY;
@@ -396,7 +397,7 @@ const char *type_str(TypeId id) {
 void types_reset(void) {
 	types.n = 0; tfields.n = 0; decls.n = 0; sparams.n = 0; sigs.n = 0;
 	if (ttab) memset(ttab, 0xff, ttab_cap * sizeof *ttab);
-	ttab_n = 0;
+	ttab_n = 0; type_cycle = 0;
 	array_decl = slice_decl = map_decl = string_decl = pool_decl = handle_decl = thread_decl = channel_decl = NONE;
 	types_init();
 }

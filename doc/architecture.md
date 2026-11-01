@@ -339,6 +339,7 @@ large arrays, not millions of small objects.
 src/
   main.c        driver, link step
   load.c        file loading: a module's files, imports, the prelude, #build values
+  api.c         the front end as a library, for an editor (section 16)
   str.c         interner
   lex.c         tokens, newline rule
   parse.c       recursive descent, post-order nodes
@@ -466,3 +467,30 @@ The first implementation follows this plan with these differences:
 - `web::run(frame)` is the one `#builtin` of `std/web.pmr` (`BI_WEB_RUN`). It carries a real signature,
   `run(frame: *fn(f64) -> bool)`, checked like `join`'s, and gen passes the pointer's value to
   `rt_web_run`. Programs that do not import `std/web` never reach it.
+
+## 16. The compiler as a library
+
+`src/api.c` makes the front end (lex, parse, check, fmt; no gen, no tinygen) a library for a language
+server. `tools/pomarc/pomarc.pmr` binds it for pomarlang: its `#c_source` lines compile the C files
+into the program that imports it. `make lib` builds `build/libpomarc.a` for C.
+
+- **One session, the global tables.** `pc_load` resets every pass (`*_reset`: lengths to zero, memory
+  kept, the interner kept) and loads again; `pc_check` checks. There is no context struct: the hot
+  paths keep their direct table reads. `POMAR_CHECK_TWICE=1 pomar check` runs the front end twice in
+  one process and compares the tables, which is how `test/check_twice.sh` proves the reset complete.
+- **Errors are data.** With `diag_collect` set, `error_at` appends a `Diag` (file, byte offset, token
+  length, message) instead of printing, and too many errors jump to `diag_bail` instead of exiting.
+  `load_lenient` makes a missing module an error and an empty module.
+- **Broken code checks.** The CLI stops after a syntax error; the library checks anyway, so an
+  editor gets types while the text is half typed. `test/lib_fuzz.sh` cuts and damages every test,
+  example and std file and checks each version without a crash.
+- **Overlays.** `pc_overlay` gives a path the text of an unsaved buffer; `read_file` reads it first.
+- **Queries.** After a check, a per-token index of nodes answers "what is at this offset";
+  `node_ref`, `node_type`, the call a callee belongs to, and `builtin_decl_of_call` answer what it
+  stands for. A generic body is checked per instance on the same tokens, so its names answer with
+  the first instance's types. References compare the declaring token, so a generic's instances and a
+  local seen again in an inline expansion count as one. The locals in scope at a place come from the
+  tokens: a `let` lasts to the end of its block, a block's parameters to the end of the block, other
+  bindings to the end of the first block after them. Doc comments are the `//` lines above a
+  declaration.
+- **Positions** are byte offsets; the language server turns them into lines and UTF-16 columns.

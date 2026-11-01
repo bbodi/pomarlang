@@ -21,6 +21,13 @@ build/pomar_asan: $(SRC) src/*.h build/tinygen.o
 	@mkdir -p build
 	$(CC) $(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I$(TINYGEN)/include $(SRC) build/tinygen.o -lpthread -o $@.tmp && mv $@.tmp $@
 
+# the compiler's front end as a library, for an editor (src/api.c); a pomarlang program uses tools/pomarc instead
+LIBSRC = src/util.c src/lex.c src/parse.c src/types.c src/check.c src/load.c src/fmt.c src/api.c
+build/libpomarc.a: $(LIBSRC) src/*.h
+	@mkdir -p build/lib
+	cd build/lib && $(CC) $(CFLAGS) -c $(addprefix ../../,$(LIBSRC))
+	ar rcs $@ $(addprefix build/lib/,$(notdir $(LIBSRC:.c=.o)))
+
 build/rt.o: rt/rt.c
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -g -fno-omit-frame-pointer -D_GNU_SOURCE -c rt/rt.c -o $@.tmp && mv $@.tmp $@
@@ -40,4 +47,6 @@ test: all
 clean:
 	rm -rf build
 
-.PHONY: all test clean wasm asan
+lib: build/libpomarc.a
+
+.PHONY: all test clean wasm asan lib

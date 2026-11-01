@@ -5,6 +5,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
+int check_need_main = 1;
 int test_build;
 VecU32 test_decls;   /* the test_ fns of the _test files, in source order */
 u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelude_string_mod = NONE, prelude_core_mod = NONE;
@@ -1478,8 +1479,10 @@ static int value_depth(u32 n) {
 		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && node_type[n] != T_BAD_ID && types.v[node_type[n]].kind == TY_STRUCT) {
 			TypeId t = node_type[n];
 			int d = 0;
+			if (node_aux[n] == NONE) return 0;   /* the arguments did not check */
 			for (u32 i = 0; i < types.v[t].count; i++) {
 				if (!(types.v[tfields.v[types.v[t].fields + i].type].flags & TF_HOLDS_MEM)) continue;
+				if (extra.v[node_aux[n] + i] == NONE) continue;   /* a field left out, after its error */
 				int fd = value_depth(extra.v[node_aux[n] + i]);
 				if (fd > d) d = fd;
 			}
@@ -1536,6 +1539,7 @@ static u32 place_local_root(u32 n) {
 /* does a value of this type hold a raw pointer? Str, Array, String and Map point
    into arenas only, so a call can hand back a stack address only through a *T */
 static int type_has_ptr(TypeId t) {
+	if (type_cycle) return 0;   /* a type that contains itself has no end to walk; the program has its error */
 	Type *ty = &types.v[t];
 	switch (ty->kind) {
 	case TY_PTR: case TY_THREAD: return 1;   /* a thread holds its argument */
@@ -5151,6 +5155,7 @@ static void reset_fn_state(void) {
 }
 
 static void check_fn(u32 d) {
+	if (extra.v[NA(decls.v[d].node) + 3] == NONE) return;   /* no body: a #builtin fn cut short, after its parse error */
 	/* decls grows while locals are declared: never keep a Decl pointer across that */
 	cur_mod = decls.v[d].mod;
 	fsig_id = decls.v[d].aux;
@@ -5531,7 +5536,7 @@ void check_program(void) {
 		free(seen); free(stack.v);
 	}
 	if (getenv("POMAR_DECL_MAP")) print_decl_map();
-	if (test_build) return;   /* the test entry replaces main */
+	if (test_build || !check_need_main) return;   /* the test entry replaces main; the library checks any file */
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];

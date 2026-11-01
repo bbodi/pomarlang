@@ -1042,3 +1042,6 @@ void parse_reset(void) {
 	nodes.n = 0; extra.n = 0; scratch.n = 0; generics.n = 0;
 	P = 0; mod_id = 0; no_fill_args = 0; builtin_sig = 0; parse_no_embed = 0; parsed_use = 0;
 }
+/* the library formats a buffer between queries: what it parses is taken back off */
+void parse_marks(u32 *nn, u32 *ne, u32 *ng) { *nn = nodes.n; *ne = extra.n; *ng = generics.n; }
+void parse_truncate(u32 nn, u32 ne, u32 ng) { nodes.n = nn; extra.n = ne; generics.n = ng; parse_no_embed = 0; }

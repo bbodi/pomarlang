@@ -248,6 +248,53 @@ static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 }
 
 /* compile every #c_source in parallel; appends the objects to objs */
+/* The headers a C file includes with "...", found beside the file or in its include folders, hashed
+   into h with the ones they include: a cached object is stale when a header changes. Each header's
+   hash is kept for the build, so a library of many files reads its headers once. */
+typedef struct { char *path; u64 h; } HeaderHash;
+static VEC(HeaderHash) header_hashes;
+static u64 hash_includes(const char *src, u32 len, const char *fdir, char **idirs, int nid, u64 h, int depth) {
+	if (depth > 16) return h;
+	for (u32 i = 0; i < len;) {
+		u32 e = i;
+		while (e < len && src[e] != '\n') e++;
+		u32 k = i;
+		while (k < e && (src[k] == ' ' || src[k] == '\t')) k++;
+		if (k < e && src[k] == '#') {
+			k++;
+			while (k < e && (src[k] == ' ' || src[k] == '\t')) k++;
+			if (e - k > 7 && !memcmp(src + k, "include", 7)) {
+				k += 7;
+				while (k < e && (src[k] == ' ' || src[k] == '\t')) k++;
+				u32 q = k + 1;
+				while (q < e && src[q] != '"') q++;
+				if (k < e && src[k] == '"' && q < e) {
+					for (int di = -1; di < nid; di++) {
+						char path[PATH_MAX];
+						snprintf(path, sizeof path, "%s/%.*s", di < 0 ? fdir : idirs[di], (int)(q - k - 1), src + k + 1);
+						norm_path(path);
+						u32 j = 0;
+						while (j < header_hashes.n && strcmp(header_hashes.v[j].path, path)) j++;
+						if (j < header_hashes.n) { h = fnv64(&header_hashes.v[j].h, 8, h); break; }
+						u32 n; char *t = read_file(path, &n);
+						if (!t) continue;
+						HeaderHash hh = {xstrdup(path), 0};
+						vpush(header_hashes, hh);   /* a header that includes itself stops here */
+						char *d = dir_of(path);
+						u64 x = hash_includes(t, n, d, idirs, nid, fnv64(t, n, 1469598103934665603ull), depth + 1);
+						free(d); free(t);
+						header_hashes.v[j].h = x;
+						h = fnv64(&x, 8, h);
+						break;
+					}
+				}
+			}
+		}
+		i = e + 1;
+	}
+	return h;
+}
+
 static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, size_t cap) {
 	char cache[PATH_MAX]; c_cache_dir(cache, sizeof cache);
 	char *cmds[256]; int ncmd = 0;
@@ -259,12 +306,16 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 			if (NK(d) != N_LIBRARY || NX(d) != 2) continue;
 			const char *only = NULL;
 			char flags[4096] = "";
+			char *idirs[32]; int nid = 0;
 			u32 rec = NB(d), n = extra.v[rec];
 			for (u32 k = 0; k < n; k++) {
 				const char *key = str_of(extra.v[rec + 1 + 2 * k]), *val = str_of(extra.v[rec + 2 + 2 * k]);
 				size_t l = strlen(flags);
 				if (!strcmp(key, "only")) only = val;
-				else if (!strcmp(key, "include")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /I%s/%s" : " -I%s/%s", mdir, val);
+				else if (!strcmp(key, "include")) {
+					snprintf(flags + l, sizeof flags - l, tc->msvc ? " /I%s/%s" : " -I%s/%s", mdir, val);
+					if (nid < 32) idirs[nid++] = xfmt("%s/%s", mdir, val);
+				}
 				else if (!strcmp(key, "define")) snprintf(flags + l, sizeof flags - l, tc->msvc ? " /D%s" : " -D%s", val);
 			}
 			if (only && strcmp(only, target_os)) continue;
@@ -280,7 +331,9 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				u64 h = fnv64(src, len, 1469598103934665603ull);
 				h = fnv64(flags, strlen(flags), h); h = fnv64(tc->cc, strlen(tc->cc), h); h = fnv64(mode, strlen(mode), h);
 				h = fnv64(g.gl_pathv[f], strlen(g.gl_pathv[f]), h);
-				free(src);
+				char *fdir = dir_of(g.gl_pathv[f]);
+				h = hash_includes(src, len, fdir, idirs, nid, h, 0);
+				free(fdir); free(src);
 				char obj[PATH_MAX];
 				snprintf(obj, sizeof obj, "%s/%016llx.o", cache, (unsigned long long)h);
 				size_t l = strlen(objs);
@@ -298,6 +351,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				if (ncmd < 256) cmds[ncmd++] = xstrdup(cmd);
 			}
 			globfree(&g);
+			for (int k = 0; k < nid; k++) free(idirs[k]);
 		}
 		free(mdir);
 	}

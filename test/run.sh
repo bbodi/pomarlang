@@ -135,6 +135,13 @@ tr=$(tail -n 1 "$tmp/twice.out")
 tp=${tr%% passed*}
 tf=${tr#*, }; tf=${tf%% failed*}
 case "$tp$tf" in *[!0-9]*|"") echo "FAIL test/check_twice.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+tp)); fail=$((fail+tf)) ;; esac
+# the library on broken code: cut and damaged versions of every file load and check without a crash
+sh test/lib_fuzz.sh > "$tmp/fuzz.out" 2>&1
+sed '$d' "$tmp/fuzz.out"
+zr=$(tail -n 1 "$tmp/fuzz.out")
+zp=${zr%% passed*}
+zf=${zr#*, }; zf=${zf%% failed*}
+case "$zp$zf" in *[!0-9]*|"") echo "FAIL test/lib_fuzz.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+zp)); fail=$((fail+zf)) ;; esac
 # release builds (wrapping, truncation): test/release.sh prints its own "N passed, M failed" last
 sh test/release.sh > "$tmp/release.out" 2>&1
 sed '$d' "$tmp/release.out"

@@ -48,6 +48,7 @@ build/pomar fmt .                               # format every .pmr under the fo
 - `doc/guide.md`: the language as implemented, as a cheat sheet.
 - `doc/spec/`: the design, chapter by chapter, with the reasons.
 - `doc/architecture.md`: how the compiler is put together.
+- `tools/pomarc/pomarc.pmr`: the compiler's front end as a library, for a language server in pomarlang.
 
 ## Examples
 

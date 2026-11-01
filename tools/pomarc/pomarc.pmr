@@ -1,0 +1,229 @@
+// The compiler's front end as a library, for a language server written in pomarlang: load a program,
+// check it, then ask about a place in a file. One program at a time: load starts over.
+//
+// Positions are byte offsets into a file's text; a file is an index below file_count(). Node, decl and
+// type ids are ints, -1 for none, and stay valid until the next load. A Str this module returns is a
+// view of the compiler's memory: names, paths, texts and messages last until the next load; built
+// text (doc, signature, type_str, fmt) lasts until four more have been built, so copy what you keep.
+// src/api.c is the C side and says more about each call.
+#c_source("../../src/util.c")
+#c_source("../../src/lex.c")
+#c_source("../../src/parse.c")
+#c_source("../../src/types.c")
+#c_source("../../src/check.c")
+#c_source("../../src/load.c")
+#c_source("../../src/fmt.c")
+#c_source("../../src/api.c")
+
+pub struct Span { pub file: int, pub off: int, pub len: int }
+pub struct Diag { pub file: int, pub off: int, pub len: int, pub kind: int }   // kind: ERROR or NOTE
+
+pub static ERROR = 0
+pub static NOTE  = 1
+
+// what decl_kind returns
+pub static D_FN         = 0
+pub static D_EXTERN     = 1
+pub static D_TYPE       = 2
+pub static D_STATIC     = 3
+pub static D_IMPORT     = 4
+pub static D_LOCAL      = 5
+pub static D_PARAM      = 6
+pub static D_BLOCKPARAM = 7
+
+// decl_flags bits
+pub static DF_PUB      = 1
+pub static DF_MUT      = 2
+pub static DF_GENERIC  = 256
+pub static DF_INSTANCE = 512
+
+struct CStr { ptr: *u8, len: int }
+
+fn text(s: CStr) -> Str {
+    if s.len <= 0 then return ""
+    return #unsafe Str.from_ptr(s.ptr, s.len)
+}
+
+#link("pc_set_std_dir") extern fn c_set_std_dir(p: *u8, n: int)
+#link("pc_set_vendor_dir") extern fn c_set_vendor_dir(p: *u8, n: int)
+#link("pc_set_os") extern fn c_set_os(p: *u8, n: int)
+#link("pc_set_test") extern fn c_set_test(on: int)
+#link("pc_overlay") extern fn c_overlay(path: *u8, pn: int, text: *u8, tn: int)
+#link("pc_overlay_drop") extern fn c_overlay_drop(path: *u8, pn: int)
+#link("pc_load") extern fn c_load(root: *u8, n: int) -> int
+#link("pc_check") extern fn c_check() -> int
+#link("pc_file_count") extern fn c_file_count() -> int
+#link("pc_file_path") extern fn c_file_path(f: int) -> CStr
+#link("pc_file_text") extern fn c_file_text(f: int) -> CStr
+#link("pc_file_module") extern fn c_file_module(f: int) -> int
+#link("pc_file_find") extern fn c_file_find(p: *u8, n: int) -> int
+#link("pc_module_name") extern fn c_module_name(m: int) -> CStr
+#link("pc_diag_count") extern fn c_diag_count() -> int
+#link("pc_diag") extern fn c_diag(i: int) -> Diag
+#link("pc_diag_msg") extern fn c_diag_msg(i: int) -> CStr
+#link("pc_node_at") extern fn c_node_at(f: int, off: int) -> int
+#link("pc_token_at") extern fn c_token_at(f: int, off: int) -> Span
+#link("pc_node_kind") extern fn c_node_kind(n: int) -> int
+#link("pc_node_span") extern fn c_node_span(n: int) -> Span
+#link("pc_node_type") extern fn c_node_type(n: int) -> int
+#link("pc_node_decl") extern fn c_node_decl(n: int) -> int
+#link("pc_node_def") extern fn c_node_def(n: int) -> Span
+#link("pc_decl_at") extern fn c_decl_at(f: int, off: int) -> int
+#link("pc_type_str") extern fn c_type_str(t: int) -> CStr
+#link("pc_type_kind") extern fn c_type_kind(t: int) -> int
+#link("pc_type_decl") extern fn c_type_decl(t: int) -> int
+#link("pc_type_inner") extern fn c_type_inner(t: int) -> int
+#link("pc_type_field_count") extern fn c_type_field_count(t: int) -> int
+#link("pc_type_field_name") extern fn c_type_field_name(t: int, i: int) -> CStr
+#link("pc_type_field_type") extern fn c_type_field_type(t: int, i: int) -> int
+#link("pc_type_field_span") extern fn c_type_field_span(t: int, i: int) -> Span
+#link("pc_type_field_private") extern fn c_type_field_private(t: int, i: int) -> int
+#link("pc_decl_count") extern fn c_decl_count() -> int
+#link("pc_decl_kind") extern fn c_decl_kind(d: int) -> int
+#link("pc_decl_flags") extern fn c_decl_flags(d: int) -> int
+#link("pc_decl_name") extern fn c_decl_name(d: int) -> CStr
+#link("pc_decl_module") extern fn c_decl_module(d: int) -> int
+#link("pc_decl_span") extern fn c_decl_span(d: int) -> Span
+#link("pc_decl_type") extern fn c_decl_type(d: int) -> int
+#link("pc_decl_import") extern fn c_decl_import(d: int) -> int
+#link("pc_decl_param_count") extern fn c_decl_param_count(d: int) -> int
+#link("pc_decl_param_name") extern fn c_decl_param_name(d: int, i: int) -> CStr
+#link("pc_decl_param_type") extern fn c_decl_param_type(d: int, i: int) -> int
+#link("pc_decl_ret") extern fn c_decl_ret(d: int) -> int
+#link("pc_decl_doc") extern fn c_decl_doc(d: int) -> CStr
+#link("pc_doc_above") extern fn c_doc_above(f: int, off: int) -> CStr
+#link("pc_decl_signature") extern fn c_decl_signature(d: int) -> CStr
+#link("pc_found_count") extern fn c_found_count() -> int
+#link("pc_found") extern fn c_found(i: int) -> int
+#link("pc_module_decls") extern fn c_module_decls(m: int) -> int
+#link("pc_prelude_modules") extern fn c_prelude_modules() -> int
+#link("pc_refs") extern fn c_refs(d: int) -> int
+#link("pc_tok_span") extern fn c_tok_span(t: int) -> Span
+#link("pc_scope") extern fn c_scope(f: int, off: int) -> int
+#link("pc_members") extern fn c_members(t: int, f: int) -> int
+#link("pc_fmt") extern fn c_fmt(src: *u8, n: int) -> CStr
+
+// ---- the program ----
+
+// the std folder (and vendor beside it), before the first load
+pub fn set_std_dir(dir: Str) { #unsafe c_set_std_dir(dir.ptr(), dir.len()) }
+pub fn set_vendor_dir(dir: Str) { #unsafe c_set_vendor_dir(dir.ptr(), dir.len()) }
+// linux, macos, windows or wasm: which OS files of a module load
+pub fn set_os(os: Str) { #unsafe c_set_os(os.ptr(), os.len()) }
+// a test build: _test files join their modules
+pub fn set_test(on: bool) { #unsafe c_set_test(if on then 1 else 0) }
+// text that stands for the file at path, an editor's unsaved buffer, until dropped
+pub fn overlay(path: Str, text: Str) { #unsafe c_overlay(path.ptr(), path.len(), text.ptr(), text.len()) }
+pub fn overlay_drop(path: Str) { #unsafe c_overlay_drop(path.ptr(), path.len()) }
+// lexes and parses the module of root and all it imports; the number of errors. A missing module
+// is an error and an empty module, so the rest still checks.
+pub fn load(root: Str) -> int { return #unsafe c_load(root.ptr(), root.len()) }
+// checks what load loaded, syntax errors and all; the number of errors
+pub fn check() -> int { return #unsafe c_check() }
+
+// ---- files and diagnostics ----
+
+pub fn file_count() -> int { return #unsafe c_file_count() }
+pub fn file_path(f: int) -> Str { return text(#unsafe c_file_path(f)) }
+pub fn file_text(f: int) -> Str { return text(#unsafe c_file_text(f)) }
+// the module a file belongs to: the index of its first file
+pub fn file_module(f: int) -> int { return #unsafe c_file_module(f) }
+pub fn file_find(path: Str) -> int { return #unsafe c_file_find(path.ptr(), path.len()) }
+pub fn module_name(m: int) -> Str { return text(#unsafe c_module_name(m)) }
+pub fn diag_count() -> int { return #unsafe c_diag_count() }
+// file is -1 for a diagnostic with no place
+pub fn diag(i: int) -> Diag { return #unsafe c_diag(i) }
+pub fn diag_msg(i: int) -> Str { return text(#unsafe c_diag_msg(i)) }
+
+// ---- a place in a file ----
+
+// the node at off: the one on that token that resolves to the most
+pub fn node_at(f: int, off: int) -> int { return #unsafe c_node_at(f, off) }
+pub fn token_at(f: int, off: int) -> Span { return #unsafe c_token_at(f, off) }
+// the declaration the name at off stands for: a declaration's own name, a use, a module qualifier, a type
+pub fn decl_at(f: int, off: int) -> int { return #unsafe c_decl_at(f, off) }
+pub fn node_kind(n: int) -> int { return #unsafe c_node_kind(n) }
+pub fn node_span(n: int) -> Span { return #unsafe c_node_span(n) }
+pub fn node_type(n: int) -> int { return #unsafe c_node_type(n) }
+pub fn node_decl(n: int) -> int { return #unsafe c_node_decl(n) }
+// where the node's declaration or field is defined; file -1 for nowhere
+pub fn node_def(n: int) -> Span { return #unsafe c_node_def(n) }
+
+// ---- types ----
+
+pub fn type_str(t: int) -> Str { return text(#unsafe c_type_str(t)) }
+pub fn type_kind(t: int) -> int { return #unsafe c_type_kind(t) }
+pub fn type_decl(t: int) -> int { return #unsafe c_type_decl(t) }
+// a pointer's target, ?T's T, an array's element
+pub fn type_inner(t: int) -> int { return #unsafe c_type_inner(t) }
+// a struct's fields (through pointers), a union's variants
+pub fn type_field_count(t: int) -> int { return #unsafe c_type_field_count(t) }
+pub fn type_field_name(t: int, i: int) -> Str { return text(#unsafe c_type_field_name(t, i)) }
+pub fn type_field_type(t: int, i: int) -> int { return #unsafe c_type_field_type(t, i) }
+pub fn type_field_span(t: int, i: int) -> Span { return #unsafe c_type_field_span(t, i) }
+pub fn type_field_private(t: int, i: int) -> bool { return (#unsafe c_type_field_private(t, i)) != 0 }
+
+// ---- declarations ----
+
+pub fn decl_count() -> int { return #unsafe c_decl_count() }
+pub fn decl_kind(d: int) -> int { return #unsafe c_decl_kind(d) }
+pub fn decl_flags(d: int) -> int { return #unsafe c_decl_flags(d) }
+pub fn decl_name(d: int) -> Str { return text(#unsafe c_decl_name(d)) }
+pub fn decl_module(d: int) -> int { return #unsafe c_decl_module(d) }
+pub fn decl_span(d: int) -> Span { return #unsafe c_decl_span(d) }
+pub fn decl_type(d: int) -> int { return #unsafe c_decl_type(d) }
+// the module an import names
+pub fn decl_import(d: int) -> int { return #unsafe c_decl_import(d) }
+// a function's parameters and result; -1 params for a generic function
+pub fn decl_param_count(d: int) -> int { return #unsafe c_decl_param_count(d) }
+pub fn decl_param_name(d: int, i: int) -> Str { return text(#unsafe c_decl_param_name(d, i)) }
+pub fn decl_param_type(d: int, i: int) -> int { return #unsafe c_decl_param_type(d, i) }
+pub fn decl_ret(d: int) -> int { return #unsafe c_decl_ret(d) }
+// the // lines right above a declaration, or above the line of off
+pub fn decl_doc(d: int) -> Str { return text(#unsafe c_decl_doc(d)) }
+pub fn doc_above(f: int, off: int) -> Str { return text(#unsafe c_doc_above(f, off)) }
+// a function's or type's header as written, a local's name and type
+pub fn decl_signature(d: int) -> Str { return text(#unsafe c_decl_signature(d)) }
+
+// ---- lists: each fills an Array of ids ----
+
+fn found() -> Array(int) {
+    let n = #unsafe c_found_count()
+    let mut out = Array(int).with_cap(n)
+    for i in 0..n { push(&mut out, #unsafe c_found(i)) }
+    return out
+}
+// the declarations at the top of a module: functions, types, statics, imports
+pub fn module_decls(m: int) -> Array(int) {
+    #unsafe c_module_decls(m)
+    return found()
+}
+// the prelude modules, whose names every module sees
+pub fn prelude_modules() -> Array(int) {
+    #unsafe c_prelude_modules()
+    return found()
+}
+// every place that names d, its own name first, as spans
+pub fn refs(d: int) -> Array(Span) {
+    let n = #unsafe c_refs(d)
+    let mut out = Array(Span).with_cap(n)
+    for i in 0..n { push(&mut out, #unsafe c_tok_span(#unsafe c_found(i))) }
+    return out
+}
+// the locals and parameters visible at off, innermost first, one per name
+pub fn scope(f: int, off: int) -> Array(int) {
+    #unsafe c_scope(f, off)
+    return found()
+}
+// the functions t.name() can call from file f
+pub fn members(t: int, f: int) -> Array(int) {
+    #unsafe c_members(t, f)
+    return found()
+}
+
+// src as pomar fmt writes it; none when it does not parse
+pub fn fmt(src: Str) -> ?Str {
+    let r = #unsafe c_fmt(src.ptr(), src.len())
+    if r.len < 0 then return none
+    return text(r)
+}

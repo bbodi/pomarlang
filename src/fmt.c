@@ -1556,6 +1556,29 @@ static void fmt_dir(const char *dir) {
 	free(names.v);
 }
 
+/* The library (api.c): src formatted into *res, 0; 1 when it does not parse or cannot be formatted.
+   What it lexes and parses is taken back off, so a loaded program stays as it was. */
+int fmt_text(const char *src, u32 len, char **res, u32 *res_len) {
+	u32 ntoks = toks.n, nvals = tok_val.n, nnums = nums.n, nmods = mods.n, nerr = n_errors, ndiag = diags.n, nn, ne, ng;
+	parse_marks(&nn, &ne, &ng);
+	int collect = diag_collect, pu = parsed_use;
+	diag_collect = 0;
+	char *copy = xrealloc(NULL, (size_t)len + 1); memcpy(copy, src, len); copy[len] = 0;
+	*res = NULL;
+	int r = fmt_source("<buffer>", copy, len, res, res_len, 1);
+	for (u32 i = nmods; i < mods.n; i++) {
+		if (mods.v[i].src != *res) free(mods.v[i].src);
+		free(mods.v[i].path); free(mods.v[i].line_start);
+	}
+	mods.n = nmods; toks.n = ntoks; tok_val.n = nvals; nums.n = nnums;
+	parse_truncate(nn, ne, ng);
+	parsed_use = pu;
+	for (u32 i = ndiag; i < diags.n; i++) free(diags.v[i].msg);
+	diags.n = ndiag; n_errors = nerr; diag_collect = collect;
+	if (r && *res) { free(*res); *res = NULL; }
+	return r != 0;
+}
+
 int fmt_main(int argc, char **argv) {
 	int use_stdin = 0, npaths = 0;
 	for (int i = 0; i < argc; i++) {
