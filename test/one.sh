@@ -2,7 +2,7 @@
 # Runs one test: sh test/one.sh KIND PATH. Prints what went wrong, then a last line
 # "@@ pass|fail|skip PATH". run.sh and quick.sh both run their tests through here.
 #   ok FILE      test/ok/FILE.pmr builds, runs and prints its .out (see run.sh for .aborts, .skip)
-#   err FILE     the file fails to compile with every "// error: text" it lists
+#   err FILE     the file fails to compile with every "// error: text" it lists, and none of its "// no error: text"
 #   fmt FILE     pomar fmt formats the file to a fixed point
 #   fmtin FILE   pomar fmt formats x.input to x.pmr
 #   project DIR  pomar build DIR runs and prints DIR/expected.out
@@ -57,6 +57,11 @@ t_err() {
 	while IFS= read -r want; do
 		if ! grep -qF -- "$want" "$tmp/err.txt"; then echo "FAIL $f: missing error: $want"; sed 's/^/    /' "$tmp/err.txt" | head -10; bad=1; fi
 	done < "$tmp/want.txt"
+	# "// no error: text" lists a follow-on error the file must not get
+	grep -o '// no error: .*' "$f" | sed 's|// no error: ||' > "$tmp/not.txt"
+	while IFS= read -r not; do
+		if grep -qF -- "$not" "$tmp/err.txt"; then echo "FAIL $f: unwanted error: $not"; sed 's/^/    /' "$tmp/err.txt" | head -10; bad=1; fi
+	done < "$tmp/not.txt"
 	return $bad
 }
 

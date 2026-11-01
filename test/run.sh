@@ -147,9 +147,17 @@ if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); els
 { $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
 if cmp -s test/lint/api_sample.expected "$tmp/api.got"; then pass=$((pass+1)); else say "FAIL pomar api test/lint/api_sample"; diff test/lint/api_sample.expected "$tmp/api.got" | head; fail=$((fail+1)); fi
 for os in linux macos windows wasm; do
-	{ $POMAR api std --os $os; $POMAR api vendor --os $os; } | awk '/^    \(no doc\)/ { print prev } /^[^ ].*: \(no doc\)$/ { print } { prev = $0 }' | sort -u > "$tmp/nodoc.got"
+	{ $POMAR api std --os $os; $POMAR api vendor --os $os; } > "$tmp/api.$os"
+	awk '/^    \(no doc\)/ { print prev } /^[^ ].*: \(no doc\)$/ { print } { prev = $0 }' "$tmp/api.$os" | sort -u > "$tmp/nodoc.got"
 	if [ -s "$tmp/nodoc.got" ]; then say "FAIL pomar api: std or vendor names with no doc comment for $os"; head -20 "$tmp/nodoc.got"; fail=$((fail+1)); else pass=$((pass+1)); fi
+	# and a function that calls panic or assert says when, in a panics: line
+	awk '/panics: undocumented/ { print prev } { prev = $0 }' "$tmp/api.$os" | sort -u > "$tmp/nopanics.got"
+	if [ -s "$tmp/nopanics.got" ]; then say "FAIL pomar api: std or vendor functions that panic without a panics: line for $os"; head -20 "$tmp/nopanics.got"; fail=$((fail+1)); else pass=$((pass+1)); fi
 done
+# the guide is the part of the docs an agent keeps in its context: it has a line budget. Detail goes to
+# doc/std.md, the spec, or the doc comments pomar api shows
+guide_max=900
+if [ "$(wc -l < doc/guide.md)" -le $guide_max ]; then pass=$((pass+1)); else say "FAIL doc/guide.md is over $guide_max lines ($(wc -l < doc/guide.md)): move detail to doc/std.md or the doc comments"; fail=$((fail+1)); fi
 # pomar fmt: test/fmt/x.input formats to x.pmr, and every .pmr here formats (the result is checked
 # against the input's tokens and comments) to a fixed point
 begin "pomar fmt"

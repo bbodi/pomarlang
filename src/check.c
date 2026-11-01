@@ -12,6 +12,7 @@ u32 prelude_mod = NONE, prelude_array_mod = NONE, prelude_map_mod = NONE, prelud
 VecU32 fn_order;
 VecU32 spawn_types;
 VecU32 static_order;
+u8 *static_guard;
 
 void sema_tables_grow(void) {
 	if (tables_n >= nodes.n) return;
@@ -154,7 +155,7 @@ static u32 block_uses;        /* use statements met in the function being checke
 static u32 use_floor;         /* block uses below this locals index belong to the function an instantiation interrupted */
 #define COLD __attribute__((cold, noinline))
 static COLD int use_lookup(u32 mod, StrId name, u32 tok);
-enum { NEAR_VALUE, NEAR_FN, NEAR_TYPE };
+enum { NEAR_VALUE, NEAR_FN, NEAR_TYPE, NEAR_MODULE, NEAR_CTOR /* Type.f: a fn of the type's module only */ };
 static COLD const char *did_you_mean(StrId name, int kind, u32 mod);
 
 /* the module a qualifier names: an import alias of this module, else str, array, map, string
@@ -172,7 +173,7 @@ static u32 qual_module(u32 mod, StrId name) {
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
 	u32 m = qual_module(mod, name);
-	if (m == NONE) error_at(tok, "%s is not an imported module", str_of(name));
+	if (m == NONE) error_at(tok, "%s is not an imported module%s", str_of(name), did_you_mean(name, NEAR_MODULE, mod));
 	return m;
 }
 
@@ -1276,28 +1277,42 @@ static COLD int use_lookup(u32 mod, StrId name, u32 tok) {
 	return found;
 }
 
+/* "p: *mut Player", what a parameter needs to be written through: its type behind *mut, or the pointee's for a *T */
+static COLD const char *param_mut_hint(u32 d) {
+	static char buf[200];
+	TypeId t = decls.v[d].type;
+	if (t != NONE && types.v[t].kind == TY_PTR && !types.v[t].b) t = types.v[t].a;
+	snprintf(buf, sizeof buf, "%s: *mut %s", str_of(decls.v[d].name), t == NONE || t == T_BAD_ID ? "T" : type_str(t));
+	return buf;
+}
+
 /* "did you mean": the closest name in scope of the wanted kind, for an unknown-name error */
 typedef struct { const char *want; u32 wl, best; StrId pick; } Near;
 static u32 edit_dist(const char *a, u32 al, const char *b, u32 bl, u32 cap) {
-	u32 row[64];
+	u32 r0[64], r1[64], r2[64];   /* two rows back, the last row, this row */
 	if (al >= 64 || bl >= 64) return cap + 1;
-	for (u32 j = 0; j <= bl; j++) row[j] = j;
+	for (u32 j = 0; j <= bl; j++) r1[j] = j;
 	for (u32 i = 1; i <= al; i++) {
-		u32 diag = row[0], lo = row[0] = i;
+		u32 lo = r2[0] = i;
 		for (u32 j = 1; j <= bl; j++) {
-			u32 up = row[j], v = diag + (a[i - 1] != b[j - 1]);
-			if (up + 1 < v) v = up + 1;
-			if (row[j - 1] + 1 < v) v = row[j - 1] + 1;
-			row[j] = v; diag = up;
+			u32 v = r1[j - 1] + (a[i - 1] != b[j - 1]);
+			if (r1[j] + 1 < v) v = r1[j] + 1;
+			if (r2[j - 1] + 1 < v) v = r2[j - 1] + 1;
+			/* two letters swapped (hael, heal) count as one edit */
+			if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && r0[j - 2] + 1 < v) v = r0[j - 2] + 1;
+			r2[j] = v;
 			if (v < lo) lo = v;
 		}
 		if (lo > cap) return cap + 1;   /* the row's minimum only grows */
+		memcpy(r0, r1, (bl + 1) * sizeof *r0);
+		memcpy(r1, r2, (bl + 1) * sizeof *r1);
 	}
-	return row[bl];
+	return r1[bl];
 }
 static void near_try(Near *nr, StrId cand) {
 	if (cand == NONE || is_op_name(cand)) return;
 	const char *s = str_of(cand);
+	if (s[0] == '#') return;   /* not a name source can write */
 	u32 sl = (u32)strlen(s);
 	if (sl + 2 < nr->wl || nr->wl + 2 < sl) return;
 	u32 d = edit_dist(nr->want, nr->wl, s, sl, nr->best - 1);
@@ -1308,7 +1323,7 @@ static void near_mod(Near *nr, u32 mod, int kind, int pub_only) {
 		Decl *dd = &decls.v[d];
 		if (dd->mod != mod || (dd->flags & DF_INSTANCE) || (pub_only && !(dd->flags & DF_PUB))) continue;
 		int k = dd->kind;
-		if (kind == NEAR_TYPE ? k != D_TYPE : kind == NEAR_FN ? k != D_FN && k != D_EXTERN : k != D_FN && k != D_EXTERN && k != D_STATIC) continue;
+		if (kind == NEAR_TYPE ? k != D_TYPE : kind == NEAR_FN ? k != D_FN && k != D_EXTERN : kind == NEAR_MODULE ? k != D_IMPORT : kind == NEAR_CTOR ? k != D_FN : k != D_FN && k != D_EXTERN && k != D_STATIC) continue;
 		if (module_lookup(mod, dd->name) != (int)d) continue;   /* only the module's own top-level names */
 		near_try(nr, dd->name);
 	}
@@ -1323,12 +1338,16 @@ static COLD const char *did_you_mean(StrId name, int kind, u32 mod) {
 	nr.best = cap + 1;
 	if (kind == NEAR_VALUE && mod == cur_mod) for (u32 i = locals.n; i-- > 0;) if (locals.v[i].name != USE_NAME) near_try(&nr, locals.v[i].name);
 	near_mod(&nr, mod, kind, mod != cur_mod);
+	if (kind == NEAR_MODULE) {
+		StrId pm[] = {S_str, S_array, S_map, S_string, S_core};
+		for (u32 i = 0; i < sizeof pm / sizeof *pm; i++) near_try(&nr, pm[i]);
+	}
 	if (mod == cur_mod) {
-		if (prelude_string_mod < mods.n) near_mod(&nr, prelude_string_mod, kind, 1);
+		if (prelude_string_mod < mods.n && kind != NEAR_MODULE && kind != NEAR_CTOR) near_mod(&nr, prelude_string_mod, kind, 1);
 		if (kind == NEAR_TYPE) {
 			StrId bt[] = {S_Maybe, S_Str, S_String, S_Array, S_Slice, S_Map, S_Result, S_Nothing, S_Never, S_SourceLoc};
 			for (u32 i = 0; i < sizeof bt / sizeof *bt; i++) near_try(&nr, bt[i]);
-		} else for (int b = 1; b < BI_COUNT; b++) if (b != BI_MOVE_OUT) near_try(&nr, bi_ids[b]);
+		} else if (kind != NEAR_MODULE && kind != NEAR_CTOR) for (int b = 1; b < BI_WITH_CAP; b++) if (b != BI_MOVE_OUT) near_try(&nr, bi_ids[b]);
 		if (block_uses) for (u32 i = locals.n; i-- > use_floor;) {
 			if (locals.v[i].name != USE_NAME) continue;
 			Decl *u = &decls.v[locals.v[i].decl];
@@ -1829,6 +1848,17 @@ static int result_wrap(TypeId from, TypeId to) {
 	return convertible(from, t->a) ? 2 : 0;
 }
 
+/* an error type anywhere inside: *mut <error>, ?<error>; the error is already reported */
+static int type_has_bad(TypeId t) {
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_BAD: return 1;
+	case TY_PTR: case TY_ARRAY: case TY_OPT: case TY_SLICE: case TY_FIXED: return type_has_bad(ty->a);
+	case TY_MAP: case TY_RESULT: return type_has_bad(ty->a) || type_has_bad(ty->b);
+	default: return 0;
+	}
+}
+
 static int convertible(TypeId from, TypeId to) {
 	if (from == to) return 1;
 	Type *f = &types.v[from], *t = &types.v[to];
@@ -1841,7 +1871,7 @@ static int convertible(TypeId from, TypeId to) {
 	if (f->kind == TY_STRING && t->kind == TY_STR) return 1;
 	if (f->kind == TY_ARRAY && t->kind == TY_SLICE && f->a == t->a) return 1;   /* a fresh header over the same buffer */
 	if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && f->b && !t->b) return 1;
-	return 0;
+	return type_has_bad(from) || type_has_bad(to);   /* *mut <error>: reported already, no second error */
 }
 
 static int coerce(u32 n, TypeId from, TypeId to, u32 tok) {
@@ -2337,7 +2367,10 @@ static void gather_args(u32 n, u32 recv) {
 static void check_args_loose(u32 from, int skip_blocks) {
 	u32 n = call_nargs, *c = xrealloc(NULL, (n + 1) * sizeof *c);
 	memcpy(c, call_args, n * sizeof *c);
-	for (u32 i = from; i < n; i++) if (!skip_blocks || NK(c[i]) != N_BLOCKEXPR) check_expr(c[i], NONE);
+	for (u32 i = from; i < n; i++) {
+		u32 a = NK(c[i]) == N_NAMED ? NA(c[i]) : c[i];   /* x = v of a broken call: the value, not a second error */
+		if (!skip_blocks || NK(a) != N_BLOCKEXPR) check_expr(a, NONE);
+	}
 	free(c);
 }
 
@@ -3049,7 +3082,7 @@ static TypeId check_type_call(u32 n, TypeId exp, int mark) {
 	u32 tmod = decls.v[td].mod;
 	int fd = module_lookup(tmod, fname);
 	if (fd < 0 || decls.v[fd].kind != D_FN) {
-		error_at(NT(n), "%s has no function %s in %s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : mod_shown(tmod));
+		error_at(NT(n), "%s has no function %s in %s%s", str_of(first), str_of(fname), mods.v[tmod].name == NONE ? "its module" : mod_shown(tmod), did_you_mean(fname, NEAR_CTOR, tmod));
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	if (!visible((u32)fd, NT(n))) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
@@ -3278,7 +3311,9 @@ static TypeId check_call(u32 n, TypeId exp) {
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
-		error_at(NT(callee), "unknown function %s%s", str_of(name), did_you_mean(name, NEAR_FN, cur_mod));
+		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
+			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
+		else error_at(NT(callee), "unknown function %s%s", str_of(name), did_you_mean(name, NEAR_FN, cur_mod));
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
 	}
@@ -3299,7 +3334,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 		int d = module_lookup(m, NB(callee));
 		if (d >= 0 && decls.v[d].kind == D_STATIC && fnptr_decl(d)) { visible((u32)d, NT(callee)); return check_fnptr_call(n, callee, exp); }
 		if (d < 0 || (decls.v[d].kind != D_FN && decls.v[d].kind != D_EXTERN)) {
-			error_at(NT(callee), "%s has no function %s", str_of(NA(callee)), str_of(NB(callee)));
+			error_at(NT(callee), "%s has no function %s%s", str_of(NA(callee)), str_of(NB(callee)), did_you_mean(NB(callee), NEAR_FN, m));
 			return set_type(n, T_BAD_ID);
 		}
 		visible((u32)d, NT(callee));
@@ -4858,8 +4893,8 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		} else if (m && !writable(in)) {
 			/* an &mut the checker wrote for x[i] or for mut: say it as set does */
 			int made = (node_cfl[n] & C_USERIDX) != 0;
-			if (NK(in) == N_IDENT && decls.v[node_ref[in]].kind == D_PARAM) error_at(NT(n), made ? "%s is a parameter; parameters are read-only" : "cannot take &mut of %s: parameters are read-only", str_of(NA(in)));
-			else if (NK(in) == N_IDENT) error_at(NT(n), made ? "%s is not let mut" : "cannot take &mut of %s: it is not let mut", str_of(NA(in)));
+			if (NK(in) == N_IDENT && decls.v[node_ref[in]].kind == D_PARAM) error_at(NT(n), made ? "%s is a parameter; parameters are read-only: take %s" : "cannot take &mut of %s: parameters are read-only; take %s and pass it on", str_of(NA(in)), param_mut_hint(node_ref[in]));
+			else if (NK(in) == N_IDENT) error_at(NT(n), made ? "%s is not let mut: declare it let mut" : "cannot take &mut of %s: it is not let mut; declare it let mut", str_of(NA(in)));
 			else error_at(NT(n), made ? "read-only place" : "cannot take &mut of a read-only place");
 		}
 		if (NK(in) == N_IDENT && node_ref[in] != NONE && decls.v[node_ref[in]].kind == D_STATIC) {}
@@ -5060,9 +5095,9 @@ static void check_set(u32 n) {
 		if (root != NONE && root < decls.n) {
 			u32 d = root;
 			StrId nm = decls.v[d].name;
-			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(nm));
+			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only: copy it into a let mut, or take %s to write the caller's", str_of(nm), param_mut_hint(d));
 			else if (decls.v[d].kind == D_STATIC) error_at(NT(place), "%s is a global let, it does not change", str_of(nm));
-			else error_at(NT(place), "%s is not let mut", str_of(nm));
+			else error_at(NT(place), "%s is not let mut: declare it let mut", str_of(nm));
 		} else if (0) {
 			u32 d = node_ref[place];
 			if (decls.v[d].kind == D_PARAM) error_at(NT(place), "%s is a parameter; parameters are read-only", str_of(NA(place)));
@@ -5583,7 +5618,7 @@ static TypeId static_type(u32 d) {
 	u32 save_locals = locals.n, save_floor = use_floor;
 	use_floor = locals.n;   /* the interrupted function's block uses don't reach the initializer */
 	cur_mod = dd->mod; reach = 1; fsig = NULL; fret = T_NOTHING_ID;
-	u32 n = dd->node;
+	u32 n = dd->node, first = nodes.n;   /* the nodes checking it makes are its too (prune_fns) */
 	TypeId dt = NB(n) != NONE ? resolve_type(NB(n)) : NONE;
 	TypeId t = check_value(NA(n), dt, MV_MOVE);
 	dd = &decls.v[d];   /* checking the initializer may have grown decls */
@@ -5593,6 +5628,7 @@ static TypeId static_type(u32 d) {
 	cur_mod = save_mod; reach = save_reach; fsig = save_sig; fret = save_ret; locals.n = save_locals; use_floor = save_floor;
 	decls.v[d].type = dt;
 	decls.v[d].flags = (u16)((decls.v[d].flags & ~DF_BUSY) | DF_CHECKED);
+	if (nodes.n > first) push_span(d, first, nodes.n);
 	vpush(static_order, d);
 	return dt;
 }
@@ -5838,11 +5874,13 @@ void prune_fns(void) {
 			if (it >= nn || it < lo) continue;
 			while (fd < nd && (decls.v[fd].kind != D_FN || (decls.v[fd].flags & DF_INSTANCE) || decls.v[fd].node < it)) fd++;
 			if (fd < nd && decls.v[fd].node == it) ADD_IV(fd, lo, it + 1);
+			/* a global's initializer the same way: reached below, in init order */
+			if (NK(it) == N_STATIC && node_ref[it] < nd && decls.v[node_ref[it]].kind == D_STATIC) ADD_IV(node_ref[it], lo, it + 1);
 			lo = it + 1;
 		}
 		lo = root + 1;
 	}
-	/* instances, and the nodes checking each function made */
+	/* instances, and the nodes checking each function or initializer made */
 	for (u32 i = 0; i < fn_spans.n; i++) if (fn_spans.v[i].hi > fn_spans.v[i].lo && fn_spans.v[i].hi <= nn) ADD_IV(fn_spans.v[i].d, fn_spans.v[i].lo, fn_spans.v[i].hi);
 	#undef ADD_IV
 	u8 *live = xcalloc(nd + 1);
@@ -5852,6 +5890,36 @@ void prune_fns(void) {
 	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
 		if (node_cfl[k_] & C_BUILTIN) { if ((NK(k_) == N_CALL || NK(k_) == N_DOTCALL) && !(dead && dead[k_])) reach_print(k_, r_, live, &work); } \
 		else if (r_ < nd && !live[r_] && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
+	/* The initializers first, in init order (imports first, then the checker's order): a function is
+	   reached at the earliest point it can run. A global it reads that is initialised later is in
+	   danger, so a debug build checks its reads (static_guard). Modules sort by init order, globals by
+	   static_order within: a counting sort gives that order, and a global's place in it. */
+	free(static_guard); static_guard = xcalloc(nd + 1);
+	u32 ns = static_order.n;
+	if (ns) {
+	u32 *mpos = xcalloc(sizeof(u32) * (mods.n + 1)), *cnt = xcalloc(sizeof(u32) * (mods.n + 2)), *by_init = xcalloc(sizeof(u32) * (ns + 1)), *gpos = xcalloc(sizeof(u32) * (nd + 1));
+	for (u32 m = 0; m < module_init_order.n; m++) mpos[module_init_order.v[m]] = m;
+	for (u32 i = 0; i < ns; i++) cnt[mpos[decls.v[static_order.v[i]].mod] + 1]++;
+	for (u32 m = 0; m < mods.n; m++) cnt[m + 1] += cnt[m];
+	for (u32 i = 0; i < ns; i++) { u32 d = static_order.v[i]; by_init[cnt[mpos[decls.v[d].mod]]++] = d; }
+	for (u32 i = 0; i < ns; i++) gpos[by_init[i]] = i;
+	for (u32 i = 0; i < ns; i++) {
+		u32 d = by_init[i];
+		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
+			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k);
+		while (work.n) {
+			u32 f = work.v[--work.n];
+			for (u32 j = iv_head[f]; j; j = ivs.v[j - 1].next)
+				for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
+					u32 r = node_ref[k];
+					if ((NK(k) == N_IDENT || NK(k) == N_QUAL) && !(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && gpos[r] > i) static_guard[r] = 1;
+					REACH(k);
+				}
+		}
+	}
+	free(mpos); free(cnt); free(by_init); free(gpos);
+	}
+	/* then the rest: nodes outside any function or initializer, main and the tests */
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }

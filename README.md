@@ -59,7 +59,8 @@ with `panics:` and `cost:` lines last (doc/guide.md, Doc comments and pomar api)
 
 ## Read
 
-- `doc/guide.md`: the language as implemented, as a cheat sheet.
+- `doc/guide.md`: the language as implemented, as a cheat sheet; kept under 900 lines.
+- `doc/std.md`: the standard library and vendor, module by module, with their idioms.
 - `doc/spec/`: the design, chapter by chapter, with the reasons.
 - `doc/architecture.md`: how the compiler is put together.
 - `tools/pomarc/pomarc.pmr`: the compiler's front end as a library, for a language server in pomarlang.

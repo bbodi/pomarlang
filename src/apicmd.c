@@ -135,6 +135,91 @@ static void signature(u32 n, Buf *out) {
 	bstr(out, " }");
 }
 
+/* the struct and union names declared in the module shown */
+static StrId mod_types[256];
+static u32 mod_types_n;
+static int is_mod_type(const char *name, size_t n) {
+	for (u32 i = 0; i < mod_types_n; i++) { const char *t = str_of(mod_types[i]); if (strlen(t) == n && !memcmp(t, name, n)) return 1; }
+	return 0;
+}
+
+/* a #builtin constructor reads as it is called: with_cap[T](cap: int) -> Array(T) is Array(T).with_cap(cap: int) -> Array(T).
+   One named with_cap, with_len, from_ptr or make, returning a type of this module that no parameter has */
+static void ctor_form(Buf *sig) {
+	const char *p = sig->v;
+	int unsafe = 0;
+	if (!strncmp(p, "pub ", 4)) p += 4;
+	if (!strncmp(p, "#unsafe ", 8)) { p += 8; unsafe = 1; }
+	if (strncmp(p, "#builtin fn ", 12)) return;
+	p += 12;
+	const char *name = p;
+	while (*p && *p != '[' && *p != '(') p++;
+	size_t nl = (size_t)(p - name);
+	static const char *ctors[] = {"with_cap", "with_len", "from_ptr", "make"};
+	int known = 0;
+	for (int i = 0; i < 4; i++) if (strlen(ctors[i]) == nl && !memcmp(ctors[i], name, nl)) known = 1;
+	if (!known) return;
+	if (*p == '[') { while (*p && *p != ']') p++; if (*p) p++; }
+	if (*p != '(') return;
+	const char *params = p;
+	int depth = 0;
+	for (; *p; p++) { if (*p == '(' || *p == '[') depth++; else if (*p == ')' || *p == ']') { if (--depth == 0) break; } }
+	if (*p != ')') return;
+	const char *pend = p + 1;
+	if (strncmp(pend, " -> ", 4)) return;
+	const char *ret = pend + 4, *rh = ret;
+	while (*rh && *rh != '(' && *rh != ' ') rh++;
+	if (!is_mod_type(ret, (size_t)(rh - ret))) return;
+	/* a parameter of the type itself: a function on a value, not a constructor */
+	for (const char *q = params; q < pend; q++) {
+		if (q > params && (q[-1] == ' ' || q[-1] == '*') && !strncmp(q, ret, (size_t)(rh - ret)) && !((q[rh - ret] >= 'a' && q[rh - ret] <= 'z') || (q[rh - ret] >= 'A' && q[rh - ret] <= 'Z'))) return;
+	}
+	static Buf out;
+	bclear(&out);
+	if (unsafe) bstr(&out, "#unsafe ");
+	bstr(&out, ret);
+	badd(&out, ".", 1);
+	badd(&out, name, nl);
+	badd(&out, params, (size_t)(pend - params));
+	bstr(&out, " -> ");
+	bstr(&out, ret);
+	bclear(sig);
+	bstr(sig, out.v);
+}
+
+/* a fn whose body calls panic or assert and whose doc has no panics: line; one returning Never is exempt,
+   it ends the program anyway */
+static int undocumented_panic(u32 n, const char *doc) {
+	if (NK(n) != N_FN) return 0;
+	for (const char *l = doc; *l;) {
+		if (!strncmp(l, "panics:", 7)) return 0;
+		const char *e = strchr(l, '\n');
+		l = e ? e + 1 : l + strlen(l);
+	}
+	Module *m = &mods.v[toks.v[NT(n)].mod];
+	u32 k = NT(n);
+	int depth = 0;
+	for (; k < m->tok_end; k++) {
+		int kind = toks.v[k].kind;
+		if (kind == T_LPAREN || kind == T_LBRACK) depth++;
+		else if (kind == T_RPAREN || kind == T_RBRACK) depth--;
+		else if (depth <= 0 && kind == T_TIDENT && !strcmp(str_of(TOKSTR(k)), "Never")) return 0;
+		else if (depth <= 0 && (kind == T_LBRACE || kind == T_NL || kind == T_EOF)) break;
+	}
+	if (k >= m->tok_end || toks.v[k].kind != T_LBRACE) return 0;   /* #builtin, extern: no body */
+	depth = 0;
+	for (; k < m->tok_end; k++) {
+		int kind = toks.v[k].kind;
+		if (kind == T_LBRACE) depth++;
+		else if (kind == T_RBRACE) { if (--depth == 0) break; }
+		else if (kind == T_IDENT && k + 1 < m->tok_end && toks.v[k + 1].kind == T_LPAREN) {
+			const char *s = str_of(TOKSTR(k));
+			if (!strcmp(s, "panic") || !strcmp(s, "assert")) return 1;
+		}
+	}
+	return 0;
+}
+
 static int is_tagged(const char *line) { return !strncmp(line, "panics:", 7) || !strncmp(line, "cost:", 5); }
 
 /* the first sentence of the doc's prose: up to a period followed by a space or the end */
@@ -181,11 +266,13 @@ typedef VEC(char *) Paths;
 /* the declarations of module unit to show, in file and source order */
 static void module_items(u32 unit, Items *items) {
 	items->n = 0;
+	mod_types_n = 0;
 	for (u32 f = unit; f < mods.n && mods.v[f].unit == unit; f++) {
 		u32 root = mods.v[f].root;
 		if (root == NONE) continue;
 		for (u32 i = 0; i < NB(root); i++) {
 			u32 n = extra.v[NA(root) + i];
+			if ((NK(n) == N_STRUCT || NK(n) == N_UNION) && mod_types_n < 256) mod_types[mod_types_n++] = TOKSTR(NT(n));
 			if (!is_doc_decl(NK(n)) || (!show_all && !(NF(n) & F_PUB))) continue;
 			Item it = {n, f};
 			vpush(*items, it);
@@ -231,9 +318,11 @@ static void print_module(u32 unit) {
 		u32 n = items.v[i].node;
 		const char *src = mods.v[items.v[i].file].src;
 		signature(n, &sig);
+		ctor_form(&sig);
 		doc_at(src, line_of(NT(n)), &doc);
 		first_sentence(doc.v, &sum);
 		panics_line(doc.v, &pan);
+		if (undocumented_panic(n, doc.v)) bstr(&pan, "panics: undocumented");
 		printf("%s\n", sig.v);
 		if (!sum.n && NK(n) == N_EXTERN) printf("    (C: %s)\n", str_of(c_name(n)));
 		else if (!sum.n) printf("    (no doc)%s%s\n", pan.n ? "   " : "", pan.v);
@@ -256,6 +345,7 @@ static int print_name(u32 unit, const char *name) {
 		if (strcmp(str_of(TOKSTR(NT(n))), name)) continue;
 		if (!show_all && !(NF(n) & F_PUB)) { private_only = 1; continue; }
 		signature(n, &sig);
+		ctor_form(&sig);
 		doc_at(mods.v[items.v[i].file].src, line_of(NT(n)), &doc);
 		if (found++) printf("\n");
 		printf("%s\n", sig.v);
@@ -267,6 +357,7 @@ static int print_name(u32 unit, const char *name) {
 			printf("    %.*s\n", (int)(e - l), l);
 			l = *e ? e + 1 : e;
 		}
+		if (undocumented_panic(n, doc.v)) printf("    panics: undocumented\n");
 	}
 	if (found) return 0;
 	if (private_only) fprintf(stderr, "pomar: %s is private to %s (--all shows it)\n", name, label.v);

@@ -1512,7 +1512,11 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
         for i in 0..pomarc::diag_count() {
             let d = pomarc::diag(i)
             if (d.file != h.f) or (d.kind != pomarc::ERROR) or ((d.off + d.len) < a) or (d.off > b) then continue
-            let m = pomarc::diag_msg(i)
+            let mut m = pomarc::diag_msg(i)
+            // the suggestion and the fix hint at the end are not part of the shape matched below
+            if let k = find(m, ", did you mean ") { set m = m.slice(0, k) }
+            if let k = find(m, ": declare it let mut") { set m = m.slice(0, k) }
+            if let k = find(m, "; declare it let mut") { set m = m.slice(0, k) }
             if m == "mixed operators need parentheses" {
                 paren_fixes(mut w, h, i)
             } else if m.ends_with(" is not let mut") {
