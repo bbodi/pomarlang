@@ -1,5 +1,5 @@
 // std/http over loopback: serve_on with keep-alive and pipelining, next/respond, the client's
-// get/post/send/HEAD, chunked bodies both ways, Expect: 100-continue, 400s and bad URLs
+// get/post/send/HEAD, redirects, chunked bodies both ways, Expect: 100-continue, 400s and bad URLs
 import "std/http"
 import "std/net"
 import "std/os"
@@ -15,10 +15,35 @@ fn handle(r: *http::Request) -> http::Response {
         http::add_header(&mut resp, "X-Token", http::header(r.headers, "x-token") orelse "-")
         return resp
     }
+    if r.path == "/auth" then return http::text(200, http::header(r.headers, "authorization") orelse "no auth")
+    if r.path == "/dir/end" then return http::text(200, "dir end")
+    if r.path.starts_with("/r/") or (r.path == "/dir/start") then return redirect(r)
     if r.path == "/empty" {
         return http::Response(status = 204, headers = Array(http::Header).with_cap(0), body = Array(u8).with_cap(0))
     }
     return http::text(404, fmt("no page {}", r.path))
+}
+
+fn moved(status: int, to: Str) -> http::Response {
+    let mut resp = http::text(status, "moved")
+    http::add_header(&mut resp, "Location", to)
+    return resp
+}
+
+fn redirect(r: *http::Request) -> http::Response {
+    let port = http::header(r.headers, "host") orelse "?"
+    if r.path == "/r/abs" then return moved(302, fmt("http://{}/hello", port))
+    if r.path == "/r/path" then return moved(301, "/hello")
+    if r.path == "/r/rel" then return moved(302, "/dir/start?x")
+    if r.path == "/dir/start" then return moved(302, "end")
+    if r.path == "/r/twice" then return moved(308, "/r/path")
+    if r.path == "/r/loop" then return moved(302, "/r/loop")
+    if r.path == "/r/see" then return moved(303, "/echo?q=see")
+    if r.path == "/r/keep" then return moved(307, "/echo?q=keep")
+    if r.path == "/r/same" then return moved(302, "/auth")
+    if r.path == "/r/other" then return moved(302, fmt("http://localhost:{}/auth", port.slice(10, port.len())))
+    if r.path == "/r/bad" then return moved(302, "ftp://example.com/")
+    return http::text(302, "no location")
 }
 
 fn run_server(l: *net::Listener) -> int { http::serve_on(l, handle, workers = 3) }
@@ -82,9 +107,10 @@ fn show(what: Str, own got: http::Response or http::HttpError) {
         )
     } else e {
         if e as http::HttpError.{
-            BadUrl        then println("{}: bad url {}: {}", what, e.url, e.why)
-            BadMessage    then println("{}: bad message: {}", what, e.why)
-            ConnectFailed then println("{}: connect failed to {}", what, e.addr)
+            BadUrl           then println("{}: bad url {}: {}", what, e.url, e.why)
+            BadMessage       then println("{}: bad message: {}", what, e.why)
+            ConnectFailed    then println("{}: connect failed to {}", what, e.addr)
+            TooManyRedirects then println("{}: more than {} redirects", what, e.redirects)
             else println("{}: other error", what)
         }
     }
@@ -104,6 +130,22 @@ fn main() {
     show("head", own http::send("HEAD", fmt("{}/hello", base), hs, ""))
     show("204", own http::get(fmt("{}/empty", base)))
     show("localhost", own http::get(fmt("http://localhost:{}/hello#frag", port)))
+
+    println("--- redirects")
+    show("not followed", own http::get(fmt("{}/r/path", base)))
+    show("absolute", own http::get(fmt("{}/r/abs", base), redirects = 5))
+    show("path", own http::get(fmt("{}/r/path", base), redirects = 5))
+    show("relative", own http::get(fmt("{}/r/rel", base), redirects = 5))
+    show("twice", own http::get(fmt("{}/r/twice", base), redirects = 2))
+    show("one too few", own http::get(fmt("{}/r/twice", base), redirects = 1))
+    show("loop", own http::get(fmt("{}/r/loop", base), redirects = 5))
+    show("303 post", own http::post(fmt("{}/r/see", base), "text/plain", "dropped", redirects = 5))
+    show("307 post", own http::post(fmt("{}/r/keep", base), "text/plain", "kept", redirects = 5))
+    show("no location", own http::get(fmt("{}/r/none", base), redirects = 5))
+    show("bad location", own http::get(fmt("{}/r/bad", base), redirects = 5))
+    let auth = [http::Header(name = "Authorization", value = "Bearer t")]
+    show("same host auth", own http::send("GET", fmt("{}/r/same", base), auth, "", redirects = 5))
+    show("other host auth", own http::send("GET", fmt("{}/r/other", base), auth, "", redirects = 5))
     let big = strings::repeat("0123456789", 20000)
     if let r = http::post(fmt("{}/echo", base), "text/plain", big) {
         println("big echo: {} bytes, same {}", r.body.len(), Str.from_bytes(r.body) == big)

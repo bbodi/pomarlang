@@ -617,14 +617,75 @@ static int64_t handshake(Tls *t) {
 	return 0;
 }
 
+// TLS 1.2 with forward secrecy and AEAD only: ECDHE, then ChaCha20-Poly1305 or AES-GCM. BearSSL's
+// full inits also offer CBC, CCM, 3DES and RSA key exchange, which nothing current needs.
+static const uint16_t rsa_suites[] = {
+	BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+};
+static const uint16_t ec_suites[] = {
+	BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+};
+static const uint16_t client_suites[] = {
+	BR_TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+	BR_TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+	BR_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+	BR_TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+	BR_TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+	BR_TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+};
+// no MD5 or SHA-1: TLS 1.2 does not need them, and certificates signed with them are not trusted
+static const struct { int id; const br_hash_class *vt; } hashes[] = {
+	{br_sha256_ID, &br_sha256_vtable}, {br_sha384_ID, &br_sha384_vtable}, {br_sha512_ID, &br_sha512_vtable},
+};
+
+static void engine_init(br_ssl_engine_context *eng) {
+	br_ssl_engine_set_versions(eng, BR_TLS12, BR_TLS12);
+	for (int i = 0; i < 3; i++) br_ssl_engine_set_hash(eng, hashes[i].id, hashes[i].vt);
+	br_ssl_engine_set_prf_sha256(eng, &br_tls12_sha256_prf);
+	br_ssl_engine_set_prf_sha384(eng, &br_tls12_sha384_prf);
+	br_ssl_engine_set_default_aes_gcm(eng);
+	br_ssl_engine_set_default_chapol(eng);
+}
+
+static void client_init(br_ssl_client_context *cc, br_x509_minimal_context *xc, const Anchors *a) {
+	br_ssl_client_zero(cc);
+	engine_init(&cc->eng);
+	br_ssl_engine_set_suites(&cc->eng, client_suites, sizeof client_suites / sizeof client_suites[0]);
+	br_ssl_engine_set_default_rsavrfy(&cc->eng);
+	br_ssl_engine_set_default_ecdsa(&cc->eng);
+	br_x509_minimal_init(xc, &br_sha256_vtable, a->v, a->n);
+	br_x509_minimal_set_rsa(xc, br_ssl_engine_get_rsavrfy(&cc->eng));
+	br_x509_minimal_set_ecdsa(xc, br_ssl_engine_get_ec(&cc->eng), br_ssl_engine_get_ecdsa(&cc->eng));
+	for (int i = 0; i < 3; i++) br_x509_minimal_set_hash(xc, hashes[i].id, hashes[i].vt);
+	br_ssl_engine_set_x509(&cc->eng, &xc->vtable);
+}
+
+static void server_init(br_ssl_server_context *sc, const Identity *id) {
+	br_ssl_server_zero(sc);
+	engine_init(&sc->eng);
+	br_ssl_engine_set_default_ec(&sc->eng);
+	if (id->key_type == BR_KEYTYPE_RSA) {
+		br_ssl_engine_set_suites(&sc->eng, rsa_suites, sizeof rsa_suites / sizeof rsa_suites[0]);
+		br_ssl_server_set_single_rsa(sc, id->chain, id->n, &id->rsa, BR_KEYTYPE_SIGN, br_rsa_private_get_default(),
+		                             br_rsa_pkcs1_sign_get_default());
+	} else {
+		br_ssl_engine_set_suites(&sc->eng, ec_suites, sizeof ec_suites / sizeof ec_suites[0]);
+		br_ssl_server_set_single_ec(sc, id->chain, id->n, &id->ec, BR_KEYTYPE_SIGN, id->issuer_type,
+		                            br_ssl_engine_get_ec(&sc->eng), br_ecdsa_i31_sign_asn1);
+	}
+}
+
 // the client side of a connection to host, checked against roots; a handle, or 0
 int64_t pmr_tls_client(int64_t fd, const char *host, int64_t roots) {
 	Anchors *a = (Anchors *)(intptr_t)roots;
 	Tls *t = xmalloc(sizeof *t);
 	memset(t, 0, sizeof *t);
 	t->fd = fd;
-	br_ssl_client_init_full(&t->u.cc, &t->xc, a->v, a->n);
-	br_ssl_engine_set_versions(&t->u.cc.eng, BR_TLS12, BR_TLS12);
+	client_init(&t->u.cc, &t->xc, a);
 	br_ssl_engine_set_buffer(&t->u.cc.eng, t->iobuf, sizeof t->iobuf, 1);
 	t->ipc.iplen = (size_t)parse_ip(host, t->ipc.ip);
 	if (t->ipc.iplen) {
@@ -649,9 +710,7 @@ int64_t pmr_tls_server(int64_t fd, int64_t identity) {
 	memset(t, 0, sizeof *t);
 	t->fd = fd;
 	t->server = 1;
-	if (id->key_type == BR_KEYTYPE_RSA) br_ssl_server_init_full_rsa(&t->u.sc, id->chain, id->n, &id->rsa);
-	else br_ssl_server_init_full_ec(&t->u.sc, id->chain, id->n, id->issuer_type, &id->ec);
-	br_ssl_engine_set_versions(&t->u.sc.eng, BR_TLS12, BR_TLS12);
+	server_init(&t->u.sc, id);
 	br_ssl_engine_set_buffer(&t->u.sc.eng, t->iobuf, sizeof t->iobuf, 1);
 	if (!br_ssl_server_reset(&t->u.sc)) {
 		set_engine_error(br_ssl_engine_last_error(&t->u.sc.eng));

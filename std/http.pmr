@@ -23,7 +23,8 @@
 //         }
 //     }
 //
-// The client sends one request per connection and follows no redirects. An https:// URL is checked
+// The client sends one request per connection and follows redirects only when told how many
+// (redirects = 5). An https:// URL is checked
 // against tls::system_roots (SSL_CERT_FILE, else the system's CAs). It waits CLIENT_TIMEOUT seconds at
 // most for each read and write. A status of 404 or 500 is a Response, not an error.
 //
@@ -61,7 +62,9 @@ pub struct Response { pub status: int, pub headers: Array(Header), pub body: Arr
 pub error BadUrl { url: Str, why: Str }
 // The other side sent something that is not HTTP/1.x, or more than the limits allow.
 pub error BadMessage { why: Str }
-pub error HttpError = tls::TlsError | BadUrl | BadMessage
+// More redirects than the client was told to follow, starting at url.
+pub error TooManyRedirects { url: Str, redirects: int }
+pub error HttpError = tls::TlsError | BadUrl | BadMessage | TooManyRedirects
 
 // The longest head (request or status line and headers) read, in bytes.
 pub static HEAD_MAX = 65536
@@ -582,23 +585,94 @@ fn parse_url(url: Str) -> Url or BadUrl {
     return Url(secure = secure, host = host, port = port, authority = authority, target = target)
 }
 
-// GET url.
-pub fn get(url: Str) -> Response or HttpError {
+// GET url. With redirects above 0, follows that many redirects at most.
+pub fn get(url: Str, redirects: int = 0) -> Response or HttpError {
     let none_given = Array(Header).with_cap(0)
-    return send("GET", url, none_given, "")
+    return send("GET", url, none_given, "", redirects = redirects)
 }
 
 // POST body to url, as content_type.
-pub fn post(url: Str, content_type: Str, body: *[u8]) -> Response or HttpError {
+pub fn post(url: Str, content_type: Str, body: *[u8], redirects: int = 0) -> Response or HttpError {
     let hs = [Header(name = "Content-Type", value = content_type)]
-    return send("POST", url, hs, body)
+    return send("POST", url, hs, body, redirects = redirects)
 }
 
 // Any request: the method, the headers to send besides Host, Content-Length and Connection (Host is
 // the URL's unless given), and the body, sent with its length when it is not empty or the method is
 // POST, PUT or PATCH.
-pub fn send(method: Str, url: Str, headers: *[Header], body: *[u8]) -> Response or HttpError {
-    let u = parse_url(url) orelse e { return e }
+//
+// With redirects above 0, a 301, 302, 303, 307 or 308 with a Location is followed, that many times
+// at most, then TooManyRedirects. 303, and 301 or 302 after a POST, go on as a GET with no body;
+// the others keep the method and body. Authorization, Cookie and a given Host are not sent on to
+// another host, port or scheme.
+pub fn send(method: Str, url: Str, headers: *[Header], body: *[u8], redirects: int = 0) -> Response or HttpError {
+    let mut u = parse_url(url) orelse e { return e }
+    let mut m = method
+    let mut hs = Array(Header).with_cap(headers.len())
+    for h in headers { push_grow(&mut hs, h) }
+    let mut with_body = true
+    let mut left = redirects
+    loop {
+        let own got = if with_body then send_once(m, &u, &hs, body) else send_once(m, &u, &hs, "")
+        let resp = own got orelse e { return e }
+        if (redirects == 0) or (not is_redirect(resp.status)) then return resp
+        let loc = header(resp.headers, "location") orelse { return resp }
+        if left == 0 then return TooManyRedirects(url = url, redirects = redirects)
+        set left -= 1
+        let next = parse_url(resolve(&u, loc)) orelse e { return e }
+        if (next.secure != u.secure) or (next.host != u.host) or (next.port != u.port) {
+            set hs = without(&hs, ["authorization", "cookie", "proxy-authorization", "host"])
+        }
+        if (resp.status == 303) or (((resp.status == 301) or (resp.status == 302)) and (m == "POST")) {
+            if m != "HEAD" then set m = "GET"
+            set with_body = false
+            set hs = without(&hs, ["content-type"])
+        }
+        set u = next
+    }
+}
+
+fn is_redirect(s: int) -> bool { return (s == 301) or (s == 302) or (s == 303) or (s == 307) or (s == 308) }
+
+// a Location against the URL it came from, as an absolute URL
+fn resolve(base: *Url, loc: Str) -> Str {
+    if has_scheme(loc) then return loc   // parse_url refuses one that is not http or https
+    let scheme = if base.secure then "https:" else "http:"
+    if loc.starts_with("//") then return fmt("{}{}", scheme, loc)
+    if loc.starts_with("/") then return fmt("{}//{}{}", scheme, base.authority, loc)
+    // relative to the directory of the base's path
+    let mut path = base.target
+    if let c = strings::cut(path, "?") { set path = c.before }
+    let mut dir = 0
+    for i, b in path {
+        if b == 47 then set dir = i + 1   // /
+    }
+    return fmt("{}//{}{}{}", scheme, base.authority, path.slice(0, dir), loc)
+}
+
+// whether s starts with a scheme: a letter, then letters, digits, + - or ., then a colon
+fn has_scheme(s: Str) -> bool {
+    for i, b in s {
+        if b == 58 then return i > 0   // :
+        let letter = ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))
+        if not (letter or ((i > 0) and (strings::is_digit(b) or (b == 43) or (b == 45) or (b == 46)))) then return false
+    }
+    return false
+}
+
+fn without(hs: *[Header], names: *[Str]) -> Array(Header) {
+    let mut out = Array(Header).with_cap(hs.len())
+    for h in hs {
+        let mut drop = false
+        for n in names {
+            if strings::equal_fold(h.name, n) then set drop = true
+        }
+        if not drop then push_grow(&mut out, h)
+    }
+    return out
+}
+
+fn send_once(method: Str, u: *Url, headers: *[Header], body: *[u8]) -> Response or HttpError {
     let mut auto = String.with_cap(128)
     if not has_header(headers, "host") then push_str(&mut auto, fmt("Host: {}\r\n", u.authority))
     if not has_header(headers, "user-agent") then push_str(&mut auto, "User-Agent: pomarlang\r\n")

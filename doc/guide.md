@@ -722,12 +722,14 @@ let own c = net::accept(&l) orelse e { ... }   // several threads may accept on 
 ```
 
 `std/http` (`import "std/http"`): HTTP/1.1 on `std/net`, `http://` and `https://` (through `std/tls`). The client
-opens one connection per request and follows no redirects; a 404 is a `Response`, not an error. Errors: `HttpError =
-TlsError | BadUrl{url, why} | BadMessage{why}`. Bodies come with Content-Length or chunked and go out with
+opens one connection per request and follows redirects only when given how many (`redirects = 5`); a 404 is a
+`Response`, not an error. Errors: `HttpError = TlsError | BadUrl{url, why} | BadMessage{why} |
+TooManyRedirects{url, redirects}`. Bodies come with Content-Length or chunked and go out with
 Content-Length.
 
 ```
 let r = http::get("https://example.com/x") orelse e { ... }   // r.status r.headers r.body
+http::get(url, redirects = 5)                  // follows 301 302 303 307 308; get, post and send all take it
 http::post(url, "application/json", body)  http::send("PUT", url, [http::Header(name = "X-A", value = "1")], body)
 http::header(r.headers, "content-type")        // ?Str, any case
 fn hello(r: *http::Request) -> http::Response { // r.method r.path r.query r.version r.headers r.body
@@ -743,7 +745,8 @@ fn answer(l: *net::Listener) {                 // or one request at a time, in a
 http::query_value(r.query, "q")  http::decode(s)  http::encode(s)  http::status_text(404)
 ```
 
-`std/tls` (`import "std/tls"`): TLS 1.2 with BearSSL (no 1.3), vendored in `std/c/bearssl`. A client always checks
+`std/tls` (`import "std/tls"`): TLS 1.2 with BearSSL (no 1.3), vendored in `std/c/bearssl`; ECDHE with
+ChaCha20-Poly1305 or AES-GCM only. A client always checks
 the chain against `Roots` and the certificate against the host, a name or an IP address (in its subjectAltName);
 there is no switch to turn that off. `system_roots()` reads `SSL_CERT_FILE` if set, else the system
 bundle (the ROOT store on windows), once per program. `Conn` wraps a `net::Conn` and is own. Errors: `TlsError =
