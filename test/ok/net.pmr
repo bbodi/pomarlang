@@ -1,0 +1,89 @@
+// std/net over loopback: listen on a port the OS picks, echo on a thread, read to the end, timeouts, failures
+import "std/net"
+import "std/thread"
+
+// echoes one connection back, upper-cased, until the client shuts down its side
+fn echo(l: *net::Listener) -> int {
+    let own c = net::accept(l) orelse e { panic("accept failed") }
+    let mut buf = Array(u8).with_len(7)   // small, so the data comes in several reads
+    let mut total = 0
+    loop {
+        let n = net::read(&mut c, &mut buf) orelse e { panic("server read failed") }
+        if n == 0 then break
+        let mut up = copy(buf.slice(0, n))
+        for mut b in &mut up {
+            if (*b >= 97) and (*b <= 122) then set *b -= 32
+        }
+        net::write(&mut c, up) orelse e { panic("server write failed") }
+        set total += n
+    }
+    net::close(own c)
+    return total
+}
+
+fn main() {
+    let own l = net::listen("127.0.0.1", 0) orelse e { panic("listen failed") }
+    let port = net::port(&l)
+    println("port picked: {}", port > 0)
+
+    let own t = thread::spawn(echo, &l)
+    let own c = net::dial("127.0.0.1", port) orelse e { panic("dial failed") }
+    println("peer {}", c.peer == fmt("127.0.0.1:{}", port))
+    net::write(&mut c, "hello, ") orelse e { panic("write failed") }
+    net::write(&mut c, "loopback world") orelse e { panic("write failed") }
+    net::shutdown_write(&mut c)
+    let back = net::read_all(&mut c) orelse e { panic("read_all failed") }
+    println("[{}]", Str.from_bytes(back))
+    net::close(own c)
+    println("server saw {} bytes", thread::join(own t))
+
+    // nobody writes: the read times out, and the connection still works afterwards
+    let own t2 = thread::spawn(echo, &l)
+    let own c2 = net::dial("localhost", port) orelse e { panic("dial localhost failed") }
+    net::set_timeout(&mut c2, 0.05)
+    let mut buf = Array(u8).with_len(16)
+    if let n = net::read(&mut c2, &mut buf) {
+        println("read {}?", n)
+    } else e {
+        if e as net::NetError.{
+            TimedOut then println("timed out")
+            else println("other error")
+        }
+    }
+    net::write(&mut c2, "ok") orelse e { panic("write after timeout failed") }
+    let n = net::read(&mut c2, &mut buf) orelse e { panic("read after timeout failed") }
+    println("after timeout: {}", Str.from_bytes(buf.slice(0, n)))
+    net::close(own c2)
+    println("server saw {} bytes", thread::join(own t2))
+
+    // the same port twice
+    if let l2 = net::listen("127.0.0.1", port) {
+        println("listened twice?")
+        net::close_listener(own l2)
+    } else e {
+        if e as net::NetError.{
+            ListenFailed then println("listen again: failed on {}", e.addr == fmt("127.0.0.1:{}", port))
+            else println("other error")
+        }
+    }
+    net::close_listener(own l)
+
+    // nobody listens there any more
+    if let c3 = net::dial("127.0.0.1", port) {
+        println("connected?")
+        net::close(own c3)
+    } else e {
+        if e as net::NetError.{
+            ConnectFailed then println("dial closed port: failed, reason given {}", e.reason.len() > 0)
+            else println("other error")
+        }
+    }
+    if let c4 = net::dial("no-such-host.invalid", 80) {
+        net::close(own c4)
+    } else e {
+        if e as net::NetError.{
+            ConnectFailed then println("unknown host: {}", e.addr)
+            else println("other error")
+        }
+    }
+}

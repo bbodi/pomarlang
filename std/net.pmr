@@ -1,0 +1,163 @@
+// TCP connections. `import "std/net"`.
+//
+//     let own c = net::dial("example.com", 80) orelse e { ... }
+//     net::write(&mut c, "GET / HTTP/1.0\r\n\r\n") orelse e { ... }
+//     let mut buf = Array(u8).with_len(4096)
+//     let n = net::read(&mut c, &mut buf) orelse e { ... }    // 0 once the other side is done
+//     net::close(own c)
+//
+//     let own l = net::listen("127.0.0.1", 8080) orelse e { ... }   // port 0: the OS picks one, net::port says it
+//     let own c = net::accept(&l) orelse e { ... }                  // waits; several threads may accept on one l
+//
+// A host is a name or an address, IPv4 or IPv6; dial tries every address the name has. listen with
+// host "" takes every interface. Conn and Listener are own and end with close and close_listener.
+// A write to a connection the other side closed is a NetFailed, never a signal.
+//
+// Under wasm there are no sockets: every call gives NetFailed. The C is in c/net.c, built by
+// net_unix.pmr and net_windows.pmr; net_wasm.pmr builds none.
+import "std/strings"
+
+#link("pmr_net_dial") extern fn c_dial(host: *u8, port: int) -> int
+#link("pmr_net_listen") extern fn c_listen(host: *u8, port: int) -> int
+#link("pmr_net_accept") extern fn c_accept(l: int, peer: *mut u8, cap: int) -> int
+#link("pmr_net_local_port") extern fn c_local_port(l: int) -> int
+#link("pmr_net_read") extern fn c_read(s: int, buf: *mut u8, n: int) -> int
+#link("pmr_net_write") extern fn c_write(s: int, buf: *u8, n: int) -> int
+#link("pmr_net_timeout") extern fn c_timeout(s: int, ms: int)
+#link("pmr_net_shutdown_write") extern fn c_shutdown_write(s: int)
+#link("pmr_net_close") extern fn c_close(s: int)
+#link("pmr_net_error") extern fn c_error() -> *u8
+
+// No connection to addr ("host:port"): no such host, nobody listening, unreachable.
+pub error ConnectFailed { addr: Str, reason: Str }
+// Cannot listen on addr: the port is taken, or the address is not this machine's.
+pub error ListenFailed { addr: Str, reason: Str }
+// A read, write or accept failed: op is "read", "write" or "accept".
+pub error NetFailed { op: Str, reason: Str }
+// A read or write waited longer than set_timeout allows. The connection is still usable.
+pub error TimedOut
+pub error NetError = ConnectFailed | ListenFailed | NetFailed | TimedOut
+
+// A connection. peer is the other side as "host:port": what dial was given, or the address accept saw.
+pub own struct Conn { h: int, pub peer: Str }
+
+// A socket waiting for connections.
+pub own struct Listener { h: int, pub addr: Str }
+
+static TIMEOUT = -2
+
+// s with a nul after it, for C
+fn cstr(s: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(s.len() + 1)
+    if s.len() > 0 then #unsafe mem::copy(&mut b[0], s.ptr(), s.len())
+    return b
+}
+
+fn reason() -> Str {
+    let p = #unsafe c_error()
+    return copy(#unsafe Str.from_cstr(p, 256))
+}
+
+fn addr_of(host: Str, port: int) -> Str {
+    if strings::contains_byte(host, 58) then return fmt("[{}]:{}", host, port)   // an IPv6 address
+    return fmt("{}:{}", host, port)
+}
+
+fn no_sockets(op: Str) -> NetFailed { return NetFailed(op = op, reason = "no sockets under wasm") }
+
+// A connection to host at port.
+pub fn dial(host: Str, port: int) -> Conn or NetError {
+    let addr = addr_of(host, port)
+    if not SOCKETS then return ConnectFailed(addr = addr, reason = "no sockets under wasm")
+    let h = cstr(host)
+    let s = #unsafe c_dial(h.ptr(), port)
+    if s < 0 then return ConnectFailed(addr = addr, reason = reason())
+    return Conn(h = s, peer = addr)
+}
+
+// A socket listening on host at port; port 0 lets the OS pick a free one (see port).
+pub fn listen(host: Str, port: int) -> Listener or NetError {
+    let addr = addr_of(host, port)
+    if not SOCKETS then return ListenFailed(addr = addr, reason = "no sockets under wasm")
+    let h = cstr(host)
+    let s = #unsafe c_listen(h.ptr(), port)
+    if s < 0 then return ListenFailed(addr = addr, reason = reason())
+    return Listener(h = s, addr = addr)
+}
+
+// The port l listens on.
+pub fn port(l: *Listener) -> int {
+    if not SOCKETS then return 0
+    return #unsafe c_local_port(l.h)
+}
+
+// The next connection to l, waiting for one. Threads may accept on the same l at once.
+pub fn accept(l: *Listener) -> Conn or NetError {
+    if not SOCKETS then return no_sockets("accept")
+    let mut peer = Array(u8).with_len(80)
+    let s = #unsafe c_accept(l.h, &mut peer[0], peer.len())
+    if s < 0 then return NetFailed(op = "accept", reason = reason())
+    return Conn(h = s, peer = copy(#unsafe Str.from_cstr(peer.ptr(), peer.len())))
+}
+
+// Reads what has arrived into buf, waiting for at least one byte, and gives the count: 0 once the
+// other side has closed or shut down its writing, or when buf is empty.
+pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or NetError {
+    if not SOCKETS then return no_sockets("read")
+    if buf.len() == 0 then return 0
+    let n = #unsafe c_read(c.h, &mut buf[0], buf.len())
+    if n == TIMEOUT then return TimedOut
+    if n < 0 then return NetFailed(op = "read", reason = reason())
+    return n
+}
+
+// Everything up to the end of the stream, in a new Array.
+pub fn read_all(c: *mut Conn) -> Array(u8) or NetError {
+    let mut out = Array(u8).with_len(4096)
+    let mut n = 0
+    loop {
+        if n == out.len() {
+            let mut more = Array(u8).with_len(out.len() * 2)
+            #unsafe mem::copy(&mut more[0], out.ptr(), n)
+            set out = more
+        }
+        let mut room = (&mut out).slice(n, out.len())
+        let got = read(mut c, &mut room) orelse e { return e }
+        if got == 0 then break
+        set n += got
+    }
+    (&mut out).resize(n)
+    return out
+}
+
+// Sends all of data, waiting while the network is busy.
+pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or NetError {
+    if not SOCKETS then return no_sockets("write")
+    if data.len() == 0 then return ok()
+    let r = #unsafe c_write(c.h, data.ptr(), data.len())
+    if r == TIMEOUT then return TimedOut
+    if r < 0 then return NetFailed(op = "write", reason = reason())
+    return ok()
+}
+
+// A read or write that waits longer than seconds gives TimedOut; 0 waits forever, the default.
+pub fn set_timeout(c: *mut Conn, seconds: f64) {
+    if not SOCKETS then return
+    let ms = int(seconds * 1000.0)
+    #unsafe c_timeout(c.h, if (ms == 0) and (seconds > 0.0) then 1 else ms)
+}
+
+// Done writing: the other side reads the end of the stream, and this side can still read.
+pub fn shutdown_write(c: *mut Conn) {
+    if SOCKETS then #unsafe c_shutdown_write(c.h)
+}
+
+pub fn close(own c: Conn) {
+    if SOCKETS then #unsafe c_close(c.h)
+    #unsafe forget(own c)
+}
+
+pub fn close_listener(own l: Listener) {
+    if SOCKETS then #unsafe c_close(l.h)
+    #unsafe forget(own l)
+}

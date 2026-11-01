@@ -672,6 +672,38 @@ let st = process::wait(own ch)                                 // closes the pip
 process::run(c)  process::which("git")                         // run: Status; which: ?Str from PATH
 ```
 
+`std/net` (`import "std/net"`): TCP connections, after Go's `net.Conn`. `Conn` and `Listener` are own and
+end with `close` and `close_listener`. Errors: `NetError = ConnectFailed{addr, reason} | ListenFailed{addr, reason}
+| NetFailed{op, reason} | TimedOut`. A write to a closed peer is a `NetFailed`, never a signal. The C is
+`std/c/net.c`, a `#c_source`; under wasm every call fails with `no sockets under wasm`.
+
+```
+let own c = net::dial("example.com", 80) orelse e { return err(e) }   // a name or an address, IPv4 or IPv6
+net::write(&mut c, data) orelse e { ... }      // all of it
+let n = net::read(&mut c, &mut buf) orelse e { ... }   // 0 at the end; net::read_all(&mut c) -> Array(u8)
+net::set_timeout(&mut c, 5.0)  net::shutdown_write(&mut c)  c.peer    // TimedOut leaves c usable
+let own l = net::listen("127.0.0.1", 0) orelse e { ... }   // port 0: the OS picks, net::port(&l) says which
+let own c = net::accept(&l) orelse e { ... }   // several threads may accept on one l
+```
+
+`std/http` (`import "std/http"`): HTTP/1.1 on `std/net`, plain `http://` only. The client opens one connection
+per request and follows no redirects; a 404 is a `Response`, not an error. Errors: `HttpError = NetError |
+BadUrl{url, why} | BadMessage{why}`. Bodies come with Content-Length or chunked and go out with Content-Length.
+
+```
+let r = http::get("http://localhost:8080/x") orelse e { ... }   // r.status r.headers r.body
+http::post(url, "application/json", body)  http::send("PUT", url, [http::Header(name = "X-A", value = "1")], body)
+http::header(r.headers, "content-type")        // ?Str, any case
+fn hello(r: *http::Request) -> http::Response { // r.method r.path r.query r.version r.headers r.body
+    return http::text(200, "hi")                // also html(status, s), bytes(status, type, b), add_header(&mut resp, n, v)
+}
+http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // workers = 8 threads, keep-alive; returns only if it cannot listen
+http::serve_on(&l, hello, workers = 2)         // on your own listener; never returns
+let own x = http::next(&l) orelse e { return }  // or one request at a time, in your loop: a bad one got a 400
+http::respond(own x, resp)                     // and the connection closes
+http::query_value(r.query, "q")  http::decode(s)  http::encode(s)  http::status_text(404)
+```
+
 `std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
 
 ```

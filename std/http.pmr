@@ -1,0 +1,671 @@
+// HTTP/1.1 over std/net: a client and a server. `import "std/http"`.
+//
+//     let r = http::get("http://example.com/") orelse e { ... }
+//     println("{} {}", r.status, Str.from_bytes(r.body))
+//     let r = http::post("http://localhost:8080/api", "application/json", body) orelse e { ... }
+//     let r = http::send("PUT", url, [http::Header(name = "X-Token", value = t)], body) orelse e { ... }
+//
+//     fn hello(r: *http::Request) -> http::Response {
+//         if r.path == "/" then return http::text(200, "hello")
+//         return http::text(404, "no such page")
+//     }
+//     http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // threads answer, it never returns
+//
+// Or one request at a time, in a loop of your own:
+//
+//     fn answer(l: *net::Listener) {
+//         let own x = http::next(l) orelse e { return }   // a 400 went out already
+//         let r = http::text(200, fmt("you asked for {}", x.req.path))
+//         http::respond(own x, r)
+//     }
+//     let own l = net::listen("127.0.0.1", 8080) orelse e { ... }
+//     loop {
+//         arena { answer(&l) }   // what a request allocates ends here
+//     }
+//
+// The client sends one request per connection, http:// only (no TLS), and follows no redirects.
+// It waits CLIENT_TIMEOUT seconds at most for each read and write. A status of 404 or 500 is a
+// Response, not an error.
+//
+// serve runs the handler on `workers` threads, each in an arena block per request, and keeps
+// connections alive between requests; a connection idle for IDLE_TIMEOUT seconds is closed. A
+// panic in the handler ends the program, as anywhere. next and respond answer one request per
+// connection. Requests with a broken head get a 400 and no call to the handler.
+//
+// Bodies arrive with Content-Length or chunked, at most BODY_MAX bytes, and go out with
+// Content-Length. Headers keep their order and spelling; header() finds one ignoring case.
+// Content-Length, Transfer-Encoding and Connection are set here, so the same names in the headers
+// given are not sent, and neither is a header holding a line break.
+import "std/net"
+import "std/os"
+import "std/strings"
+import "std/thread"
+
+pub struct Header { pub name: Str, pub value: Str }
+
+// A request as the server read it. path is the target up to '?' and query what follows it, both
+// as sent (decode with http::decode). version is "HTTP/1.1" or "HTTP/1.0".
+pub struct Request {
+    pub method:  Str,
+    pub path:    Str,
+    pub query:   Str,
+    pub version: Str,
+    pub headers: Array(Header),
+    pub body:    Array(u8),
+}
+
+pub struct Response { pub status: int, pub headers: Array(Header), pub body: Array(u8) }
+
+// The URL is not one the client can fetch: why says what is wrong with it.
+pub error BadUrl { url: Str, why: Str }
+// The other side sent something that is not HTTP/1.x, or more than the limits allow.
+pub error BadMessage { why: Str }
+pub error HttpError = net::NetError | BadUrl | BadMessage
+
+// The longest head (request or status line and headers) read, in bytes.
+pub static HEAD_MAX = 65536
+// The longest body read, in bytes.
+pub static BODY_MAX       = 67108864
+pub static CLIENT_TIMEOUT = 30.0
+pub static IDLE_TIMEOUT   = 15.0
+
+// ---- Messages
+
+// The value of the first header called name, ignoring case.
+pub fn header(hs: *[Header], name: Str) -> ?Str {
+    for h in hs {
+        if strings::equal_fold(h.name, name) then return some(h.value)
+    }
+    return none
+}
+
+// Adds a header to r.
+pub fn add_header(r: *mut Response, name: Str, value: Str) {
+    push_grow(&mut r.headers, Header(name = name, value = value))
+}
+
+// A response with body as text/plain.
+pub fn text(status: int, body: Str) -> Response { return bytes(status, "text/plain; charset=utf-8", body) }
+
+// A response with body as text/html.
+pub fn html(status: int, body: Str) -> Response { return bytes(status, "text/html; charset=utf-8", body) }
+
+// A response with body of the type given, copied.
+pub fn bytes(status: int, content_type: Str, body: *[u8]) -> Response {
+    let mut hs = Array(Header).with_cap(4)
+    push(&mut hs, Header(name = "Content-Type", value = content_type))
+    return Response(status = status, headers = hs, body = copy(*body))
+}
+
+// The reason phrase for a status code: "OK", "Not Found"; "" for a code it does not know.
+pub fn status_text(code: int) -> Str {
+    if code == 100 then return "Continue"
+    if code == 101 then return "Switching Protocols"
+    if code == 200 then return "OK"
+    if code == 201 then return "Created"
+    if code == 202 then return "Accepted"
+    if code == 204 then return "No Content"
+    if code == 206 then return "Partial Content"
+    if code == 301 then return "Moved Permanently"
+    if code == 302 then return "Found"
+    if code == 303 then return "See Other"
+    if code == 304 then return "Not Modified"
+    if code == 307 then return "Temporary Redirect"
+    if code == 308 then return "Permanent Redirect"
+    if code == 400 then return "Bad Request"
+    if code == 401 then return "Unauthorized"
+    if code == 403 then return "Forbidden"
+    if code == 404 then return "Not Found"
+    if code == 405 then return "Method Not Allowed"
+    if code == 408 then return "Request Timeout"
+    if code == 409 then return "Conflict"
+    if code == 410 then return "Gone"
+    if code == 413 then return "Content Too Large"
+    if code == 415 then return "Unsupported Media Type"
+    if code == 429 then return "Too Many Requests"
+    if code == 500 then return "Internal Server Error"
+    if code == 501 then return "Not Implemented"
+    if code == 502 then return "Bad Gateway"
+    if code == 503 then return "Service Unavailable"
+    if code == 504 then return "Gateway Timeout"
+    return ""
+}
+
+// s with %XX and + (a space) decoded, as in a query or a form; none when a % is not followed by
+// two hex digits.
+pub fn decode(s: Str) -> ?Str {
+    if (not strings::contains_byte(s, 37)) and (not strings::contains_byte(s, 43)) then return some(s)
+    let mut out = String.with_cap(s.len())
+    let mut i = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == 43 {
+            push(&mut out, 32)
+        } else if b == 37 {
+            if (i + 2) >= s.len() then return none
+            let hi = hex_digit(s[i + 1])
+            let lo = hex_digit(s[i + 2])
+            if (hi < 0) or (lo < 0) then return none
+            push(&mut out, u8((hi * 16) + lo))
+            set i += 2
+        } else {
+            push(&mut out, b)
+        }
+        set i += 1
+    }
+    return some(out.as_str())
+}
+
+// s with every byte but letters, digits and -._~ written as %XX, for a query value or a path part.
+pub fn encode(s: Str) -> Str {
+    let mut out = String.with_cap(s.len() * 3)
+    for b in s {
+        if strings::is_alnum(b) or (b == 45) or (b == 46) or (b == 95) or (b == 126) {
+            push(&mut out, b)
+        } else {
+            push(&mut out, 37)
+            push(&mut out, HEX[int(b >> 4)])
+            push(&mut out, HEX[int(b & 15)])
+        }
+    }
+    return out.as_str()
+}
+
+static HEX = "0123456789ABCDEF"
+
+// The decoded value of name in a query ("a=1&b=two"), or none when it is missing or badly encoded.
+pub fn query_value(query: Str, name: Str) -> ?Str {
+    for part in strings::split_each(query, "&") {
+        if let c = strings::cut(part, "=") {
+            if c.before == name then return decode(c.after)
+        } else if part == name {
+            return some("")
+        }
+    }
+    return none
+}
+
+fn hex_digit(b: u8) -> int {
+    if strings::is_digit(b) then return int(b) - 48
+    if (b >= 97) and (b <= 102) then return int(b) - 87
+    if (b >= 65) and (b <= 70) then return int(b) - 55
+    return -1
+}
+
+fn push_grow[T](a: *mut Array(T), x: T) {
+    if a.len() == a.cap() then (mut a).grow(max(8, a.cap() * 2))
+    push(mut a, x)
+}
+
+fn append(dst: *mut Array(u8), src: *[u8]) {
+    if src.len() == 0 then return
+    let at = dst.len()
+    let need = at + src.len()
+    if need > dst.cap() then (mut dst).grow(max(need, dst.cap() * 2))
+    resize(mut dst, need)
+    #unsafe mem::copy(&mut dst[at], src.ptr(), src.len())
+}
+
+// ---- Reading
+
+// Bytes read from a connection and not used yet: data[at..end].
+struct Reader { data: Array(u8), at: int, end: int }
+
+fn reader() -> Reader { return Reader(data = Array(u8).with_len(HEAD_MAX), at = 0, end = 0) }
+
+// Reads more after what r holds, moving that to the front first; 0 at the end of the stream.
+fn fill(c: *mut net::Conn, r: *mut Reader) -> int or HttpError {
+    if r.at > 0 {
+        let n = r.end - r.at
+        if n > 0 then #unsafe mem::copy(&mut r.data[0], r.data.at(r.at), n)
+        set r.end = n
+        set r.at = 0
+    }
+    if r.end == r.data.len() then return BadMessage(why = "header section too large")
+    let mut room = (&mut r.data).slice(r.end, r.data.len())
+    let n = net::read(mut c, &mut room) orelse e { return e }
+    set r.end += n
+    return n
+}
+
+// Just past the blank line that ends a head, searching r from from, or -1. Lines may end in
+// CRLF or in a bare LF.
+fn head_end(r: *Reader, from: int) -> int {
+    for i in from..r.end {
+        if r.data[i] == 10 {
+            if ((i + 1) < r.end) and (r.data[i + 1] == 10) then return i + 2
+            if ((i + 2) < r.end) and (r.data[i + 1] == 13) and (r.data[i + 2] == 10) then return i + 3
+        }
+    }
+    return -1
+}
+
+// The next head, copied into the current arena; none when the stream ends before one starts.
+fn read_head(c: *mut net::Conn, r: *mut Reader) -> ?Str or HttpError {
+    let mut seen = 0   // bytes after r.at already searched
+    loop {
+        // the empty lines a client may send between requests
+        while (r.at < r.end) and ((r.data[r.at] == 13) or (r.data[r.at] == 10)) {
+            set r.at += 1
+            set seen = 0
+        }
+        let end = head_end(r, r.at + max(0, seen - 2))
+        if end >= 0 {
+            let head = copy(Str.from_bytes(r.data.slice(r.at, end)))
+            set r.at = end
+            return head
+        }
+        set seen = r.end - r.at
+        let n = fill(mut c, mut r) orelse e { return e }
+        if n == 0 {
+            if r.at == r.end then return none
+            return BadMessage(why = "connection closed in the header section")
+        }
+    }
+}
+
+// One line, without its line end, copied into the current arena.
+fn read_line(c: *mut net::Conn, r: *mut Reader) -> Str or HttpError {
+    let mut seen = 0
+    loop {
+        for i in (r.at + seen)..r.end {
+            if r.data[i] == 10 {
+                let line = Str.from_bytes(r.data.slice(r.at, i))
+                set r.at = i + 1
+                return copy(strings::trim_suffix(line, "\r"))
+            }
+        }
+        set seen = r.end - r.at
+        let n = fill(mut c, mut r) orelse e { return e }
+        if n == 0 then return BadMessage(why = "connection closed in a chunked body")
+    }
+}
+
+// Exactly n bytes: what r holds first, then straight from the connection.
+fn read_exact(c: *mut net::Conn, r: *mut Reader, n: int) -> Array(u8) or HttpError {
+    let mut out = Array(u8).with_len(n)
+    let have = min(n, r.end - r.at)
+    if have > 0 then #unsafe mem::copy(&mut out[0], r.data.at(r.at), have)
+    set r.at += have
+    let mut got = have
+    while got < n {
+        let mut room = (&mut out).slice(got, n)
+        let k = net::read(mut c, &mut room) orelse e { return e }
+        if k == 0 then return BadMessage(why = "connection closed in the body")
+        set got += k
+    }
+    return out
+}
+
+// Everything until the other side closes.
+fn read_rest(c: *mut net::Conn, r: *mut Reader) -> Array(u8) or HttpError {
+    let mut out = Array(u8).with_cap(max(4096, r.end - r.at))
+    append(&mut out, r.data.slice(r.at, r.end))
+    set r.at = r.end
+    let mut buf = Array(u8).with_len(16384)
+    loop {
+        let k = net::read(mut c, &mut buf) orelse e { return e }
+        if k == 0 then break
+        if (out.len() + k) > BODY_MAX then return BadMessage(why = "body too large")
+        append(&mut out, buf.slice(0, k))
+    }
+    return out
+}
+
+fn read_chunked(c: *mut net::Conn, r: *mut Reader) -> Array(u8) or HttpError {
+    let mut out = Array(u8).with_cap(4096)
+    loop {
+        let line = read_line(mut c, mut r) orelse e { return e }
+        let mut size_text = line
+        if let cut = strings::cut(line, ";") { set size_text = cut.before }   // chunk extensions
+        let n = strings::parse_int_base(trim(size_text), 16) orelse -1
+        if n < 0 then return BadMessage(why = "bad chunk size")
+        if n > (BODY_MAX - out.len()) then return BadMessage(why = "body too large")
+        if n == 0 then break
+        let part = read_exact(mut c, mut r, n) orelse e { return e }
+        append(&mut out, part)
+        let crlf = read_line(mut c, mut r) orelse e { return e }
+        if crlf.len() != 0 then return BadMessage(why = "chunk not followed by a line end")
+    }
+    // trailer fields, dropped, up to the blank line
+    loop {
+        let t = read_line(mut c, mut r) orelse e { return e }
+        if t.len() == 0 then break
+    }
+    return out
+}
+
+// The body the headers announce; with neither length nor chunks, to_end reads until the close.
+fn read_body(c: *mut net::Conn, r: *mut Reader, hs: *[Header], to_end: bool) -> Array(u8) or HttpError {
+    if let te = header(hs, "transfer-encoding") {
+        if strings::contains(strings::to_lower(te), "chunked") then return read_chunked(mut c, mut r)
+        if not to_end then return BadMessage(why = "unsupported transfer-encoding")
+        return read_rest(mut c, mut r)
+    }
+    if let cl = header(hs, "content-length") {
+        let n = cl.parse_int() orelse -1
+        if n < 0 then return BadMessage(why = "bad content-length")
+        if n > BODY_MAX then return BadMessage(why = "body too large")
+        return read_exact(mut c, mut r, n)
+    }
+    if to_end then return read_rest(mut c, mut r)
+    return Array(u8).with_cap(0)
+}
+
+struct Head { first: Str, headers: Array(Header) }
+
+fn parse_head(head: Str) -> Head or BadMessage {
+    let lines = strings::split(head, "\n")
+    let mut hs = Array(Header).with_cap(lines.len())
+    for i, raw in lines {
+        let line = strings::trim_suffix(raw, "\r")
+        if (i == 0) or (line.len() == 0) then continue
+        if (line[0] == 32) or (line[0] == 9) then return BadMessage(why = "folded header line")
+        if let c = strings::cut(line, ":") {
+            if (c.before.len() == 0) or strings::contains_byte(c.before, 32) or strings::contains_byte(c.before, 9) {
+                return BadMessage(why = "bad header name")
+            }
+            push(&mut hs, Header(name = c.before, value = trim(c.after)))
+        } else {
+            return BadMessage(why = "header line without a colon")
+        }
+    }
+    return Head(first = strings::trim_suffix(lines[0], "\r"), headers = hs)
+}
+
+fn read_request(c: *mut net::Conn, r: *mut Reader) -> ?Request or HttpError {
+    let got = read_head(mut c, mut r) orelse e { return e }
+    let mut text = ""
+    if let t = got {
+        set text = t
+    } else {
+        return none
+    }
+    let h = parse_head(text) orelse e { return e }
+    let parts = strings::split(h.first, " ")
+    if (parts.len() != 3) or (parts[0].len() == 0) or (parts[1].len() == 0) {
+        return BadMessage(why = "bad request line")
+    }
+    let version = parts[2]
+    if (version != "HTTP/1.1") and (version != "HTTP/1.0") then return BadMessage(why = "not HTTP/1.0 or 1.1")
+    let mut path = parts[1]
+    let mut query = ""
+    if let q = strings::cut(parts[1], "?") {
+        set path = q.before
+        set query = q.after
+    }
+    // a client that sent Expect: 100-continue waits for this before it sends the body
+    if let ex = header(h.headers, "expect") {
+        if strings::equal_fold(ex, "100-continue") and (version == "HTTP/1.1") {
+            net::write(mut c, "HTTP/1.1 100 Continue\r\n\r\n") orelse e { return e }
+        }
+    }
+    let body = read_body(mut c, mut r, h.headers, false) orelse e { return e }
+    return Request(method = parts[0], path = path, query = query, version = version, headers = h.headers, body = body)
+}
+
+fn no_body_status(s: int) -> bool { return (s == 204) or (s == 304) or ((s >= 100) and (s < 200)) }
+
+fn read_response(c: *mut net::Conn, r: *mut Reader, head_only: bool) -> Response or HttpError {
+    loop {
+        let got = read_head(mut c, mut r) orelse e { return e }
+        let mut text = ""
+        if let t = got {
+            set text = t
+        } else {
+            return BadMessage(why = "connection closed before a response")
+        }
+        let h = parse_head(text) orelse e { return e }
+        // HTTP/1.1 200 OK
+        if not h.first.starts_with("HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
+        let rest = strings::cut(h.first, " ") orelse return BadMessage(why = "bad status line")
+        let mut code_text = rest.after
+        if let cc = strings::cut(rest.after, " ") { set code_text = cc.before }
+        let status = code_text.parse_int() orelse -1
+        if (code_text.len() != 3) or (status < 100) then return BadMessage(why = "bad status code")
+        // 100 Continue and the other interim answers come before the real one
+        if (status >= 100) and (status < 200) and (status != 101) then continue
+        let mut body = Array(u8).with_cap(0)
+        if (not head_only) and (not no_body_status(status)) {
+            set body = read_body(mut c, mut r, h.headers, true) orelse e { return e }
+        }
+        return Response(status = status, headers = h.headers, body = body)
+    }
+}
+
+// ---- Writing
+
+fn ours(name: Str) -> bool {
+    return strings::equal_fold(name, "content-length") or
+        strings::equal_fold(name, "transfer-encoding") or
+        strings::equal_fold(name, "connection")
+}
+
+fn breaks_line(s: Str) -> bool { return strings::contains_byte(s, 13) or strings::contains_byte(s, 10) }
+
+// first, the headers, the lines in auto (each ending in CRLF), a blank line and body, in one write
+fn write_message(c: *mut net::Conn, first: Str, hs: *[Header], auto: Str, body: *[u8]) -> Nothing or net::NetError {
+    let mut n = first.len() + auto.len() + body.len() + 4
+    for h in hs { set n += h.name.len() + h.value.len() + 4 }
+    let mut s = String.with_cap(n)
+    push_str(&mut s, first)
+    push_str(&mut s, "\r\n")
+    for h in hs {
+        if ours(h.name) or breaks_line(h.name) or breaks_line(h.value) then continue
+        push_str(&mut s, h.name)
+        push_str(&mut s, ": ")
+        push_str(&mut s, h.value)
+        push_str(&mut s, "\r\n")
+    }
+    push_str(&mut s, auto)
+    push_str(&mut s, "\r\n")
+    push_str(&mut s, Str.from_bytes(body))
+    return net::write(mut c, s)
+}
+
+// true when it went out
+fn write_response(c: *mut net::Conn, resp: *Response, keep: bool, head_only: bool) -> bool {
+    let first = fmt("HTTP/1.1 {} {}", resp.status, status_text(resp.status))
+    let mut auto = String.with_cap(64)
+    let none_sent = no_body_status(resp.status)
+    if not none_sent then push_str(&mut auto, fmt("Content-Length: {}\r\n", resp.body.len()))
+    push_str(&mut auto, if keep then "Connection: keep-alive\r\n" else "Connection: close\r\n")
+    let body = if head_only or none_sent then resp.body.slice(0, 0) else resp.body.slice(0, resp.body.len())
+    if let x = write_message(mut c, first, resp.headers, auto, body) {
+        return true
+    } else e {
+        return false
+    }
+}
+
+fn bad_request(c: *mut net::Conn, e: HttpError) {
+    if e as HttpError.{
+        BadMessage then {
+            let r = text(400, fmt("bad request: {}\n", e.why))
+            write_response(mut c, &r, false, false)
+        }
+        else {}
+    }
+}
+
+// HTTP/1.1 keeps the connection unless told to close it; HTTP/1.0 closes unless told to keep it
+fn keeps(r: *Request) -> bool {
+    let conn = header(r.headers, "connection") orelse ""
+    if r.version == "HTTP/1.0" then return strings::equal_fold(conn, "keep-alive")
+    return not strings::equal_fold(conn, "close")
+}
+
+// ---- Client
+
+struct Url { host: Str, port: int, authority: Str, target: Str }
+
+fn parse_url(url: Str) -> Url or BadUrl {
+    if url.starts_with("https://") then return BadUrl(url = url, why = "https is not supported")
+    if not url.starts_with("http://") then return BadUrl(url = url, why = "not an http:// URL")
+    let rest = url.slice(7, url.len())
+    let mut k = rest.len()
+    for i, b in rest {
+        if (b == 47) or (b == 63) or (b == 35) {   // / ? #
+            set k = i
+            break
+        }
+    }
+    let authority = rest.slice(0, k)
+    let mut target = rest.slice(k, rest.len())
+    if let f = strings::cut(target, "#") { set target = f.before }
+    if target.len() == 0 then set target = "/" else if target[0] == 63 then set target = fmt("/{}", target)
+    if strings::contains_byte(authority, 64) then return BadUrl(
+        url = url,
+        why = "user names in the URL are not supported",
+    )
+    let mut host = authority
+    let mut port_text = ""
+    if authority.starts_with("[") {
+        let close = strings::find_byte(authority, 93) orelse -1   // ]
+        if close < 0 then return BadUrl(url = url, why = "no ] after an IPv6 address")
+        set host = authority.slice(1, close)
+        let after = authority.slice(close + 1, authority.len())
+        if after.len() > 0 {
+            if after[0] != 58 then return BadUrl(url = url, why = "bad port")
+            set port_text = after.slice(1, after.len())
+        }
+    } else if let c = strings::cut(authority, ":") {
+        set host = c.before
+        set port_text = c.after
+    }
+    if host.len() == 0 then return BadUrl(url = url, why = "no host")
+    let mut port = 80
+    if port_text.len() > 0 {
+        set port = port_text.parse_int() orelse -1
+        if (port < 1) or (port > 65535) then return BadUrl(url = url, why = "bad port")
+    }
+    return Url(host = host, port = port, authority = authority, target = target)
+}
+
+// GET url.
+pub fn get(url: Str) -> Response or HttpError {
+    let none_given = Array(Header).with_cap(0)
+    return send("GET", url, none_given, "")
+}
+
+// POST body to url, as content_type.
+pub fn post(url: Str, content_type: Str, body: *[u8]) -> Response or HttpError {
+    let hs = [Header(name = "Content-Type", value = content_type)]
+    return send("POST", url, hs, body)
+}
+
+// Any request: the method, the headers to send besides Host, Content-Length and Connection (Host is
+// the URL's unless given), and the body, sent with its length when it is not empty or the method is
+// POST, PUT or PATCH.
+pub fn send(method: Str, url: Str, headers: *[Header], body: *[u8]) -> Response or HttpError {
+    let u = parse_url(url) orelse e { return e }
+    let mut auto = String.with_cap(128)
+    if not has_header(headers, "host") then push_str(&mut auto, fmt("Host: {}\r\n", u.authority))
+    if not has_header(headers, "user-agent") then push_str(&mut auto, "User-Agent: pomarlang\r\n")
+    if (body.len() > 0) or (method == "POST") or (method == "PUT") or (method == "PATCH") {
+        push_str(&mut auto, fmt("Content-Length: {}\r\n", body.len()))
+    }
+    push_str(&mut auto, "Connection: close\r\n")
+    let own c = net::dial(u.host, u.port) orelse e { return e }
+    net::set_timeout(&mut c, CLIENT_TIMEOUT)
+    if let w = write_message(&mut c, fmt("{} {} HTTP/1.1", method, u.target), headers, auto, body) {} else e {
+        net::close(own c)
+        return e
+    }
+    let mut r = reader()
+    let resp = read_response(&mut c, &mut r, method == "HEAD") orelse e {
+        net::close(own c)
+        return e
+    }
+    net::close(own c)
+    return resp
+}
+
+fn has_header(hs: *[Header], name: Str) -> bool {
+    if let v = header(hs, name) { return true }
+    return false
+}
+
+// ---- Server
+
+// A request read by next, with the connection to answer it on. Own: respond ends it.
+pub own struct Exchange { conn: net::Conn, pub req: Request }
+
+// Waits for the next connection to l and reads its request. A broken request gets a 400 here and
+// comes back as the error; keep calling next.
+pub fn next(l: *net::Listener) -> Exchange or HttpError {
+    let own c = net::accept(l) orelse e { return e }
+    net::set_timeout(&mut c, IDLE_TIMEOUT)
+    let mut r = reader()
+    let got = read_request(&mut c, &mut r) orelse e {
+        bad_request(&mut c, e)
+        net::close(own c)
+        return e
+    }
+    if let req = got { return Exchange(conn = own c, req = req) }
+    net::close(own c)
+    return BadMessage(why = "connection closed before a request")
+}
+
+// Sends resp for x's request and closes the connection. A client that left is not an error here:
+// there is nobody to tell.
+pub fn respond(own x: Exchange, resp: Response) {
+    write_response(&mut x.conn, &resp, false, x.req.method == "HEAD")
+    net::close(own x.conn)
+}
+
+// Listens on host at port and answers every request with handler, on `workers` threads (1 to 32).
+// Returns only when it cannot listen.
+pub fn serve(host: Str, port: int, handler: *fn(*Request) -> Response, workers: int = 8) -> Nothing or HttpError {
+    let own l = net::listen(host, port) orelse e { return e }
+    serve_on(&l, handler, workers = workers)
+}
+
+// serve on a listener of your own, such as one on port 0. Never returns.
+pub fn serve_on(l: *net::Listener, handler: *fn(*Request) -> Response, workers: int = 8) -> Never {
+    let w = Worker(l = l, handler = handler)
+    let n = clamp(workers, 1, 32)
+    let own ts = Array(thread::Thread(int)).with_cap(n)
+    for i in 1..n { push(&mut ts, own thread::spawn(work, w)) }
+    work(w)
+    for t in free(own ts) { thread::join(own t) }
+    panic("http::serve_on: the workers stopped")
+}
+
+struct Worker { l: *net::Listener, handler: *fn(*Request) -> Response }
+
+fn work(w: Worker) -> int {
+    loop {
+        arena { serve_one(w) }
+    }
+    return 0
+}
+
+// accepts one connection and answers its requests until it closes
+fn serve_one(w: Worker) {
+    let own c = net::accept(w.l) orelse e {
+        os::sleep(0.01)   // out of file handles, say: do not spin
+        return
+    }
+    net::set_timeout(&mut c, IDLE_TIMEOUT)
+    let mut r = reader()
+    let mut keep = true
+    while keep {
+        arena { set keep = serve_request(&mut c, &mut r, w.handler) }
+    }
+    net::close(own c)
+}
+
+// reads one request and answers it; false when the connection should close
+fn serve_request(c: *mut net::Conn, r: *mut Reader, handler: *fn(*Request) -> Response) -> bool {
+    let got = read_request(mut c, mut r) orelse e {
+        bad_request(mut c, e)
+        return false
+    }
+    if let req = got {
+        let resp = handler(&req)
+        let keep = keeps(&req)
+        return write_response(mut c, &resp, keep, req.method == "HEAD") and keep
+    }
+    return false
+}

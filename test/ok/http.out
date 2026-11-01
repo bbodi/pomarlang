@@ -1,0 +1,70 @@
+get: 200 [hello] type=text/plain; charset=utf-8 method=- query=- token=-
+404: 404 [no page /nope] type=text/plain; charset=utf-8 method=- query=- token=-
+post: 200 [posted body] type=application/octet-stream method=POST query=a b c token=-
+send: 200 [] type=application/octet-stream method=PUT query=- token=secret
+head: 200 [] type=text/plain; charset=utf-8 method=- query=- token=-
+204: 204 [] type=- method=- query=- token=-
+localhost: 200 [hello] type=text/plain; charset=utf-8 method=- query=- token=-
+big echo: 200000 bytes, same true
+--- pipelined
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 5
+Connection: keep-alive
+
+helloHTTP/1.1 200 OK
+Content-Type: application/octet-stream
+X-Method: POST
+X-Query: 2
+X-Token: -
+Content-Length: 3
+Connection: keep-alive
+
+abc--- chunked upload, 100-continue, bare LF lines
+HTTP/1.1 100 Continue
+
+HTTP/1.1 200 OK
+Content-Type: application/octet-stream
+X-Method: POST
+X-Query: -
+X-Token: -
+Content-Length: 7
+Connection: close
+
+abcdefg--- HTTP/1.0 closes
+HTTP/1.1 200 OK
+Content-Type: text/plain; charset=utf-8
+Content-Length: 5
+Connection: close
+
+hello--- bad requests
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+Content-Length: 30
+Connection: close
+
+bad request: bad request line
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+Content-Length: 41
+Connection: close
+
+bad request: header line without a colon
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain; charset=utf-8
+Content-Length: 32
+Connection: close
+
+bad request: bad content-length
+--- nothing sent: no answer []
+chunked: 200 [hello, world] type=- method=- query=- token=-
+until close: 200 [no length, read to the close] type=text/plain method=- query=- token=-
+pull: 200 [pulled GET /a] type=text/plain; charset=utf-8 method=- query=- token=-
+pull: 200 [pulled POST /b] type=text/plain; charset=utf-8 method=- query=- token=-
+pulled 2
+https: bad url https://example.com/: https is not supported
+ftp: bad url ftp://example.com/: not an http:// URL
+port: bad url http://example.com:99999/: bad port
+empty host: bad url http:///x: no host
+ipv6: bad url http://[::1/: no ] after an IPv6 address
+closed: connect failed, on the port asked true

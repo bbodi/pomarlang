@@ -1,0 +1,181 @@
+// std/http over loopback: serve_on with keep-alive and pipelining, next/respond, the client's
+// get/post/send/HEAD, chunked bodies both ways, Expect: 100-continue, 400s and bad URLs
+import "std/http"
+import "std/net"
+import "std/os"
+import "std/strings"
+import "std/thread"
+
+fn handle(r: *http::Request) -> http::Response {
+    if r.path == "/hello" then return http::text(200, "hello")
+    if r.path == "/echo" {
+        let mut resp = http::bytes(200, "application/octet-stream", r.body)
+        http::add_header(&mut resp, "X-Method", r.method)
+        http::add_header(&mut resp, "X-Query", http::query_value(r.query, "q") orelse "-")
+        http::add_header(&mut resp, "X-Token", http::header(r.headers, "x-token") orelse "-")
+        return resp
+    }
+    if r.path == "/empty" {
+        return http::Response(status = 204, headers = Array(http::Header).with_cap(0), body = Array(u8).with_cap(0))
+    }
+    return http::text(404, fmt("no page {}", r.path))
+}
+
+fn run_server(l: *net::Listener) -> int { http::serve_on(l, handle, workers = 3) }
+
+// answers count requests with next and respond
+fn run_pull(l: *net::Listener) -> int {
+    let mut done = 0
+    while done < 2 {
+        arena {
+            pull_one(l)
+        }
+        set done += 1
+    }
+    return done
+}
+
+fn pull_one(l: *net::Listener) {
+    let own x = http::next(l) orelse e {
+        println("next: an error")
+        return
+    }
+    let body = fmt("pulled {} {}", x.req.method, x.req.path)
+    http::respond(own x, http::text(200, body))
+}
+
+// accepts one connection, drops the request and writes canned back
+fn run_canned(l: *net::Listener) -> int {
+    let own c = net::accept(l) orelse e { panic("canned accept") }
+    let mut buf = Array(u8).with_len(4096)
+    let n = net::read(&mut c, &mut buf) orelse e { panic("canned read") }
+    let canned = if strings::contains(Str.from_bytes(buf.slice(0, n)), "/chunked") then CHUNKED else UNTIL_CLOSE
+    net::write(&mut c, canned) orelse e { panic("canned write") }
+    net::close(own c)
+    return n
+}
+
+static CHUNKED     = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n5;ext=1\r\nhello\r\n7\r\n, world\r\n0\r\nTrailer: x\r\n\r\n"
+static UNTIL_CLOSE = "HTTP/1.0 200 OK\nContent-Type: text/plain\n\nno length, read to the close"
+
+// the bytes the server sends back for raw, its \r taken out to print
+fn raw(port: int, data: Str) -> Str {
+    let own c = net::dial("127.0.0.1", port) orelse e { panic("raw dial") }
+    net::write(&mut c, data) orelse e { panic("raw write") }
+    net::shutdown_write(&mut c)
+    let back = net::read_all(&mut c) orelse e { panic("raw read") }
+    net::close(own c)
+    return strings::replace(Str.from_bytes(back), "\r", "")
+}
+
+fn show(what: Str, own got: http::Response or http::HttpError) {
+    if let r = own got {
+        println(
+            "{}: {} [{}] type={} method={} query={} token={}",
+            what,
+            r.status,
+            Str.from_bytes(r.body),
+            http::header(r.headers, "content-type") orelse "-",
+            http::header(r.headers, "x-method") orelse "-",
+            http::header(r.headers, "x-query") orelse "-",
+            http::header(r.headers, "x-token") orelse "-",
+        )
+    } else e {
+        if e as http::HttpError.{
+            BadUrl        then println("{}: bad url {}: {}", what, e.url, e.why)
+            BadMessage    then println("{}: bad message: {}", what, e.why)
+            ConnectFailed then println("{}: connect failed to {}", what, e.addr)
+            else println("{}: other error", what)
+        }
+    }
+}
+
+fn main() {
+    let own l = net::listen("127.0.0.1", 0) orelse e { panic("listen") }
+    let port = net::port(&l)
+    let own server = thread::spawn(run_server, &l)
+    let base = fmt("http://127.0.0.1:{}", port)
+
+    show("get", own http::get(fmt("{}/hello", base)))
+    show("404", own http::get(fmt("{}/nope?x=1", base)))
+    show("post", own http::post(fmt("{}/echo?q=a%20b+c&z", base), "text/plain", "posted body"))
+    let hs = [http::Header(name = "X-Token", value = "secret"), http::Header(name = "Connection", value = "dropped")]
+    show("send", own http::send("PUT", fmt("{}/echo", base), hs, ""))
+    show("head", own http::send("HEAD", fmt("{}/hello", base), hs, ""))
+    show("204", own http::get(fmt("{}/empty", base)))
+    show("localhost", own http::get(fmt("http://localhost:{}/hello#frag", port)))
+    let big = strings::repeat("0123456789", 20000)
+    if let r = http::post(fmt("{}/echo", base), "text/plain", big) {
+        println("big echo: {} bytes, same {}", r.body.len(), Str.from_bytes(r.body) == big)
+    } else e {
+        println("big echo failed")
+    }
+
+    // keep-alive: two pipelined requests on one connection, then the close
+    println("--- pipelined")
+    print(
+        "{}",
+        raw(
+            port,
+            "GET /hello HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo?q=2 HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+        ),
+    )
+    println("--- chunked upload, 100-continue, bare LF lines")
+    print(
+        "{}",
+        raw(
+            port,
+            "POST /echo HTTP/1.1\nHost: x\nExpect: 100-continue\nTransfer-Encoding: chunked\nConnection: close\n\n3\nabc\n4\ndefg\n0\n\n",
+        ),
+    )
+    println("--- HTTP/1.0 closes")
+    print("{}", raw(port, "GET /hello HTTP/1.0\r\n\r\nGET /hello HTTP/1.0\r\n\r\n"))
+    println("--- bad requests")
+    print("{}", raw(port, "GET /hello\r\n\r\n"))
+    print("{}", raw(port, "GET / HTTP/1.1\r\nno colon here\r\n\r\n"))
+    print("{}", raw(port, "POST / HTTP/1.1\r\nContent-Length: zz\r\n\r\n"))
+    println("--- nothing sent: no answer [{}]", raw(port, ""))
+
+    // the client on canned answers
+    let own cl = net::listen("127.0.0.1", 0) orelse e { panic("listen canned") }
+    let cport = net::port(&cl)
+    let own t1 = thread::spawn(run_canned, &cl)
+    show("chunked", own http::get(fmt("http://127.0.0.1:{}/chunked", cport)))
+    thread::join(own t1)
+    let own t2 = thread::spawn(run_canned, &cl)
+    show("until close", own http::get(fmt("http://127.0.0.1:{}/plain", cport)))
+    thread::join(own t2)
+    net::close_listener(own cl)
+
+    // one request per connection, in a loop of our own
+    let own pl = net::listen("127.0.0.1", 0) orelse e { panic("listen pull") }
+    let pport = net::port(&pl)
+    let own tp = thread::spawn(run_pull, &pl)
+    show("pull", own http::get(fmt("http://127.0.0.1:{}/a", pport)))
+    show("pull", own http::post(fmt("http://127.0.0.1:{}/b", pport), "text/plain", "x"))
+    println("pulled {}", thread::join(own tp))
+    net::close_listener(own pl)
+
+    // URLs the client refuses, and a port nobody listens on
+    show("https", own http::get("https://example.com/"))
+    show("ftp", own http::get("ftp://example.com/"))
+    show("port", own http::get("http://example.com:99999/"))
+    show("empty host", own http::get("http:///x"))
+    show("ipv6", own http::get("http://[::1/"))
+    if let r = http::get(fmt("http://127.0.0.1:{}/", pport)) {
+        println("closed: answered?")
+    } else e {
+        if e as http::HttpError.{
+            ConnectFailed then println(
+                "closed: connect failed, on the port asked {}",
+                e.addr == fmt("127.0.0.1:{}", pport),
+            )
+            else println("closed: other error")
+        }
+    }
+
+    // the server runs forever: end here
+    os::exit(0)
+    thread::join(own server)
+    net::close_listener(own l)
+}
