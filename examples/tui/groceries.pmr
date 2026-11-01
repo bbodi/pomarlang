@@ -105,6 +105,8 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
     for i, it in app.items { if (filter.len() == 0) or matches(it, filter) then push(&mut shown, i) }
     let mut n = len(shown)
     let per_page = max((area.h - 6) / 3, 1)
+    // before the branch, so the filter line shows in this frame
+    if (not app.typing) and tui::pressed(mut f, tui::Key.Slash) then set app.typing = true
     if app.typing {
         let r = tui::Rect(x = area.x, y = area.y, w = area.w, h = 1)
         let x = tui::put(mut f, r.x, r.y, "Filter: ", st = charm::fg(charm::pink()))
@@ -117,12 +119,19 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
             set app.typing = false
             (&mut app.filter).clear()
         }
+        // the header above was drawn for typing
+        if not app.typing then tui::again(mut f)
         set app.sel = 0
     } else {
-        let x = charm::badge(mut f, area.x, area.y, "Groceries", charm::cream(), charm::mint())
-        if filter.len() > 0 then tui::put(mut f, x + 1, area.y, fmt("“{}”", filter), st = charm::fg(charm::dim()))
-        if tui::pressed(mut f, tui::Key.Slash) then set app.typing = true
         if tui::pressed(mut f, tui::Key.Esc) then (&mut app.filter).clear()
+        let x = charm::badge(mut f, area.x, area.y, "Groceries", charm::cream(), charm::mint())
+        if app.filter.len() > 0 then tui::put(
+            mut f,
+            x + 1,
+            area.y,
+            fmt("“{}”", app.filter.as_str()),
+            st = charm::fg(charm::dim()),
+        )
         if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set app.sel -= 1
         if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) then set app.sel += 1
         if tui::pressed(mut f, tui::Key.Right) or

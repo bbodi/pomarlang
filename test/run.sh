@@ -170,6 +170,13 @@ gr=$(tail -n 1 "$tmp/webgl.out")
 gp=${gr%% passed*}
 gf=${gr#*, }; gf=${gf%% failed*}
 case "$gp$gf" in *[!0-9]*|"") echo "FAIL test/webgl.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+gp)); fail=$((fail+gf)) ;; esac
+# the std/tui demos in a pty: keys in xterm and kitty encodings, resizes, quitting (skipped without python3)
+sh test/tui.sh > "$tmp/tui.out" 2>&1
+sed '$d' "$tmp/tui.out" | grep -v '^$'
+ur=$(tail -n 1 "$tmp/tui.out")
+up=${ur%% passed*}
+uf=${ur#*, }; uf=${uf%% failed*}
+case "$up$uf" in *[!0-9]*|"") echo "FAIL test/tui.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+up)); fail=$((fail+uf)) ;; esac
 # the C ABI matrix: structs by value to C, in every native build mode
 sh test/abi.sh > "$tmp/abi.out" 2>&1
 sed '$d' "$tmp/abi.out" | grep -v '^$'

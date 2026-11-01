@@ -67,6 +67,8 @@ fn column(screen_w: int) -> int { return clamp(screen_w - 4, 10, 100) }
 
 fn draw(f: *mut tui::Frame, doc: *Doc, v: *mut View, name: Str) -> bool {
     let area = f.area
+    // before the layout, which depends on it
+    if tui::pressed(mut f, tui::Key.Question) then set v.help = not v.help
     let help_h = if v.help then 5 else 0
     let view_h = max((area.h - 2) - help_h, 1)
     let total = len(doc.lines)
@@ -74,7 +76,6 @@ fn draw(f: *mut tui::Frame, doc: *Doc, v: *mut View, name: Str) -> bool {
     if tui::pressed(mut f, tui::Key.Q) or
         tui::pressed(mut f, tui::Key.C, ctrl = true) or
         tui::pressed(mut f, tui::Key.Esc) then return true
-    if tui::pressed(mut f, tui::Key.Question) then set v.help = not v.help
     if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) then set v.top += 1
     if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set v.top -= 1
     if tui::pressed(mut f, tui::Key.PageDown) or

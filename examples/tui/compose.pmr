@@ -1,0 +1,162 @@
+// A message composer: a channel to pick, a subject, a body of several lines, and a preview that follows as you
+// type. tab moves between the fields, ctrl+o opens the menu, ctrl+s sends, ctrl+c quits.
+//
+//     build/pomar run examples/tui/compose.pmr
+import "charm"
+import "std/os"
+import "std/strings"
+import "std/tui"
+
+static CHANNELS: Array(Str) = ["#general", "#random", "#pomarlang", "#release-notes", "#help"]
+static ACTIONS: Array(Str)  = ["Send", "Clear", "Sign it", "Quit"]
+static NOTE_SECS            = 2.5
+
+struct App {
+    channel: int,
+    subject: String,
+    body:    String,
+    preview: tui::ScrollState,
+    menu:    bool,
+    sent:    int,
+    note:    Str,
+    note_at: f64,
+}
+
+fn main() {
+    let own t = tui::open() orelse e {
+        eprintln("compose: {}", e.why)
+        return
+    }
+    let mut app = App(
+        channel = 2,
+        subject = String.with_cap(60),
+        body    = String.with_cap(4000),
+        preview = tui::ScrollState(top = 0),
+        menu    = false,
+        sent    = 0,
+        note    = "",
+        note_at = -10.0,
+    )
+    loop {
+        let mut quit = false
+        arena {
+            let fading = (os::now() - app.note_at) < NOTE_SECS
+            let mut f = tui::frame(&mut t, wait = if fading then 0.05 else -1.0)
+            set quit = draw(&mut f, &mut app)
+            tui::show(&mut f)
+        }
+        if quit then break
+    }
+    tui::close(own t)
+}
+
+// true to quit
+fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
+    // the program's keys first: ctrl keys, which the fields do not take
+    if tui::pressed(mut f, tui::Key.C, ctrl = true) then return true
+    if tui::pressed(mut f, tui::Key.O, ctrl = true) then set app.menu = true
+    if tui::pressed(mut f, tui::Key.S, ctrl = true) then send(mut app)
+    let area = tui::inset(f.area, 1)
+    let main = tui::rows(area, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(1)], gap = 1)
+    let x = charm::badge(mut f, area.x, area.y, "Compose", charm::cream(), charm::purple())
+    tui::put(mut f, x + 1, area.y, fmt("{} sent", app.sent), st = charm::fg(charm::dim()))
+    let c = tui::cols(main[1], [tui::Size.Percent(55), tui::Size.Fill(1)], gap = 2)
+    fields(mut f, c[0], mut app)
+    let pv = tui::block(
+        mut f,
+        c[1],
+        title  = " preview ",
+        st     = charm::fg(if tui::next_focused(f, c[1]) then charm::pink() else charm::faint()),
+        border = tui::Border.Rounded,
+    )
+    tui::pager(mut f, tui::inset(pv, 1), rendered(app), &mut app.preview, look = charm::fg(charm::text()))
+    footer(mut f, main[2], app)
+    // drawn last, so it shows over the fields; while it is up it takes every key
+    if let i = tui::menu(mut f, area.x + 2, area.y + 2, ACTIONS, &mut app.menu) {
+        if i == 0 then send(mut app)
+        if i == 1 then clear(mut app)
+        let sig = "\n\n— sent from std/tui"
+        if (i == 2) and ((app.body.len() + sig.len()) <= app.body.cap()) then (&mut app.body).push_str(sig)
+        if i == 3 then return true
+    }
+    return false
+}
+
+fn fields(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
+    let rows = tui::rows(r, [tui::Size.Len(1), tui::Size.Len(3), tui::Size.Fill(1), tui::Size.Len(1)], gap = 1)
+    let to = tui::Rect(x = rows[0].x + 9, y = rows[0].y, w = 20, h = 1)
+    tui::put(mut f, rows[0].x, rows[0].y, "To", st = label(tui::next_focused(f, to)))
+    tui::select(mut f, to, CHANNELS, &mut app.channel)
+    let subject = field(mut f, rows[1], "Subject")
+    tui::input(mut f, subject, &mut app.subject, hint = "what it is about")
+    let body = field(mut f, rows[2], "Message")
+    tui::textarea(mut f, body, &mut app.body, hint = "enter makes a new line; ctrl+s sends")
+    let text = app.body.as_str()
+    let words = len(strings::fields(text))
+    tui::put(
+        mut f,
+        rows[3].x,
+        rows[3].y,
+        fmt("{} word{} · {} of {} bytes", words, if words == 1 then "" else "s", text.len(), app.body.cap()),
+        st = charm::fg(charm::dim()),
+    )
+}
+
+// a rounded box with a title, pink while the widget in it has the focus: the inside
+fn field(f: *mut tui::Frame, r: tui::Rect, title: Str) -> tui::Rect {
+    let on = tui::next_focused(f, r)
+    let inner = tui::block(
+        mut f,
+        r,
+        title  = fmt(" {} ", title),
+        st     = charm::fg(if on then charm::pink() else charm::faint()),
+        border = tui::Border.Rounded,
+    )
+    return tui::Rect(x = inner.x + 1, y = inner.y, w = inner.w - 2, h = inner.h)
+}
+
+fn label(on: bool) -> tui::Style { return if on then charm::fg(charm::pink()).bold() else charm::fg(charm::dim()) }
+
+fn rendered(app: *App) -> Str {
+    let subject = if app.subject.len() > 0 then app.subject.as_str() else "(no subject)"
+    let body = if app.body.len() > 0 then app.body.as_str() else "(nothing yet)"
+    return fmt(
+        "to {}\n\n{}\n{}\n\n{}",
+        CHANNELS[app.channel],
+        subject,
+        strings::repeat("─", min(tui::str_width(subject), 40)),
+        body,
+    )
+}
+
+fn footer(f: *mut tui::Frame, r: tui::Rect, app: *App) {
+    let age = os::now() - app.note_at
+    if age < NOTE_SECS {
+        let k = max(age - (NOTE_SECS - 1.0), 0.0)
+        tui::put(mut f, r.x, r.y, app.note, st = charm::fg(tui::blend(charm::green(), tui::hex(0x1A1A1A), k)))
+        return
+    }
+    charm::help(mut f, r.x, r.y, ["tab", "next field", "ctrl+o", "menu", "ctrl+s", "send", "ctrl+c", "quit"])
+}
+
+fn send(app: *mut App) {
+    if (app.subject.len() == 0) and (app.body.len() == 0) {
+        say(mut app, "Nothing to send")
+        return
+    }
+    set app.sent += 1
+    say(mut app, fmt("Sent to {}", CHANNELS[app.channel]))
+    clear(mut app)
+}
+
+fn clear(app: *mut App) {
+    (&mut app.subject).clear()
+    (&mut app.body).clear()
+    set app.preview.top = 0
+}
+
+// the note lives in the outer arena: copy, since the frame's arena goes at its end
+fn say(app: *mut App, text: Str) {
+    set app.note = copy(text)
+    set app.note_at = os::now()
+}

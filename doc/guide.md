@@ -777,7 +777,8 @@ the event marks it, so check the program's own keys after the widgets. Tab and s
 the widgets in drawing order, a click gives it. Cell buffers live outside the arenas; what a frame allocates (rows,
 `fmt`) does not, so the loop body goes in `arena { }`. While the UI is up stderr is held and shown after `close`, and
 exit, a panic included, gives the terminal back. Unix and Windows 10+ (the console in VT mode); under wasm `open`
-fails. `examples/tui/` has demos: tasks, spinners, install, glow, groceries, fire.
+fails. `examples/tui/` has demos: tasks, spinners, install, glow, groceries, fire, compose; `test/tui.sh` drives
+them in a pty.
 
 ```
 let own t = tui::open() orelse e { return err(e) }    // NoTerminal { why }; open(mouse = false)
@@ -794,6 +795,12 @@ tui::close(own t)
 tui::input(&mut f, r, &mut s, hint = "name")  button(&mut f, r, "OK")  checkbox(&mut f, r, "on", &mut b)  // bool
 tui::tabs(&mut f, r, titles, &mut i)  table(&mut f, r, header, rows, widths, &mut sel)  gauge(&mut f, r, 0.4)
 tui::sparkline(&mut f, r, values)  scrollbar(&mut f, r, top, total, shown)  put(&mut f, x, y, s)  fill(&mut f, r, st)
+tui::textarea(&mut f, r, &mut s, hint = "")    // several lines, wrapped; true when s changed
+let inner = tui::viewport(&mut f, r, total, &mut sc)   // sc: tui::ScrollState(top = 0); draw row i at inner.y + i - sc.top
+tui::pager(&mut f, r, s, &mut sc)              // s wrapped and scrolled in a viewport
+tui::select(&mut f, r, options, &mut i)         // a field with a popup list; true when i changed
+if let i = tui::menu(&mut f, x, y, items, &mut open) { }   // a popup while open; the index picked
+tui::next_focused(&f, r)  again(&mut f)          // will the next widget have focus; the next frame now, no event
 f.event  typed(&mut f)  clicked(&mut f, r)  focusable(&mut f, r)  take(&mut f)  cursor(&mut f, x, y)   // your own widgets
 tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  center(r, w, h)  contains(r, x, y)  width(cp)  str_width(s)
 let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)   // tests: no screen, the text, the bytes
@@ -801,7 +808,12 @@ let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h) 
 
 Keys are `tui::Key` values: the named ones (`Enter`, `Tab`, `Up`, `PageDown`, `F5`), the letters (`Key.J` is j,
 J is `Key.J` with `shift = true`), `Digit0` to `Digit9` and every other printable ASCII character by name (`Question`,
-`Slash`, `Plus`). Other text comes from `typed`. An input edits a `String` in place up to its capacity. Cells hold
+`Slash`, `Plus`). Other text comes from `typed`. An input edits a `String` in place up to its capacity. An open
+popup (select's list, a menu) takes every event, even before the widgets drawn ahead of it, and covers what is
+drawn after it. A frame shows state as it was when each part was drawn: a key read after the part it changes is
+drawn needs `again(&mut f)`, or read it earlier. Colors fall back to what the terminal shows: `COLORTERM` and
+`TERM` decide 24-bit, 256 or 16 (`NO_COLOR`: none), each color the nearest one; `tui::use_colors(&mut t,
+tui::Colors.Ansi256)` overrides it (`Mono`, `Ansi16`, `Ansi256`, `Rgb`). Cells hold
 one code point (combining marks are dropped) and
 widths come from a table of wide ranges, so a cluster of several code points can be off.
 

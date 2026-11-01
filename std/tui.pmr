@@ -20,6 +20,13 @@
 //
 // Focus goes to widgets in the order they are drawn: tab and shift+tab move it, a click gives it. The first one
 // has it at the start. A program whose widgets come and go keeps that order stable, or focus moves with them.
+// An open popup (select's list, menu) takes every event, even before the widgets drawn ahead of it.
+//
+// What a frame shows is the state as each part was drawn: a key read after the part it changes needs again(f),
+// which brings the next frame at once, or reading the key earlier.
+//
+// Colors come out as the terminal can show them: open guesses 24-bit, 256 or 16 colors from COLORTERM and TERM,
+// and use_colors overrides it.
 //
 // A frame allocates in the current arena (rows, cols, wrapped text), so a long-running loop puts its body in an
 // `arena { }`. The cell buffers are outside every arena, so frames and resizes cost no arena memory.
@@ -33,6 +40,7 @@
 // text, and output(t) is what the last show would have written.
 
 import "std/os"
+import "std/strings"
 import "std/unicode"
 import "std/utf8"
 
@@ -211,6 +219,10 @@ pub static STRIKE: u32    = 32
 
 static RGB: u32 = 0x1000000
 
+// What the terminal shows of colors. open guesses from COLORTERM and TERM (NO_COLOR is Mono); colors it cannot
+// show come out as the nearest it can.
+pub union Colors { Mono, Ansi16, Ansi256, Rgb }
+
 // How a cell looks. fg and bg DEFAULT leave the cell's color as it is, so text keeps the background it is drawn on.
 // attrs replace the cell's.
 pub struct Style { pub fg: u32, pub bg: u32, pub attrs: u32 }
@@ -383,10 +395,12 @@ pub own struct Terminal {
     input:   Array(u8),
     in_at:   int,
     in_end:  int,
-    color:   bool,
+    colors:  Colors,
     started: bool,
     // the screen's content is unknown: show writes every cell
-    redraw:    bool,
+    redraw: bool,
+    // again was called: the next frame comes at once
+    again:     bool,
     cursor_on: bool,
     // the focused widget, and how many could take focus last frame
     focus:      int,
@@ -395,6 +409,14 @@ pub own struct Terminal {
     edit_id:   int,
     edit_at:   int,
     edit_from: int,
+    // a text area's column for up and down, -1 for the cursor's own
+    edit_goal: int,
+    // the open popup (a select's id, MENU_ID, or -1), its highlighted item and first item shown
+    popup_id:  int,
+    popup_hl:  int,
+    popup_top: int,
+    // a popup was up at the last show: the next frame's event is held for it
+    modal: bool,
 }
 
 // One frame: draw into it with the widgets, then show it. event is what woke it: none on the first frame and
@@ -410,6 +432,12 @@ pub struct Frame {
     ids:      int,
     cursor_x: int,
     cursor_y: int,
+    // with a popup up: the event, kept from the widgets drawn before it
+    held: ?Event,
+    // the popup's box, which what is drawn after it does not cover, and whether the popup is drawing
+    over:   Rect,
+    on_top: bool,
+    popup:  bool,
 }
 
 // Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
@@ -418,7 +446,7 @@ pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
     if let why = sys_open(mouse) { return err(NoTerminal(why = why)) }
     let s = sys_size()
     let own t = make(s.w, s.h, true)
-    set t.color = wants_color()
+    set t.colors = guess_colors()
     return ok(own t)
 }
 
@@ -447,15 +475,21 @@ fn make(w: int, h: int, real: bool) -> Terminal {
         input      = bytes(IN_CAP),
         in_at      = 0,
         in_end     = 0,
-        color      = true,
+        colors     = Colors.Rgb,
         started    = false,
         redraw     = true,
+        again      = false,
         cursor_on  = false,
         focus      = 0,
         focusables = 0,
         edit_id    = -1,
         edit_at    = 0,
         edit_from  = 0,
+        edit_goal  = -1,
+        popup_id   = -1,
+        popup_hl   = 0,
+        popup_top  = 0,
+        modal      = false,
     )
 }
 
@@ -469,10 +503,30 @@ fn cells(n: int) -> Array(Cell) {
 
 fn bytes(n: int) -> Array(u8) { return #unsafe Array(u8).from_ptr(sys_alloc(n), n) }
 
-fn wants_color() -> bool {
-    if let v = os::getenv("NO_COLOR") { if v.len() > 0 then return false }
-    if let v = os::getenv("TERM") { if v == "dumb" then return false }
-    return true
+// Colors the terminal shows: open's guess, or what use_colors set.
+pub fn colors(t: *Terminal) -> Colors { return t.colors }
+
+// Shows colors as c can, from the next show on: for a program's --color flag, or tests.
+pub fn use_colors(t: *mut Terminal, c: Colors) {
+    set t.colors = c
+    set t.redraw = true
+}
+
+fn guess_colors() -> Colors {
+    if let v = os::getenv("NO_COLOR") { if v.len() > 0 then return Colors.Mono }
+    if let v = os::getenv("COLORTERM") { if (v == "truecolor") or (v == "24bit") then return Colors.Rgb }
+    let term = os::getenv("TERM") orelse ""
+    if term == "dumb" then return Colors.Mono
+    // terminals known for 24-bit color that do not always say so in COLORTERM
+    for name in ["kitty", "ghostty", "wezterm", "alacritty", "foot", "direct", "truecolor", "24bit"] {
+        if strings::contains(term, name) then return Colors.Rgb
+    }
+    for name in ["WT_SESSION", "KITTY_WINDOW_ID", "WEZTERM_PANE", "ITERM_SESSION_ID"] {
+        if let v = os::getenv(name) { return Colors.Rgb }
+    }
+    if strings::contains(term, "256") then return Colors.Ansi256
+    if term.len() == 0 then return sys_colors()
+    return Colors.Ansi16
 }
 
 fn resize(t: *mut Terminal, w: int, h: int) {
@@ -489,7 +543,9 @@ fn resize(t: *mut Terminal, w: int, h: int) {
 // it is not negative (0.05 for an animation, 0 never waits). Tab and shift+tab move the focus here.
 pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
     let mut ev: ?Event = none
-    if t.started {
+    if t.again {
+        set t.again = false
+    } else if t.started {
         set ev = next_event(mut t, wait)
     } else {
         set t.started = true
@@ -503,7 +559,15 @@ pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
         ids      = 0,
         cursor_x = -1,
         cursor_y = -1,
+        held     = none,
+        over     = Rect(x = 0, y = 0, w = 0, h = 0),
+        on_top   = false,
+        popup    = false,
     )
+    if t.modal {
+        set f.held = ev
+        set f.event = none
+    }
     if t.focusables > 0 {
         if pressed(&mut f, Key.Tab) {
             set t.focus = (t.focus + 1) % t.focusables
@@ -519,6 +583,8 @@ pub fn show(f: *mut Frame) {
     let mut t = f.t
     set t.focusables = f.ids
     if t.focus >= f.ids then set t.focus = max(f.ids - 1, 0)
+    set t.modal = f.popup
+    if not f.popup then set t.popup_id = -1
     set t.out_n = 0
     if t.redraw then emit(mut t, "\x1b[0m\x1b[2J")
     let mut cx = -1
@@ -560,6 +626,13 @@ pub fn show(f: *mut Frame) {
     set t.redraw = false
 }
 
+// The next frame comes at once, with no event: for a state change this frame was already drawn without, like a
+// key that opens a panel above where it is read.
+pub fn again(f: *mut Frame) {
+    let mut t = f.t
+    set t.again = true
+}
+
 // Draws every cell again at the next show, for a screen something else wrote on.
 pub fn redraw(t: *mut Terminal) { set t.redraw = true }
 
@@ -585,7 +658,7 @@ fn sgr(t: *mut Terminal, c: Cell) {
             emit_int(mut t, codes[i])
         }
     }
-    if t.color {
+    if t.colors != Colors.Mono {
         sgr_color(mut t, c.fg, 30)
         sgr_color(mut t, c.bg, 40)
     }
@@ -596,6 +669,18 @@ fn sgr(t: *mut Terminal, c: Cell) {
 fn sgr_color(t: *mut Terminal, c: u32, base: int) {
     if (c == 0) or (c == RESET) then return
     emit_byte(mut t, c';')
+    if t.colors != Colors.Rgb {
+        let mut n = if (c & RGB) != 0 then -1 else int(c) - 1
+        if t.colors == Colors.Ansi256 {
+            if n < 0 then set n = to_256(c)
+        } else if n >= 16 {
+            set n = to_16(palette_rgb(n))
+        } else if n < 0 {
+            set n = to_16(c)
+        }
+        palette_sgr(mut t, n, base)
+        return
+    }
     if (c & RGB) != 0 {
         emit_int(mut t, base + 8)
         emit(mut t, ";2;")
@@ -606,7 +691,10 @@ fn sgr_color(t: *mut Terminal, c: u32, base: int) {
         emit_int(mut t, int(c & 255))
         return
     }
-    let n = int(c) - 1
+    palette_sgr(mut t, int(c) - 1, base)
+}
+
+fn palette_sgr(t: *mut Terminal, n: int, base: int) {
     if n < 8 {
         emit_int(mut t, base + n)
     } else if n < 16 {
@@ -616,6 +704,62 @@ fn sgr_color(t: *mut Terminal, c: u32, base: int) {
         emit(mut t, ";5;")
         emit_int(mut t, n)
     }
+}
+
+// xterm's default 16 colors, which most terminals keep close to
+static ANSI: Array(int) = [
+    0x000000, 0xCD0000, 0x00CD00, 0xCDCD00, 0x0000EE, 0xCD00CD, 0x00CDCD, 0xE5E5E5,
+    0x7F7F7F, 0xFF0000, 0x00FF00, 0xFFFF00, 0x5C5CFF, 0xFF00FF, 0x00FFFF, 0xFFFFFF,
+]
+
+// the 6 levels of each channel in the palette's 6×6×6 cube, from 16 on
+static CUBE: Array(int) = [0, 95, 135, 175, 215, 255]
+
+// palette color n as a 24-bit color
+fn palette_rgb(n: int) -> u32 {
+    if n < 16 then return hex(ANSI[n])
+    if n >= 232 {
+        let v = 8 + ((n - 232) * 10)
+        return rgb(v, v, v)
+    }
+    let i = n - 16
+    return rgb(CUBE[i / 36], CUBE[(i / 6) % 6], CUBE[i % 6])
+}
+
+// the nearest of the 256 colors: the cube's or the gray ramp's, whichever is closer (the first 16 vary too much
+// between terminals to aim at)
+fn to_256(c: u32) -> int {
+    let r = int((c >> 16) & 255)
+    let g = int((c >> 8) & 255)
+    let b = int(c & 255)
+    let cube = 16 + (36 * level(r)) + (6 * level(g)) + level(b)
+    let avg = (r + g + b) / 3
+    let gray = 232 + clamp((avg - 3) / 10, 0, 23)
+    return if distance(c, palette_rgb(gray)) < distance(c, palette_rgb(cube)) then gray else cube
+}
+
+// the cube level nearest v
+fn level(v: int) -> int {
+    if v < 48 then return 0
+    if v < 115 then return 1
+    return (v - 35) / 40
+}
+
+fn to_16(c: u32) -> int {
+    let mut best = 0
+    for i in 1..16 { if distance(c, hex(ANSI[i])) < distance(c, hex(ANSI[best])) then set best = i }
+    return best
+}
+
+// how far apart two colors look: the "redmean" weighting, red and blue counting by how red the pair is
+fn distance(a: u32, b: u32) -> int {
+    let ra = int((a >> 16) & 255)
+    let rb = int((b >> 16) & 255)
+    let mean = (ra + rb) / 2
+    let dr = ra - rb
+    let dg = int((a >> 8) & 255) - int((b >> 8) & 255)
+    let db = int(a & 255) - int(b & 255)
+    return ((((512 + mean) * dr) * dr) >> 8) + ((4 * dg) * dg) + ((((767 - mean) * db) * db) >> 8)
 }
 
 fn put_cp(t: *mut Terminal, cp: u32) {
@@ -965,6 +1109,15 @@ pub fn focusable(f: *mut Frame, r: Rect) -> bool {
     return f.t.focus == id
 }
 
+// Will the next widget drawn, in r, have the focus? For a border or a label that shows it, drawn before the widget.
+pub fn next_focused(f: *Frame, r: Rect) -> bool {
+    if f.t.focus == f.ids then return true
+    if f.used then return false
+    let e = f.event orelse return false
+    if e as Event.Mouse { return (e.kind == MouseKind.Down) and contains(r, e.x, e.y) }
+    return false
+}
+
 // Puts the terminal's cursor at x, y after show; inputs do it for themselves.
 pub fn cursor(f: *mut Frame, x: int, y: int) {
     set f.cursor_x = clamp(x, 0, f.t.w - 1)
@@ -1117,6 +1270,7 @@ static WIDE: Array(u32) = [
 // one cell, cut to clip; a wide one that does not fit is a space
 fn set_cell(f: *mut Frame, x: int, y: int, cp: u32, st: Style, clip: Rect) {
     if (not contains(clip, x, y)) or (not contains(f.area, x, y)) then return
+    if (not f.on_top) and contains(f.over, x, y) then return
     let mut t = f.t
     let i = (y * t.w) + x
     let old = t.back[i]
@@ -1315,7 +1469,9 @@ pub fn scrollbar(f: *mut Frame, r: Rect, top: int, total: int, visible: int) {
     if (r.h <= 0) or (r.w <= 0) or (total <= visible) then return
     let x = (r.x + r.w) - 1
     let size = max((r.h * visible) / total, 1)
-    let at = min((r.h * top) / total, r.h - size)
+    // the thumb's room shared over the scroll's range, so it reaches both ends
+    let range = max(total - visible, 1)
+    let at = clamp((((r.h - size) * top) + (range / 2)) / range, 0, r.h - size)
     for y in 0..r.h {
         let on = (y >= at) and (y < (at + size))
         set_cell(mut f, x, r.y + y, if on then 0x2588 else 0x2502, if on then style() else style().dim(), r)
@@ -1562,6 +1718,410 @@ pub fn tabs(f: *mut Frame, r: Rect, titles: *[Str], sel: *mut int) -> bool {
         set x = put_in(mut f, x, r.y, " ", style(), r)
     }
     return *sel != was
+}
+
+// ---- scrolling ----
+
+// How far a viewport is scrolled. Start with ScrollState(top = 0).
+pub struct ScrollState { pub top: int }
+
+// A view of total rows in r, from row st.top. Focused, up and down (k, j), pgup and pgdown (b, space), home and
+// end (g, G) scroll it, and the wheel over it does too. When the rows do not fit, a scrollbar takes r's right
+// column. Returns where the rows go: row i at y = inner.y + (i - st.top), for the rows inside it.
+pub fn viewport(f: *mut Frame, r: Rect, total: int, st: *mut ScrollState) -> Rect {
+    let focused = focusable(mut f, r)
+    let page = max(r.h - 1, 1)
+    if focused {
+        if pressed(mut f, Key.Up) or pressed(mut f, Key.K) {
+            set st.top -= 1
+        } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) {
+            set st.top += 1
+        } else if pressed(mut f, Key.PageUp) or pressed(mut f, Key.B) {
+            set st.top -= page
+        } else if pressed(mut f, Key.PageDown) or pressed(mut f, Key.Space) {
+            set st.top += page
+        } else if pressed(mut f, Key.Home) or pressed(mut f, Key.G) {
+            set st.top = 0
+        } else if pressed(mut f, Key.End) or pressed(mut f, Key.G, shift = true) {
+            set st.top = total
+        }
+    }
+    set st.top += wheel(mut f, r) * 3
+    set st.top = clamp(st.top, 0, max(total - r.h, 0))
+    if total <= r.h then return r
+    scrollbar(mut f, r, st.top, total, r.h)
+    return Rect(x = r.x, y = r.y, w = max(r.w - 1, 0), h = r.h)
+}
+
+// s wrapped to r's width in a viewport: for help, a log, a preview. The scrollbar's column is left out of the
+// width when s does not fit.
+pub fn pager(f: *mut Frame, r: Rect, s: Str, st: *mut ScrollState, look: Style = style()) {
+    let mut lines = wrapped(s, r.w)
+    if len(lines) > r.h then set lines = wrapped(s, r.w - 1)
+    let inner = viewport(mut f, r, len(lines), mut st)
+    for i in st.top..min(st.top + inner.h, len(lines)) {
+        put_in(mut f, inner.x, inner.y + (i - st.top), lines[i], look, inner)
+    }
+}
+
+fn wrapped(s: Str, w: int) -> Array(Str) {
+    let mut n = 0
+    for line in lines_of(s, max(w, 1)) { set n += 1 }
+    let mut lines = Array(Str).with_cap(n)
+    for line in lines_of(s, max(w, 1)) { push(&mut lines, line) }
+    return lines
+}
+
+// the wheel over r, not taken: -1 up, 1 down, else 0. Then it is taken.
+fn wheel(f: *mut Frame, r: Rect) -> int {
+    if f.used then return 0
+    let e = f.event orelse return 0
+    if e as Event.Mouse {
+        if not contains(r, e.x, e.y) then return 0
+        if e.kind == MouseKind.WheelUp {
+            set f.used = true
+            return -1
+        }
+        if e.kind == MouseKind.WheelDown {
+            set f.used = true
+            return 1
+        }
+    }
+    return 0
+}
+
+// ---- a text area ----
+
+// s[from..to], one row of a text area: a line, or the part of one that fits
+struct Span { from: int, to: int }
+
+// A text field of several lines editing s, wrapped at r's width, hint shown dim while s is empty. Focused, it
+// takes text, enter (a new line) and paste (what fits in s's capacity); the arrows, home, end, pgup and pgdown
+// move the cursor, backspace, delete, ctrl+k, ctrl+u and ctrl+w delete; it scrolls to the cursor and puts the
+// cursor there. A click puts the cursor where it is. True when s changed.
+pub fn textarea(f: *mut Frame, r: Rect, s: *mut String, hint: Str = "") -> bool {
+    let id = f.ids
+    let focused = focusable(mut f, r)
+    if (r.w <= 0) or (r.h <= 0) then return false
+    let mut t = f.t
+    if not focused {
+        if s.len() == 0 {
+            text(mut f, r, hint, st = style().dim(), wrap = true)
+        } else {
+            draw_rows(mut f, r, s.as_str(), wrap_rows(s.as_str(), r.w), 0)
+        }
+        return false
+    }
+    if t.edit_id != id {
+        set t.edit_id = id
+        set t.edit_at = s.len()
+        set t.edit_from = 0
+        set t.edit_goal = -1
+    }
+    set t.edit_at = clamp(t.edit_at, 0, s.len())
+    let old = s.as_str()
+    // old is s's own bytes, which the edits change in place
+    let before = copy(old)
+    let rows = wrap_rows(old, r.w)
+    let row = row_of(rows, t.edit_at)
+    let col = if t.edit_goal >= 0 then t.edit_goal else str_width(old.slice(rows[row].from, t.edit_at))
+    let at = t.edit_at
+    let mut goal = -1
+    let mut to = at
+    if let cp = typed(mut f) {
+        set to = splice(mut s, at, at, utf8::to_str(cp))
+    } else if pressed(mut f, Key.Enter) {
+        set to = splice(mut s, at, at, "\n")
+    } else if pressed(mut f, Key.Backspace) {
+        if at > 0 then set to = splice(mut s, at - utf8::decode_last(old, at).n, at, "")
+    } else if pressed(mut f, Key.Delete) or pressed(mut f, Key.D, ctrl = true) {
+        if at < old.len() then splice(mut s, at, at + utf8::decode(old, at).n, "")
+    } else if pressed(mut f, Key.Left) or pressed(mut f, Key.B, ctrl = true) {
+        if at > 0 then set to = at - utf8::decode_last(old, at).n
+    } else if pressed(mut f, Key.Right) or pressed(mut f, Key.F, ctrl = true) {
+        if at < old.len() then set to = at + utf8::decode(old, at).n
+    } else if pressed(mut f, Key.Up) or pressed(mut f, Key.P, ctrl = true) {
+        set to = if row > 0 then at_col(old, rows[row - 1], col) else 0
+        set goal = col
+    } else if pressed(mut f, Key.Down) or pressed(mut f, Key.N, ctrl = true) {
+        set to = if (row + 1) < len(rows) then at_col(old, rows[row + 1], col) else old.len()
+        set goal = col
+    } else if pressed(mut f, Key.PageUp) {
+        set to = at_col(old, rows[max(row - r.h, 0)], col)
+        set goal = col
+    } else if pressed(mut f, Key.PageDown) {
+        set to = at_col(old, rows[min(row + r.h, len(rows) - 1)], col)
+        set goal = col
+    } else if pressed(mut f, Key.Home) or pressed(mut f, Key.A, ctrl = true) {
+        set to = rows[row].from
+    } else if pressed(mut f, Key.End) or pressed(mut f, Key.E, ctrl = true) {
+        set to = rows[row].to
+    } else if pressed(mut f, Key.K, ctrl = true) {
+        // to the end of the line, or the line break when there already
+        let mut end = at
+        while (end < old.len()) and (old[end] != c'\n') { set end += 1 }
+        if (end == at) and (end < old.len()) then set end += 1
+        splice(mut s, at, end, "")
+    } else if pressed(mut f, Key.U, ctrl = true) {
+        let mut from = at
+        while (from > 0) and (old[from - 1] != c'\n') { set from -= 1 }
+        set to = splice(mut s, from, at, "")
+    } else if pressed(mut f, Key.W, ctrl = true) or pressed(mut f, Key.Backspace, alt = true) {
+        let mut from = at
+        while (from > 0) and ((old[from - 1] == c' ') or (old[from - 1] == c'\n')) { set from -= 1 }
+        while (from > 0) and (old[from - 1] != c' ') and (old[from - 1] != c'\n') { set from -= 1 }
+        set to = splice(mut s, from, at, "")
+    } else if not f.used {
+        if let e = f.event {
+            if e as Event.Mouse {
+                if (e.kind == MouseKind.Down) and contains(r, e.x, e.y) {
+                    let k = min(t.edit_from + (e.y - r.y), len(rows) - 1)
+                    set to = at_col(old, rows[k], e.x - r.x)
+                    set f.used = true
+                }
+            } else if e as Event.Paste {
+                let mut p = at
+                for line in split_byte(e.value, c'\n') {
+                    if p != at then set p = splice(mut s, p, p, "\n")
+                    set p = splice(mut s, p, p, strings_trim_cr(line))
+                }
+                set to = p
+                set f.used = true
+            }
+        }
+    }
+    let changed = s.as_str() != before
+    set t.edit_at = to
+    set t.edit_goal = goal
+    // scroll so the cursor's row shows
+    let shown = s.as_str()
+    let now = wrap_rows(shown, r.w)
+    let crow = row_of(now, t.edit_at)
+    if crow < t.edit_from then set t.edit_from = crow
+    if crow >= (t.edit_from + r.h) then set t.edit_from = (crow - r.h) + 1
+    set t.edit_from = clamp(t.edit_from, 0, max(len(now) - r.h, 0))
+    if shown.len() == 0 {
+        text(mut f, r, hint, st = style().dim(), wrap = true)
+    } else {
+        draw_rows(mut f, r, shown, now, t.edit_from)
+    }
+    cursor(mut f, r.x + str_width(shown.slice(now[crow].from, t.edit_at)), r.y + (crow - t.edit_from))
+    return changed
+}
+
+fn draw_rows(f: *mut Frame, r: Rect, s: Str, rows: *[Span], from: int) {
+    for k in from..min(from + r.h, len(rows)) {
+        put_in(mut f, r.x, r.y + (k - from), s.slice(rows[k].from, rows[k].to), style(), r)
+    }
+}
+
+// s cut in rows of w cells at most: at its line breaks, and where a line gets too wide. A line that fills its
+// last row is followed by an empty one, for the cursor after it.
+fn wrap_rows(s: Str, w: int) -> Array(Span) {
+    let mut rows = Array(Span).with_cap((s.len() * 2) + 2)
+    let mut start = 0
+    let mut cells = 0
+    let mut at = 0
+    while at <= s.len() {
+        if (at == s.len()) or (s[at] == c'\n') {
+            push(&mut rows, Span(from = start, to = at))
+            if (cells >= w) and (at > start) then push(&mut rows, Span(from = at, to = at))
+            set at += 1
+            set start = at
+            set cells = 0
+            continue
+        }
+        let d = utf8::decode(s, at)
+        let cw = if d.cp == 9 then 4 else width(d.cp)
+        if ((cells + cw) > w) and (at > start) {
+            push(&mut rows, Span(from = start, to = at))
+            set start = at
+            set cells = 0
+        }
+        set cells += cw
+        set at += d.n
+    }
+    return rows
+}
+
+// the row the cursor at byte at is on: at the end of a row that goes on in the next, the next
+fn row_of(rows: *[Span], at: int) -> int {
+    for k, row in rows {
+        if (at < row.from) or (at > row.to) then continue
+        if (at == row.to) and ((k + 1) < len(rows)) and (rows[k + 1].from == at) then continue
+        return k
+    }
+    return len(rows) - 1
+}
+
+// the byte in row at column x, or the row's end
+fn at_col(s: Str, row: Span, x: int) -> int {
+    let mut at = row.from
+    let mut cells = 0
+    while at < row.to {
+        let d = utf8::decode(s, at)
+        let cw = if d.cp == 9 then 4 else width(d.cp)
+        if (cells + cw) > x then return at
+        set cells += cw
+        set at += d.n
+    }
+    return row.to
+}
+
+// ---- popups ----
+
+// the popup id of menu; a select's is its focus id
+static MENU_ID = -2
+
+// what popup returns besides an item picked
+static POP_OPEN   = -1
+static POP_CLOSED = -2
+
+// options in a one-line field, options[*sel] shown. Enter, space or down while focused, or a click, open the list
+// under it (above it near the bottom), and the list takes every key until it closes: up and down (k, j) move,
+// enter or a click picks, esc or a click outside closes. The list covers what was drawn before it and stays
+// above what comes after. True when *sel changed.
+pub fn select(f: *mut Frame, r: Rect, options: *[Str], sel: *mut int) -> bool {
+    let id = f.ids
+    let focused = focusable(mut f, r)
+    let mut t = f.t
+    let n = len(options)
+    set *sel = clamp(*sel, 0, max(n - 1, 0))
+    if (t.popup_id != id) and (n > 0) {
+        if clicked(mut f, r) or
+            (focused and (pressed(mut f, Key.Enter) or pressed(mut f, Key.Space) or pressed(mut f, Key.Down))) {
+            set t.popup_id = id
+            set t.popup_hl = *sel
+            set t.popup_top = 0
+        }
+    }
+    let was = *sel
+    let mut open = t.popup_id == id
+    let mut w = r.w
+    for o in options { set w = max(w, str_width(o) + 4) }
+    let h = min(n, max(f.area.h - 2, 1)) + 2
+    let mut y = r.y + 1
+    if ((y + h) > (f.area.y + f.area.h)) and ((r.y - h) >= f.area.y) then set y = r.y - h
+    let box = Rect(x = clamp(r.x, 0, max(f.area.w - w, 0)), y = y, w = w, h = h)
+    // the list's keys before the field is drawn, so the field shows a pick at once
+    if open {
+        let p = popup_input(mut f, box, n)
+        if p != POP_OPEN {
+            set t.popup_id = -1
+            set open = false
+            if p >= 0 {
+                set *sel = p
+                again(mut f)
+            }
+        }
+    }
+    let st = if focused then style().reverse() else style().underline()
+    fill(mut f, r, st)
+    if n > 0 then put_in(mut f, r.x + 1, r.y, options[*sel], st, Rect(x = r.x, y = r.y, w = r.w - 2, h = r.h))
+    if r.w >= 3 then set_cell(mut f, (r.x + r.w) - 2, r.y, 0x25BE, st, r)
+    if open then popup_draw(mut f, box, options)
+    return *sel != was
+}
+
+// A popup menu of items at x, y while *open, moved in to fit the screen. Like select's list it takes every key
+// while up and stays above what comes after it: up and down (k, j) move, enter or a click picks the item (its
+// index, and *open goes false), esc or a click outside closes it.
+pub fn menu(f: *mut Frame, x: int, y: int, items: *[Str], open: *mut bool) -> ?int {
+    let mut t = f.t
+    if not *open {
+        if t.popup_id == MENU_ID then set t.popup_id = -1
+        return none
+    }
+    if t.popup_id != MENU_ID {
+        set t.popup_id = MENU_ID
+        set t.popup_hl = 0
+        set t.popup_top = 0
+    }
+    let mut w = 0
+    for it in items { set w = max(w, str_width(it) + 4) }
+    let h = min(len(items), max(f.area.h - 2, 1)) + 2
+    let box = Rect(x = clamp(x, 0, max(f.area.w - w, 0)), y = clamp(y, 0, max(f.area.h - h, 0)), w = w, h = h)
+    let p = popup_input(mut f, box, len(items))
+    if p == POP_OPEN {
+        popup_draw(mut f, box, items)
+        return none
+    }
+    set t.popup_id = -1
+    set *open = false
+    if p == POP_CLOSED then return none
+    // the program acts on the pick after drawing this frame: the next one shows it
+    again(mut f)
+    return some(p)
+}
+
+// the keys and clicks of a popup's list of n items in box, from the event held for it, which it takes: an item
+// picked, POP_OPEN, or POP_CLOSED
+fn popup_input(f: *mut Frame, box: Rect, n: int) -> int {
+    let mut t = f.t
+    let inner = inset(box, 1)
+    let shown = max(inner.h, 1)
+    // the frame kept this frame's event from the widgets before; the opening event, if any, is spent
+    set f.event = f.held
+    set f.held = none
+    set f.used = false
+    let mut res = POP_OPEN
+    if pressed(mut f, Key.Up) or pressed(mut f, Key.K) or pressed(mut f, Key.Tab, shift = true) {
+        set t.popup_hl -= 1
+    } else if pressed(mut f, Key.Down) or pressed(mut f, Key.J) or pressed(mut f, Key.Tab) {
+        set t.popup_hl += 1
+    } else if pressed(mut f, Key.Home) or pressed(mut f, Key.PageUp) {
+        set t.popup_hl = 0
+    } else if pressed(mut f, Key.End) or pressed(mut f, Key.PageDown) {
+        set t.popup_hl = n - 1
+    } else if pressed(mut f, Key.Enter) or pressed(mut f, Key.Space) {
+        if n > 0 then set res = clamp(t.popup_hl, 0, n - 1)
+    } else if pressed(mut f, Key.Esc) {
+        set res = POP_CLOSED
+    } else if let e = f.event {
+        if e as Event.Mouse {
+            if e.kind == MouseKind.Down {
+                if contains(inner, e.x, e.y) {
+                    let i = t.popup_top + (e.y - inner.y)
+                    if i < n then set res = i
+                } else if not contains(box, e.x, e.y) {
+                    set res = POP_CLOSED
+                }
+            } else if e.kind == MouseKind.WheelUp {
+                set t.popup_hl -= 1
+            } else if e.kind == MouseKind.WheelDown {
+                set t.popup_hl += 1
+            }
+        }
+    }
+    // the popup takes every event, so nothing after it acts on one
+    set f.used = true
+    if res != POP_OPEN then return res
+    set t.popup_hl = clamp(t.popup_hl, 0, max(n - 1, 0))
+    if t.popup_hl < t.popup_top then set t.popup_top = t.popup_hl
+    if t.popup_hl >= (t.popup_top + shown) then set t.popup_top = (t.popup_hl - shown) + 1
+    set t.popup_top = clamp(t.popup_top, 0, max(n - shown, 0))
+    return POP_OPEN
+}
+
+// an open popup's list in box, kept above what is drawn after it
+fn popup_draw(f: *mut Frame, box: Rect, items: *[Str]) {
+    let t = f.t
+    let n = len(items)
+    let inner = inset(box, 1)
+    let shown = max(inner.h, 1)
+    set f.popup = true
+    set f.on_top = true
+    set f.over = box
+    fill(mut f, box, style().fg(RESET).bg(RESET))
+    block(mut f, box, border = Border.Rounded)
+    for i in t.popup_top..min(t.popup_top + shown, n) {
+        let row = Rect(x = inner.x, y = inner.y + (i - t.popup_top), w = inner.w, h = 1)
+        let st = if i == t.popup_hl then style().reverse() else style()
+        fill(mut f, row, st)
+        put_in(mut f, row.x + 1, row.y, items[i], st, row)
+    }
+    if n > shown then scrollbar(mut f, inner, t.popup_top, n, shown)
+    set f.on_top = false
 }
 
 // ---- for tests ----

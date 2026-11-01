@@ -245,6 +245,85 @@ fn diffing() {
     tui::close(own t)
 }
 
+// select's list over the button drawn after it, a text area, a pager, a menu that takes the keys while up
+struct Form {
+    color:  int,
+    note:   String,
+    view:   tui::ScrollState,
+    menu:   bool,
+    picked: int,
+    clicks: int,
+}
+
+fn form(f: *mut tui::Frame, app: *mut Form) {
+    let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Len(1), tui::Size.Fill(1)])
+    tui::select(mut f, tui::Rect(x = 0, y = 0, w = 9, h = 1), ["red", "green", "blue", "violet"], &mut app.color)
+    if tui::button(mut f, tui::Rect(x = 0, y = 1, w = 12, h = 1), "under") then set app.clicks += 1
+    let c = tui::cols(r[2], [tui::Size.Len(8), tui::Size.Fill(1)], gap = 1)
+    tui::textarea(mut f, c[0], &mut app.note, hint = "a note")
+    tui::pager(mut f, c[1], "one two three four five six seven eight nine ten eleven twelve", &mut app.view)
+    if tui::pressed(mut f, tui::Key.M, ctrl = true) then set app.menu = true
+    if let i = tui::menu(mut f, 12, 2, ["copy", "paste", "cut"], &mut app.menu) { set app.picked = i }
+}
+
+fn popups() {
+    let own t = tui::headless(24, 6)
+    let mut app = Form(
+        color  = 0,
+        note   = String.with_cap(40),
+        view   = tui::ScrollState(top = 0),
+        menu   = false,
+        picked = -1,
+        clicks = 0,
+    )
+    let steps = [
+        "",            "\r", "j",              "j",           "\r",           " ", "\x1b",               "\x1b[<0;2;1M", "\x1b[<0;2;4M", "\x1b[<0;5;2M",
+        "\t",          "ab", "\rcdefghijk",    "\x1b[A",      "\x1b[A",       "x", "\x1b[B\x1b[B\x1b[B", "\x0b",         "\x1b[H\x0b",
+        "\t",          "j",  "\x1b[<65;12;4M", "G",
+        "\x1b[109;5u", "j",  "\r",             "\x1b[109;5u", "\x1b[<0;1;6M",
+    ]
+    for i, s in steps {
+        tui::feed(&mut t, s)
+        let mut f = tui::frame(&mut t)
+        loop {
+            form(&mut f, &mut app)
+            tui::show(&mut f)
+            set f = tui::frame(&mut t, wait = 0.0)
+            if not has(f.event) then break
+        }
+        form(&mut f, &mut app)
+        tui::show(&mut f)
+        println(
+            "step {} [{}]: color {} note [{}] top {} menu {} picked {} clicks {}",
+            i,
+            describe_input(s),
+            app.color,
+            describe_input(app.note.as_str()),
+            app.view.top,
+            app.menu,
+            app.picked,
+            app.clicks,
+        )
+        if (i == 1) or (i == 12) or (i == 15) or (i == 24) or (i == 22) { println("{}", tui::dump(&t)) }
+    }
+    tui::close(own t)
+}
+
+// colors the terminal cannot show come out as the nearest it can
+fn colors() {
+    let own t = tui::headless(4, 1)
+    for c in [tui::Colors.Rgb, tui::Colors.Ansi256, tui::Colors.Ansi16, tui::Colors.Mono] {
+        tui::use_colors(&mut t, c)
+        let mut f = tui::frame(&mut t, wait = 0.0)
+        tui::put(&mut f, 0, 0, "a", st = tui::style().fg(tui::hex(0xEE6FF8)).bg(tui::hex(0x1F1F1F)))
+        tui::put(&mut f, 1, 0, "b", st = tui::style().fg(tui::color(208)).bold())
+        tui::put(&mut f, 2, 0, "c", st = tui::style().fg(tui::RED).bg(tui::hex(0x808080)))
+        tui::show(&mut f)
+        println("{}", describe_input(tui::output(&t)))
+    }
+    tui::close(own t)
+}
+
 fn main() {
     layout()
     keys()
@@ -252,4 +331,6 @@ fn main() {
     widgets()
     drawing()
     diffing()
+    popups()
+    colors()
 }
