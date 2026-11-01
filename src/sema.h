@@ -219,6 +219,7 @@ static inline u32 deffmt_nparts(TypeId t) {
 }
 void prune_fns(void);        /* drops the fns main and the tests never reach from fn_order */
 extern VecU32 static_order;
+extern u8 *static_guard;      /* per decl, after prune_fns: a function an earlier initializer reaches reads this global, so a debug build checks its reads */
 extern VecU32 module_init_order;  /* static decls in init order */
 extern VecU32 spawn_types;   /* the *fn types thread::spawn is called with: gen writes a thread entry per type */
 void check_program(void);

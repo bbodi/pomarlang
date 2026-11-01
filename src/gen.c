@@ -36,6 +36,8 @@ typedef struct { u32 body; u32 drec; u32 np; u32 frame; TypeId bt; } BlockBind;
 static __thread VEC(BlockBind) binds;
 static __thread u32 *dbind;         /* per decl: block binding index */
 static u8 *static_data;              /* per decl, worker 0: 1 when a static is constant data, not set by pmr_entry */
+static int guards_n;                 /* how many globals prune_fns found a debug build must guard */
+static __thread tyg_sym *rsym;       /* per guarded global: the byte that says its initializer ran; only with guards_n */
 
 static tyg_addr store_addr(Store s) {
 	switch (s.kind) {
@@ -553,9 +555,20 @@ static GV narrow_value(u32 n, tyg_addr a) {
 	return load(addr_off(a, narrow_off(n)), node_type[n]);
 }
 
+/* a function called from an earlier initializer may reach this global before its own initializer
+   ran: prune_fns found it, a debug build checks the byte its initializer sets */
+static __attribute__((noinline, cold)) void guard_global(u32 n, u32 d) {
+	char msg[256];
+	snprintf(msg, sizeof msg, "global %s used before its initializer ran: move it above the global whose initializer reaches it", str_of(decls.v[d].name));
+	check_or_panic(tyg_load(P, TYG_I8, tyg_at_sym(rsym[d], 0), 0), NT(n), msg);
+}
+
 static tyg_addr ident_addr(u32 n) {
 	u32 d = node_ref[n];
-	if (decls.v[d].kind == D_STATIC) return tyg_at_sym(dsym[d], 0);
+	if (decls.v[d].kind == D_STATIC) {
+		if (__builtin_expect(static_guard[d], 0)) guard_global(n, d);
+		return tyg_at_sym(dsym[d], 0);
+	}
 	return store_addr(dstore[d]);
 }
 
@@ -3295,6 +3308,18 @@ static u8 *const_fixed_bytes(u32 d) {
 	return bytes;
 }
 
+/* the globals a debug build guards (prune_fns): not one that is constant data in the object */
+static void settle_globals(void) {
+	guards_n = 0;
+	if (gen_release || !static_guard) { static_guard = xcalloc(decls.n + 1); return; }
+	for (u32 i = 0; i < static_order.n; i++) {
+		u32 d = static_order.v[i];
+		if (!static_guard[d]) continue;
+		u8 *bytes = const_fixed_bytes(d);
+		if (bytes || !tsize(decls.v[d].type)) { static_guard[d] = 0; free(bytes); } else guards_n++;
+	}
+}
+
 static void gen_entry(void) {
 	const tyg_type *ps[1];
 	tyg_sig *sg = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 0, 0);
@@ -3321,6 +3346,7 @@ static void gen_entry(void) {
 			if (static_data && static_data[d]) continue;   /* already data in the object */
 			GV v = gen_value(NA(decls.v[d].node));
 			if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
+			if (static_guard[d]) tyg_store(P, TYG_I8, tyg_at_sym(rsym[d], 0), tyg_iconst(P, TYG_I8, 1), 0);
 		}
 	}
 	if (test_build) {
@@ -3417,6 +3443,7 @@ static void *gen_worker(void *arg) {
 	dfsym = xcalloc((deffmt_types.n + 1) * sizeof *dfsym);
 	dbind = xcalloc(dcap * sizeof *dbind);
 	if (w->index == 0) static_data = xcalloc(dcap);
+	if (guards_n) rsym = xcalloc(dcap * sizeof *rsym);
 	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
 	tgc = xcalloc((types.n + 1) * sizeof *tgc);
 	mod_file = xcalloc(mods.n * sizeof *mod_file);
@@ -3437,11 +3464,16 @@ static void *gen_worker(void *arg) {
 			sym_name(d, name, sizeof name);
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 			TypeId t = dd->type;
+			if (static_guard[d]) {
+				snprintf(name + strlen(name), sizeof name - strlen(name), ".ready");
+				rsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
+			}
 			if (w->index == 0) {
 				u8 *bytes = const_fixed_bytes(d);   /* tinygen keeps the buffer */
 				static_data[d] = bytes != NULL;
 				if (bytes) tyg_data(M, dsym[d], (dd->flags & DF_MUT) ? TYG_SECTION_DATA : TYG_SECTION_RODATA, bytes, tsize(t), talign(t));
 				else tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
+				if (static_guard[d]) tyg_data(M, rsym[d], TYG_SECTION_BSS, NULL, 1, 1);
 			}
 		}
 	}
@@ -3512,6 +3544,7 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	for (u32 i = 0; i < fn_order.n; i++) fsize[fn_order.v[i]] = decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
 	if (!getenv("POMAR_KEEP_ALL")) prune_fns();
 	else { free(deffmt_live); deffmt_live = NULL; }
+	settle_globals();
 	for (u32 i = 0; i < fn_order.n; i++) work += fsize[fn_order.v[i]];
 	int count = threads;
 	/* ~40k nodes per tinygen worker before splitting pays; C compiles are ~50x slower, so the

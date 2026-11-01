@@ -241,7 +241,13 @@ module's import name.
 A `let` at the top of a module is a global, read-only; `#unsafe let mut` is one that changes
 (mutation chapter, section 6). Globals are initialised in declaration order within a module, and
 modules are initialised in dependency order, imports first. A global's initializer may call
-functions, so `let TABLE = build_table()` is computed once at startup and read-only after. There is no other init hook.
+functions, so `let TABLE = build_table()` is computed once at startup and read-only after.
+
+A global named in an initializer is initialised first, whatever the order they are written in. A
+function an initializer calls may read a global of the same module declared below it, before that
+one's initializer ran: a debug build panics at the read, `global late used before its initializer
+ran: move it above the global whose initializer reaches it`; a release build reads its zero bytes.
+Only the globals such a function reaches are checked, so the check costs nothing elsewhere. There is no other init hook.
 
 ## 6. Compilation
 
