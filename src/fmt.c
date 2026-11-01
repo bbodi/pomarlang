@@ -961,6 +961,22 @@ static void else_block(void) {
 	put(else_part());
 }
 
+/* then, one statement, and the else if any; chain: inside a then-form else-if chain, whose `else`s all break together */
+static u32 f_then_tail(u32 m, int chain) {
+	put(sp()); put(eat()); put(sp());
+	put(f_then_body());
+	u32 head = endc(m);
+	if (!else_ahead()) return head;
+	u32 k = beg();
+	put(line()); put(eat()); put(sp());
+	if (at(T_IDENT) && K(P + 1) == T_LBRACE) { put(eat()); put(sp()); }   /* else e { }, the error bound */
+	if (at(T_IF)) { in_else = 1; put(f_if(1)); } else put(f_then_body());
+	u32 tail = endc(k);
+	if (chain) return CAT(head, tail);
+	u32 in = indent(tail);
+	return group(CAT(head, in));
+}
+
 /* chain: inside a then-form else-if chain, whose `else`s all break together */
 static u32 f_if(int chain) {
 	int after_else = in_else;
@@ -974,6 +990,7 @@ static u32 f_if(int chain) {
 		put(eatk(T_IDENT)); put(sp()); put(eatk(T_EQ)); put(sp());
 		if (at(T_OWN)) { put(eat()); put(sp()); }
 		put(f_expr());
+		if (at(T_THEN)) return f_then_tail(m, chain);
 		put(sp());
 		put(f_block_x(after_else || else_after_block()));
 		if (else_ahead()) {
@@ -991,24 +1008,13 @@ static u32 f_if(int chain) {
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { put(eat()); put(eat()); }
 		put(f_type_name(0));
 		if (at(T_DOT) && K(P + 1) == T_LBRACE) { put(eat()); put(f_arms()); return endc(m); }
+		if (at(T_THEN)) return f_then_tail(m, chain);
 		put(sp());
 		put(f_block_x(after_else || else_after_block()));
 		else_block();
 		return endc(m);
 	}
-	if (at(T_THEN)) {
-		put(sp()); put(eat()); put(sp());
-		put(f_then_body());
-		u32 head = endc(m);
-		if (!else_ahead()) return head;
-		u32 k = beg();
-		put(line()); put(eat()); put(sp());
-		if (at(T_IF)) { in_else = 1; put(f_if(1)); } else put(f_then_body());
-		u32 tail = endc(k);
-		if (chain) return CAT(head, tail);
-		u32 in = indent(tail);
-		return group(CAT(head, in));
-	}
+	if (at(T_THEN)) return f_then_tail(m, chain);
 	put(sp());
 	put(f_block_x(after_else || else_after_block()));
 	else_block();

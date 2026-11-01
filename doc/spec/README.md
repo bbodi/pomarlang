@@ -33,7 +33,8 @@ the call site, no implicit anything.
 - No overloading, except `x[i]` and `for x in v` on a user type, which call the
   functions `index`, `index_mut`, `each`, `each_mut` (functions.md, 3a), and the
   operators, which call `op_add`, `op_eq`, `op_cmp` and the rest (functions.md, 3c).
-  No methods, no closures, no precedence. No implicit
+  No methods, no closures, precedence only for the tiers every language agrees on
+  (grammar.md, 6). No implicit
   conversions except: own-type variant to its union, error to its superset,
   lossless numeric widening, `T` to `?T`, `T` or `E` to `T or E` (errors.md, 3), and a
   function's name to its `*fn` type (functions.md, 9).

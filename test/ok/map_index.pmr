@@ -1,0 +1,21 @@
+// m[k] reads a value that must be there; set m[k] = v puts it, new or not; every other write through m[k] needs the key.
+struct S { m: Map(int, Str) }
+fn name(s: *S, k: int) -> Str { return s.m[k] }
+fn rename(s: *mut S, k: int, v: Str) { set s.m[k] = v }
+fn main() {
+    let mut m = Map(Str, int).with_cap(8)
+    set m["a"] = 1
+    set m["a"] += 2
+    set m["b"] = 5
+    println(m["a"], " ", m["b"], " ", len(m))
+    let mut p = &mut m["b"]
+    set *p = 7
+    let r = &m
+    println(r["b"], " ", m.has("c"))
+    set m["b"] = 8
+    println(m["b"], " ", len(m))
+    let mut s = S(m = Map(int, Str).with_cap(2))
+    set s.m[1] = "one"
+    rename(&mut s, 2, "two")
+    println(name(&s, 1), " ", name(&s, 2), " ", s.m[2])
+}

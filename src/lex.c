@@ -251,7 +251,7 @@ int lex_module(u32 mi) {
 			EMIT(T_DIRECTIVE, start, intern(s + start, i - start));
 			continue;
 		}
-		int k = -1;
+		int k = -1; const char *fix = NULL;
 		char d = i + 1 < n ? s[i + 1] : 0;
 		switch (c) {
 		case '(': k = T_LPAREN; if (sp < 255) stack[sp++] = '('; break;
@@ -276,11 +276,11 @@ int lex_module(u32 mi) {
 		case '*': if (d == '=') { k = T_STAREQ; i++; } else k = T_STAR; break;
 		case '/': if (d == '=') { k = T_SLASHEQ; i++; } else k = T_SLASH; break;
 		case '%': k = T_PERCENT; break;
-		case '!': if (d == '=') { k = T_NE; i++; } break;
+		case '!': if (d == '=') { k = T_NE; i++; } else { k = T_NOT; fix = "not"; } break;
 		case '<': if (d == '=') { k = T_LE; i++; } else if (d == '<') { k = T_SHL; i++; } else k = T_LT; break;
 		case '>': if (d == '=') { k = T_GE; i++; } else if (d == '>') { k = T_SHR; i++; } else k = T_GT; break;
-		case '&': k = T_AMP; break;
-		case '|': k = T_PIPE; break;
+		case '&': if (d == '&') { k = T_AND; i++; fix = "and"; } else k = T_AMP; break;
+		case '|': if (d == '|') { k = T_OR; i++; fix = "or"; } else k = T_PIPE; break;
 		case '^': k = T_CARET; break;
 		}
 		i++;
@@ -289,6 +289,11 @@ int lex_module(u32 mi) {
 			continue;
 		}
 		EMIT(k, start, 0);
+		if (fix) {   /* C's spelling: reported, and taken as the word, so the checker runs in the same pass */
+			error_at(toks.n - 1, "there is no %.*s: write %s", (int)(i - start), s + start, fix);
+			n_repaired++;
+			fix = NULL;
+		}
 	next_token:;
 	}
 	if (last != T_NL) EMIT(T_NL, n, 0);

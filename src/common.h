@@ -92,7 +92,8 @@ int lex_module(u32 mod);
 
 /* ---- diagnostics ---- */
 extern int n_errors;
-extern int n_repaired;   /* of n_errors, those the parser repaired: the tree is whole and the checker still runs */
+extern int n_repaired;
+extern u32 err_site, err_moved_from;   /* a generic instance of std being checked: where it was made, and the error's own place */   /* of n_errors, those the parser repaired: the tree is whole and the checker still runs */
 #define MAX_ERRORS 2000   /* every real error gets reported; this only stops a pass stuck repeating one */
 extern void (*error_hook)(void);   /* called after each error, for context notes */
 extern int errors_quiet;           /* count errors without printing them */

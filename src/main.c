@@ -723,9 +723,11 @@ int main(int argc, char **argv) {
 	const char *env_std = getenv("POMAR_STD");
 	if (env_std) snprintf(std_dir, sizeof std_dir, "%s", env_std);
 	else snprintf(std_dir, sizeof std_dir, "%s/../std", exe_dir);
+	norm_path(std_dir);
 	const char *env_vendor = getenv("POMAR_VENDOR");
 	if (env_vendor) snprintf(vendor_dir, sizeof vendor_dir, "%s", env_vendor);
 	else snprintf(vendor_dir, sizeof vendor_dir, "%s/../vendor", exe_dir);
+	norm_path(vendor_dir);
 
 	if (argc >= 2 && !strcmp(argv[1], "fmt")) return fmt_main(argc - 2, argv + 2);
 	if (argc >= 2 && !strcmp(argv[1], "api")) return api_main(argc - 2, argv + 2);

@@ -1360,6 +1360,7 @@ void rt_panic_bounds(i64 i, i64 len, const char *file, i64 line) {
 	n += fmt_i64(len, b + n);
 	rt_panic(b, n, file, line);
 }
+void rt_panic_key(const char *file, i64 line) { rt_panic("key not in Map", 14, file, line); }
 void rt_panic_full(const char *what, const char *file, i64 line) {
 	char b[256]; size_t k = strlen(what); if (k > 200) k = 200;
 	memcpy(b, what, k); memcpy(b + k, " full", 5);

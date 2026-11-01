@@ -1,26 +1,35 @@
-// No precedence: mixed operators need parentheses, also for and/or and comparisons; comparison chains are rejected.
+// The known tiers have precedence (* / %, + -, .., comparisons, and, or); any other operator mixes only with
+// parentheses, once per expression; comparison chains are rejected.
 fn f(a: int, b: int, c: int) -> int {
-    return a + b * c // error: mixed operators need parentheses
+    return a + b * c
 }
 
 fn g(a: int, b: int, c: int) -> bool {
-    return a < b and b < c // error: mixed operators need parentheses
+    return a < b and b < c
 }
 
 fn h(a: bool, b: bool, c: bool) -> bool {
-    return a and b or c // error: mixed operators need parentheses
+    return a and b or c
 }
 
 fn k(x: int) -> bool {
-    return x % 2 == 0 // error: mixed operators need parentheses
+    return x % 2 == 0
 }
 
 fn l(a: int, b: int, c: int) -> bool {
-    return a < b < c // error (comparison chain; wording unspecified)
+    return a < b < c // error: comparison chains are not allowed, use parentheses
 }
 
 fn bits(a: int, b: int) -> int {
     return a & b | 1 // error: mixed operators need parentheses
+}
+
+fn bits2(a: int, b: int) -> int {
+    return a + b & 1 | 2 // error: mixed operators need parentheses
+}
+
+fn bits3(a: int, b: int) -> int {
+    return a & b + 1 // error: mixed operators need parentheses
 }
 
 fn fine(a: int, b: int, c: int) -> int {

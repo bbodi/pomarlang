@@ -1,0 +1,22 @@
+// Each error names the fix on the code as written, and one slip is one error.
+own struct Conn { fd: int }
+fn close(own c: Conn) { }                     // error: nothing takes Conn as own: end it with #unsafe forget(own x) where it is released
+fn add(a: int, b: int) -> int { a + b }        // error: missing return at the end of add: the last expression is not returned, write return a + b
+fn main() {
+    let xs = [3, 1, 2]
+    let n = xs.len                            // error: len is a function: write xs.len() or len(xs)
+    let ys = sort(xs)                         // error: sort takes *mut Array(int), write sort(&mut xs)
+    println(ys[0])                            // no error: Nothing cannot be indexed
+    let mut s = String.with_cap(8)
+    set s += "ab"                             // error: a String has no +=: write push_str(&mut s, "ab")
+    let b = s.bytes()                         // error: no bytes for String in this module or String's module, did you mean as_bytes?
+    let t: Str = s.as_bytes()                 // error: expected Str, found Slice(u8): write Str.from_bytes(s.as_bytes())
+    let u: Array(u8) = t                      // error: expected Array(u8), found Str: write copy(t.as_bytes())
+    let mut es = [1, 2, 3]
+    set es = es.slice(0, 1)                   // error: expected Array(int), found Slice(int): copy(es.slice(0, 1)) makes an Array, resize(&mut a, n) shortens one
+                                              // no error: read-only value cannot be stored
+    let m = Map(Str, int).with_cap(4)
+    let v = m[3]                              // error: expected Str, found int
+    return 0                                  // error: main returns nothing
+                                              // no error: expected Nothing, found int
+}

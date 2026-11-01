@@ -109,10 +109,12 @@ stmt        = let_stmt | set_stmt | if_stmt | loop_stmt | while_stmt
 let_stmt    = "let" [ "mut" ] snake [ ":" type ] "=" expr
             | "let" [ "mut" ] snake "=" "own" expr
 set_stmt    = [ "#unsafe" ] "set" place ( "=" | "+=" | "-=" | "*=" | "/=" ) [ "own" ] expr
-if_stmt     = "if" cond block [ "else" ( if_stmt | block ) ]
-            | "if" "let" snake "=" [ "own" ] expr block [ "else" [ snake ] block ]
+if_stmt     = "if" cond body [ "else" ( if_stmt | tail ) ]
+            | "if" "let" snake "=" [ "own" ] expr body [ "else" [ snake ] tail ]
             | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
-            | "if" [ "own" ] expr "as" named_type block [ "else" block ]
+            | "if" [ "own" ] expr "as" named_type body [ "else" ( if_stmt | tail ) ]
+body        = block | "then" stmt                // the then form takes one statement
+tail        = block | stmt                       // a bare statement only after then
 arm         = ( Camel | "else" ) block
 cond        = expr
 loop_stmt   = "loop" block
@@ -133,11 +135,20 @@ starts with `if` is the statement form.
 
 ## 6. Expressions
 
-No precedence. A chain mixes at most one binary operator; mixing needs
-parentheses.
+The tiers every language agrees on have precedence; left to right within a tier. The bit
+operators and `orelse` have none: a chain of them holds one operator, and mixing it with
+any other needs parentheses. Two comparisons in a row (`a < b < c`) are an error.
 
 ```
-expr        = unary { binop unary }            // all binops in a chain must be the same
+expr        = or_expr | unary { bitop unary } | unary { "orelse" orelse_rhs }
+or_expr     = and_expr { "or" and_expr }
+and_expr    = cmp_expr { "and" cmp_expr }
+cmp_expr    = range_expr [ cmp_op range_expr ]
+range_expr  = add_expr [ ".." add_expr ]
+add_expr    = mul_expr { ( "+" | "-" ) mul_expr }
+mul_expr    = unary { ( "*" | "/" | "%" ) unary }
+cmp_op      = "==" | "!=" | "<" | "<=" | ">" | ">="
+bitop       = "&" | "|" | "^" | "<<" | ">>"
 unary       = [ "-" | "not" | "~" | "*" | "&" [ "mut" ] | "mut" | "own" ] postfix
 postfix     = primary { "." snake [ call_args ] | "." Camel | "[" expr "]" | call_args }
 call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
@@ -192,6 +203,16 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
 | Message                                          |
 |--------------------------------------------------|
 | `mixed operators need parentheses`               |
+| `comparison chains are not allowed, use parentheses` |
+| `there is no ?: write orelse e { return e }`     |
+| `there is no as: write f64(x)`                   |
+| `there is no &&: write and` (also `||`, `!`)     |
+| `else needs a block: write else { ... }`         |
+| `if needs then or a block: write if c then ...`  |
+| `there is no match: write if x as Union.{ ... }` |
+| `there is no while let: write loop { ... }`      |
+| `there are no impl blocks`                       |
+| `there are no tuples: write a struct`            |
 | `expected a type, found snake_case name`         |
 | `a fixed array takes (fill = x) or [elements]`   |
 | `write c'a' for a byte or "a" for a Str`         |

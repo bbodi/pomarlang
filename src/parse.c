@@ -76,6 +76,7 @@ static u32 parse_stmt(void);
 static int redo_as_use(void);
 static u32 parse_unary(void);
 
+#define COLD __attribute__((cold, noinline))
 static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
 
 /* [pub] name: type pairs inside { }, separated by , or newlines. Only a struct declaration's
@@ -453,7 +454,7 @@ static u32 parse_primary(void) {
 		return mk(N_IDENT, t, TOKSTR(t), 0);
 	case T_TIDENT: {
 		u32 ty = parse_type_name(NONE, K(P + 1) == T_LPAREN && type_args_then_call_at(P + 1));
-		if (at(T_LBRACE) && K(P + 1) == T_IDENT && K(P + 2) == T_EQ) {
+		if (at(T_LBRACE) && K(P + 1) == T_IDENT && (K(P + 2) == T_EQ || K(P + 2) == T_COLON)) {
 			/* Point { x = 1 }: a literal written the C way */
 			error_at(P, "struct literal uses parentheses: %s(%s = ...)", str_of(TOKSTR(t)), str_of(TOKSTR(P + 1)));
 			int depth = 0;
@@ -464,6 +465,11 @@ static u32 parse_primary(void) {
 	case T_LPAREN: {
 		adv();
 		u32 e = parse_expr();
+		if (at(T_COMMA)) {
+			error_at(P, "there are no tuples: write a struct");
+			int depth = 1;
+			while (!at(T_EOF) && depth) { if (at(T_LPAREN)) depth++; else if (at(T_RPAREN)) depth--; if (depth) adv(); }
+		}
 		expect(T_RPAREN, ")");
 		return e;
 	}
@@ -633,35 +639,103 @@ static u32 parse_orelse_rhs(u32 *kind, u32 *bind) {
 	return parse_unary();
 }
 
-static u32 parse_expr(void) {
+/* The tiers every language agrees on, highest first: * / %, + -, .., comparisons, and, or. An operator
+   outside them (& | ^ << >>, orelse) mixes with no other operator without parentheses. */
+static int tier(int k) {
+	switch (k) {
+	case T_STAR: case T_SLASH: case T_PERCENT: return 6;
+	case T_PLUS: case T_MINUS: return 5;
+	case T_DOTDOT: return 4;
+	case T_EQEQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: return 3;
+	case T_AND: return 2;
+	case T_OR: return 1;
+	}
+	return 0;
+}
+
+/* x?: not a form. Reported, and taken as x orelse e { return e }, so the checker runs in the same pass. */
+static COLD u32 repair_question(u32 lhs) {
+	u32 q = adv();
+	error_at(q, "there is no ?: write orelse e { return e }");
+	n_repaired++;
+	Tok t_ = {T_IDENT, 0, toks.v[q].mod, toks.v[q].off};
+	vpush(toks, t_); vpush(tok_val, intern_c("e"));
+	u32 e = toks.n - 1;
+	u32 ret = mk(N_RETURN, e, mk(N_IDENT, e, TOKSTR(e), 0), 0);
+	u32 mark = list_begin();
+	vpush(scratch, ret);
+	u32 c; u32 st = list_end(mark, &c);
+	u32 rec = extra.n; xput(ORELSE_BLOCK); xput(e); xput(mk(N_BLOCK, e, st, c));
+	return mk(N_ORELSE, q, lhs, rec);
+}
+
+/* x as f64: reported, and taken as f64(x) */
+static COLD u32 repair_as_num(u32 lhs) {
+	u32 t = adv();
+	u32 ty = adv();
+	Module *m = &mods.v[toks.v[t].mod];
+	u32 a = toks.v[NT(lhs)].off, b = toks.v[t - 1].off + tok_len(t - 1);
+	error_at(t, "there is no as: write %s(%.*s)", tok_name(K(ty)), (int)(b - a), m->src + a);
+	n_repaired++;
+	return mkf(N_CAST, t, mkf(N_TY_NUM, ty, 0, 0, 0, K(ty) - T_INT_T), lhs, 0, 2);
+}
+
+/* minp: the lowest tier this level takes; mixed: an error was reported in this expression already */
+static u32 parse_bin(int minp, int *mixed) {
 	u32 lhs = parse_unary();
-	int op = -1; u32 optok = NONE;
+	int chain = -1;    /* the untiered operator of this chain */
+	int tiered = 0;    /* a tiered operator was applied at this level */
+	int last_cmp = 0;  /* the operator applied last here was a comparison */
 	for (;;) {
-		if (at(T_ORELSE)) {
+		if (at(T_QUESTION)) { lhs = repair_question(lhs); continue; }
+		if (at(T_AS) && is_numeric_kw(K(P + 1))) { lhs = repair_as_num(lhs); continue; }
+		int k = cur();
+		if (k != T_ORELSE && !binop_kind(k)) break;
+		int p = tier(k);
+		if (p) {
+			if (p < minp) break;
+			if (chain != -1 && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
 			u32 t = adv();
-			if (op != -1 && op != T_ORELSE) error_at(t, "mixed operators need parentheses");
-			op = T_ORELSE;
+			if (p == 3 && last_cmp) error_at(t, "comparison chains are not allowed, use parentheses");
+			u32 rhs = parse_bin(p + 1, mixed);
+			lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
+			tiered = 1; last_cmp = p == 3;
+			continue;
+		}
+		if (minp > 0) break;   /* after a tiered operator: the outer level reports the mix */
+		if ((tiered || (chain != -1 && chain != k)) && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
+		chain = k;
+		u32 t = adv();
+		if (k == T_ORELSE) {
 			u32 kind, bind;
 			u32 rhs = parse_orelse_rhs(&kind, &bind);
 			u32 rec = extra.n; xput(kind); xput(bind); xput(rhs);
 			lhs = mk(N_ORELSE, t, lhs, rec);
 			continue;
 		}
-		if (!binop_kind(cur())) break;
-		int k = cur();
-		u32 t = adv();
-		if (op != -1 && op != k) { error_at(t, "mixed operators need parentheses"); }
-		if (op == k && (k == T_LT || k == T_LE || k == T_GT || k == T_GE || k == T_EQEQ || k == T_NE || k == T_DOTDOT))
-			error_at(t, "comparison chains are not allowed, use parentheses");
-		op = k; optok = t;
 		u32 rhs = parse_unary();
 		lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
 	}
-	(void)optok;
 	return lhs;
 }
 
+static u32 parse_expr(void) {
+	int mixed = 0;
+	return parse_bin(0, &mixed);
+}
+
 /* ---- statements ---- */
+
+/* after an error: to the end of the line, a block on it skipped whole */
+static COLD void skip_stmt_rest(void) {
+	int depth = 0;
+	while (!at(T_EOF)) {
+		if (at(T_LBRACE)) depth++;
+		else if (at(T_RBRACE)) { if (!depth) break; depth--; }
+		else if (at(T_NL) && !depth) break;
+		adv();
+	}
+}
 
 static u32 parse_block(void) {
 	u32 t = expect(T_LBRACE, "{");
@@ -670,8 +744,11 @@ static u32 parse_block(void) {
 	while (!at(T_RBRACE) && !at(T_EOF)) {
 		vpush(scratch, parse_stmt());
 		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI) && !redo_as_use()) {
-			error_at(P, "expected newline after statement, found %s", tok_name(cur()));
-			while (!at(T_NL) && !at(T_RBRACE) && !at(T_EOF)) adv();
+			u32 last = scratch.v[scratch.n - 1];
+			if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "match"))
+				error_at(NT(last), "there is no match: write if x as Union.{ A { ... } B { ... } } for a union, if/else for values");
+			else error_at(P, "expected newline after statement, found %s", tok_name(cur()));
+			skip_stmt_rest();
 		}
 		skip_nl();
 	}
@@ -701,6 +778,34 @@ static u32 parse_then_body(void) {
 	if (at(T_LBRACE)) return parse_block();
 	if (at(T_RETURN) || at(T_BREAK) || at(T_CONTINUE) || at(T_SET) || at(T_LET) || (at(T_DIRECTIVE) && K(P + 1) == T_SET)) return parse_stmt();
 	return parse_expr();
+}
+
+/* A body written with neither { nor then, as in C: reported, and the one statement taken as the block.
+   head is the first token of the if or the else, for the text of the fix. */
+static COLD u32 repair_body(u32 head) {
+	u32 t = P;
+	u32 body = parse_then_body();
+	Module *m = &mods.v[toks.v[t].mod];
+	u32 a = toks.v[head].off, b = toks.v[t - 1].off + tok_len(t - 1), c = toks.v[P - 1].off + tok_len(P - 1);
+	if (K(head) == T_ELSE) error_at(t, "else needs a block: write else { %.*s }", (int)(c - toks.v[t].off), m->src + toks.v[t].off);
+	else error_at(t, "if needs then or a block: write %.*s then %.*s", (int)(b - a), m->src + a, (int)(c - toks.v[t].off), m->src + toks.v[t].off);
+	n_repaired++;
+	return body;
+}
+static int body_ahead(void) { return !at(T_LBRACE) && !at(T_NL) && !at(T_RBRACE) && !at(T_EOF) && !at(T_SEMI); }
+
+/* the body of an if: a block, or then and one statement */
+static u32 parse_if_body(u32 head, int *then_form) {
+	if (accept(T_THEN)) { *then_form = 1; return parse_then_body(); }
+	if (body_ahead()) return repair_body(head);
+	return parse_block();
+}
+/* after else: another if, a block, or in the then form one statement */
+static u32 parse_else_body(u32 head, int then_form) {
+	if (at(T_IF)) return parse_if(0);
+	if (then_form) return parse_then_body();
+	if (body_ahead()) return repair_body(head);
+	return parse_block();
 }
 
 static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
@@ -737,12 +842,13 @@ static u32 parse_if(int as_expr) {
 		int fl = 0;
 		if (accept(T_OWN)) fl = F_OWN;
 		u32 val = parse_expr();
-		u32 then = parse_block();
+		int tf = 0;
+		u32 then = parse_if_body(t, &tf);
 		u32 els = NONE, ebind = NONE;
 		if (peek_past_nl(T_ELSE)) {
-			adv();
-			if (at(T_IDENT)) ebind = adv();
-			if (at(T_IF)) els = parse_if(0); else els = parse_block();
+			u32 et = adv();
+			if (at(T_IDENT) && K(P + 1) == T_LBRACE) ebind = adv();
+			els = parse_else_body(et, tf);
 		}
 		u32 rec = extra.n; xput(val); xput(then); xput(els); xput(ebind);
 		return mkf(N_IFLET, name, rec, 0, fl | (letmut ? F_MUT : 0), 0);
@@ -756,21 +862,17 @@ static u32 parse_if(int as_expr) {
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); ty = parse_type_name(q, 0); }
 		else ty = parse_type_name(NONE, 0);
 		if (at(T_DOT) && K(P + 1) == T_LBRACE) { adv(); return parse_match_arms(cond, ty, fl, t); }
-		u32 then = parse_block();
+		int tf = 0;
+		u32 then = parse_if_body(t, &tf);
 		u32 els = NONE;
-		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_block(); }
+		if (peek_past_nl(T_ELSE)) { u32 et = adv(); els = parse_else_body(et, tf); }
 		u32 rec = extra.n; xput(ty); xput(then); xput(els);
 		return mkf(N_IFAS, t, cond, rec, fl, 0);
 	}
 	if (fl) error_at(t, "%s here needs `as`", fl == F_OWN ? "own" : "mut");
-	u32 then, els = NONE;
-	if (accept(T_THEN)) {
-		then = parse_then_body();
-		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_then_body(); }
-	} else {
-		then = parse_block();
-		if (peek_past_nl(T_ELSE)) { adv(); els = at(T_IF) ? parse_if(0) : parse_block(); }
-	}
+	int tf = 0;
+	u32 then = parse_if_body(t, &tf), els = NONE;
+	if (peek_past_nl(T_ELSE)) { u32 et = adv(); els = parse_else_body(et, tf); }
 	u32 rec = extra.n; xput(then); xput(els);
 	return mk(N_IF, t, cond, rec);
 }
@@ -783,7 +885,14 @@ static u32 parse_label_target(void) {
 static u32 parse_loopish(StrId label) {
 	u32 t = P;
 	if (accept(T_LOOP)) { u32 b = parse_block(); return mk(N_LOOP, t, b, label); }
-	if (accept(T_WHILE)) { u32 c = parse_expr(); u32 b = parse_block(); u32 rec = extra.n; xput(b); xput(label); return mk(N_WHILE, t, c, rec); }
+	if (accept(T_WHILE)) {
+		if (at(T_LET)) {
+			error_at(P, "there is no while let: write loop { let x = ... orelse break ... }");
+			parse_stmt(); u32 b = parse_block();
+			return mk(N_LOOP, t, b, label);
+		}
+		u32 c = parse_expr(); u32 b = parse_block(); u32 rec = extra.n; xput(b); xput(label); return mk(N_WHILE, t, c, rec);
+	}
 	if (accept(T_FOR)) {
 		u32 vars[8]; u32 nv = 0;
 		do { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 v = expect(T_IDENT, "loop variable"); if (nv < MAX_FOR_VARS) vars[nv++] = v | m; else error_at(v, "more than %u loop variables is not supported", MAX_FOR_VARS); } while (accept(T_COMMA));
@@ -1052,8 +1161,10 @@ static u32 parse_decl(void) {
 	}
 	if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "static") && K(P + 1) == T_IDENT)
 		error_at(P, "static is gone: a global is let x = v, or #unsafe let mut x = v when it changes");
+	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "impl") && K(P + 1) == T_TIDENT)
+		error_at(P, "there are no impl blocks: write the functions at the top level, x.f() finds them by the type of x");
 	else error_at(P, "expected a declaration, found %s", tok_name(cur()));
-	while (!at(T_NL) && !at(T_EOF)) adv();
+	skip_stmt_rest();
 	return NONE;
 }
 

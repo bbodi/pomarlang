@@ -167,7 +167,17 @@ static void vreport(const char *kind, u32 tok, const char *fmt, va_list ap) {
 	vfprintf(stderr, fmt, ap);
 	fputc('\n', stderr);
 }
+u32 err_site = NONE, err_moved_from = NONE;
+/* an error inside a generic instance of std, made from user code: reported at the call that made the instance */
+static u32 err_place(u32 tok) {
+	err_moved_from = NONE;
+	if (err_site == NONE || tok == NONE || tok >= toks.n || err_site >= toks.n) return tok;
+	if (!mods.v[toks.v[tok].mod].is_std || mods.v[toks.v[err_site].mod].is_std) return tok;
+	err_moved_from = tok;
+	return err_site;
+}
 void error_at(u32 tok, const char *fmt, ...) {
+	tok = err_place(tok);
 	if (diag_collect) {
 		va_list ap; va_start(ap, fmt); diag_push(DIAG_ERROR, tok, fmt, ap); va_end(ap);
 		if (error_hook) error_hook();

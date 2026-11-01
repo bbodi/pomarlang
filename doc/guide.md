@@ -61,15 +61,20 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   newline right after the opening quotes is dropped). Shaders are written so.
 
 An unknown name gets the closest one in scope of its kind, `unknown type Playr, did you mean Player?`, also
-after a module name (`strings::contians`) and for the module name itself; two swapped letters are one edit.
-The first error of a line is the one to fix: a value whose type failed reports nothing further, and an
-error shows the fix on the code as written, `write add(&mut inv)`. A write without `set` is reported and
-taken as `set`, so the type errors come in the same run.
+after a module name (`strings::contians`), after a dot (`s.bytes()`, did you mean `as_bytes`) and for the
+module name itself; two swapped letters are one edit. The first error of a line is the one to fix: a value
+whose type failed reports nothing further, and an error shows the fix on the code as written, `write
+add(&mut inv)`. A habit from another language is reported with the form to write and taken as that form, so
+the type errors come in the same run: a write without `set`, `x?`, `x as f64`, `&&`, `||`, `!`, and a C-style
+`if (c) return` or `else return`. `match`, `while let`, `impl`, tuples and `Point{x: 1}` are named with
+what to write instead.
 
 ## Operators
 
-- No precedence: `a + b * c` is an error, write `a + (b * c)`. Chains of one
-  operator are fine: `a + b + c`. `x % 2 == 0` needs `(x % 2) == 0`.
+- The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..`, then comparisons, then
+  `and`, then `or`; left to right within a tier. `a + b * c`, `x % 2 == 0` and `a < b and b < c` read as in
+  C. The bit operators `& | ^ << >>` and `orelse` mix with no other operator without parentheses
+  (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error.
 - `and or not` for booleans. `& | ^ << >> ~` for bits. Enum-like unions (no payloads), `Str`
   and pool handles compare with `==`. On a struct or union an operator calls the type's function:
   `a + b` is `op_add(a, b)`, `-a` is `op_neg(a)`, `a == b` is `op_eq(a, b)`, `a < b` compares
@@ -169,6 +174,8 @@ if s as Shape.{                        // exhaustive; s is narrowed in each arm
     Rect { println(s.w, " x ", s.h) }
 }
 if s as Shape.Rect { ... } else { ... }
+if s as Shape.Rect then return s.w     // then takes one statement, on every if: if c, if let, if x as V
+if let v = o then set n += v else e { set n = -1 }   // else follows, with the error bound as ever
 
 error NotFound { path: Str }
 error Permission
@@ -283,8 +290,8 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers and Str, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
 |---|---|
-| Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
-| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
+| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
+| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
