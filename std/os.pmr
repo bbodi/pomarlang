@@ -3,7 +3,8 @@
 // What differs by OS is in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
 // declares the same private functions: arg_count, arg, file_bytes, file_len, file_time, bytes_at,
 // put_file, delete_file, new_dir, stdin_bytes, pause; path_kind, dir_bytes, move_path, delete_dir,
-// set_cwd, get_cwd, env_get, env_set, tmp_dir; and fh_open, fh_read, fh_write, fh_seek, fh_close for File.
+// set_cwd, get_cwd, env_get, env_set, tmp_dir; fs_mode, fs_chmod, fs_is_link, fs_read_link, fs_symlink; and
+// fh_open, fh_create_new, fh_read, fh_write, fh_seek, fh_sync, fh_close for File.
 // Time and exit stay in the runtime, which needs them itself.
 //
 // Paths are Str. Use '/' on every OS, Windows takes it too (std/path works on '/' only).
@@ -18,6 +19,9 @@ pub error OpFailed { op: Str, path: Str }
 pub error IoError = NotFound | WriteFailed
 // What the folder and File functions return: IoError and the failures of other calls. IoError widens to it.
 pub error FsError = NotFound | WriteFailed | OpFailed
+// What create_new returns: Exists when something is at the path already.
+pub error Exists { path: Str }
+pub error CreateError = FsError | Exists
 
 // One entry of a folder. A link is never a folder here (a link to a folder has is_dir false).
 pub struct DirEntry { pub name: Str, pub is_dir: bool }
@@ -173,6 +177,42 @@ pub fn read_dir(path: Str) -> Array(DirEntry) or FsError {
     return ok(out)
 }
 
+// ---- permissions and links ----
+
+// The permission bits of path, its mode & 0o7777, a link followed. Windows knows only read-only: 0o444 or
+// 0o666, plus 0o111 for a folder. wasm has no permissions: 0o644.
+pub fn file_mode(path: Str) -> int or FsError {
+    let m = fs_mode(path)
+    if m < 0 then return err(fail("file_mode", path))
+    return ok(m)
+}
+
+// Sets the permission bits of path, like chmod(2): os::chmod(path, 0o755). On Windows only the owner's write
+// bit counts, and without it the file is read-only. Fails on wasm.
+pub fn chmod(path: Str, mode: int) -> Nothing or FsError {
+    if not fs_chmod(path, mode) then return err(fail("chmod", path))
+    return ok()
+}
+
+// Whether path is a symbolic link itself; on Windows any reparse point, junctions too.
+pub fn is_symlink(path: Str) -> bool { return fs_is_link(path) }
+
+// Where the link at path points, as written in the link, in the current arena. Not on Windows or wasm.
+pub fn read_link(path: Str) -> Str or FsError {
+    let t = fs_read_link(path) orelse {
+        if path_kind(path, false) == 0 then return err(NotFound(path = path))
+        return err(OpFailed(op = "read_link", path = path))
+    }
+    return ok(t)
+}
+
+// Makes a symbolic link at link that points to target, which need not exist; a relative target counts from
+// the link's folder. Windows needs developer mode or the right to make links. Fails on wasm.
+pub fn symlink(target: Str, link: Str) -> Nothing or FsError {
+    if not fs_symlink(target, link) then return err(OpFailed(op = "symlink", path = link))
+    return ok()
+}
+
 // Renames or moves a file or folder, replacing a file already at to where the OS lets it.
 pub fn rename(from: Str, to: Str) -> Nothing or FsError {
     if not move_path(from, to) then return err(fail("rename", from))
@@ -267,6 +307,25 @@ pub fn open_append(path: Str) -> File or FsError {
     let h = fh_open(path, 2)
     if h < 0 then return err(WriteFailed(path = path))
     return ok(File(h = h, path = path))
+}
+
+// Makes a file to write only when nothing is at path, a dangling link included: Exists then. The check and
+// the making are one step, so two programs racing for the path never both get it.
+pub fn create_new(path: Str) -> File or CreateError {
+    let h = fh_create_new(path)
+    if h == -2 then return err(Exists(path = path))
+    if h < 0 then return err(WriteFailed(path = path))
+    return ok(File(h = h, path = path))
+}
+
+// The OS handle under f: a file descriptor on linux and macos, a C runtime descriptor on windows, a host
+// handle on wasm. f still owns it: use it for calls std/os lacks, and do not close it.
+pub fn handle(f: *File) -> int { return f.h }
+
+// Waits until what was written to f is on the disk, like fsync(2). On wasm the bytes reach the host at close.
+pub fn sync(f: *mut File) -> Nothing or FsError {
+    if not fh_sync(f.h) then return err(OpFailed(op = "sync", path = f.path))
+    return ok()
 }
 
 // Reads up to len(buf) bytes into buf from the current position, and says how many: 0 means the end of the

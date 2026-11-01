@@ -26,6 +26,12 @@
 #link("rt_getenv") extern fn rt_getenv(name: *u8, buf: *mut u8, cap: int) -> int
 #link("rt_setenv") extern fn rt_setenv(name: *u8, value: *u8) -> int
 #link("rt_temp_dir") extern fn rt_temp_dir(buf: *mut u8, cap: int) -> int
+#link("rt_file_mode") extern fn rt_file_mode(path: *u8) -> int
+#link("rt_chmod") extern fn rt_chmod(path: *u8, mode: int) -> int
+#link("rt_is_link") extern fn rt_is_link(path: *u8) -> int
+#link("rt_read_link") extern fn rt_read_link(path: *u8, buf: *mut u8, cap: int) -> int
+#link("rt_symlink") extern fn rt_symlink(target: *u8, link: *u8) -> int
+#link("rt_fsync") extern fn rt_fsync(fd: int) -> int
 #link("Sleep") extern fn win_sleep(ms: u32)
 #link("_wsopen_s") extern fn c_wsopen_s(fd: *mut i32, path: *u8, flags: i32, share: i32, perm: i32) -> i32
 #link("_read") extern fn c_read(fd: i32, buf: *mut u8, n: u32) -> i32
@@ -315,3 +321,57 @@ fn fh_write(h: int, p: *u8, n: int) -> int { return int(#unsafe c_write(i32(h), 
 fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe c_lseeki64(i32(h), offset, i32(from)) }
 
 fn fh_close(h: int) -> bool { return (#unsafe c_close(i32(h))) == 0 }
+
+// permissions and links: the mode bits or -1; done or not; where a link points, none when it can't be read
+fn fs_mode(path: Str) -> int {
+    let p = c_path(path)
+    return #unsafe rt_file_mode(p.ptr())
+}
+
+fn fs_chmod(path: Str, mode: int) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_chmod(p.ptr(), mode)) != 0
+}
+
+fn fs_is_link(path: Str) -> bool {
+    let p = c_path(path)
+    return (#unsafe rt_is_link(p.ptr())) != 0
+}
+
+fn fs_read_link(path: Str) -> ?Str {
+    let p = c_path(path)
+    let mut buf = Array(u8).with_len(256)
+    loop {
+        let n = #unsafe rt_read_link(p.ptr(), &mut buf[0], buf.len())
+        if n < 0 then return none
+        if n <= buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
+        set buf = Array(u8).with_len(n)
+    }
+}
+
+fn fs_symlink(target: Str, link: Str) -> bool {
+    let t = c_path(target)
+    let l = c_path(link)
+    return (#unsafe rt_symlink(t.ptr(), l.ptr())) != 0
+}
+
+fn fh_sync(h: int) -> bool { return (#unsafe rt_fsync(h)) != 0 }
+
+static O_EXCL: i32 = 1024
+static EEXIST: i32 = 17
+
+// a new file to write, only when nothing is at path: the descriptor, -2 when something is there, -1 on failure
+fn fh_create_new(path: Str) -> int {
+    let p = wide(path)
+    let mut fd: i32 = -1
+    let e = #unsafe c_wsopen_s(
+        &mut fd,
+        p.ptr(),
+        O_WRONLY | O_CREAT | O_EXCL | O_BINARY | O_NOINHERIT,
+        SH_DENYNO,
+        S_IREAD | S_IWRITE,
+    )
+    if e == EEXIST then return -2
+    if e != 0 then return -1
+    return int(fd)
+}

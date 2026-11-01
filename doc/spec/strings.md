@@ -32,7 +32,9 @@ let bad = 'a'          // syntax error: write c'a' for a byte or "a" for a Str
 `c'…'` must be one byte; `c'é'` is the error `not a single byte`. A code
 point literal is a later addition, and so is a code point type.
 
-Escapes in both: `\n \t \\ \" \' \xNN`.
+Escapes in both: `\n \t \r \0 \\ \" \' \xNN`. A string also takes `\uXXXX` and
+`\UXXXXXXXX`, as Go writes them: the code point, stored as UTF-8. A surrogate or a value past
+U+10FFFF is an error. In `c'…'` they must stay below 128, since it holds one byte.
 
 ### Embedded files
 

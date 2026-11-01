@@ -98,6 +98,7 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <math.h>
 #include <time.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -1380,14 +1381,22 @@ i64 rt_str_find(const u8 *h, i64 hn, const u8 *n, i64 nn) {
 	return -1;
 }
 i64 rt_str_eq(const u8 *a, i64 an, const u8 *b, i64 bn) { return an == bn && memcmp(a, b, (size_t)an) == 0; }
-/* returns 1 and stores the value when s is a whole integer */
+/* returns 1 and stores the value when s is a whole integer that fits in an i64 */
 i64 rt_parse_int(const u8 *s, i64 n, i64 *out) {
-	i64 i = 0, neg = 0, v = 0;
+	i64 i = 0, neg = 0;
+	u64 v = 0;
 	if (n == 0) return 0;
 	if (s[0] == '-' || s[0] == '+') { neg = s[0] == '-'; i = 1; }
 	if (i >= n) return 0;
-	for (; i < n; i++) { if (s[i] < '0' || s[i] > '9') return 0; v = v * 10 + (s[i] - '0'); }
-	*out = neg ? -v : v;
+	/* the smallest i64's magnitude is one more than the largest's */
+	u64 limit = neg ? (u64)1 << 63 : ((u64)1 << 63) - 1;
+	for (; i < n; i++) {
+		if (s[i] < '0' || s[i] > '9') return 0;
+		u64 dg = (u64)(s[i] - '0');
+		if (v > (limit - dg) / 10) return 0;
+		v = v * 10 + dg;
+	}
+	*out = neg ? (i64)(0 - v) : (i64)v;
 	return 1;
 }
 i64 rt_utf8_decode(const u8 *s, i64 n, i64 i, i64 *cp) {
@@ -1426,10 +1435,12 @@ i64 rt_make_dir(const u8 *path) {
 	if (mkdir((const char *)path, 0755) == 0) return 1;
 	return stat((const char *)path, &st) == 0 && S_ISDIR(st.st_mode);
 }
-/* for the streaming File: mode 0 read, 1 create or truncate, 2 append (flag values differ by OS) */
+/* for the streaming File: mode 0 read, 1 create or truncate, 2 append, 3 create only when nothing is there
+   (-2 when something is); flag values differ by OS */
 i64 rt_file_open(const u8 *path, i64 mode) {
-	int flags = mode == 0 ? O_RDONLY : mode == 1 ? (O_WRONLY | O_CREAT | O_TRUNC) : (O_WRONLY | O_CREAT | O_APPEND);
-	return open((const char *)path, flags | O_CLOEXEC, 0644);
+	int flags = mode == 0 ? O_RDONLY : mode == 1 ? (O_WRONLY | O_CREAT | O_TRUNC) : mode == 2 ? (O_WRONLY | O_CREAT | O_APPEND) : (O_WRONLY | O_CREAT | O_EXCL);
+	int fd = open((const char *)path, flags | O_CLOEXEC, 0644);
+	return fd < 0 && mode == 3 && errno == EEXIST ? -2 : fd;
 }
 #endif
 
@@ -1524,6 +1535,73 @@ i64 rt_remove_dir(const u8 *path) {
 	return RemoveDirectoryW(w) ? 1 : 0;
 #else
 	return rmdir((const char *)path) == 0;
+#endif
+}
+/* Permissions and links. The permission bits of path (its mode & 07777, a link followed), or -1. Windows
+   has only read-only: 0444 or 0666, plus 0111 for a folder. */
+i64 rt_file_mode(const u8 *path) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	DWORD a = GetFileAttributesW(w);
+	if (a == INVALID_FILE_ATTRIBUTES) return -1;
+	return ((a & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666) | ((a & FILE_ATTRIBUTE_DIRECTORY) ? 0111 : 0);
+#else
+	struct stat st;
+	if (stat((const char *)path, &st) != 0) return -1;
+	return st.st_mode & 07777;
+#endif
+}
+/* 1 when done; on Windows only the owner's write bit counts: without it the file is read-only */
+i64 rt_chmod(const u8 *path, i64 mode) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	DWORD a = GetFileAttributesW(w);
+	if (a == INVALID_FILE_ATTRIBUTES) return 0;
+	a = (mode & 0200) ? (a & ~(DWORD)FILE_ATTRIBUTE_READONLY) : (a | FILE_ATTRIBUTE_READONLY);
+	return SetFileAttributesW(w, a) ? 1 : 0;
+#else
+	return chmod((const char *)path, (mode_t)mode) == 0;
+#endif
+}
+/* 1 when path is a symbolic link itself (on Windows any reparse point: links and junctions) */
+i64 rt_is_link(const u8 *path) {
+#ifdef _WIN32
+	RT_WPATH(w, path);
+	DWORD a = GetFileAttributesW(w);
+	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+#else
+	struct stat st;
+	return lstat((const char *)path, &st) == 0 && S_ISLNK(st.st_mode);
+#endif
+}
+/* where the link at path points, as written in it: its length (retry when above cap), or -1. Not on Windows. */
+i64 rt_read_link(const u8 *path, u8 *buf, i64 cap) {
+#ifdef _WIN32
+	(void)path; (void)buf; (void)cap;
+	return -1;
+#else
+	ssize_t n = readlink((const char *)path, (char *)buf, (size_t)cap);
+	return n < 0 ? -1 : n == cap ? cap + 1 : n;   /* readlink truncates silently: a full buffer may be cut */
+#endif
+}
+/* 1 when a link at link pointing to target was made. Windows needs developer mode or the right to make links. */
+i64 rt_symlink(const u8 *target, const u8 *link) {
+#ifdef _WIN32
+	RT_WPATH(t, target); RT_WPATH(l, link);
+	DWORD a = GetFileAttributesW(t);
+	DWORD fl = 0x2;   /* SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE */
+	if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) fl |= 0x1;   /* SYMBOLIC_LINK_FLAG_DIRECTORY */
+	return CreateSymbolicLinkW(l, t, fl) ? 1 : 0;
+#else
+	return symlink((const char *)target, (const char *)link) == 0;
+#endif
+}
+/* 1 when the descriptor's data reached the disk */
+i64 rt_fsync(i64 fd) {
+#ifdef _WIN32
+	return _commit((int)fd) == 0;
+#else
+	return fsync((int)fd) == 0;
 #endif
 }
 i64 rt_chdir(const u8 *path) {

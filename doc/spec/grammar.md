@@ -28,9 +28,9 @@ int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
 builtin functions, not keywords. `use` is not a keyword either: it starts a
 `use` only when a module name follows it.
 
-**Literals.** Integer `123`, `0xff`, `0b1010`, with `_` separators. Float
+**Literals.** Integer `123`, `0xff`, `0o755`, `0b1010`, with `_` separators. Float
 `1.0`, `1e9`, always with a digit on both sides of the dot. String
-`"…"` with escapes `\n \t \\ \" \' \xNN`. Byte `c'a'`, one token. Range
+`"…"` with escapes `\n \t \r \0 \\ \" \' \xNN \uXXXX \UXXXXXXXX`. Byte `c'a'`, one token. Range
 `a..b` is an operator, so `1..2` lexes as `1`, `..`, `2`.
 
 **Comments.** `//` to end of line. No block comments.

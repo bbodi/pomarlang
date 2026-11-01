@@ -44,10 +44,27 @@ static int continues(int k) {
 
 static int is_ident(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 
-static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx) {
+static int hex_val(char h) { return h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1; }
+
+/* \uXXXX and \UXXXXXXXX, as Go writes them: the code point, or -1 after an error */
+static int decode_code_point(const char *s, u32 *i, u32 n, u32 tokidx, int digits) {
+	int v = 0;
+	for (int k = 0; k < digits; k++) {
+		int h = *i < n ? hex_val(s[*i]) : -1;
+		if (h < 0) { error_at(tokidx, "\\%c needs %d hexadecimal digits", digits == 4 ? 'u' : 'U', digits); return -1; }
+		v = v * 16 + h; (*i)++;
+	}
+	if ((v >= 0xD800 && v <= 0xDFFF) || v > 0x10FFFF) { error_at(tokidx, "\\%c%0*X is not a code point", digits == 4 ? 'u' : 'U', digits, v); return -1; }
+	return v;
+}
+
+/* a byte, or with *cp set a code point from \u or \U */
+static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx, int *cp) {
 	char c = s[*i];
 	(*i)++;
+	*cp = 0;
 	switch (c) {
+	case 'u': case 'U': { int v = decode_code_point(s, i, n, tokidx, c == 'u' ? 4 : 8); *cp = v >= 0; return v >= 0 ? v : 0; }
 	case 'n': return '\n'; case 't': return '\t'; case 'r': return '\r'; case '0': return 0;
 	case '\\': return '\\'; case '"': return '"'; case '\'': return '\'';
 	case 'x': {
@@ -90,7 +107,10 @@ int lex_module(u32 mi) {
 				i += 2;
 				u32 tk = toks.n;
 				int v;
-				if (i < n && s[i] == '\\') { i++; v = decode_escape(s, &i, n, tk); }
+				if (i < n && s[i] == '\\') {
+					i++; int cp; v = decode_escape(s, &i, n, tk, &cp);
+					if (cp && v >= 0x80) { Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "not a single byte"); toks.n--; tok_val.n--; }
+				}
 				else { v = (u8)s[i]; i++; if (v >= 0x80) { Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "not a single byte"); toks.n--; tok_val.n--; while (i < n && s[i] != '\'') i++; } }
 				if (i >= n || s[i] != '\'') { Tok t_ = {T_CHAR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "not a single byte"); toks.n--; tok_val.n--; while (i < n && s[i] != '\'' && s[i] != '\n') i++; }
 				i++;
@@ -116,8 +136,8 @@ int lex_module(u32 mi) {
 		if (c >= '0' && c <= '9') {
 			int is_float = 0, too_big = 0;
 			u64 v = 0;
-			if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'b')) {
-				int base = s[i + 1] == 'x' ? 16 : 2;
+			if (c == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'b' || s[i + 1] == 'o')) {
+				int base = s[i + 1] == 'x' ? 16 : s[i + 1] == 'o' ? 8 : 2;
 				i += 2;
 				while (i < n && (is_ident(s[i]))) {
 					char h = s[i];
@@ -173,7 +193,15 @@ int lex_module(u32 mi) {
 			u32 tk = toks.n;
 			while (i < n && s[i] != '"') {
 				if (s[i] == '\n') break;
-				if (s[i] == '\\') { i++; char e = (char)decode_escape(s, &i, n, tk ? tk - 1 : 0); vpush(sb, e); }
+				if (s[i] == '\\') {
+					i++; int cp; int e = decode_escape(s, &i, n, tk ? tk - 1 : 0, &cp);
+					if (!cp || e < 0x80) vpush(sb, (char)e);
+					else {   /* the code point as UTF-8 */
+						int nb = e < 0x800 ? 2 : e < 0x10000 ? 3 : 4;
+						vpush(sb, (char)((0xF00 >> nb) | (e >> (6 * (nb - 1)))));
+						for (int k = nb - 2; k >= 0; k--) vpush(sb, (char)(0x80 | ((e >> (6 * k)) & 0x3F)));
+					}
+				}
 				else { vpush(sb, s[i]); i++; }
 			}
 			if (i >= n || s[i] != '"') { Tok t_ = {T_STR, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "unterminated string"); toks.n--; tok_val.n--; }

@@ -154,3 +154,23 @@ fn fh_write(h: int, p: *u8, n: int) -> int { return #unsafe host_fh_write(h, p, 
 fn fh_seek(h: int, offset: int, from: int) -> int { return #unsafe host_fh_seek(h, offset, from) }
 
 fn fh_close(h: int) -> bool { return (#unsafe host_fh_close(h)) != 0 }
+
+// the host has no permissions or links: modes read as 0o644, and changing them or making a link fails
+fn fs_mode(path: Str) -> int { return if path_kind(path, true) == 0 then -1 else 0o644 }
+
+fn fs_chmod(path: Str, mode: int) -> bool { return false }
+
+fn fs_is_link(path: Str) -> bool { return false }
+
+fn fs_read_link(path: Str) -> ?Str { return none }
+
+fn fs_symlink(target: Str, link: Str) -> bool { return false }
+
+// one program owns the host's files, so checking first is enough
+fn fh_create_new(path: Str) -> int {
+    if path_kind(path, false) != 0 then return -2
+    return fh_open(path, 1)
+}
+
+// a File's bytes reach the host when it is closed: nothing to do earlier
+fn fh_sync(h: int) -> bool { return true }

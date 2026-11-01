@@ -1,0 +1,13 @@
+// A module imported before the one declaring a struct may name the struct in slices, *fn types, Map
+// keys and anonymous structs without freezing its layout empty.
+import "lib/order_user"
+import "lib/order_rec"
+
+fn main() {
+    let mut rs = Array(order_rec::Rec).with_cap(4)
+    push(&mut rs, order_rec::Rec(line = 3, removed = 4, added = 5))
+    push(&mut rs, order_rec::Rec(line = 6, removed = 7, added = 8))
+    println("{} {} {}", rs[1].line, rs[1].removed, rs[1].added)
+    let f: *fn(rs: *[order_rec::Rec]) -> int = order_user::count
+    println("{}", f(&rs))
+}

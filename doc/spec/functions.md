@@ -195,6 +195,10 @@ let c = (a + b) * 2.0              // op_mul(op_add(a, b), 2.0)
   declares `T`. The first parameter may be a number type, `?T`, `Array(T)` or
   `Map(K, V)` too, one function each (`std/json` declares them for every
   number type).
+- A call written out, `op_x(a)` or `a.op_x()`, also finds an `op_x` whose first
+  parameter is a slice when `a` converts to one (an `Array`, a `[N]T`, a `Str`),
+  and else the module's only `op_x`, whatever its first parameter. So a plain
+  function may start with `op_`; `a + b` and `{}` still need the exact type.
 - The prelude gives `Str` its `op_eq`, so `s == "abc"` works (a `String`
   passes as a `Str`), and `std/pool` gives `Handle` one. Nothing else is
   defined by itself; a type without the function is the error `Vec2 has no

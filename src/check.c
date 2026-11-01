@@ -290,6 +290,18 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 	error_at(tok, "unknown type %s", str_of(first));
 	return T_BAD_ID;
 }
+/* While the type declarations are filled no layout is final: laying out a struct now would freeze it
+   before its fields are there. The own checks of Slice and Map keys wait here until every type is filled. */
+static int filling_types;
+typedef struct { TypeId t; u32 tok; int map_key; } OwnCheck;
+static VEC(OwnCheck) own_checks;
+static void check_not_own(TypeId t, u32 tok, int map_key) {
+	if (filling_types) { OwnCheck c = {t, tok, map_key}; vpush(own_checks, c); return; }
+	if (!type_is_own(t)) return;
+	if (map_key) error_at(tok, "Map keys must be plain");
+	else error_at(tok, "no slice of own elements: Slice(%s)", type_str(t));
+}
+
 static TypeId resolve_type_name(u32 n, int allow_variant) {
 	u32 rec = NB(n);
 	u32 nn = extra.v[rec];
@@ -344,14 +356,14 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 		} else if (first == S_Slice) {
 			if (na != 1) { error_at(tok, "Slice takes one type: Slice(T)"); return T_BAD_ID; }
 			TypeId e = resolve_type(args[0]);
-			if (type_is_own(e)) error_at(tok, "no slice of own elements: Slice(%s)", type_str(e));
+			check_not_own(e, tok, 0);
 			t = type_slice(e);
 			type_seed_fields(t);
 		} else if (first == S_Map) {
 			if (na != 2) { error_at(tok, "Map takes two types: Map(K, V)"); return T_BAD_ID; }
 			TypeId k = resolve_type(args[0]);
 			t = type_map(k, resolve_type(args[1]));
-			if (type_is_own(k)) error_at(tok, "Map keys must be plain");
+			check_not_own(k, tok, 1);
 		} else if (first == S_Maybe) {
 			/* ?T is sugar for Maybe(T): both are the same type */
 			if (na != 1) { error_at(tok, "Maybe takes one type: Maybe(T)"); return T_BAD_ID; }
@@ -561,7 +573,7 @@ static TypeId resolve_type(u32 n) {
 				same = tfields.v[a->fields + i].name == tfields.v[b->fields + i].name && tfields.v[a->fields + i].type == tfields.v[b->fields + i].type;
 			if (same) { types.n--; return o; }
 		}
-		type_layout(t, NT(n));
+		if (!filling_types) type_layout(t, NT(n));
 		return t;
 	}
 	case N_TY_FN: {
@@ -2396,7 +2408,29 @@ static int fn_takes_type(u32 d, TypeId t);
 /* a function of this module wins a dot-call only if it takes the receiver's type: regex::find(*Regex)
    does not hide str::find(Str). The receiver type's own module is next; a local function taking
    something else is still the last resort, so its argument error names it. */
+/* An op_ function the keyed lookup missed, for a call written as op_x(a) or a.op_x(): the one taking a slice
+   when a converts to one, else the module's only function of that name, whose arguments are then checked as
+   usual. -1 when neither; a plain function named op_ is found this way whatever its first parameter. */
+static COLD int op_fallback(u32 mod, StrId name, TypeId recv_t) {
+	TypeId t = recv_t;
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	int k = types.v[t].kind;
+	if (k == TY_ARRAY || k == TY_FIXED || k == TY_STR || k == TY_STRING) {
+		int d = module_lookup(mod, op_key(name, S_Slice));
+		if (d >= 0) return d;
+	}
+	int found = -1;
+	for (u32 d = 0; d < decls.n; d++) {
+		Decl *dd = &decls.v[d];
+		if (dd->name != name || dd->mod != mod || dd->kind != D_FN || (dd->flags & DF_INSTANCE)) continue;
+		if (found >= 0) return -1;
+		found = (int)d;
+	}
+	return found;
+}
+
 static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
+	StrId plain = name;
 	if (is_op_name(name)) name = op_key(name, type_nominal(recv_t));
 	TypeId t = recv_t;
 	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
@@ -2408,6 +2442,7 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 		int d = module_lookup(m, name);
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
+	if (local < 0 && plain != name) local = op_fallback(cur_mod, plain, recv_t);
 	return local >= 0 ? (u32)local : NONE;
 }
 
@@ -3104,7 +3139,17 @@ static TypeId check_call(u32 n, TypeId exp) {
 			return set_type(n, types.v[bt].b);
 		}
 		if (d < 0) d = module_lookup(cur_mod, name);
-		if (d < 0 && is_op_name(name) && call_nargs > 0) d = module_lookup(cur_mod, op_key(name, type_nominal(recv_type_peek(call_args[0]))));
+		if (d < 0 && is_op_name(name) && call_nargs > 0) {
+			/* peeking checks the argument, and a call inside it gathers its own into argbuf: keep ours */
+			u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
+			memcpy(keep, call_args, cn0 * sizeof *keep);
+			TypeId rt0 = recv_type_peek(keep[0]);
+			argbuf.n = 0; for (u32 i = 0; i < cn0; i++) vpush(argbuf, keep[i]);
+			call_args = argbuf.v; call_nargs = cn0;
+			free(keep);
+			d = module_lookup(cur_mod, op_key(name, type_nominal(rt0)));
+			if (d < 0) d = op_fallback(cur_mod, name, rt0);
+		}
 		if (fnptr_decl(d)) return check_fnptr_call(n, callee, exp);
 		if (d >= 0) {
 			Decl *dd = &decls.v[d];
@@ -5342,8 +5387,11 @@ void check_program(void) {
 	for (u32 m = 0; m < mods.n; m++) collect_module(m);
 	for (u32 i = 0; i < pending_uses.n; i++) { u32 n = pending_uses.v[i]; cur_mod = mods.v[toks.v[NT(n)].mod].unit; declare_use(n, cur_mod, 1); }
 	u32 nd = decls.n;
+	filling_types = 1;
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
+	filling_types = 0;
+	for (u32 i = 0; i < own_checks.n; i++) check_not_own(own_checks.v[i].t, own_checks.v[i].tok, own_checks.v[i].map_key);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC)) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
 	resolve_sigs();
 	if (test_build) collect_tests(nd);

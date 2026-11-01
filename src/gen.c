@@ -2587,10 +2587,15 @@ static GV gen_builtin(u32 n, int bi) {
 		return gv_mem(r);
 	}
 	case BI_BYTES: {
+		/* a copy in the arena: the Str's bytes may be a literal in read-only memory */
 		tyg_addr s = str_arg(A[0]);
 		tyg_addr r = temp(rt);
-		tyg_copy(P, r, s, 16);
-		tyg_store(P, TYG_I64, addr_off(r, 16), tyg_load(P, TYG_I64, addr_off(s, 8), 0), 0);
+		tyg_val len = tyg_load(P, TYG_I64, addr_off(s, 8), 0);
+		tyg_val p = rtcall("rt_alloc", 'p', "ll", len, ic(1));
+		tyg_copy_dyn(P, p, tyg_load(P, TYG_I64, s, 0), tyg_load(P, TYG_I64, addr_off(s, 8), 0));
+		tyg_store(P, TYG_I64, r, p, 0);
+		tyg_store(P, TYG_I64, addr_off(r, 8), len, 0);
+		tyg_store(P, TYG_I64, addr_off(r, 16), len, 0);
 		return gv_mem(r);
 	}
 	case BI_PARSE_INT: case BI_PARSE_FLOAT: {
@@ -3123,12 +3128,34 @@ static void gen_entry(void) {
 typedef struct { int index, count, emit_c; char path[4096]; u32 *fns; u32 nfns; int failed; } Worker;
 static u8 *fn_worker;   /* per decl: which worker defines the function */
 
-/* the object symbol of a function or static: p_<module>_<name>, plus the decl for a generic's instance */
+/* the module part of the object symbols: its name with every other character as _ */
+static void sym_mod(u32 m, char *out, size_t cap) {
+	snprintf(out, cap, "%s", str_of(mods.v[m].name));
+	for (char *q = out; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
+}
+/* per module: 1 when another module's symbols would start the same (std/utf8 and ui/utf8) */
+static u8 *mod_sym_dup;
+static int cmp_sym_mod(const void *a, const void *b) {
+	char x[256], y[256];
+	sym_mod(*(const u32 *)a, x, sizeof x); sym_mod(*(const u32 *)b, y, sizeof y);
+	return strcmp(x, y);
+}
+static void find_sym_dups(void) {
+	mod_sym_dup = xcalloc(mods.n + 1);
+	u32 *units = xcalloc(sizeof(u32) * (mods.n + 1)), n = 0;
+	for (u32 m = 0; m < mods.n; m++) if (mods.v[m].unit == m) units[n++] = m;
+	qsort(units, n, sizeof *units, cmp_sym_mod);
+	for (u32 i = 0; i + 1 < n; i++) if (!cmp_sym_mod(&units[i], &units[i + 1])) mod_sym_dup[units[i]] = mod_sym_dup[units[i + 1]] = 1;
+	free(units);
+}
+
+/* the object symbol of a function or static: p_<module>_<name>, plus the decl for a generic's instance;
+   a module whose name another one shares adds its index: p_<module><index>_<name> */
 static void sym_name(u32 d, char *out, size_t cap) {
 	Decl *dd = &decls.v[d];
 	char mn[256];
-	snprintf(mn, sizeof mn, "%s", str_of(mods.v[dd->mod].name));
-	for (char *q = mn; *q; q++) if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9'))) *q = '_';
+	sym_mod(dd->mod, mn, sizeof mn - 12);
+	if (mod_sym_dup[dd->mod]) snprintf(mn + strlen(mn), 12, "%u", dd->mod);
 	/* an instance, or an op_ function (a module has one per type): the decl index keeps the symbol unique */
 	const char *nm = str_of(dd->name);
 	if (dd->kind == D_FN && ((dd->flags & DF_INSTANCE) || (nm[0] == 'o' && nm[1] == 'p' && nm[2] == '_'))) snprintf(out, cap, "p_%s_%s_%u", mn, nm, d);
@@ -3222,6 +3249,7 @@ static void build_fn_table(int shadow) {
 int gen_program(const char *base, int emit_c, int threads, char *objs, size_t cap) {
 	/* everything the workers read is settled first: layouts, line tables */
 	for (u32 t = 0; t < types.n; t++) type_layout(t, NONE);
+	find_sym_dups();
 	prepare_line_starts();
 	u64 work = 0;
 	for (u32 i = 0; i < fn_order.n; i++) work += decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
