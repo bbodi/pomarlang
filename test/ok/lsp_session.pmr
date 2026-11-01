@@ -87,6 +87,43 @@ fn main() {
     send(&mut s, root, """{"jsonrpc":"2.0","id":23,"method":"workspace/symbol","params":{"query":"di"}}""")
     ask(&mut s, root, 24, "textDocument/hover", "p.dist2", 3, "")   // the program loaded is still there
 
+    ask(
+        &mut s,
+        root,
+        25,
+        "textDocument/inlayHint",
+        "fn",
+        0,
+        ",\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":30,\"character\":0}}",
+    )
+    ask(&mut s, root, 26, "textDocument/semanticTokens/full", "fn", 0, "")
+
+    // edits of ranges: let mut xs loses its mut, and a line with mixed operators comes before it
+    println("--- didChange of ranges")
+    let edits = """{"range":{"start":{"line":17,"character":8},"end":{"line":17,"character":12}},"text":""},{"range":{"start":{"line":15,"character":0},"end":{"line":15,"character":0}},"text":"    println(\"{}\", 1 + 2 * 3)\n"}"""
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            strings::replace(
+                """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[EDITS]}}""",
+                "URI",
+                uri,
+            ),
+            "EDITS",
+            edits,
+        ),
+    )
+    send(
+        &mut s,
+        root,
+        strings::replace(
+            """{"jsonrpc":"2.0","id":27,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":30,"character":0}},"context":{"diagnostics":[]}}}""",
+            "URI",
+            uri,
+        ),
+    )
+
     println("--- didChange with errors")
     send(
         &mut s,

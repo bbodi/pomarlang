@@ -505,3 +505,7 @@ Diagnostics go to the open files only, and rename refuses std's names and module
 symbols look past the program: every `.pmr` file under the workspace folders goes through
 `pc_outline`, which lexes and parses a text on the side, keeps its top-level names, and takes the
 tokens, nodes and diagnostics back off, as `pc_fmt` does, so the loaded program stays as it was.
+Semantic tokens come from `pc_tokens`: each token of a file with what it is, from the declaration
+it names (`tok_decl`, then the best node's `node_ref`), the field tables, or its kind; comments come
+back from the gaps between tokens. A generic body no one instantiates was never checked, so its
+names go by their looks. Edits arrive as ranges and are applied to the overlay's text.

@@ -18,6 +18,7 @@ i64 pc_scope(i64 f, i64 off);
 i64 pc_file_find(const char *p, i64 n);
 i64 pc_file_count(void);
 i64 pc_outline(const char *src, i64 n);
+i64 pc_tokens(i64 f);
 
 int main(int argc, char **argv) {
 	pc_set_std_dir(argv[1], (i64)strlen(argv[1]));
@@ -50,6 +51,7 @@ int main(int argc, char **argv) {
 			for (long o = cut - 40; o <= cut; o += 7) if (o >= 0) { pc_node_at(fi, o); pc_decl_at(fi, o); pc_scope(fi, o); }
 			/* the text parsed on the side, then the same queries on the program, which must be as it was */
 			pc_outline(buf, len);
+			pc_tokens(fi);
 			for (long o = cut - 40; o <= cut; o += 7) if (o >= 0) { pc_node_at(fi, o); pc_decl_at(fi, o); pc_scope(fi, o); }
 			runs++;
 		}

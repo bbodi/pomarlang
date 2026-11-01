@@ -137,9 +137,24 @@ fn notification(s: *mut Server, o: *mut Array(Str), method: Str, msg: *json::Val
     } else if method == "textDocument/didChange" {
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
         let changes = msg.pointer("/params/contentChanges") orelse { return }
-        let last = changes.at(changes.len() - 1) orelse { return }
         if p.len() == 0 then return
-        pomarc::overlay(p, text_at(&last, "/text"))   // full sync: each change is the whole text
+        // each change replaces a range of the text as the change before left it, or all of it
+        for c in json::items(&changes) {
+            let new = text_at(&c, "/text")
+            if let at = c.pointer("/range") {
+                let cur = pomarc::overlay_text(p) orelse ""
+                let l = lines_of(cur, s.utf8)
+                let a = l.offset(int_at(&at, "/start/line"), int_at(&at, "/start/character"))
+                let b = max(a, l.offset(int_at(&at, "/end/line"), int_at(&at, "/end/character")))
+                let mut t = String.with_cap((a + new.len()) + (cur.len() - b))
+                push_str(&mut t, cur.slice(0, a))
+                push_str(&mut t, new)
+                push_str(&mut t, cur.slice(b, cur.len()))
+                pomarc::overlay(p, t)
+            } else {
+                pomarc::overlay(p, new)
+            }
+        }
         changed(mut s, p)
     } else if method == "textDocument/didClose" {
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
@@ -214,6 +229,9 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         "textDocument/documentSymbol",
         "textDocument/formatting",
         "textDocument/signatureHelp",
+        "textDocument/inlayHint",
+        "textDocument/semanticTokens/full",
+        "textDocument/codeAction",
     ]
     let mut is_known = false
     for k in known { if k == method then set is_known = true }
@@ -260,6 +278,16 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         reply(mut o, id, { mut w => symbols(mut w, &here) })
     } else if method == "textDocument/signatureHelp" {
         reply(mut o, id, { mut w => signature_help(mut w, &here) })
+    } else if method == "textDocument/inlayHint" {
+        let a = lines.offset(int_at(msg, "/params/range/start/line"), int_at(msg, "/params/range/start/character"))
+        let b = lines.offset(int_at(msg, "/params/range/end/line"), int_at(msg, "/params/range/end/character"))
+        reply(mut o, id, { mut w => inlay_hints(mut w, &here, a, b) })
+    } else if method == "textDocument/semanticTokens/full" {
+        reply(mut o, id, { mut w => semantic_tokens(mut w, &here) })
+    } else if method == "textDocument/codeAction" {
+        let a = lines.offset(int_at(msg, "/params/range/start/line"), int_at(msg, "/params/range/start/character"))
+        let b = lines.offset(int_at(msg, "/params/range/end/line"), int_at(msg, "/params/range/end/character"))
+        reply(mut o, id, { mut w => code_actions(mut w, s, &here, a, b) })
     } else if method == "textDocument/formatting" {
         reply(mut o, id, { mut w => formatting(mut w, &here) })
     }
@@ -273,7 +301,7 @@ fn capabilities(w: *mut json::Writer, utf8: bool) {
             json::key(mut w, "textDocumentSync")
             json::object(mut w, {
                 json::field(mut w, "openClose", true)
-                json::field(mut w, "change", 1)   // the whole text each time
+                json::field(mut w, "change", 2)   // the ranges that changed
             })
             json::field(mut w, "hoverProvider", true)
             json::field(mut w, "definitionProvider", true)
@@ -282,6 +310,23 @@ fn capabilities(w: *mut json::Writer, utf8: bool) {
             json::field(mut w, "documentSymbolProvider", true)
             json::field(mut w, "documentFormattingProvider", true)
             json::field(mut w, "workspaceSymbolProvider", true)
+            json::field(mut w, "inlayHintProvider", true)
+            json::key(mut w, "codeActionProvider")
+            json::object(mut w, {
+                json::key(mut w, "codeActionKinds")
+                json::array(mut w, { json::write(mut w, "quickfix") })
+            })
+            json::key(mut w, "semanticTokensProvider")
+            json::object(mut w, {
+                json::key(mut w, "legend")
+                json::object(mut w, {
+                    json::key(mut w, "tokenTypes")
+                    json::array(mut w, { for x in TOKEN_TYPES { json::write(mut w, x) } })
+                    json::key(mut w, "tokenModifiers")
+                    json::array(mut w, { for x in TOKEN_MODS { json::write(mut w, x) } })
+                })
+                json::field(mut w, "full", true)
+            })
             json::key(mut w, "signatureHelpProvider")
             json::object(mut w, {
                 json::key(mut w, "triggerCharacters")
@@ -941,6 +986,15 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
     }
     let mut a = e
     while (a > 0) and is_ident(text[a - 1]) { set a -= 1 }
+    if (a < e) and (a > 0) and (text[a - 1] == c'.') {
+        let mut c = a - 1
+        while (c > 0) and is_ident(text[c - 1]) { set c -= 1 }
+        let u = if c < (a - 1) then pomarc::decl_at(h.f, c) else -1
+        if (u >= 0) and (pomarc::decl_kind(u) == pomarc::D_TYPE) {
+            variant_help(mut w, pomarc::decl_type(u), text.slice(c, e), text.slice(a, e), arg, h.lines.utf8)
+            return
+        }
+    }
     let d = if a < e then pomarc::decl_at(h.f, a) else -1
     if d < 0 {
         json::null(mut w)
@@ -981,35 +1035,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
         return
     }
     let doc = fmt("{}", pomarc::decl_doc(d)).as_str()
-    json::object(mut w, {
-        json::key(mut w, "signatures")
-        json::array(mut w, {
-            json::object(mut w, {
-                json::field(mut w, "label", label)
-                if doc.len() > 0 {
-                    json::key(mut w, "documentation")
-                    json::object(mut w, {
-                        json::field(mut w, "kind", "markdown")
-                        json::field(mut w, "value", doc)
-                    })
-                }
-                json::key(mut w, "parameters")
-                json::array(mut w, {
-                    for pi in 0..starts.len() {
-                        json::object(mut w, {
-                            json::key(mut w, "label")
-                            json::array(mut w, {
-                                json::write(mut w, units(label, 0, starts[pi], h.lines.utf8))
-                                json::write(mut w, units(label, 0, ends[pi], h.lines.utf8))
-                            })
-                        })
-                    }
-                })
-            })
-        })
-        json::field(mut w, "activeSignature", 0)
-        json::field(mut w, "activeParameter", active)
-    })
+    put_signature(mut w, label, doc, &starts, &ends, active, h.lines.utf8)
 }
 
 // The parameters of a function's header as written, "fn name[T](a: int, b: Str) -> R": where each is.
@@ -1146,4 +1172,403 @@ fn workspace_symbols(w: *mut json::Writer, s: *Server, q: Str) {
             })
         }
     })
+}
+
+// Shape.Rect( : the variant's fields, or its one value
+fn variant_help(w: *mut json::Writer, t: int, written: Str, name: Str, arg: int, utf8: bool) {
+    let mut vt = -1
+    for i in 0..pomarc::type_field_count(t) {
+        if pomarc::type_field_name(t, i) == name then set vt = pomarc::type_field_type(t, i)
+    }
+    if vt < 0 {
+        json::null(mut w)
+        return
+    }
+    let mut b = String.with_cap(4096)
+    let mut starts = Array(int).with_cap(16)
+    let mut ends = Array(int).with_cap(16)
+    push_str(&mut b, written)
+    push(&mut b, c'(')
+    let n = pomarc::type_field_count(vt)
+    if n == 0 {
+        out_int(&mut starts, b.len())
+        push_str(&mut b, pomarc::type_str(vt))
+        out_int(&mut ends, b.len())
+    }
+    for fi in 0..n {
+        if fi > 0 then push_str(&mut b, ", ")
+        out_int(&mut starts, b.len())
+        push_str(
+            &mut b,
+            fmt("{}: {}", pomarc::type_field_name(vt, fi), pomarc::type_str(pomarc::type_field_type(vt, fi))),
+        )
+        out_int(&mut ends, b.len())
+    }
+    push(&mut b, c')')
+    put_signature(mut w, b.as_str(), "", &starts, &ends, arg, utf8)
+}
+
+fn put_signature(w: *mut json::Writer, label: Str, doc: Str, starts: *[int], ends: *[int], active: int, utf8: bool) {
+    json::object(mut w, {
+        json::key(mut w, "signatures")
+        json::array(mut w, {
+            json::object(mut w, {
+                json::field(mut w, "label", label)
+                if doc.len() > 0 {
+                    json::key(mut w, "documentation")
+                    json::object(mut w, {
+                        json::field(mut w, "kind", "markdown")
+                        json::field(mut w, "value", doc)
+                    })
+                }
+                json::key(mut w, "parameters")
+                json::array(mut w, {
+                    for pi in 0..starts.len() {
+                        json::object(mut w, {
+                            json::key(mut w, "label")
+                            json::array(mut w, {
+                                json::write(mut w, units(label, 0, starts[pi], utf8))
+                                json::write(mut w, units(label, 0, ends[pi], utf8))
+                            })
+                        })
+                    }
+                })
+            })
+        })
+        json::field(mut w, "activeSignature", 0)
+        json::field(mut w, "activeParameter", active)
+    })
+}
+
+// ---- inlay hints ----
+
+struct Hint { off: int, t: int }
+
+// The types of the locals and block parameters declared in a..b with no type written: ": T" after
+// the name. A name in a generic body checked with different types per instance gets none.
+fn inlay_hints(w: *mut json::Writer, h: *Here, a: int, b: int) {
+    let text = pomarc::file_text(h.f)
+    let mut hs = Array(Hint).with_cap(64)
+    for d in 0..pomarc::decl_count() {
+        let k = pomarc::decl_kind(d)
+        if (k != pomarc::D_LOCAL) and (k != pomarc::D_BLOCKPARAM) then continue
+        let sp = pomarc::decl_span(d)
+        if (sp.file != h.f) or (sp.off < a) or (sp.off > b) then continue
+        if text.slice(sp.off, sp.off + sp.len) == "_" then continue
+        let t = pomarc::decl_type(d)
+        if t < 0 then continue
+        let mut i = sp.off + sp.len
+        while (i < text.len()) and (text[i] == c' ') { set i += 1 }
+        if (i < text.len()) and (text[i] == c':') then continue   // written
+        if hs.len() == hs.cap() then (&mut hs).grow(2 * hs.cap())
+        push(&mut hs, Hint(off = sp.off + sp.len, t = t))
+    }
+    sort_by(&mut hs, { x, y => (x.off < y.off) or ((x.off == y.off) and (x.t < y.t)) })
+    json::array(mut w, {
+        let mut i = 0
+        while i < hs.len() {
+            let mut j = i + 1
+            let mut same = true
+            while (j < hs.len()) and (hs[j].off == hs[i].off) {
+                if hs[j].t != hs[i].t then set same = false
+                set j += 1
+            }
+            if same {
+                json::object(mut w, {
+                    json::key(mut w, "position")
+                    put_pos(mut w, &h.lines, hs[i].off)
+                    json::field(mut w, "label", fmt(": {}", pomarc::type_str(hs[i].t)))
+                    json::field(mut w, "kind", 1)
+                })
+            }
+            set i = j
+        }
+    })
+}
+
+// ---- semantic tokens ----
+
+// in the order of pomarc's SEM_* and SM_* bits
+static TOKEN_TYPES: Array(Str) = [
+    "namespace", "type",   "enumMember", "function", "method", "parameter",     "variable", "property", "keyword",
+    "string",    "number", "comment",    "operator", "macro",  "typeParameter",
+]
+static TOKEN_MODS: Array(Str) = ["declaration", "readonly", "static", "defaultLibrary", "mutable"]
+
+// Every token the compiler knows what it is, as the protocol packs them: per token its line and start
+// from the one before, its length, its type and modifier bits; a token over several lines in pieces.
+fn semantic_tokens(w: *mut json::Writer, h: *Here) {
+    let text = pomarc::file_text(h.f)
+    let mut line = 0
+    let mut ch = 0
+    json::object(mut w, {
+        json::key(mut w, "data")
+        json::array(mut w, {
+            for t in pomarc::tokens(h.f) {
+                if t.sem < 0 then continue
+                let mut a = t.off
+                let end = t.off + t.len
+                while a < end {
+                    let mut b = a
+                    while (b < end) and (text[b] != c'\n') { set b += 1 }
+                    if b > a {
+                        let p = h.lines.pos(a)
+                        json::write(mut w, p.line - line)
+                        json::write(mut w, if p.line == line then p.ch - ch else p.ch)
+                        json::write(mut w, units(text, a, b, h.lines.utf8))
+                        json::write(mut w, t.sem)
+                        json::write(mut w, t.mods)
+                        set line = p.line
+                        set ch = p.ch
+                    }
+                    set a = b + 1
+                }
+            }
+        })
+    })
+}
+
+// ---- quick fixes ----
+
+struct Edit { off: int, len: int, text: Str }
+
+fn put_action(w: *mut json::Writer, h: *Here, title: Str, edits: *[Edit], preferred: bool, di: int) {
+    let d = pomarc::diag(di)
+    json::object(mut w, {
+        json::field(mut w, "title", title)
+        json::field(mut w, "kind", "quickfix")
+        if preferred then json::field(mut w, "isPreferred", true)
+        json::key(mut w, "diagnostics")
+        json::array(mut w, {
+            json::object(mut w, {
+                json::key(mut w, "range")
+                put_range(mut w, &h.lines, d.off, d.len)
+                json::field(mut w, "severity", 1)
+                json::field(mut w, "source", "pomar")
+                json::field(mut w, "message", pomarc::diag_msg(di))
+            })
+        })
+        json::key(mut w, "edit")
+        json::object(mut w, {
+            json::key(mut w, "changes")
+            json::object(mut w, {
+                json::key(mut w, file_uri(pomarc::file_path(h.f)))
+                json::array(mut w, {
+                    for e in edits {
+                        json::object(mut w, {
+                            json::key(mut w, "range")
+                            put_range(mut w, &h.lines, e.off, e.len)
+                            json::field(mut w, "newText", e.text)
+                        })
+                    }
+                })
+            })
+        })
+    })
+}
+
+// The fixes for the errors in a..b.
+fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
+    json::array(mut w, {
+        for i in 0..pomarc::diag_count() {
+            let d = pomarc::diag(i)
+            if (d.file != h.f) or (d.kind != pomarc::ERROR) or ((d.off + d.len) < a) or (d.off > b) then continue
+            let m = pomarc::diag_msg(i)
+            if m == "mixed operators need parentheses" {
+                paren_fixes(mut w, h, i)
+            } else if m.ends_with(" is not let mut") {
+                let name = strings::trim_prefix(m.slice(0, m.len() - 15), "cannot take &mut of ")
+                mut_fix(mut w, h, i, strings::trim_suffix(name, ": it"))
+            } else if m.ends_with(" is not an imported module") {
+                import_fix(mut w, s, h, i, m.slice(0, m.len() - 26))
+            }
+        }
+    })
+}
+
+// x is not let mut: write let mut where x is declared
+fn mut_fix(w: *mut json::Writer, h: *Here, di: int, name: Str) {
+    let text = pomarc::file_text(h.f)
+    for d in pomarc::scope(h.f, pomarc::diag(di).off) {
+        if pomarc::decl_name(d) != name then continue
+        let sp = pomarc::decl_span(d)
+        if (sp.file != h.f) or (sp.off < 4) or (text.slice(sp.off - 4, sp.off) != "let ") then return
+        let edits = [Edit(off = sp.off, len = 0, text = "mut ")]
+        put_action(mut w, h, fmt("Declare {} let mut", name), &edits, true, di)
+        return
+    }
+}
+
+// m is not an imported module: import std's m, among the imports in order
+fn import_fix(w: *mut json::Writer, s: *Server, h: *Here, di: int, m: Str) {
+    if not is_name(m) or not os::is_file(path::join(s.std, fmt("{}.pmr", m))) then return
+    let text = pomarc::file_text(h.f)
+    let line = fmt("import \"std/{}\"\n", m)
+    // before the first import that sorts after it, else after the last; else after the header comments
+    let mut at = -1
+    let mut after_last = -1
+    let mut header_end = 0
+    let mut in_header = true
+    let mut i = 0
+    while i < text.len() {
+        let nl = text.slice(i, text.len()).find("\n") orelse (text.len() - i)
+        let l = text.slice(i, i + nl)
+        if l.starts_with("import ") {
+            if (at < 0) and before(line.as_str(), fmt("{}\n", l).as_str()) then set at = i
+            set after_last = min(i + nl + 1, text.len())
+        }
+        if in_header and l.starts_with("//") {
+            set header_end = min(i + nl + 1, text.len())
+        } else {
+            set in_header = false
+        }
+        set i += nl + 1
+    }
+    let mut ins = line.as_str()
+    if at < 0 then set at = after_last
+    if at < 0 {
+        set at = header_end
+        set ins = fmt("{}\n", line).as_str()
+    }
+    let edits = [Edit(off = at, len = 0, text = ins)]
+    put_action(mut w, h, fmt("Import std/{}", m), &edits, true, di)
+}
+
+// a comes before b, byte by byte
+fn before(a: Str, b: Str) -> bool {
+    for i in 0..min(a.len(), b.len()) {
+        if a[i] != b[i] then return a[i] < b[i]
+    }
+    return a.len() < b.len()
+}
+
+fn is_binop(x: Str) -> bool {
+    for o in ["+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&", "|", "^", "<<", ">>", "..", "and", "or"] {
+        if x == o then return true
+    }
+    return false
+}
+
+// how tightly the usual rules bind an operator, to say which grouping a reader most likely meant
+fn binds(x: Str) -> int {
+    if (x == "*") or (x == "/") or (x == "%") then return 5
+    if (x == "+") or (x == "-") then return 4
+    if (x == "<<") or (x == ">>") or (x == "&") or (x == "|") or (x == "^") then return 3
+    if (x == "and") or (x == "or") then return 1
+    return 2
+}
+
+fn is_stop(x: Str) -> bool {
+    for o in [
+        "=",
+        ",",
+        ";",
+        ":",
+        "=>",
+        "->",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "then",
+        "else",
+        "return",
+        "if",
+        "while",
+        "in",
+        "set",
+        "let",
+        "orelse",
+        "as",
+    ] {
+        if x == o then return true
+    }
+    return false
+}
+
+fn is_open(x: Str) -> bool { return (x == "(") or (x == "[") or (x == "{") }
+fn is_close(x: Str) -> bool { return (x == ")") or (x == "]") or (x == "}") }
+
+// a binary operator, not a unary one: something that ends an operand comes before it
+fn is_binop_at(text: Str, ts: *[pomarc::Token], i: int) -> bool {
+    let x = text.slice(ts[i].off, ts[i].off + ts[i].len)
+    if not is_binop(x) or (i == 0) then return false
+    let before = text.slice(ts[i - 1].off, ts[i - 1].off + ts[i - 1].len)
+    return is_close(before) or not (is_binop(before) or is_open(before) or is_stop(before))
+}
+
+// a line break between tokens i and j
+fn breaks(text: Str, ts: *[pomarc::Token], i: int, j: int) -> bool {
+    return strings::contains_byte(text.slice(ts[i].off + ts[i].len, ts[j].off), c'\n')
+}
+
+// a + b * c: the two groupings, (a + b) * c and a + (b * c), the usual reading first
+fn paren_fixes(w: *mut json::Writer, h: *Here, di: int) {
+    let text = pomarc::file_text(h.f)
+    let all = pomarc::tokens(h.f)
+    let mut ts = Array(pomarc::Token).with_cap(all.len())
+    for t in all { if t.sem != pomarc::SEM_COMMENT then push(&mut ts, t) }
+    let off = pomarc::diag(di).off
+    let mut k = -1
+    for i, t in ts { if t.off == off then set k = i }
+    if k <= 0 then return
+    // back to the start of the expression, noting the operator nearest before k
+    let mut start = k
+    let mut prev = -1
+    let mut depth = 0
+    let mut i = k - 1
+    while i >= 0 {
+        let x = text.slice(ts[i].off, ts[i].off + ts[i].len)
+        if (depth == 0) and breaks(text, &ts, i, i + 1) then break
+        if is_close(x) {
+            set depth += 1
+        } else if is_open(x) {
+            if depth == 0 then break
+            set depth -= 1
+        } else if depth == 0 {
+            if is_stop(x) then break
+            if (prev < 0) and is_binop_at(text, &ts, i) then set prev = i
+        }
+        set start = i
+        set i -= 1
+    }
+    // on to the end of k's right operand
+    let mut end = k
+    set depth = 0
+    let mut j = k + 1
+    while j < ts.len() {
+        let x = text.slice(ts[j].off, ts[j].off + ts[j].len)
+        if (depth == 0) and breaks(text, &ts, j - 1, j) then break
+        if is_open(x) {
+            set depth += 1
+        } else if is_close(x) {
+            if depth == 0 then break
+            set depth -= 1
+        } else if depth == 0 {
+            if is_stop(x) or is_binop_at(text, &ts, j) then break
+        }
+        set end = j
+        set j += 1
+    }
+    if (prev < 0) or (start >= k) or (end <= k) then return
+    let a = ts[start].off
+    let z = ts[end].off + ts[end].len
+    let op = text.slice(ts[k].off, ts[k].off + ts[k].len)
+    let pop = text.slice(ts[prev].off, ts[prev].off + ts[prev].len)
+    let right_first = binds(op) > binds(pop)
+    // (a + b) * c
+    let l_close = ts[k - 1].off + ts[k - 1].len
+    let left = [Edit(off = a, len = 0, text = "("), Edit(off = l_close, len = 0, text = ")")]
+    let lt = fmt("({}){}", text.slice(a, l_close), text.slice(l_close, z))
+    // a + (b * c)
+    let r_open = ts[prev + 1].off
+    let right = [Edit(off = r_open, len = 0, text = "("), Edit(off = z, len = 0, text = ")")]
+    let rt = fmt("{}({})", text.slice(a, r_open), text.slice(r_open, z))
+    if right_first {
+        put_action(mut w, h, fmt("Add parentheses: {}", rt), &right, true, di)
+        put_action(mut w, h, fmt("Add parentheses: {}", lt), &left, false, di)
+    } else {
+        put_action(mut w, h, fmt("Add parentheses: {}", lt), &left, true, di)
+        put_action(mut w, h, fmt("Add parentheses: {}", rt), &right, false, di)
+    }
 }

@@ -52,6 +52,14 @@ void pc_set_os(const u8 *p, i64 n) { files_os = str_of(intern((const char *)p, (
 /* 1: a test build, the _test files join their modules */
 void pc_set_test(i64 on) { test_build = on != 0; }
 void pc_overlay(const u8 *path, i64 pn, const u8 *text, i64 tn) { char *p = cstr(path, pn); load_overlay(p, (const char *)text, (u32)tn); free(p); }
+/* the text an overlay gives path; none without one */
+PStr pc_overlay_text(const u8 *path, i64 pn) {
+	char *p = cstr(path, pn);
+	u32 len = 0;
+	const char *t = load_overlay_text(p, &len);
+	free(p);
+	return t ? pstr(t, len) : pstr_none();
+}
 void pc_overlay_drop(const u8 *path, i64 pn) { char *p = cstr(path, pn); load_overlay_drop(p); free(p); }
 
 static void drop_indexes(void) {
@@ -546,6 +554,115 @@ PStr pc_type_str(i64 t) {
 /* ---- formatting ---- */
 
 /* src formatted as pomar fmt would; the length is -1 when it does not parse or cannot be formatted */
+/* ---- the tokens of a file, for an editor's highlighting ---- */
+
+/* What each token is, for semantic highlighting: SEM_* and the SM_* bits. Comments, which the lexer
+ * drops, come back from the gaps between tokens; punctuation and newlines are SEM_NONE. */
+enum { SEM_NONE = -1, SEM_NAMESPACE, SEM_TYPE, SEM_VARIANT, SEM_FUNCTION, SEM_METHOD, SEM_PARAM, SEM_VAR,
+	SEM_FIELD, SEM_KEYWORD, SEM_STRING, SEM_NUMBER, SEM_COMMENT, SEM_OPERATOR, SEM_DIRECTIVE, SEM_TPARAM };
+enum { SM_DECL = 1, SM_READONLY = 2, SM_STATIC = 4, SM_STD = 8, SM_MUT = 16 };
+typedef struct { i64 off, len, sem, mods; } PToken;
+static VEC(PToken) ftoks;
+
+static int decl_sem(u32 d, u32 t, i64 *mm) {
+	Decl *dd = &decls.v[d];
+	if (dd->mod < mods.n && mods.v[dd->mod].is_std) *mm |= SM_STD;
+	switch (dd->kind) {
+	case D_FN: case D_EXTERN: return t > 0 && toks.v[t - 1].kind == T_DOT ? SEM_METHOD : SEM_FUNCTION;
+	case D_TYPE: return SEM_TYPE;
+	case D_IMPORT: return SEM_NAMESPACE;
+	case D_STATIC: *mm |= SM_STATIC | ((dd->flags & DF_MUT) ? SM_MUT : SM_READONLY); return SEM_VAR;
+	case D_PARAM: case D_BLOCKPARAM: return SEM_PARAM;
+	case D_LOCAL: *mm |= (dd->flags & DF_MUT) ? SM_MUT : SM_READONLY; return SEM_VAR;
+	}
+	return SEM_NONE;
+}
+
+static int ident_sem(u32 t, i64 *mm, const u8 *is_field) {
+	if (is_field[t]) { *mm |= SM_DECL; return SEM_FIELD; }
+	if (tok_decl && tok_decl[t] != NONE) { *mm |= SM_DECL; return decl_sem(tok_decl[t], t, mm); }
+	int after_dot = t > 0 && toks.v[t - 1].kind == T_DOT;
+	if (t + 1 < toks.n && toks.v[t + 1].kind == T_COLONCOLON) return SEM_NAMESPACE;
+	u32 best = NONE; int bs = -1;
+	if (tok_first_node) for (u32 k = tok_first_node[t]; k < tok_first_node[t + 1]; k++) {
+		u32 n = tok_nodes[k];
+		if (node_cfl[n] & C_BUILTIN) continue;   /* the costly lookup, for a name that is a call anyway */
+		int s = node_score(n);
+		if (s > bs) { bs = s; best = n; }
+	}
+	if (best != NONE) {
+		if (node_field(best) != NONE) return SEM_FIELD;
+		u32 r = node_ref[best];
+		if (r < decls.n && !(node_cfl[best] & C_FNCALL)) return decl_sem(r, t, mm);
+		if (call_of && call_of[best] != NONE) {
+			if (toks.v[t].kind == T_TIDENT) return after_dot ? SEM_VARIANT : SEM_TYPE;   /* Point(...), Shape.Rect(...) */
+			return after_dot ? SEM_METHOD : SEM_FUNCTION;
+		}
+		TypeId ty = node_type[best];
+		if (NK(best) == N_TY_NAME && ty < types.n && ty != T_BAD_ID) {
+			if (types.v[ty].kind == TY_TPARAM) return SEM_TPARAM;
+			return (types.v[ty].flags & TF_VARIANT) ? SEM_VARIANT : SEM_TYPE;
+		}
+	}
+	/* what checking never reached (a generic body no one instantiates), by its looks */
+	if (toks.v[t].kind == T_TIDENT) {
+		if (after_dot) return SEM_VARIANT;
+		u32 unit = mods.v[toks.v[t].mod].unit;
+		return name_in(unit, TOKSTR(t), 1) == NONE ? SEM_TPARAM : SEM_TYPE;   /* a name no module declares: a type parameter */
+	}
+	if (t + 1 < toks.n && (toks.v[t + 1].kind == T_LPAREN || toks.v[t + 1].kind == T_LBRACK)) return after_dot ? SEM_METHOD : SEM_FUNCTION;
+	if (after_dot) return SEM_FIELD;
+	return SEM_VAR;
+}
+
+static void comments_in(const char *s, u32 a, u32 b) {
+	for (u32 i = a; i + 1 < b; i++) {
+		if (s[i] != '/' || s[i + 1] != '/') continue;
+		u32 e = i;
+		while (e < b && s[e] != '\n') e++;
+		PToken c = {i, e - i, SEM_COMMENT, 0};
+		vpush(ftoks, c);
+		i = e;
+	}
+}
+
+/* The tokens of file f with what they are, comments among them, in order; their count. */
+i64 pc_tokens(i64 f) {
+	ftoks.n = 0;
+	if (f < 0 || f >= mods.n) return 0;
+	Module *m = &mods.v[f];
+	u32 lo = m->tok_first, hi = m->tok_end;
+	u8 *is_field = xcalloc((size_t)toks.n + 1);   /* the names of fields where their types declare them */
+	for (u32 i = 0; i < tfields.n; i++) if (tfields.v[i].tok >= lo && tfields.v[i].tok < hi) is_field[tfields.v[i].tok] = 1;
+	u32 at = 0;
+	for (u32 t = lo; t < hi; t++) {
+		Tok k = toks.v[t];
+		if (k.kind == T_EOF) break;
+		u32 len = tok_len(t);
+		comments_in(m->src, at, k.off);
+		if (k.off + len > at) at = k.off + len;
+		i64 mods_ = 0;
+		int sem = SEM_NONE;
+		if (k.kind == T_IDENT || k.kind == T_TIDENT) sem = ident_sem(t, &mods_, is_field);
+		else if (k.kind == T_STR || k.kind == T_CHAR) sem = SEM_STRING;
+		else if (k.kind == T_INT || k.kind == T_FLOAT) sem = SEM_NUMBER;
+		else if (k.kind == T_DIRECTIVE) sem = SEM_DIRECTIVE;
+		else if (k.kind >= T_INT_T && k.kind <= T_BOOL_T) { sem = SEM_TYPE; mods_ |= SM_STD; }
+		else if (k.kind >= T_KW_FIRST && k.kind < T_COUNT) sem = (k.kind == T_AND || k.kind == T_OR || k.kind == T_NOT) ? SEM_OPERATOR : SEM_KEYWORD;
+		else if (k.kind >= T_PLUS && k.kind <= T_TILDE && k.kind != T_EQ) sem = SEM_OPERATOR;
+		if (k.kind == T_NL || len == 0) continue;
+		PToken p = {k.off, len, sem, mods_};
+		vpush(ftoks, p);
+	}
+	comments_in(m->src, at, m->src_len);
+	free(is_field);
+	return ftoks.n;
+}
+PToken pc_token(i64 i) {
+	PToken none = {0, 0, SEM_NONE, 0};
+	return i >= 0 && i < ftoks.n ? ftoks.v[i] : none;
+}
+
 /* ---- a file on the side ---- */
 
 /* The top-level declarations of src, which need not be loaded: kind (D_FN, D_EXTERN, D_TYPE, D_STATIC),

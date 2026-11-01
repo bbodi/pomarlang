@@ -34,6 +34,7 @@ int ends_with(const char *s, const char *suf);
 /* Text that stands for a file, an editor's unsaved buffer: read_file returns it instead of the disk */
 void load_overlay(const char *path, const char *text, u32 len);
 void load_overlay_drop(const char *path);
+const char *load_overlay_text(const char *path, u32 *len);   /* NULL without an overlay */
 
 /* The library: a module that cannot be read is an error and an empty module, not an exit */
 extern int load_lenient;

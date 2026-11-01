@@ -82,6 +82,21 @@ static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx, int *cp) {
 	return c;
 }
 
+/* A character the language has no use for, at start: one error, the character quoted whole when it takes
+ * several bytes, a byte that starts none shown in hex. Where lexing goes on. Cold: off the lexer's loop. */
+static __attribute__((cold, noinline)) u32 bad_char(u32 mi, const char *s, u32 n, u32 start) {
+	Tok t_ = {T_EOF, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0);
+	u8 b = (u8)s[start];
+	u32 len = b >= 0xF0 && b < 0xF8 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;
+	int whole = start + len <= n;
+	for (u32 j = 1; j < len && whole; j++) whole = ((u8)s[start + j] & 0xC0) == 0x80;
+	if (b < 0x80 && b >= 0x20) error_at(toks.n - 1, "unexpected character '%c'", (char)b);
+	else if (b >= 0xC0 && whole) error_at(toks.n - 1, "unexpected character '%.*s'", (int)len, s + start);
+	else { error_at(toks.n - 1, "unexpected byte 0x%02x", b); len = 1; }
+	toks.n--; tok_val.n--;
+	return start + len;
+}
+
 int lex_module(u32 mi) {
 	if (!kw_ready) {
 		for (int k = T_KW_FIRST; k < T_COUNT; k++) kw_ids[k - T_KW_FIRST] = intern_c(kw_names[k - T_KW_FIRST]);
@@ -258,9 +273,7 @@ int lex_module(u32 mi) {
 		}
 		i++;
 		if (k < 0) {
-			Tok t_ = {T_EOF, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0);
-			error_at(toks.n - 1, "unexpected character '%c'", c);
-			toks.n--; tok_val.n--;
+			i = bad_char(mi, s, n, start);
 			continue;
 		}
 		EMIT(k, start, 0);

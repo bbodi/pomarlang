@@ -18,6 +18,8 @@
 pub struct Span { pub file: int, pub off: int, pub len: int }
 pub struct Diag { pub file: int, pub off: int, pub len: int, pub kind: int }   // kind: ERROR or NOTE
 // a top-level declaration of a text: kind D_FN, D_EXTERN, D_TYPE or D_STATIC, where its name is
+// a token of a file: what it is (SEM_*, -1 for punctuation) and SM_* bits; comments are tokens here
+pub struct Token { pub off: int, pub len: int, pub sem: int, pub mods: int }
 pub struct Outline { pub kind: int, pub off: int, pub len: int, pub is_pub: int }
 
 pub static ERROR = 0
@@ -32,6 +34,30 @@ pub static D_IMPORT     = 4
 pub static D_LOCAL      = 5
 pub static D_PARAM      = 6
 pub static D_BLOCKPARAM = 7
+
+// what token's sem is, in this order
+pub static SEM_NAMESPACE = 0
+pub static SEM_TYPE      = 1
+pub static SEM_VARIANT   = 2
+pub static SEM_FUNCTION  = 3
+pub static SEM_METHOD    = 4
+pub static SEM_PARAM     = 5
+pub static SEM_VAR       = 6
+pub static SEM_FIELD     = 7
+pub static SEM_KEYWORD   = 8
+pub static SEM_STRING    = 9
+pub static SEM_NUMBER    = 10
+pub static SEM_COMMENT   = 11
+pub static SEM_OPERATOR  = 12
+pub static SEM_DIRECTIVE = 13
+pub static SEM_TPARAM    = 14
+
+// token's mods bits: its declaration, a let, a static, std's, a let mut or static mut
+pub static SM_DECL     = 1
+pub static SM_READONLY = 2
+pub static SM_STATIC   = 4
+pub static SM_STD      = 8
+pub static SM_MUT      = 16
 
 // decl_flags bits
 pub static DF_PUB      = 1
@@ -104,6 +130,9 @@ fn text(s: CStr) -> Str {
 #link("pc_scope") extern fn c_scope(f: int, off: int) -> int
 #link("pc_members") extern fn c_members(t: int, f: int) -> int
 #link("pc_fmt") extern fn c_fmt(src: *u8, n: int) -> CStr
+#link("pc_tokens") extern fn c_tokens(f: int) -> int
+#link("pc_token") extern fn c_token(i: int) -> Token
+#link("pc_overlay_text") extern fn c_overlay_text(p: *u8, n: int) -> CStr
 #link("pc_outline") extern fn c_outline(src: *u8, n: int) -> int
 #link("pc_outline_item") extern fn c_outline_item(i: int) -> Outline
 
@@ -118,6 +147,12 @@ pub fn set_os(os: Str) { #unsafe c_set_os(os.ptr(), os.len()) }
 pub fn set_test(on: bool) { #unsafe c_set_test(if on then 1 else 0) }
 // text that stands for the file at path, an editor's unsaved buffer, until dropped
 pub fn overlay(path: Str, text: Str) { #unsafe c_overlay(path.ptr(), path.len(), text.ptr(), text.len()) }
+// the text of path's overlay, until it changes; none without one
+pub fn overlay_text(path: Str) -> ?Str {
+    let r = #unsafe c_overlay_text(path.ptr(), path.len())
+    if r.len < 0 then return none
+    return text(r)
+}
 pub fn overlay_drop(path: Str) { #unsafe c_overlay_drop(path.ptr(), path.len()) }
 // lexes and parses the module of root and all it imports; the number of errors. A missing module
 // is an error and an empty module, so the rest still checks.
@@ -238,5 +273,13 @@ pub fn outline(src: Str) -> Array(Outline) {
     let n = #unsafe c_outline(src.ptr(), src.len())
     let mut out = Array(Outline).with_cap(n)
     for i in 0..n { push(&mut out, #unsafe c_outline_item(i)) }
+    return out
+}
+
+// The tokens of file f, comments among them, in order, with what each is.
+pub fn tokens(f: int) -> Array(Token) {
+    let n = #unsafe c_tokens(f)
+    let mut out = Array(Token).with_cap(n)
+    for i in 0..n { push(&mut out, #unsafe c_token(i)) }
     return out
 }

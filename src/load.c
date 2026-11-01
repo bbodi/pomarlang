@@ -41,6 +41,13 @@ void load_overlay(const char *path, const char *text, u32 len) {
 	o->text = xrealloc(NULL, (size_t)len + 1); memcpy(o->text, text, len); o->text[len] = 0;
 	o->len = len;
 }
+/* the text of path's overlay, or NULL; it lasts until the overlay changes */
+const char *load_overlay_text(const char *path, u32 *len) {
+	int i = overlay_find(path);
+	if (i < 0) return NULL;
+	*len = overlays.v[i].len;
+	return overlays.v[i].text;
+}
 void load_overlay_drop(const char *path) {
 	int i = overlay_find(path);
 	if (i < 0) return;
