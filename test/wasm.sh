@@ -7,7 +7,7 @@ POMAR="./build/pomar"
 if [ ! -f build/rt_wasm.o ] || ! command -v node >/dev/null 2>&1; then echo "skipped: no wasm runtime or node"; echo "0 passed, 0 failed"; exit 0; fi
 pass=0; fail=0
 tmp=$(mktemp -d)
-for name in build_consts embed rand math slices maps utf8 unicode regex static_tables thread_basic pool_api copy_deep_fixed_pool pool pool_own index_overload ffi_structs ffi_abi web_run os os_io os_meta os_dirs os_file path read_empty_file; do
+for name in build_consts log embed rand math slices maps utf8 unicode regex static_tables thread_basic pool_api copy_deep_fixed_pool pool pool_own index_overload ffi_structs ffi_abi web_run os os_io os_meta os_dirs os_file path read_empty_file; do
 	if ! $POMAR build "test/ok/$name.pmr" --target wasm --quiet -o "$tmp/$name.wasm" 2> "$tmp/$name.err"; then
 		echo "FAIL test/ok/$name.pmr: does not compile for wasm"; sed 's/^/    /' "$tmp/$name.err" | head -10; fail=$((fail+1)); continue
 	fi

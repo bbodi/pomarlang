@@ -26,6 +26,7 @@
 #link("rt_read_link") extern fn rt_read_link(path: *u8, buf: *mut u8, cap: int) -> int
 #link("rt_symlink") extern fn rt_symlink(target: *u8, link: *u8) -> int
 #link("rt_fsync") extern fn rt_fsync(fd: int) -> int
+#link("isatty") extern fn c_isatty(fd: i32) -> i32
 #link("nanosleep") extern fn c_nanosleep(req: *Timespec, rem: *mut Timespec) -> i32
 
 struct Timespec { sec: int, nsec: int }
@@ -204,6 +205,8 @@ fn get_cwd() -> ?Str {
         set buf = Array(u8).with_len(n + 1)
     }
 }
+
+fn fd_is_tty(fd: int) -> bool { return (#unsafe c_isatty(i32(fd))) == 1 }
 
 fn env_get(name: Str) -> ?Str {
     let p = c_path(name)

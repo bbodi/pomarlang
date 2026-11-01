@@ -11,6 +11,9 @@
 #link("fclose") extern fn c_fclose(f: *u8) -> i32
 #link("_wremove") extern fn c_wremove(path: *u8) -> i32
 #link("MultiByteToWideChar") extern fn win_to_utf16(cp: u32, flags: u32, s: *u8, n: i32, w: *mut u8, wn: i32) -> i32
+#link("GetStdHandle") extern fn win_std_handle(which: u32) -> *u8
+#link("GetConsoleMode") extern fn win_get_console_mode(h: *u8, mode: *mut u32) -> i32
+#link("SetConsoleMode") extern fn win_set_console_mode(h: *u8, mode: u32) -> i32
 #link("_setmode") extern fn c_setmode(fd: i32, mode: i32) -> i32
 #link("_fileno") extern fn c_fileno(f: *u8) -> i32
 #link("__acrt_iob_func") extern fn c_stdio(i: u32) -> *u8
@@ -269,6 +272,16 @@ fn get_cwd() -> ?Str {
         if n < buf.len() then return some(Str.from_bytes(buf.slice(0, n)))
         set buf = Array(u8).with_len(n + 1)
     }
+}
+
+// GetStdHandle takes -10, -11, -12 for stdin, stdout, stderr; 4 is ENABLE_VIRTUAL_TERMINAL_PROCESSING
+fn fd_is_tty(fd: int) -> bool {
+    if (fd < 0) or (fd > 2) then return false
+    let h = #unsafe win_std_handle(u32(4294967286 - fd))
+    let mut mode: u32 = 0
+    if (#unsafe win_get_console_mode(h, &mut mode)) == 0 then return false
+    if fd > 0 then #unsafe win_set_console_mode(h, mode | 4)
+    return true
 }
 
 fn env_get(name: Str) -> ?Str {

@@ -127,9 +127,14 @@ a declaration or code that only compiles on one OS goes in that OS's file
 in `--release`:
 
 ```
-fn log(body: #block()) { if build::DEBUG then body() }
-log({ println("pos {} {}", x, y) })
+fn trace(body: #block()) { if build::DEBUG then body() }
+trace({ println("pos {} {}", x, y) })
 ```
+
+A block handed to an inline function is dead when every use of that
+`#block` parameter is in a dead arm, or is handed on to another inline
+function where it is dead; then what only the block calls is not compiled
+either. `std/log`'s `log::debug` is built this way.
 
 A flag is on or off; a value belongs in the program's arguments. The name
 is a string literal, so the compiler knows every flag a program asks for,

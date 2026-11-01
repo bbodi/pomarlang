@@ -1,0 +1,54 @@
+// log: leveled messages on stderr, in color when stderr is a terminal. `import "std/log"`.
+//
+//     log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: --release drops it, block and all
+//     log::info("listening")
+//     log::warn(fmt("retry {} of {}", i, max))
+//     log::fail(fmt("{} is gone", path))           // error is a keyword
+//
+// prints
+//
+//     DEBUG main.pmr:12 frame 3 took 4ms
+//     INFO  main.pmr:13 listening
+//
+// with the level in color and the place dim. Color is off when stderr is a file or a pipe, and when
+// NO_COLOR is set (no-color.org) or TERM is dumb. debug takes a block so that in --release nothing of it
+// is left: not the message, not the functions only it calls.
+
+import "std/build"
+import "std/os"
+
+// A message only a debug build prints. The block makes the text; in --release it never runs.
+pub fn debug(msg: #block() -> Str, loc: SourceLoc = #here) {
+    if build::DEBUG then put("DEBUG", "36", msg(), loc)
+}
+
+// A message every build prints.
+pub fn info(msg: Str, loc: SourceLoc = #here) { put("INFO ", "32", msg, loc) }
+
+// Something wrong that the program goes on from.
+pub fn warn(msg: Str, loc: SourceLoc = #here) { put("WARN ", "33", msg, loc) }
+
+// Something failed.
+pub fn fail(msg: Str, loc: SourceLoc = #here) { put("ERROR", "1;31", msg, loc) }
+
+// 0 not asked yet, 1 color, 2 plain
+static mut color_state = 0
+
+fn color() -> bool {
+    if color_state == 0 {
+        set color_state = 2
+        if not os::is_terminal(2) then return false
+        if let v = os::getenv("NO_COLOR") { if v.len() > 0 then return false }
+        if let t = os::getenv("TERM") { if t == "dumb" then return false }
+        set color_state = 1
+    }
+    return color_state == 1
+}
+
+fn put(level: Str, sgr: Str, msg: Str, loc: SourceLoc) {
+    if color() {
+        eprintln("\x1b[{}m{}\x1b[0m \x1b[2m{}:{}\x1b[0m {}", sgr, level, loc.file, loc.line, msg)
+    } else {
+        eprintln("{} {}:{} {}", level, loc.file, loc.line, msg)
+    }
+}

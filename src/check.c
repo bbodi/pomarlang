@@ -5327,6 +5327,82 @@ typedef struct { u32 d, lo, hi; } NodeSpan;
 static VEC(NodeSpan) fn_spans;
 static void push_span(u32 d, u32 lo, u32 hi) { NodeSpan sp = {d, lo, hi}; vpush(fn_spans, sp); }
 
+/* A block argument to an inline function, or (hi = 0) a #block parameter lo passed on to one. A block
+   whose parameter only a dead arm runs is dead too, so log({ dump() }) reaches no dump in --release. */
+typedef struct { u32 callee, param, lo, hi; } BlockArg;
+typedef VEC(BlockArg) BlockArgs;
+
+/* the block arguments of the inline calls. The parser makes a node after its children and siblings one
+   after another, so a block's parsed nodes are the ones after the last sibling made before it. Nodes
+   checking the block made are not counted: what they reach stays. */
+static void find_block_args(BlockArgs *out, u32 nn, u32 nd) {
+	for (u32 n = 0; n < nn; n++) {
+		if (!(node_cfl[n] & C_INLINE) || node_ref[n] >= nd || decls.v[node_ref[n]].kind != D_FN) continue;
+		u32 d = node_ref[n];
+		Sig *s = &sigs.v[decls.v[d].aux];
+		u32 rec = node_aux[n], np = s->np > 64 ? 64 : s->np;
+		if (rec >= extra.n || rec + np > extra.n) continue;
+		const u32 *res = &extra.v[rec];
+		for (u32 j = 0; j < np; j++) {
+			u32 a = res[j];
+			if (a >= n || types.v[sparams.v[s->pstart + j].type].kind != TY_BLOCK) continue;
+			if (NK(a) == N_IDENT) { BlockArg b = {d, j, a, 0}; vpush(*out, b); continue; }
+			if (NK(a) != N_BLOCKEXPR) continue;
+			u32 lo = NA(n) < a ? NA(n) + 1 : 0;
+			for (u32 k = 0; k < np; k++) if (res[k] < a && res[k] + 1 > lo && res[k] != sparams.v[s->pstart + k].def) lo = res[k] + 1;
+			if (lo) { BlockArg b = {d, j, lo, a + 1}; vpush(*out, b); }
+		}
+	}
+}
+
+/* the parameter decl a block argument binds, or NONE when it is not known */
+static u32 block_param_decl(const BlockArg *b, u32 nd) {
+	if (b->callee >= nd || decls.v[b->callee].kind != D_FN || (decls.v[b->callee].flags & (DF_BUILTIN | DF_GENERIC)) || !(decls.v[b->callee].flags & DF_INLINE)) return NONE;
+	u32 pd = sparams.v[sigs.v[decls.v[b->callee].aux].pstart + b->param].decl;
+	return pd < nd && decls.v[pd].kind == D_PARAM ? pd : NONE;
+}
+
+static COLD void kill_dead_blocks(u8 *dead, u32 nn, u32 nd) {
+	/* a block argument is dead when its parameter is named only in dead nodes; that kills more, so repeat.
+	   A parameter passed on to another inline function counts as named when that function's parameter does. */
+	BlockArgs block_args = {0};
+	find_block_args(&block_args, nn, nd);
+	for (int more = block_args.n > 0; more; ) {
+		more = 0;
+		u8 *named = xcalloc(nd + 1);
+		for (u32 i = 0; i < block_args.n; i++) if (!block_args.v[i].hi) dead[block_args.v[i].lo] |= 2;
+		for (u32 k = 0; k < nn; k++) if (!dead[k] && node_ref[k] < nd && decls.v[node_ref[k]].kind == D_PARAM) named[node_ref[k]] = 1;
+		for (int grew = 1; grew; ) {
+			grew = 0;
+			for (u32 i = 0; i < block_args.n; i++) {
+				BlockArg *b = &block_args.v[i];
+				if (b->hi || (dead[b->lo] & 1)) continue;
+				u32 pd = block_param_decl(b, nd), bd = node_ref[b->lo];
+				if (bd < nd && !named[bd] && (pd == NONE || named[pd])) { named[bd] = 1; grew = 1; }
+			}
+		}
+		for (u32 i = 0; i < block_args.n; i++) if (!block_args.v[i].hi) dead[block_args.v[i].lo] &= 1;
+		for (u32 i = 0; i < block_args.n; i++) {
+			BlockArg *b = &block_args.v[i];
+			if (!b->hi || dead[b->hi - 1]) continue;
+			u32 pd = block_param_decl(b, nd);
+			if (pd == NONE || named[pd]) continue;
+			memset(dead + b->lo, 1, b->hi - b->lo);
+			more = 1;
+		}
+		free(named);
+	}
+	free(block_args.v);
+}
+
+/* the nodes no function is reached from: the dead arms, and the blocks only they run */
+static COLD u8 *dead_mask(u32 nn, u32 nd) {
+	u8 *dead = xcalloc(nn + 1);
+	for (u32 i = 0; i + 1 < dead_nodes.n; i += 2) if (dead_nodes.v[i] < dead_nodes.v[i + 1] && dead_nodes.v[i + 1] <= nn) memset(dead + dead_nodes.v[i], 1, dead_nodes.v[i + 1] - dead_nodes.v[i]);
+	kill_dead_blocks(dead, nn, nd);
+	return dead;
+}
+
 void prune_fns(void) {
 	u32 nn = nodes.n, nd = decls.n;
 	/* each function's node intervals, as a list per decl: iv_head[d] is 1 + its first, 0 for none */
@@ -5357,11 +5433,7 @@ void prune_fns(void) {
 	u8 *live = xcalloc(nd + 1);
 	VecU32 work = {0};
 	/* the arms a build constant rules out reach nothing */
-	u8 *dead = NULL;
-	if (dead_nodes.n) {
-		dead = xcalloc(nn + 1);
-		for (u32 i = 0; i + 1 < dead_nodes.n; i += 2) if (dead_nodes.v[i] < dead_nodes.v[i + 1] && dead_nodes.v[i + 1] <= nn) memset(dead + dead_nodes.v[i], 1, dead_nodes.v[i + 1] - dead_nodes.v[i]);
-	}
+	u8 *dead = dead_nodes.n ? dead_mask(nn, nd) : NULL;
 	#define REACH(k_) do { u32 r_ = node_ref[k_]; \
 		if (r_ < nd && !live[r_] && !(node_cfl[k_] & C_BUILTIN) && decls.v[r_].kind == D_FN && !(dead && dead[k_])) { live[r_] = 1; vpush(work, r_); } } while (0)
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);

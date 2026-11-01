@@ -505,13 +505,24 @@ if build::DEBUG { println("frame {} took {}ms", n, ms) }   // nothing in --relea
 println("{} {}", build::OS, build::ARCH)                     // linux x64
 static VERBOSE = build::DEBUG and build::flag("verbose")   // your own constant: an if on it folds too
 static BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
-fn log(body: #block()) { if build::DEBUG then body() }      // log({ println("hit {}", x) }) is free in --release
+fn trace(body: #block()) { if build::DEBUG then body() }    // trace({ dump(x) }) is free in --release, dump too
 if build::flag("profile") { set frames += 1 }               // pomar build . --flag profile
 ```
 
 Conditions fold through `not`, `and`, `or` and non-mut statics. A flag is on or off and its name is a string
 literal; a `--flag` no `build::flag` asks for is a warning. Code that only compiles on one OS still goes in that
-OS's file (see Modules): both arms of the `if` must compile everywhere.
+OS's file (see Modules): both arms of the `if` must compile everywhere. A block handed to an inline function
+whose only call of it sits in a dead arm is dead too, so the functions only that block calls are not compiled.
+
+`std/log` (`import "std/log"`) prints a level, the caller's file and line, and the message to stderr, the level
+in color when stderr is a terminal (not with `NO_COLOR` set or `TERM=dumb`):
+
+```
+log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: in --release the block is gone, and what only it calls
+log::info("listening")                             // INFO  main.pmr:8 listening
+log::warn(fmt("retry {} of {}", i, max))           // WARN, in yellow
+log::fail(fmt("{} is gone", path))                 // ERROR, in red (error is a keyword)
+```
 
 ## Testing
 
@@ -776,6 +787,7 @@ os::exists(p)  os::is_dir(p)  os::is_file(p)    // links followed
 os::rename(a, b)  os::remove_dir(p) (empty)  os::remove_all(p) (a tree, nothing there is fine, links not followed)
 os::make_dir_all(p) -> Nothing or DirFailed     os::append_file(p, s)  os::copy_file(src, dst)
 os::cwd() -> Str or FsError  os::chdir(p)  os::temp_dir() -> Str  os::getenv(name) -> ?Str  os::setenv(name, v) -> Nothing or FsError
+os::is_terminal(fd) -> bool                     // 0 stdin, 1 stdout, 2 stderr; on Windows also turns on ANSI colors
 let own f = os::open(p) orelse e { return err(e) }   // File is own: os::close(own f) on every path, also the early returns
 os::create(p)  os::open_append(p)                    // write (truncate), write at the end
 os::read(&mut f, &mut buf) -> int or FsError   // buf: *mut [u8], an Array, a [N]u8 or a slice; up to len(buf) bytes, nothing grows; 0 is the end

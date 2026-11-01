@@ -3,7 +3,7 @@
 // What differs by OS is in os_unix.pmr (linux and macos), os_windows.pmr and os_wasm.pmr. Each
 // declares the same private functions: arg_count, arg, file_bytes, file_len, file_time, bytes_at,
 // put_file, delete_file, new_dir, stdin_bytes, pause; path_kind, dir_bytes, move_path, delete_dir,
-// set_cwd, get_cwd, env_get, env_set, tmp_dir; fs_mode, fs_chmod, fs_is_link, fs_read_link, fs_symlink; and
+// set_cwd, get_cwd, env_get, env_set, tmp_dir, fd_is_tty; fs_mode, fs_chmod, fs_is_link, fs_read_link, fs_symlink; and
 // fh_open, fh_create_new, fh_read, fh_write, fh_seek, fh_sync, fh_close for File.
 // Time and exit stay in the runtime, which needs them itself.
 //
@@ -274,6 +274,10 @@ pub fn temp_dir() -> Str { return tmp_dir() }
 // The value of an environment variable, or none when it is not set. A copy, in the current arena.
 // Under a browser there is no environment: it only holds what setenv put there.
 pub fn getenv(name: Str) -> ?Str { return env_get(name) }
+
+// Is fd (0 stdin, 1 stdout, 2 stderr) a terminal? On Windows a console that is one also starts reading
+// ANSI color codes. Never under a browser or node.
+pub fn is_terminal(fd: int) -> bool { return fd_is_tty(fd) }
 
 // Sets an environment variable for this program and the ones it starts. OpFailed when the OS refuses.
 pub fn setenv(name: Str, value: Str) -> Nothing or FsError {
