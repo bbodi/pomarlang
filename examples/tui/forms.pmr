@@ -1,0 +1,232 @@
+// A sign-up form in Charm's colors: a masked password, suggestions, validation and radio buttons; a fuzzy filtered
+// multi-select list; a sortable table; a log fed by a timer; a confirm dialog on quit.
+// tab moves between the widgets, esc or ctrl+c asks to quit.
+//
+//     build/pomar run examples/tui/forms.pmr
+import "charm"
+import "std/os"
+import "std/tui"
+
+static USERS: Array(Str)    = ["pomar", "pomelo", "pomegranate", "pear"]
+static PLANS: Array(Str)    = ["Free", "Pro", "Team"]
+static PACKAGES: Array(Str) = [
+    "std/json",
+    "std/http",
+    "std/tui",
+    "std/regex",
+    "std/net",
+    "std/tls",
+    "std/os",
+    "std/path",
+    "vendor/sdl",
+    "vendor/raylib",
+]
+static HEADER: Array(Str) = ["package", "size", "stars"]
+static TICKS: Array(Str)  = ["heartbeat ok", "cache warmed", "synced the registry", "compacted 3 files", "all quiet"]
+
+struct App {
+    name:   String,
+    user:   String,
+    pw:     String,
+    plan:   int,
+    filter: String,
+    picked: Array(bool),
+    list:   tui::ListState,
+    table:  tui::TableState,
+    rows:   Array(Array(Str)),
+    log:    tui::Log,
+    view:   tui::LogState,
+    // the quit dialog is up
+    asking: bool,
+    ticks:  int,
+    next:   f64,
+}
+
+fn main() {
+    let own t = tui::open() orelse e {
+        eprintln("forms: ", e.why)
+        return
+    }
+    let mut app = App(
+        name   = String.with_cap(24),
+        user   = String.with_cap(24),
+        pw     = String.with_cap(24),
+        plan   = 0,
+        filter = String.with_cap(24),
+        picked = Array(bool).with_len(len(PACKAGES)),
+        list   = tui::ListState(sel = 0, top = 0),
+        table  = tui::table_state(),
+        rows   = [
+            ["std/json", "212", "4100"],
+            ["std/tui", "96", "880"],
+            ["std/http", "140", "2400"],
+            ["vendor/sdl", "1024", "310"],
+            ["std/regex", "75", "1950"],
+        ],
+        log    = tui::log_make(200),
+        view   = tui::log_state(),
+        asking = false,
+        ticks  = 0,
+        next   = os::now(),
+    )
+    loop {
+        let mut quit = false
+        arena {
+            let mut f = tui::frame(&mut t, wait = 0.25)
+            tick(&mut app)
+            set quit = draw(&mut f, &mut app)
+            tui::show(&mut f)
+        }
+        if quit then break
+    }
+    tui::log_close(&mut app.log)
+    tui::close(own t)
+}
+
+// a line in the log every second
+fn tick(app: *mut App) {
+    let now = os::now()
+    if now < app.next then return
+    set app.next = now + 1.0
+    set app.ticks += 1
+    tui::log_push(&mut app.log, fmt("tick ", app.ticks, "  ", TICKS[app.ticks % len(TICKS)]))
+}
+
+fn valid(app: *App) -> bool { return (app.name.len() >= 3) and (app.user.len() >= 3) and (app.pw.len() >= 8) }
+
+// true to quit
+fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
+    // ctrl+c and esc, which none of the widgets take
+    if tui::pressed(mut f, tui::Key.C, ctrl = true) or tui::pressed(mut f, tui::Key.Esc) then set app.asking = true
+    let area = tui::inset(f.area, 1)
+    let main = tui::rows(area, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(1)])
+    let x = charm::badge(mut f, main[0].x, main[0].y, "Sign up", charm::cream(), charm::purple())
+    tui::put(mut f, x + 1, main[0].y, "a form in std/tui", st = charm::fg(charm::dim()))
+    let c = tui::cols(main[1], [tui::Size.Len(36), tui::Size.Fill(1)], gap = 1)
+    let left = tui::rows(c[0], [tui::Size.Len(14), tui::Size.Fill(1)])
+    form(mut f, left[0], mut app)
+    status(mut f, left[1], app)
+    let right = tui::rows(c[1], [tui::Size.Len(9), tui::Size.Len(7), tui::Size.Fill(1)])
+    packages(mut f, right[0], mut app)
+    services(mut f, right[1], mut app)
+    let inner = panel(mut f, right[2], "log", tui::next_focused(f, right[2]))
+    tui::log_view(mut f, inner, &app.log, &mut app.view, look = charm::fg(charm::text()))
+    charm::help(mut f, main[2].x, main[2].y, ["tab", "next", "space", "pick", "s", "sort", "esc", "quit"])
+    // drawn last: it covers the rest and takes every key while it is up
+    if let yes = tui::confirm(
+        mut f,
+        "Quit?",
+        "Leave the form? What you typed is lost.",
+        &mut app.asking,
+        st     = charm::fg(charm::pink()),
+        active = tui::style().fg(charm::cream()).bg(charm::purple()).bold(),
+    ) {
+        return yes
+    }
+    return false
+}
+
+// a rounded box with a title, pink while the widget in it has the focus: the inside, with a column of room each side
+fn panel(f: *mut tui::Frame, r: tui::Rect, title: Str, on: bool) -> tui::Rect {
+    let inner = tui::block(
+        mut f,
+        r,
+        title  = title,
+        st     = charm::fg(if on then charm::pink() else charm::faint()),
+        border = tui::Border.Rounded,
+    )
+    return tui::pad(inner, left = 1, right = 1)
+}
+
+fn label(f: *mut tui::Frame, r: tui::Rect, text: Str, on: bool) {
+    tui::put(mut f, r.x, r.y, text, st = if on then charm::fg(charm::pink()).bold() else charm::fg(charm::dim()))
+}
+
+fn form(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
+    let inner = panel(mut f, r, "account", false)
+    let rows = tui::rows(inner, [
+        tui::Size.Len(3),
+        tui::Size.Len(3),
+        tui::Size.Len(3),
+        tui::Size.Len(1),
+        tui::Size.Len(1),
+        tui::Size.Len(1),
+    ])
+    // a field is a label, the input and, under it, the message when it is not valid
+    let name = tui::Rect(x = rows[0].x, y = rows[0].y + 1, w = rows[0].w, h = 1)
+    label(mut f, rows[0], "Name", tui::next_focused(f, name))
+    let name_bad = if (app.name.len() > 0) and (app.name.len() < 3) then "3 letters or more" else ""
+    tui::input(mut f, name, &mut app.name, hint = "Your name", invalid = name_bad)
+    let user = tui::Rect(x = rows[1].x, y = rows[1].y + 1, w = rows[1].w, h = 1)
+    label(mut f, rows[1], "Username", tui::next_focused(f, user))
+    let user_bad = if (app.user.len() > 0) and (app.user.len() < 3) then "3 letters or more" else ""
+    tui::input(mut f, user, &mut app.user, hint = "po…", suggest = USERS, invalid = user_bad)
+    let pw = tui::Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1)
+    label(mut f, rows[2], "Password", tui::next_focused(f, pw))
+    let pw_bad = if (app.pw.len() > 0) and (app.pw.len() < 8) then "8 characters or more" else ""
+    tui::input(mut f, pw, &mut app.pw, hint = "a secret", mask = 0x2022, invalid = pw_bad)
+    label(mut f, rows[3], "Plan", tui::next_focused(f, rows[4]))
+    tui::radio(mut f, rows[4], PLANS, &mut app.plan, horizontal = true)
+    let go = tui::place(rows[5], 10, 1, horizontal = tui::Align.Left)
+    if tui::button(mut f, go, " Sign up ") then sign_up(mut app)
+}
+
+fn sign_up(app: *mut App) {
+    if not valid(app) {
+        tui::log_push(&mut app.log, "fix the form first")
+        return
+    }
+    tui::log_push(&mut app.log, fmt("signed up ", app.name.as_str(), " (", app.user.as_str(), ") on ", PLANS[app.plan]))
+    (&mut app.name).clear()
+    (&mut app.user).clear()
+    (&mut app.pw).clear()
+}
+
+// the state of the form, in styled text that wraps across the pieces
+fn status(f: *mut tui::Frame, r: tui::Rect, app: *App) {
+    let inner = panel(mut f, r, "you", false)
+    let mut n = 0
+    for p in app.picked { if p then set n += 1 }
+    let dim = charm::fg(charm::dim())
+    let who = if app.name.len() > 0 then app.name.as_str() else "stranger"
+    tui::spans(mut f, inner, [
+        tui::span("Hello, ", st = dim),
+        tui::span(who, st = charm::fg(charm::pink()).bold()),
+        tui::span("! You are on the ", st = dim),
+        tui::span(PLANS[app.plan], st = charm::fg(charm::green()).bold()),
+        tui::span(" plan with ", st = dim),
+        tui::span(fmt(n), st = charm::fg(charm::yellow()).bold()),
+        tui::span(" packages picked.", st = dim),
+    ])
+}
+
+fn packages(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
+    let inner = panel(mut f, r, "packages", false)
+    let rows = tui::rows(inner, [tui::Size.Len(1), tui::Size.Fill(1)])
+    label(mut f, tui::Rect(x = rows[0].x, y = rows[0].y, w = 2, h = 1), "/ ", false)
+    let field = tui::Rect(x = rows[0].x + 2, y = rows[0].y, w = rows[0].w - 2, h = 1)
+    tui::input(mut f, field, &mut app.filter, hint = "fuzzy filter")
+    tui::checklist(
+        mut f,
+        rows[1],
+        PACKAGES,
+        &mut app.picked,
+        &mut app.list,
+        filter = app.filter.as_str(),
+        rank   = true,
+        hit    = charm::fg(charm::yellow()).bold(),
+    )
+}
+
+fn services(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
+    let inner = panel(mut f, r, "downloads", tui::next_focused(f, r))
+    tui::grid(
+        mut f,
+        inner,
+        HEADER,
+        app.rows,
+        [tui::Size.Fill(1), tui::Size.Len(6), tui::Size.Len(7)],
+        &mut app.table,
+        cells = false,
+    )
+}
