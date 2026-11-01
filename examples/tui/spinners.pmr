@@ -7,29 +7,31 @@ import "std/os"
 import "std/tui"
 import "std/utf8"
 
-struct Spinner { name: Str, frames: Array(Str), fps: f64 }
+use tui
 
-fn spinners() -> Array(Spinner) {
+struct Anim { name: Str, frames: Array(Str), fps: f64 }
+
+fn spinners() -> Array(Anim) {
     return [
-        Spinner(name = "Line", frames = ["|", "/", "-", "\\"], fps = 10.0),
-        Spinner(name = "Dot", frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"], fps = 10.0),
-        Spinner(name = "MiniDot", frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], fps = 12.0),
-        Spinner(name = "Jump", frames = ["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"], fps = 10.0),
-        Spinner(name = "Pulse", frames = ["█", "▓", "▒", "░"], fps = 8.0),
-        Spinner(name = "Points", frames = ["∙∙∙", "●∙∙", "∙●∙", "∙∙●"], fps = 7.0),
-        Spinner(name = "Globe", frames = ["🌍", "🌎", "🌏"], fps = 4.0),
-        Spinner(name = "Moon", frames = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"], fps = 8.0),
-        Spinner(name = "Monkey", frames = ["🙈", "🙉", "🙊"], fps = 3.0),
-        Spinner(name = "Meter", frames = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰", "▰▰▱", "▰▱▱", "▱▱▱"], fps = 7.0),
-        Spinner(name = "Hamburger", frames = ["☱", "☲", "☴", "☲"], fps = 3.0),
-        Spinner(name = "Ellipsis", frames = ["", ".", "..", "..."], fps = 3.0),
+        Anim(name = "Line", frames = ["|", "/", "-", "\\"], fps = 10.0),
+        Anim(name = "Dot", frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"], fps = 10.0),
+        Anim(name = "MiniDot", frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], fps = 12.0),
+        Anim(name = "Jump", frames = ["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"], fps = 10.0),
+        Anim(name = "Pulse", frames = ["█", "▓", "▒", "░"], fps = 8.0),
+        Anim(name = "Points", frames = ["∙∙∙", "●∙∙", "∙●∙", "∙∙●"], fps = 7.0),
+        Anim(name = "Globe", frames = ["🌍", "🌎", "🌏"], fps = 4.0),
+        Anim(name = "Moon", frames = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"], fps = 8.0),
+        Anim(name = "Monkey", frames = ["🙈", "🙉", "🙊"], fps = 3.0),
+        Anim(name = "Meter", frames = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰", "▰▰▱", "▰▱▱", "▱▱▱"], fps = 7.0),
+        Anim(name = "Hamburger", frames = ["☱", "☲", "☴", "☲"], fps = 3.0),
+        Anim(name = "Ellipsis", frames = ["", ".", "..", "..."], fps = 3.0),
     ]
 }
 
 struct App { sel: int, speed: f64, paused: bool, t: f64, last: f64 }
 
 fn main() {
-    let own term = tui::open() orelse e {
+    let own term = open() orelse e {
         eprintln("spinners: ", e.why)
         return
     }
@@ -38,67 +40,54 @@ fn main() {
     loop {
         let mut quit = false
         arena {
-            let mut f = tui::frame(&mut term, wait = 1.0 / 30.0)
+            let mut f = frame(&mut term, wait = 1.0 / 30.0)
             let now = os::now()
             if not app.paused then set app.t += (now - app.last) * app.speed
             set app.last = now
             set quit = draw(&mut f, &mut app, all)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own term)
+    close(own term)
 }
 
 // true to quit
-fn draw(f: *mut tui::Frame, app: *mut App, all: *[Spinner]) -> bool {
+fn draw(f: *mut Frame, app: *mut App, all: *[Anim]) -> bool {
     let n = len(all)
-    if tui::pressed(mut f, tui::Key.Left) or tui::pressed(mut f, tui::Key.H) then set app.sel = ((app.sel + n) - 1) % n
-    if tui::pressed(mut f, tui::Key.Right) or tui::pressed(mut f, tui::Key.L) then set app.sel = (app.sel + 1) % n
-    if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set app.sel = ((app.sel + n) - 4) % n
-    if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) then set app.sel = (app.sel + 4) % n
-    if tui::pressed(mut f, tui::Key.Plus) or tui::pressed(mut f, tui::Key.Equals) then set app.speed = min(
-        app.speed * 1.5,
-        8.0,
-    )
-    if tui::pressed(mut f, tui::Key.Minus) then set app.speed = max(app.speed / 1.5, 0.125)
-    if tui::pressed(mut f, tui::Key.Space) then set app.paused = not app.paused
-    let area = tui::inset(f.area, 1)
-    let rows = tui::rows(area, [
-        tui::Size.Len(1),
-        tui::Size.Len(1),
-        tui::Size.Fill(1),
-        tui::Size.Len(3),
-        tui::Size.Len(1),
-    ])
+    if pressed(mut f, Key.Left) or pressed(mut f, Key.H) then set app.sel = ((app.sel + n) - 1) % n
+    if pressed(mut f, Key.Right) or pressed(mut f, Key.L) then set app.sel = (app.sel + 1) % n
+    if pressed(mut f, Key.Up) or pressed(mut f, Key.K) then set app.sel = ((app.sel + n) - 4) % n
+    if pressed(mut f, Key.Down) or pressed(mut f, Key.J) then set app.sel = (app.sel + 4) % n
+    if pressed(mut f, Key.Plus) or pressed(mut f, Key.Equals) then set app.speed = min(app.speed * 1.5, 8.0)
+    if pressed(mut f, Key.Minus) then set app.speed = max(app.speed / 1.5, 0.125)
+    if pressed(mut f, Key.Space) then set app.paused = not app.paused
+    let area = inset(f.area, 1)
+    let parts = rows(area, [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(3), Size.Len(1)])
     // a title whose rainbow drifts
     let title = "✨ Bubbles · spinners"
-    let mut x = rows[0].x
+    let mut x = parts[0].x
     let mut i = 0
     for cp in title.chars() {
         let c = charm::hsv((app.t * 0.15) + (f64(i) * 0.03), 0.55, 1.0)
-        set x = tui::put(mut f, x, rows[0].y, utf8::to_str(cp), st = charm::fg(c).bold())
+        set x = tui::put(mut f, x, parts[0].y, utf8::to_str(cp), st = charm::fg(c).bold())
         set i += 1
     }
     tui::put(
         mut f,
         x + 2,
-        rows[0].y,
+        parts[0].y,
         fmt("speed ×", fixed(app.speed, 2), if app.paused then "  paused" else ""),
         st = charm::fg(charm::dim()),
     )
     // the cards, four a row
-    let grid = tui::rows(rows[2], [tui::Size.Fill(1), tui::Size.Fill(1), tui::Size.Fill(1)])
+    let grid = rows(parts[2], [Size.Fill(1), Size.Fill(1), Size.Fill(1)])
     for r in 0..3 {
-        let cells = tui::cols(
-            grid[r],
-            [tui::Size.Fill(1), tui::Size.Fill(1), tui::Size.Fill(1), tui::Size.Fill(1)],
-            gap = 1,
-        )
+        let cells = cols(grid[r], [Size.Fill(1), Size.Fill(1), Size.Fill(1), Size.Fill(1)], gap = 1)
         for c in 0..4 {
             let k = (r * 4) + c
             if k >= n then continue
-            if tui::clicked(mut f, cells[c]) then set app.sel = k
+            if clicked(mut f, cells[c]) then set app.sel = k
             card(mut f, cells[c], all[k], k == app.sel, app.t, k)
         }
     }
@@ -106,42 +95,34 @@ fn draw(f: *mut tui::Frame, app: *mut App, all: *[Spinner]) -> bool {
     let cycle = 4.0
     let phase = (app.t / cycle) - floor(app.t / cycle)
     let eased = if phase < 0.8 then ease(phase / 0.8) else 1.0
-    let bar = tui::rows(rows[3], [tui::Size.Len(1), tui::Size.Len(1), tui::Size.Len(1)])
+    let bar = rows(parts[3], [Size.Len(1), Size.Len(1), Size.Len(1)])
     let s = all[app.sel]
     let spin = s.frames[int(app.t * s.fps) % len(s.frames)]
     let label = if phase < 0.8 then fmt(spin, " Downloading pomarlang.tar.gz", dots(app.t)) else "✓ Done"
     tui::put(mut f, bar[0].x, bar[0].y, label, st = charm::fg(if phase < 0.8 then charm::pink() else charm::green()))
     charm::progress(
         mut f,
-        tui::Rect(x = bar[1].x, y = bar[1].y, w = min(bar[1].w, 60), h = 1),
+        Rect(x = bar[1].x, y = bar[1].y, w = min(bar[1].w, 60), h = 1),
         eased,
         charm::indigo(),
         charm::pink(),
     )
-    charm::help(mut f, rows[4].x, rows[4].y, ["←↑↓→", "pick", "space", "pause", "+/-", "speed", "q", "quit"])
-    return tui::pressed(mut f, tui::Key.Q) or
-        tui::pressed(mut f, tui::Key.C, ctrl = true) or
-        tui::pressed(mut f, tui::Key.Esc)
+    charm::help(mut f, parts[4].x, parts[4].y, ["←↑↓→", "pick", "space", "pause", "+/-", "speed", "q", "quit"])
+    return pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc)
 }
 
-fn card(f: *mut tui::Frame, r: tui::Rect, s: Spinner, selected: bool, t: f64, k: int) {
+fn card(f: *mut Frame, r: Rect, s: Anim, selected: bool, t: f64, k: int) {
     let border = if selected then charm::pink() else charm::faint()
-    let inner = tui::block(mut f, r, st = charm::fg(border), border = tui::Border.Rounded)
+    let inner = block(mut f, r, st = charm::fg(border), border = Border.Rounded)
     if inner.h <= 0 then return
     let frame = s.frames[int(t * s.fps) % len(s.frames)]
     let hue = charm::hsv((t * 0.1) + (f64(k) / 12.0), 0.6, 1.0)
     let mid = inner.y + ((inner.h - 1) / 2)
-    tui::text(
-        mut f,
-        tui::Rect(x = inner.x, y = mid, w = inner.w, h = 1),
-        frame,
-        st    = charm::fg(hue).bold(),
-        align = tui::Align.Center,
-    )
-    let name = tui::Rect(x = inner.x, y = (inner.y + inner.h) - 1, w = inner.w, h = 1)
+    text(mut f, Rect(x = inner.x, y = mid, w = inner.w, h = 1), frame, st = charm::fg(hue).bold(), align = Align.Center)
+    let name = Rect(x = inner.x, y = (inner.y + inner.h) - 1, w = inner.w, h = 1)
     if inner.h >= 3 {
         let st = if selected then charm::fg(charm::pink()).bold() else charm::fg(charm::dim())
-        tui::text(mut f, name, fmt(s.name, " · ", int(s.fps), "fps"), st = st, align = tui::Align.Center)
+        text(mut f, name, fmt(s.name, " · ", int(s.fps), "fps"), st = st, align = Align.Center)
     }
 }
 

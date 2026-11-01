@@ -8,6 +8,8 @@ import "std/rand"
 import "std/tui"
 import "std/utf8"
 
+use tui
+
 static PACKAGES: Array(Str) = [
     "vegeutils",      "libgardening",   "currykit",                                  "spicerack",     "fullenglish",     "eggy",
     "bad-kitty",      "chai",           "hojicha",                                   "libtacos",      "babys-monads",    "libpurring",
@@ -30,7 +32,7 @@ struct App {
 }
 
 fn main() {
-    let own t = tui::open(mouse = false) orelse e {
+    let own t = open(mouse = false) orelse e {
         eprintln("install: ", e.why)
         return
     }
@@ -39,14 +41,14 @@ fn main() {
     loop {
         let mut quit = false
         arena {
-            let mut f = tui::frame(&mut t, wait = 1.0 / 30.0)
+            let mut f = frame(&mut t, wait = 1.0 / 30.0)
             step(&mut app)
             set quit = draw(&mut f, &app)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own t)
+    close(own t)
 }
 
 fn step(app: *mut App) {
@@ -64,10 +66,10 @@ fn step(app: *mut App) {
 }
 
 // true to quit
-fn draw(f: *mut tui::Frame, app: *App) -> bool {
+fn draw(f: *mut Frame, app: *App) -> bool {
     let n = len(PACKAGES)
     let now = os::now()
-    let area = tui::inset(f.area, 1)
+    let area = inset(f.area, 1)
     let done = app.at == n
     // the log: the last ones that fit above the status line
     let room = max(area.h - 3, 0)
@@ -98,18 +100,16 @@ fn draw(f: *mut tui::Frame, app: *App) -> bool {
         tui::put(mut f, x2, y, utf8::truncate(name, typed), st = charm::fg(charm::pink()).bold())
     }
     let count = fmt(" ", app.at, "/", n)
-    let pad = tui::str_width(count)
+    let pad = str_width(count)
     let w = min(area.w - pad, 60)
     charm::progress(
         mut f,
-        tui::Rect(x = area.x, y = y + 1, w = w, h = 1),
+        Rect(x = area.x, y = y + 1, w = w, h = 1),
         app.shown,
         charm::indigo(),
         charm::pink(),
         percent = false,
     )
     tui::put(mut f, area.x + w, y + 1, count, st = charm::fg(charm::dim()))
-    return tui::pressed(mut f, tui::Key.Q) or
-        tui::pressed(mut f, tui::Key.C, ctrl = true) or
-        tui::pressed(mut f, tui::Key.Esc)
+    return pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc)
 }

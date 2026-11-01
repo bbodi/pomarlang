@@ -11,13 +11,15 @@ import "std/path"
 import "std/strings"
 import "std/tui"
 
+use tui
+
 static SAMPLE = #embed("sample.md")
 
 // a run of text in one style
-struct Span { text: Str, st: tui::Style }
+struct Piece { text: Str, st: Style }
 
 // one line of the laid-out document: fill is a background across the whole column (code blocks), 0 for none
-struct Line { spans: Array(Span), fill: u32 }
+struct Line { spans: Array(Piece), fill: u32 }
 
 struct Doc { lines: Array(Line), width: int }
 
@@ -35,7 +37,7 @@ fn main() {
         set src = Str.from_bytes(b)
         set name = path::base(args[0])
     }
-    let own t = tui::open() orelse e {
+    let own t = open() orelse e {
         eprintln("glow: ", e.why)
         return
     }
@@ -44,7 +46,7 @@ fn main() {
     let mut moving = false
     loop {
         // still scrolling: the next frame comes soon; at rest it waits for a key
-        let mut f = tui::frame(&mut t, wait = if moving then 1.0 / 60.0 else -1.0)
+        let mut f = frame(&mut t, wait = if moving then 1.0 / 60.0 else -1.0)
         let w = column(f.area.w)
         if w != doc.width {
             // in the outer arena: kept until the width changes
@@ -53,43 +55,39 @@ fn main() {
         let mut quit = false
         arena {
             set quit = draw(&mut f, &doc, &mut view, name)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
         set moving = abs(view.pos - f64(view.top)) > 0.01
     }
-    tui::close(own t)
+    close(own t)
 }
 
 fn column(screen_w: int) -> int { return clamp(screen_w - 4, 10, 100) }
 
 // ---- the frame ----
 
-fn draw(f: *mut tui::Frame, doc: *Doc, v: *mut View, name: Str) -> bool {
+fn draw(f: *mut Frame, doc: *Doc, v: *mut View, name: Str) -> bool {
     let area = f.area
     // before the layout, which depends on it
-    if tui::pressed(mut f, tui::Key.Question) then set v.help = not v.help
+    if pressed(mut f, Key.Question) then set v.help = not v.help
     let help_h = if v.help then 5 else 0
     let view_h = max((area.h - 2) - help_h, 1)
     let total = len(doc.lines)
     let page = view_h - 1
-    if tui::pressed(mut f, tui::Key.Q) or
-        tui::pressed(mut f, tui::Key.C, ctrl = true) or
-        tui::pressed(mut f, tui::Key.Esc) then return true
-    if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) then set v.top += 1
-    if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set v.top -= 1
-    if tui::pressed(mut f, tui::Key.PageDown) or
-        tui::pressed(mut f, tui::Key.Space) or
-        tui::pressed(mut f, tui::Key.F) then set v.top += page
-    if tui::pressed(mut f, tui::Key.PageUp) or tui::pressed(mut f, tui::Key.B) then set v.top -= page
-    if tui::pressed(mut f, tui::Key.D) then set v.top += page / 2
-    if tui::pressed(mut f, tui::Key.U) then set v.top -= page / 2
-    if tui::pressed(mut f, tui::Key.Home) or tui::pressed(mut f, tui::Key.G) then set v.top = 0
-    if tui::pressed(mut f, tui::Key.End) or tui::pressed(mut f, tui::Key.G, shift = true) then set v.top = total
+    if pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc) then return true
+    if pressed(mut f, Key.Down) or pressed(mut f, Key.J) then set v.top += 1
+    if pressed(mut f, Key.Up) or pressed(mut f, Key.K) then set v.top -= 1
+    if pressed(mut f, Key.PageDown) or pressed(mut f, Key.Space) or pressed(mut f, Key.F) then set v.top += page
+    if pressed(mut f, Key.PageUp) or pressed(mut f, Key.B) then set v.top -= page
+    if pressed(mut f, Key.D) then set v.top += page / 2
+    if pressed(mut f, Key.U) then set v.top -= page / 2
+    if pressed(mut f, Key.Home) or pressed(mut f, Key.G) then set v.top = 0
+    if pressed(mut f, Key.End) or pressed(mut f, Key.G, shift = true) then set v.top = total
     if let e = f.event {
-        if e as tui::Event.Mouse {
-            if e.kind == tui::MouseKind.WheelDown then set v.top += 3
-            if e.kind == tui::MouseKind.WheelUp then set v.top -= 3
+        if e as Event.Mouse {
+            if e.kind == MouseKind.WheelDown then set v.top += 3
+            if e.kind == MouseKind.WheelUp then set v.top -= 3
         }
     }
     set v.top = clamp(v.top, 0, max(total - view_h, 0))
@@ -103,39 +101,35 @@ fn draw(f: *mut tui::Frame, doc: *Doc, v: *mut View, name: Str) -> bool {
         if i >= total then break
         let y = 1 + row
         let line = doc.lines[i]
-        if line.fill != 0 then tui::fill(
-            mut f,
-            tui::Rect(x = x0, y = y, w = doc.width, h = 1),
-            tui::style().bg(line.fill),
-        )
+        if line.fill != 0 then fill(mut f, Rect(x = x0, y = y, w = doc.width, h = 1), style().bg(line.fill))
         let mut x = x0
         for sp in line.spans { set x = tui::put(mut f, x, y, sp.text, st = sp.st) }
     }
-    if v.help then help_panel(mut f, tui::Rect(x = 0, y = (area.h - 1) - help_h, w = area.w, h = help_h))
+    if v.help then help_panel(mut f, Rect(x = 0, y = (area.h - 1) - help_h, w = area.w, h = help_h))
     status(mut f, area.h - 1, name, first, view_h, total)
     return false
 }
 
-fn status(f: *mut tui::Frame, y: int, name: Str, top: int, shown: int, total: int) {
+fn status(f: *mut Frame, y: int, name: Str, top: int, shown: int, total: int) {
     let w = f.area.w
-    tui::fill(mut f, tui::Rect(x = 0, y = y, w = w, h = 1), tui::style().bg(charm::bar()))
+    fill(mut f, Rect(x = 0, y = y, w = w, h = 1), style().bg(charm::bar()))
     let x = charm::badge(mut f, 0, y, "Glow", charm::cream(), charm::hot_pink())
     tui::put(mut f, x, y, fmt(" ", name), st = charm::fg(charm::dim()))
     let pct = if total <= shown then 100 else ((top * 100) / max(total - shown, 1))
     let right = fmt(" ", pct, "% ")
     let rest = " ? Help "
-    let rx = (w - tui::str_width(right)) - tui::str_width(rest)
+    let rx = (w - str_width(right)) - str_width(rest)
     tui::put(mut f, rx, y, right, st = charm::fg(charm::text()).bg(tui::hex(0x3C3C3C)))
-    tui::put(mut f, w - tui::str_width(rest), y, rest, st = charm::fg(charm::dim()))
+    tui::put(mut f, w - str_width(rest), y, rest, st = charm::fg(charm::dim()))
 }
 
-fn help_panel(f: *mut tui::Frame, r: tui::Rect) {
-    tui::fill(mut f, r, tui::style().bg(tui::hex(0x1F1F1F)))
+fn help_panel(f: *mut Frame, r: Rect) {
+    fill(mut f, r, style().bg(tui::hex(0x1F1F1F)))
     let keys = [
         "k/↑", "up",        "j/↓", "down",        "b/pgup", "page up", "f/space", "page down",
         "u",   "½ page up", "d",   "½ page down", "g/home", "top",     "G/end",   "bottom",    "?", "close help", "q/esc", "quit",
     ]
-    let c = tui::cols(tui::inset(r, 1), [tui::Size.Len(26), tui::Size.Len(26), tui::Size.Len(26), tui::Size.Fill(1)])
+    let c = cols(inset(r, 1), [Size.Len(26), Size.Len(26), Size.Len(26), Size.Fill(1)])
     let mut i = 0
     while (i + 1) < len(keys) {
         let k = i / 2
@@ -149,13 +143,13 @@ fn help_panel(f: *mut tui::Frame, r: tui::Rect) {
 
 // ---- styles, after Glow's dark theme and the charm code theme ----
 
-fn body() -> tui::Style { return charm::fg(tui::hex(0xC6C6C6)) }
+fn body() -> Style { return charm::fg(tui::hex(0xC6C6C6)) }
 
-fn heading() -> tui::Style { return charm::fg(tui::hex(0x00AFFF)).bold() }
+fn heading() -> Style { return charm::fg(tui::hex(0x00AFFF)).bold() }
 
 fn code_bg() -> u32 { return tui::hex(0x262626) }
 
-fn rule() -> tui::Style { return charm::fg(tui::hex(0x585858)) }
+fn rule() -> Style { return charm::fg(tui::hex(0x585858)) }
 
 // ---- layout ----
 
@@ -171,8 +165,8 @@ fn layout(src: Str, width: int) -> Array(Line) {
             filled(&mut out, nothing())
             set i += 1
             while (i < n) and (not ls[i].trim().starts_with("```")) {
-                let mut spans = Array(Span).with_cap(16)
-                charm::add(&mut spans, Span(text = "  ", st = tui::style()))
+                let mut spans = Array(Piece).with_cap(16)
+                charm::add(&mut spans, Piece(text = "  ", st = style()))
                 highlight(&mut spans, strings::trim_suffix(ls[i], "\r"), lang)
                 charm::add(&mut out, Line(spans = spans, fill = code_bg()))
                 set i += 1
@@ -191,11 +185,11 @@ fn layout(src: Str, width: int) -> Array(Line) {
         if level > 0 {
             let text = t.slice(level, t.len()).trim()
             if level == 1 {
-                let st = tui::style().fg(tui::hex(0xFFFF87)).bg(tui::hex(0x5F5FFF)).bold()
-                plain(&mut out, [Span(text = fmt(" ", text, " "), st = st)])
+                let st = style().fg(tui::hex(0xFFFF87)).bg(tui::hex(0x5F5FFF)).bold()
+                plain(&mut out, [Piece(text = fmt(" ", text, " "), st = st)])
             } else {
-                let mut spans = Array(Span).with_cap(8)
-                charm::add(&mut spans, Span(text = fmt(strings::repeat("#", level), " "), st = heading()))
+                let mut spans = Array(Piece).with_cap(8)
+                charm::add(&mut spans, Piece(text = fmt(strings::repeat("#", level), " "), st = heading()))
                 inline(&mut spans, text, if level == 2 then heading() else heading().fg(tui::hex(0x5FAFFF)))
                 wrap(&mut out, spans, width, nothing(), nothing())
             }
@@ -204,7 +198,7 @@ fn layout(src: Str, width: int) -> Array(Line) {
             continue
         }
         if (t == "---") or (t == "***") or (t == "___") {
-            plain(&mut out, [Span(text = strings::repeat("─", width), st = rule())])
+            plain(&mut out, [Piece(text = strings::repeat("─", width), st = rule())])
             set i += 1
             continue
         }
@@ -214,21 +208,18 @@ fn layout(src: Str, width: int) -> Array(Line) {
                 charm::add(&mut parts, strings::trim_prefix(ls[i].trim(), ">").trim())
                 set i += 1
             }
-            let mut spans = Array(Span).with_cap(16)
-            inline(&mut spans, strings::join(parts, " "), tui::style().fg(tui::hex(0x8A8A8A)).italic())
-            let bar = [Span(text = "│ ", st = charm::fg(charm::orchid()))]
+            let mut spans = Array(Piece).with_cap(16)
+            inline(&mut spans, strings::join(parts, " "), style().fg(tui::hex(0x8A8A8A)).italic())
+            let bar = [Piece(text = "│ ", st = charm::fg(charm::orchid()))]
             wrap(&mut out, spans, width, bar, bar)
             continue
         }
         if let item = list_item(ls[i]) {
             let pad = strings::repeat(" ", item.indent + 2)
             let mark = if item.number.len() > 0 then item.number else "•"
-            let first = [
-                Span(text = pad, st = tui::style()),
-                Span(text = fmt(mark, " "), st = charm::fg(charm::pink())),
-            ]
-            let rest = [Span(text = strings::repeat(" ", item.indent + 3 + tui::str_width(mark)), st = tui::style())]
-            let mut spans = Array(Span).with_cap(16)
+            let first = [Piece(text = pad, st = style()), Piece(text = fmt(mark, " "), st = charm::fg(charm::pink()))]
+            let rest = [Piece(text = strings::repeat(" ", item.indent + 3 + str_width(mark)), st = style())]
+            let mut spans = Array(Piece).with_cap(16)
             inline(&mut spans, item.text, body())
             wrap(&mut out, spans, width, first, rest)
             set i += 1
@@ -237,7 +228,7 @@ fn layout(src: Str, width: int) -> Array(Line) {
         if t.starts_with("|") {
             let from = i
             while (i < n) and ls[i].trim().starts_with("|") { set i += 1 }
-            table(&mut out, ls.slice(from, i))
+            md_table(&mut out, ls.slice(from, i))
             continue
         }
         // a paragraph: lines up to a blank or the next block
@@ -247,7 +238,7 @@ fn layout(src: Str, width: int) -> Array(Line) {
             set i += 1
             if (len(parts) > 0) and (i < n) and (not continues(ls[i])) then break
         }
-        let mut spans = Array(Span).with_cap(32)
+        let mut spans = Array(Piece).with_cap(32)
         inline(&mut spans, strings::join(parts, " "), body())
         wrap(&mut out, spans, width, nothing(), nothing())
     }
@@ -298,25 +289,25 @@ fn blank(out: *mut Array(Line)) {
     if len(out) == 0 then return
     let last = out[len(out) - 1]
     if (len(last.spans) == 0) and (last.fill == 0) then return
-    charm::add(mut out, Line(spans = Array(Span).with_cap(0), fill = 0))
+    charm::add(mut out, Line(spans = Array(Piece).with_cap(0), fill = 0))
 }
 
 // an Array of its own, with room to add to
-fn clone(xs: *[Span]) -> Array(Span) {
-    let mut a = Array(Span).with_cap(len(xs) + 8)
+fn clone(xs: *[Piece]) -> Array(Piece) {
+    let mut a = Array(Piece).with_cap(len(xs) + 8)
     for x in xs { push(&mut a, x) }
     return a
 }
 
-fn nothing() -> Array(Span) { return Array(Span).with_cap(0) }
+fn nothing() -> Array(Piece) { return Array(Piece).with_cap(0) }
 
-fn plain(out: *mut Array(Line), spans: *[Span]) { charm::add(mut out, Line(spans = clone(spans), fill = 0)) }
+fn plain(out: *mut Array(Line), spans: *[Piece]) { charm::add(mut out, Line(spans = clone(spans), fill = 0)) }
 
-fn filled(out: *mut Array(Line), spans: *[Span]) { charm::add(mut out, Line(spans = clone(spans), fill = code_bg())) }
+fn filled(out: *mut Array(Line), spans: *[Piece]) { charm::add(mut out, Line(spans = clone(spans), fill = code_bg())) }
 
 // ---- inline: **bold**, *italic*, `code`, [links](url) ----
 
-fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
+fn inline(out: *mut Array(Piece), s: Str, base: Style) {
     let mut bold = false
     let mut italic = false
     let mut start = 0
@@ -327,9 +318,9 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
         if c == c'`' {
             if let j = find_from(s, i + 1, "`") {
                 emit(mut out, s.slice(start, i), base, bold, italic)
-                charm::add(mut out, Span(
+                charm::add(mut out, Piece(
                     text = s.slice(i + 1, j),
-                    st   = tui::style().fg(tui::hex(0xFF5F87)).bg(tui::hex(0x303030)),
+                    st   = style().fg(tui::hex(0xFF5F87)).bg(tui::hex(0x303030)),
                 ))
                 set i = j + 1
                 set start = i
@@ -358,9 +349,9 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
                     emit(mut out, s.slice(start, i), base, bold, italic)
                     let label = s.slice(open + 1, close)
                     if c == c'!' {
-                        charm::add(mut out, Span(text = fmt("Image: ", label), st = charm::fg(charm::dim()).italic()))
+                        charm::add(mut out, Piece(text = fmt("Image: ", label), st = charm::fg(charm::dim()).italic()))
                     } else {
-                        charm::add(mut out, Span(text = label, st = charm::fg(tui::hex(0x00AF87)).underline()))
+                        charm::add(mut out, Piece(text = label, st = charm::fg(tui::hex(0x00AF87)).underline()))
                     }
                     set i = end + 1
                     set start = i
@@ -373,12 +364,12 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
     emit(mut out, s.slice(start, s.len()), base, bold, italic)
 }
 
-fn emit(out: *mut Array(Span), s: Str, base: tui::Style, bold: bool, italic: bool) {
+fn emit(out: *mut Array(Piece), s: Str, base: Style, bold: bool, italic: bool) {
     if s.len() == 0 then return
     let mut st = base
     if bold then set st = st.bold().fg(tui::hex(0xEEEEEE))
     if italic then set st = st.italic()
-    charm::add(mut out, Span(text = s, st = st))
+    charm::add(mut out, Piece(text = s, st = st))
 }
 
 fn find_from(s: Str, from: int, needle: Str) -> ?int {
@@ -390,13 +381,13 @@ fn find_from(s: Str, from: int, needle: Str) -> ?int {
 // ---- wrapping ----
 
 // spans broken into lines of width cells between words, each line led by first (the first) or rest (the others)
-fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest: *[Span]) {
+fn wrap(out: *mut Array(Line), spans: *[Piece], width: int, first: *[Piece], rest: *[Piece]) {
     let mut line = clone(first)
     let mut w = 0
-    for p in first { set w += tui::str_width(p.text) }
+    for p in first { set w += str_width(p.text) }
     let mut has_word = false
     let mut space = false
-    let mut space_st = tui::style()
+    let mut space_st = style()
     for sp in spans {
         let t = sp.text
         let mut i = 0
@@ -404,26 +395,26 @@ fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest:
             if t.as_bytes()[i] == c' ' {
                 set space = true
                 // a space inside a span keeps its look (inline code); one at a span's edge is plain
-                set space_st = if i > 0 then sp.st else tui::style()
+                set space_st = if i > 0 then sp.st else style()
                 set i += 1
                 continue
             }
             let mut j = i
             while (j < t.len()) and (t.as_bytes()[j] != c' ') { set j += 1 }
             let word = t.slice(i, j)
-            let ww = tui::str_width(word)
+            let ww = str_width(word)
             let gap = if space and has_word then 1 else 0
             if has_word and ((w + gap + ww) > width) {
                 charm::add(mut out, Line(spans = line, fill = 0))
                 set line = clone(rest)
                 set w = 0
-                for p in rest { set w += tui::str_width(p.text) }
+                for p in rest { set w += str_width(p.text) }
                 set has_word = false
             } else if gap == 1 {
-                charm::add(&mut line, Span(text = " ", st = space_st))
+                charm::add(&mut line, Piece(text = " ", st = space_st))
                 set w += 1
             }
-            charm::add(&mut line, Span(text = word, st = sp.st))
+            charm::add(&mut line, Piece(text = word, st = sp.st))
             set w += ww
             set has_word = true
             set space = false
@@ -435,7 +426,7 @@ fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest:
 
 // ---- tables ----
 
-fn table(out: *mut Array(Line), rows: *[Str]) {
+fn md_table(out: *mut Array(Line), rows: *[Str]) {
     let mut cells = Array(Array(Str)).with_cap(len(rows))
     let mut widths = Array(int).with_cap(16)
     for r in rows {
@@ -448,25 +439,25 @@ fn table(out: *mut Array(Line), rows: *[Str]) {
             let c = p.trim()
             push(&mut row, c)
             if k >= len(widths) then charm::add(&mut widths, 0)
-            set widths[k] = max(widths[k], tui::str_width(c))
+            set widths[k] = max(widths[k], str_width(c))
         }
         charm::add(&mut cells, row)
     }
     let sep = charm::fg(tui::hex(0x585858))
     for r, row in cells {
-        let mut spans = Array(Span).with_cap(32)
+        let mut spans = Array(Piece).with_cap(32)
         for k, c in row {
-            if k > 0 then charm::add(&mut spans, Span(text = " │ ", st = sep))
+            if k > 0 then charm::add(&mut spans, Piece(text = " │ ", st = sep))
             let st = if r == 0 then charm::fg(charm::pink()).bold() else body()
-            charm::add(&mut spans, Span(text = c, st = st))
-            charm::add(&mut spans, Span(text = strings::repeat(" ", widths[k] - tui::str_width(c)), st = st))
+            charm::add(&mut spans, Piece(text = c, st = st))
+            charm::add(&mut spans, Piece(text = strings::repeat(" ", widths[k] - str_width(c)), st = st))
         }
         charm::add(mut out, Line(spans = spans, fill = 0))
         if r == 0 {
-            let mut under = Array(Span).with_cap(16)
+            let mut under = Array(Piece).with_cap(16)
             for k, cw in widths {
-                if k > 0 then charm::add(&mut under, Span(text = "─┼─", st = sep))
-                charm::add(&mut under, Span(text = strings::repeat("─", cw), st = sep))
+                if k > 0 then charm::add(&mut under, Piece(text = "─┼─", st = sep))
+                charm::add(&mut under, Piece(text = strings::repeat("─", cw), st = sep))
             }
             charm::add(mut out, Line(spans = under, fill = 0))
         }
@@ -483,7 +474,7 @@ static KEYWORDS: Array(Str) = [
 ]
 
 // Chroma's charm theme, roughly: keywords blue, calls green, strings tan, numbers mint, comments gray
-fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
+fn highlight(out: *mut Array(Piece), line: Str, lang: Str) {
     let shell = (lang == "sh") or (lang == "bash") or (lang == "shell")
     let plain = charm::fg(tui::hex(0xD0D0D0))
     let mut i = 0
@@ -552,8 +543,8 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
     code_span(mut out, line.slice(start, line.len()), plain)
 }
 
-fn code_span(out: *mut Array(Span), s: Str, st: tui::Style) {
-    if s.len() > 0 then charm::add(mut out, Span(text = s, st = st))
+fn code_span(out: *mut Array(Piece), s: Str, st: Style) {
+    if s.len() > 0 then charm::add(mut out, Piece(text = s, st = st))
 }
 
 // a :: after a name: a module

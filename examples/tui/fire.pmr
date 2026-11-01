@@ -7,6 +7,8 @@ import "std/os"
 import "std/rand"
 import "std/tui"
 
+use tui
+
 // Doom's 37 fire colors, black to white
 static PALETTE: Array(int) = [
     0x070707, 0x1F0707, 0x2F0F07, 0x470F07, 0x571707, 0x671F07, 0x771F07, 0x8F2707, 0x9F2F07, 0xAF3F07,
@@ -31,7 +33,7 @@ struct App {
 }
 
 fn main() {
-    let own t = tui::open() orelse e {
+    let own t = open() orelse e {
         eprintln("fire: ", e.why)
         return
     }
@@ -49,7 +51,7 @@ fn main() {
         fps    = 0,
     )
     loop {
-        let mut f = tui::frame(&mut t, wait = 1.0 / 40.0)
+        let mut f = frame(&mut t, wait = 1.0 / 40.0)
         // the heat lives in the outer arena; it is made again only when the size changes
         if (f.area.w != app.w) or ((f.area.h * 2) != app.h) {
             set app.w = f.area.w
@@ -59,19 +61,17 @@ fn main() {
         let mut quit = false
         arena {
             set quit = draw(&mut f, &mut app)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own t)
+    close(own t)
 }
 
-fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
-    if tui::pressed(mut f, tui::Key.Q) or
-        tui::pressed(mut f, tui::Key.C, ctrl = true) or
-        tui::pressed(mut f, tui::Key.Esc) then return true
-    if tui::pressed(mut f, tui::Key.Space) then set app.lit = not app.lit
-    if tui::pressed(mut f, tui::Key.M) then set app.plasma = not app.plasma
+fn draw(f: *mut Frame, app: *mut App) -> bool {
+    if pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Esc) then return true
+    if pressed(mut f, Key.Space) then set app.lit = not app.lit
+    if pressed(mut f, Key.M) then set app.plasma = not app.plasma
     let now = os::now()
     set app.frames += 1
     if (now - app.since) >= 1.0 {
@@ -112,7 +112,7 @@ fn spread(app: *mut App) {
 }
 
 // heat to cells: the upper pixel is the half block's color, the lower one its background
-fn fire(f: *mut tui::Frame, app: *App) {
+fn fire(f: *mut Frame, app: *App) {
     let w = app.w
     for row in 0..(app.h / 2) {
         for x in 0..w {
@@ -123,30 +123,24 @@ fn fire(f: *mut tui::Frame, app: *App) {
     }
 }
 
-fn pixels(f: *mut tui::Frame, x: int, y: int, a: int, b: int) {
+fn pixels(f: *mut Frame, x: int, y: int, a: int, b: int) {
     if (a == 0) and (b == 0) then return
     if a == 0 {
-        tui::put(mut f, x, y, "▄", st = tui::style().fg(tui::hex(PALETTE[b])))
+        tui::put(mut f, x, y, "▄", st = style().fg(tui::hex(PALETTE[b])))
     } else if b == 0 {
-        tui::put(mut f, x, y, "▀", st = tui::style().fg(tui::hex(PALETTE[a])))
+        tui::put(mut f, x, y, "▀", st = style().fg(tui::hex(PALETTE[a])))
     } else {
-        tui::put(mut f, x, y, "▀", st = tui::style().fg(tui::hex(PALETTE[a])).bg(tui::hex(PALETTE[b])))
+        tui::put(mut f, x, y, "▀", st = style().fg(tui::hex(PALETTE[a])).bg(tui::hex(PALETTE[b])))
     }
 }
 
 // the old demo-scene plasma: sines of position and time, as hues
-fn plasma(f: *mut tui::Frame, w: int, h: int, t: f64) {
+fn plasma(f: *mut Frame, w: int, h: int, t: f64) {
     for row in 0..(h / 2) {
         for x in 0..w {
             let top = wave(f64(x), f64(row * 2), t)
             let low = wave(f64(x), f64((row * 2) + 1), t)
-            tui::put(
-                mut f,
-                x,
-                row,
-                "▀",
-                st = tui::style().fg(charm::hsv(top, 0.65, 0.9)).bg(charm::hsv(low, 0.65, 0.9)),
-            )
+            tui::put(mut f, x, row, "▀", st = style().fg(charm::hsv(top, 0.65, 0.9)).bg(charm::hsv(low, 0.65, 0.9)))
         }
     }
 }
@@ -158,19 +152,19 @@ fn wave(x: f64, y: f64, t: f64) -> f64 {
     return ((a + b + c) / 6.0) + (t * 0.03)
 }
 
-fn card(f: *mut tui::Frame, app: *App, t: f64) {
-    let r = tui::place(f.area, 40, 7)
+fn card(f: *mut Frame, app: *App, t: f64) {
+    let r = place(f.area, 40, 7)
     if (r.w < 20) or (r.h < 5) then return
-    tui::fill(mut f, r, tui::style().bg(tui::hex(0x161616)).fg(tui::RESET))
+    fill(mut f, r, style().bg(tui::hex(0x161616)).fg(RESET))
     // the border's color goes round with time
-    let inner = tui::block(
+    let inner = block(
         mut f,
         r,
         st     = charm::fg(charm::hsv(t * 0.1, 0.5, 1.0)).bg(tui::hex(0x161616)),
-        border = tui::Border.Rounded,
+        border = Border.Rounded,
     )
     let title = "pomarlang × std/tui"
-    let tx = inner.x + ((inner.w - tui::str_width(title)) / 2)
+    let tx = inner.x + ((inner.w - str_width(title)) / 2)
     // a gradient that slides back and forth
     let k = (sin(t * 1.5) + 1.0) / 2.0
     charm::gradient(
@@ -178,25 +172,25 @@ fn card(f: *mut tui::Frame, app: *App, t: f64) {
         tx,
         inner.y + 1,
         title,
-        tui::blend(charm::indigo(), charm::pink(), k),
-        tui::blend(charm::pink(), charm::yellow(), k),
+        blend(charm::indigo(), charm::pink(), k),
+        blend(charm::pink(), charm::yellow(), k),
         bold = true,
     )
     let what = if app.plasma then "plasma" else if app.lit then "fire" else "embers"
     let info = fmt(what, " · ", app.w, "×", app.h, " px · ", app.fps, " fps")
-    tui::text(
+    text(
         mut f,
-        tui::Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = 1),
+        Rect(x = inner.x, y = inner.y + 2, w = inner.w, h = 1),
         info,
         st    = charm::fg(charm::dim()),
-        align = tui::Align.Center,
+        align = Align.Center,
     )
     let help = "space fire · m effect · q quit"
-    tui::text(
+    text(
         mut f,
-        tui::Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1),
+        Rect(x = inner.x, y = inner.y + 4, w = inner.w, h = 1),
         help,
         st    = charm::fg(tui::hex(0x5C5C5C)),
-        align = tui::Align.Center,
+        align = Align.Center,
     )
 }

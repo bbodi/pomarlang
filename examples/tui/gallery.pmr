@@ -7,6 +7,8 @@ import "std/os"
 import "std/time"
 import "std/tui"
 
+use tui
+
 struct App {
     tab: int,
     // status
@@ -15,44 +17,44 @@ struct App {
     toast_at:   f64,
     toast_life: f64,
     // tree and files
-    nodes:   Array(tui::Node),
-    tree_st: tui::TreeState,
-    files:   tui::FileState,
+    nodes:   Array(Node),
+    tree_st: TreeState,
+    files:   FileState,
     picked:  String,
     // calendar
-    cal: tui::CalendarState,
+    cal: CalendarState,
     // bigtext
     wide: bool,
 }
 
-fn project() -> Array(tui::Node) {
+fn project() -> Array(Node) {
     return [
-        tui::Node(label = "pomarlang", depth = 0, open = true),
-        tui::Node(label = "std", depth = 1, open = true),
-        tui::Node(label = "tui.pmr", depth = 2, open = false),
-        tui::Node(label = "tui", depth = 2, open = true),
-        tui::Node(label = "bubbles.pmr", depth = 3, open = false),
-        tui::Node(label = "charts.pmr", depth = 3, open = false),
-        tui::Node(label = "tree.pmr", depth = 3, open = false),
-        tui::Node(label = "calendar.pmr", depth = 3, open = false),
-        tui::Node(label = "bigtext.pmr", depth = 3, open = false),
-        tui::Node(label = "os.pmr", depth = 2, open = false),
-        tui::Node(label = "examples", depth = 1, open = false),
-        tui::Node(label = "tui", depth = 2, open = false),
-        tui::Node(label = "gallery.pmr", depth = 3, open = false),
-        tui::Node(label = "glow.pmr", depth = 3, open = false),
-        tui::Node(label = "test", depth = 1, open = false),
-        tui::Node(label = "ok", depth = 2, open = false),
-        tui::Node(label = "tui_tree.pmr", depth = 3, open = false),
-        tui::Node(label = "doc", depth = 1, open = false),
-        tui::Node(label = "guide.md", depth = 2, open = false),
-        tui::Node(label = "Makefile", depth = 1, open = false),
-        tui::Node(label = "README.md", depth = 1, open = false),
+        Node(label = "pomarlang", depth = 0, open = true),
+        Node(label = "std", depth = 1, open = true),
+        Node(label = "tui.pmr", depth = 2, open = false),
+        Node(label = "tui", depth = 2, open = true),
+        Node(label = "bubbles.pmr", depth = 3, open = false),
+        Node(label = "charts.pmr", depth = 3, open = false),
+        Node(label = "tree.pmr", depth = 3, open = false),
+        Node(label = "calendar.pmr", depth = 3, open = false),
+        Node(label = "bigtext.pmr", depth = 3, open = false),
+        Node(label = "os.pmr", depth = 2, open = false),
+        Node(label = "examples", depth = 1, open = false),
+        Node(label = "tui", depth = 2, open = false),
+        Node(label = "gallery.pmr", depth = 3, open = false),
+        Node(label = "glow.pmr", depth = 3, open = false),
+        Node(label = "test", depth = 1, open = false),
+        Node(label = "ok", depth = 2, open = false),
+        Node(label = "tui_tree.pmr", depth = 3, open = false),
+        Node(label = "doc", depth = 1, open = false),
+        Node(label = "guide.md", depth = 2, open = false),
+        Node(label = "Makefile", depth = 1, open = false),
+        Node(label = "README.md", depth = 1, open = false),
     ]
 }
 
 fn main() {
-    let own term = tui::open() orelse e {
+    let own term = open() orelse e {
         eprintln("gallery: ", e.why)
         return
     }
@@ -64,41 +66,36 @@ fn main() {
         toast_at   = -100.0,
         toast_life = 2.0,
         nodes      = project(),
-        tree_st    = tui::tree_state(),
-        files      = tui::file_state(dir, ext = ".pmr"),
+        tree_st    = tree_state(),
+        files      = file_state(dir, ext = ".pmr"),
         picked     = String.with_cap(512),
-        cal        = tui::calendar_state(time::today()),
+        cal        = calendar_state(time::today()),
         wide       = false,
     )
     let start = os::now()
     loop {
         let mut quit = false
         arena {
-            let mut f = tui::frame(&mut term, wait = 1.0 / 20.0)
+            let mut f = frame(&mut term, wait = 1.0 / 20.0)
             let now = os::now()
             set quit = draw(&mut f, &mut app, now, now - start)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own term)
+    close(own term)
 }
 
 static TABS: Array(Str) = ["1 Status", "2 Charts", "3 Tree", "4 Files", "5 Calendar", "6 Big text"]
 
 // true to quit
-fn draw(f: *mut tui::Frame, app: *mut App, now: f64, t: f64) -> bool {
-    let rows = tui::rows(tui::inset(f.area, 1), [
-        tui::Size.Len(1),
-        tui::Size.Len(1),
-        tui::Size.Fill(1),
-        tui::Size.Len(1),
-    ])
-    tui::tabs(mut f, rows[0], TABS, &mut app.tab)
+fn draw(f: *mut Frame, app: *mut App, now: f64, t: f64) -> bool {
+    let rows = rows(inset(f.area, 1), [Size.Len(1), Size.Len(1), Size.Fill(1), Size.Len(1)])
+    tabs(mut f, rows[0], TABS, &mut app.tab)
     let title = "✨ std/tui"
     charm::gradient(
         mut f,
-        (rows[0].x + rows[0].w) - tui::str_width(title),
+        (rows[0].x + rows[0].w) - str_width(title),
         rows[0].y,
         title,
         charm::pink(),
@@ -106,8 +103,8 @@ fn draw(f: *mut tui::Frame, app: *mut App, now: f64, t: f64) -> bool {
         bold = true,
     )
     let page = rows[2]
-    let help = help_for(app.tab)
-    tui::help(mut f, rows[3], help, st = charm::fg(charm::faint()), key = charm::fg(charm::dim()))
+    let keys = help_for(app.tab)
+    help(mut f, rows[3], keys, st = charm::fg(charm::faint()), key = charm::fg(charm::dim()))
     // the page, then the program's own keys: widgets that took a key have marked it
     if app.tab == 0 {
         status_page(mut f, page, mut app, now, t)
@@ -122,19 +119,17 @@ fn draw(f: *mut tui::Frame, app: *mut App, now: f64, t: f64) -> bool {
     } else {
         big_page(mut f, page, mut app, t)
     }
-    tui::toast(
+    toast(
         mut f,
         page,
         app.toast_text.as_str(),
         now - app.toast_at,
         life = app.toast_life,
-        st   = tui::style().fg(charm::cream()).bg(charm::purple()).bold(),
+        st   = style().fg(charm::cream()).bg(charm::purple()).bold(),
     )
-    let digits = [tui::Key.Digit1, tui::Key.Digit2, tui::Key.Digit3, tui::Key.Digit4, tui::Key.Digit5, tui::Key.Digit6]
-    for i, k in digits { if tui::pressed(mut f, k) then set app.tab = i }
-    return tui::pressed(mut f, tui::Key.Q) or
-        tui::pressed(mut f, tui::Key.Esc) or
-        tui::pressed(mut f, tui::Key.C, ctrl = true)
+    let digits = [Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4, Key.Digit5, Key.Digit6]
+    for i, k in digits { if pressed(mut f, k) then set app.tab = i }
+    return pressed(mut f, Key.Q) or pressed(mut f, Key.Esc) or pressed(mut f, Key.C, ctrl = true)
 }
 
 fn help_for(tab: int) -> Array(Str) {
@@ -146,7 +141,7 @@ fn help_for(tab: int) -> Array(Str) {
     return ["w", "wide", "q", "quit"]
 }
 
-fn label(f: *mut tui::Frame, x: int, y: int, s: Str) -> int {
+fn label(f: *mut Frame, x: int, y: int, s: Str) -> int {
     return tui::put(mut f, x, y, s, st = charm::fg(charm::pink()).bold())
 }
 
@@ -154,31 +149,31 @@ fn label(f: *mut tui::Frame, x: int, y: int, s: Str) -> int {
 fn ease(x: f64) -> f64 { return if x < 0.5 then 4.0 * x * x * x else 1.0 - (pow((-2.0 * x) + 2.0, 3.0) / 2.0) }
 
 // shows text for life seconds from now
-fn toast(app: *mut App, text: Str, now: f64, life: f64) {
+fn notify(app: *mut App, text: Str, now: f64, life: f64) {
     (&mut app.toast_text).clear()
     (&mut app.toast_text).push_str(text.slice(0, min(text.len(), 100)))
     set app.toast_at = now
     set app.toast_life = life
 }
 
-fn status_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64, t: f64) {
+fn status_page(f: *mut Frame, r: Rect, app: *mut App, now: f64, t: f64) {
     // keys of this page
-    if tui::pressed(mut f, tui::Key.N) {
+    if pressed(mut f, Key.N) {
         set app.page = (app.page + 1) % 5
-        toast(mut app, fmt("Page ", app.page + 1), now, 2.0)
+        notify(mut app, fmt("Page ", app.page + 1), now, 2.0)
     }
-    if tui::pressed(mut f, tui::Key.P) {
+    if pressed(mut f, Key.P) {
         set app.page = ((app.page + 5) - 1) % 5
-        toast(mut app, fmt("Page ", app.page + 1), now, 2.0)
+        notify(mut app, fmt("Page ", app.page + 1), now, 2.0)
     }
-    if tui::pressed(mut f, tui::Key.T) then toast(mut app, "Saved 3 files", now, 3.0)
+    if pressed(mut f, Key.T) then notify(mut app, "Saved 3 files", now, 3.0)
     let mut y = r.y
     label(mut f, r.x, y, "Spinners")
     set y += 1
     let cell = max(r.w / 4, 16)
-    for i, kind in tui::SPINNERS {
+    for i, kind in SPINNERS {
         let x = r.x + ((i % 4) * cell)
-        tui::spinner(
+        spinner(
             mut f,
             x,
             y + (i / 4),
@@ -192,9 +187,9 @@ fn status_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64, t: f64
     set y += 1
     let phase = (t / 5.0) - floor(t / 5.0)
     let ratio = if phase < 0.8 then ease(phase / 0.8) else 1.0
-    tui::gauge(
+    gauge(
         mut f,
-        tui::Rect(x = r.x, y = y, w = min(r.w, 60), h = 1),
+        Rect(x = r.x, y = y, w = min(r.w, 60), h = 1),
         ratio,
         st = charm::fg(charm::indigo()),
         to = charm::pink(),
@@ -202,9 +197,9 @@ fn status_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64, t: f64
     set y += 2
     label(mut f, r.x, y, "Paginator")
     set y += 1
-    tui::paginator(
+    paginator(
         mut f,
-        tui::Rect(x = r.x, y = y, w = r.w, h = 1),
+        Rect(x = r.x, y = y, w = r.w, h = 1),
         app.page,
         5,
         st     = charm::fg(charm::faint()),
@@ -212,32 +207,32 @@ fn status_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64, t: f64
     )
 }
 
-fn charts_page(f: *mut tui::Frame, r: tui::Rect, t: f64) {
-    let rows = tui::rows(r, [tui::Size.Fill(1), tui::Size.Fill(1), tui::Size.Len(2)])
-    let top = tui::cols(rows[0], [tui::Size.Fill(1), tui::Size.Fill(1)], gap = 1)
+fn charts_page(f: *mut Frame, r: Rect, t: f64) {
+    let rows = rows(r, [Size.Fill(1), Size.Fill(1), Size.Len(2)])
+    let top = cols(rows[0], [Size.Fill(1), Size.Fill(1)], gap = 1)
     let edge = charm::fg(charm::faint())
     // bars
-    let inner = tui::block(mut f, top[0], title = " Bar chart ", st = edge, border = tui::Border.Rounded)
+    let inner = block(mut f, top[0], title = " Bar chart ", st = edge, border = Border.Rounded)
     let colors = [charm::pink(), charm::purple(), charm::indigo(), charm::mint(), charm::yellow(), charm::hot_pink()]
     let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
-    let mut bars = Array(tui::Bar).with_cap(6)
+    let mut bars = Array(Bar).with_cap(6)
     for i in 0..6 {
         let v = 5.0 + (4.0 * sin((t * 0.8) + f64(i)))
-        push(&mut bars, tui::Bar(label = days[i], value = v, st = charm::fg(colors[i])))
+        push(&mut bars, Bar(label = days[i], value = v, st = charm::fg(colors[i])))
     }
-    tui::bar_chart(mut f, inner, bars, bar_w = max((inner.w - 6) / 6, 3), max_value = 10.0)
+    bar_chart(mut f, inner, bars, bar_w = max((inner.w - 6) / 6, 3), max_value = 10.0)
     // the braille canvas
-    let box = tui::block(mut f, top[1], title = " Canvas ", st = edge, border = tui::Border.Rounded)
+    let box = block(mut f, top[1], title = " Canvas ", st = edge, border = Border.Rounded)
     if (box.w > 0) and (box.h > 0) {
-        let mut c = tui::canvas(box.w, box.h)
+        let mut c = canvas(box.w, box.h)
         let cx = c.dots_w / 2
         let cy = c.dots_h / 2
         let rad = (min(cx, cy) * 9) / 10
-        tui::plot_circle(&mut c, cx, cy, rad, st = charm::fg(charm::purple()))
-        tui::plot_circle(&mut c, cx, cy, rad / 2, st = charm::fg(charm::indigo()))
-        tui::plot_rect(&mut c, cx - rad, cy - rad, rad * 2, rad * 2, st = charm::fg(charm::faint()))
+        plot_circle(&mut c, cx, cy, rad, st = charm::fg(charm::purple()))
+        plot_circle(&mut c, cx, cy, rad / 2, st = charm::fg(charm::indigo()))
+        plot_rect(&mut c, cx - rad, cy - rad, rad * 2, rad * 2, st = charm::fg(charm::faint()))
         let a = t * 1.5
-        tui::plot_line(
+        plot_line(
             &mut c,
             cx,
             cy,
@@ -245,7 +240,7 @@ fn charts_page(f: *mut tui::Frame, r: tui::Rect, t: f64) {
             cy + int(f64(rad) * sin(a)),
             st = charm::fg(charm::pink()),
         )
-        tui::plot_line(
+        plot_line(
             &mut c,
             cx,
             cy,
@@ -253,45 +248,45 @@ fn charts_page(f: *mut tui::Frame, r: tui::Rect, t: f64) {
             cy + int(f64(rad) * sin(a + 2.1)),
             st = charm::fg(charm::mint()),
         )
-        tui::draw_canvas(mut f, box, &c)
+        draw_canvas(mut f, box, &c)
     }
     // line and scatter
-    let plot = tui::block(mut f, rows[1], title = " Line chart ", st = edge, border = tui::Border.Rounded)
-    let mut s1 = Array(tui::Point).with_cap(80)
-    let mut s2 = Array(tui::Point).with_cap(80)
-    let mut s3 = Array(tui::Point).with_cap(16)
+    let plot = block(mut f, rows[1], title = " Line chart ", st = edge, border = Border.Rounded)
+    let mut s1 = Array(Point).with_cap(80)
+    let mut s2 = Array(Point).with_cap(80)
+    let mut s3 = Array(Point).with_cap(16)
     for i in 0..80 {
         let x = f64(i) * 0.08
-        push(&mut s1, tui::Point(x = x, y = sin(x + t)))
-        push(&mut s2, tui::Point(x = x, y = 0.6 * cos((x * 1.5) - t)))
+        push(&mut s1, Point(x = x, y = sin(x + t)))
+        push(&mut s2, Point(x = x, y = 0.6 * cos((x * 1.5) - t)))
     }
-    for i in 0..16 { push(&mut s3, tui::Point(x = f64(i) * 0.4, y = sin((f64(i) * 0.4) + t) + 0.2)) }
+    for i in 0..16 { push(&mut s3, Point(x = f64(i) * 0.4, y = sin((f64(i) * 0.4) + t) + 0.2)) }
     let data = [
-        tui::Dataset(name = "sin", points = s1, st = charm::fg(charm::pink()), kind = tui::ChartKind.Line),
-        tui::Dataset(name = "cos", points = s2, st = charm::fg(charm::mint()), kind = tui::ChartKind.Line),
-        tui::Dataset(name = "samples", points = s3, st = charm::fg(charm::yellow()), kind = tui::ChartKind.Scatter),
+        Dataset(name = "sin", points = s1, st = charm::fg(charm::pink()), kind = ChartKind.Line),
+        Dataset(name = "cos", points = s2, st = charm::fg(charm::mint()), kind = ChartKind.Line),
+        Dataset(name = "samples", points = s3, st = charm::fg(charm::yellow()), kind = ChartKind.Scatter),
     ]
-    let mut xa = tui::axis(0.0, 6.4)
+    let mut xa = axis(0.0, 6.4)
     set xa.title = "x"
     set xa.labels = ["0", "1.6", "3.2", "4.8", "6.4"]
-    let mut ya = tui::axis(-1.0, 1.0)
+    let mut ya = axis(-1.0, 1.0)
     set ya.title = "amplitude"
     set ya.labels = ["-1", "0", "1"]
-    tui::line_chart(mut f, plot, data, &xa, &ya, st = charm::fg(charm::text()))
+    line_chart(mut f, plot, data, &xa, &ya, st = charm::fg(charm::text()))
     // gauges
     let cpu = 0.5 + (0.4 * sin(t * 0.7))
     let mem = 0.3 + (0.25 * sin((t * 0.3) + 1.0))
-    tui::line_gauge(
+    line_gauge(
         mut f,
-        tui::Rect(x = rows[2].x, y = rows[2].y, w = rows[2].w, h = 1),
+        Rect(x = rows[2].x, y = rows[2].y, w = rows[2].w, h = 1),
         cpu,
         label    = fmt("cpu ", int(cpu * 100.0), "%  "),
         st       = charm::fg(charm::pink()),
         unfilled = charm::fg(charm::faint()),
     )
-    tui::line_gauge(
+    line_gauge(
         mut f,
-        tui::Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1),
+        Rect(x = rows[2].x, y = rows[2].y + 1, w = rows[2].w, h = 1),
         mem,
         label    = fmt("mem ", int(mem * 100.0), "%  "),
         st       = charm::fg(charm::mint()),
@@ -299,24 +294,18 @@ fn charts_page(f: *mut tui::Frame, r: tui::Rect, t: f64) {
     )
 }
 
-fn tree_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
-    let cols = tui::cols(r, [tui::Size.Fill(1), tui::Size.Fill(1)], gap = 1)
-    let focus = tui::next_focused(f, cols[0])
-    let inner = tui::block(
+fn tree_page(f: *mut Frame, r: Rect, app: *mut App) {
+    let cols = cols(r, [Size.Fill(1), Size.Fill(1)], gap = 1)
+    let focus = next_focused(f, cols[0])
+    let inner = block(
         mut f,
         cols[0],
         title  = " Project ",
         st     = charm::fg(if focus then charm::pink() else charm::faint()),
-        border = tui::Border.Rounded,
+        border = Border.Rounded,
     )
-    tui::tree(mut f, inner, &mut app.nodes, &mut app.tree_st)
-    let box = tui::block(
-        mut f,
-        cols[1],
-        title  = " Selected ",
-        st     = charm::fg(charm::faint()),
-        border = tui::Border.Rounded,
-    )
+    tree(mut f, inner, &mut app.nodes, &mut app.tree_st)
+    let box = block(mut f, cols[1], title = " Selected ", st = charm::fg(charm::faint()), border = Border.Rounded)
     let i = app.tree_st.sel
     let n = app.nodes[i]
     // the path: this node's name after those of its parents
@@ -330,7 +319,7 @@ fn tree_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
         }
         set k -= 1
     }
-    tui::text(
+    text(
         mut f,
         box,
         fmt(
@@ -347,63 +336,51 @@ fn tree_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
     )
 }
 
-fn files_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
-    let cols = tui::cols(r, [tui::Size.Fill(1), tui::Size.Fill(1)], gap = 1)
-    let focus = tui::next_focused(f, cols[0])
-    let inner = tui::block(
+fn files_page(f: *mut Frame, r: Rect, app: *mut App) {
+    let cols = cols(r, [Size.Fill(1), Size.Fill(1)], gap = 1)
+    let focus = next_focused(f, cols[0])
+    let inner = block(
         mut f,
         cols[0],
         title  = " .pmr files ",
         st     = charm::fg(if focus then charm::pink() else charm::faint()),
-        border = tui::Border.Rounded,
+        border = Border.Rounded,
     )
-    if let p = tui::file_picker(mut f, inner, &mut app.files) {
+    if let p = file_picker(mut f, inner, &mut app.files) {
         (&mut app.picked).clear()
         (&mut app.picked).push_str(utf8_cut(p))
     }
-    let box = tui::block(
-        mut f,
-        cols[1],
-        title  = " Picked ",
-        st     = charm::fg(charm::faint()),
-        border = tui::Border.Rounded,
-    )
+    let box = block(mut f, cols[1], title = " Picked ", st = charm::fg(charm::faint()), border = Border.Rounded)
     if app.picked.len() == 0 {
-        tui::text(mut f, box, "Pick a file with enter.", st = charm::fg(charm::dim()))
+        text(mut f, box, "Pick a file with enter.", st = charm::fg(charm::dim()))
     } else {
-        tui::text(mut f, box, app.picked.as_str(), st = charm::fg(charm::mint()), wrap = true)
+        text(mut f, box, app.picked.as_str(), st = charm::fg(charm::mint()), wrap = true)
     }
 }
 
 // what fits in the picked path's buffer
 fn utf8_cut(s: Str) -> Str { return if len(s) > 500 then s.slice(0, 500) else s }
 
-fn calendar_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64) {
-    let cols = tui::cols(r, [tui::Size.Len(30), tui::Size.Fill(1)], gap = 1)
-    let focus = tui::next_focused(f, cols[0])
-    let inner = tui::block(
+fn calendar_page(f: *mut Frame, r: Rect, app: *mut App, now: f64) {
+    let cols = cols(r, [Size.Len(30), Size.Fill(1)], gap = 1)
+    let focus = next_focused(f, cols[0])
+    let inner = block(
         mut f,
         cols[0],
         title  = " Calendar ",
         st     = charm::fg(if focus then charm::pink() else charm::faint()),
-        border = tui::Border.Rounded,
+        border = Border.Rounded,
     )
     let today = time::today()
-    if tui::calendar(mut f, inner, &mut app.cal, today, st = charm::fg(charm::pink())) {
-        toast(mut app, fmt("Picked ", app.cal.sel.day, " ", month_name(app.cal.sel.month)), now, 2.0)
+    if calendar(mut f, inner, &mut app.cal, today, st = charm::fg(charm::pink())) {
+        notify(mut app, fmt("Picked ", app.cal.sel.day, " ", month_name(app.cal.sel.month)), now, 2.0)
     }
     let names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
     let sel = app.cal.sel
-    let box = tui::block(
-        mut f,
-        cols[1],
-        title  = " Selected ",
-        st     = charm::fg(charm::faint()),
-        border = tui::Border.Rounded,
-    )
+    let box = block(mut f, cols[1], title = " Selected ", st = charm::fg(charm::faint()), border = Border.Rounded)
     let gap = time::days_between(today, sel)
     let rel = if gap == 0 then "today" else if gap > 0 then fmt("in ", gap, " days") else fmt(0 - gap, " days ago")
-    tui::text(
+    text(
         mut f,
         box,
         fmt(names[time::weekday(sel)], "\n", month_name(sel.month), " ", sel.day, ", ", sel.year, "\n\n", rel),
@@ -411,37 +388,37 @@ fn calendar_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, now: f64) {
     )
 }
 
-fn big_page(f: *mut tui::Frame, r: tui::Rect, app: *mut App, t: f64) {
-    if tui::pressed(mut f, tui::Key.W) then set app.wide = not app.wide
+fn big_page(f: *mut Frame, r: Rect, app: *mut App, t: f64) {
+    if pressed(mut f, Key.W) then set app.wide = not app.wide
     let scale = if app.wide then 2 else 1
-    tui::big_text(
+    big_text(
         mut f,
-        tui::Rect(x = r.x, y = r.y + 1, w = r.w, h = 4),
+        Rect(x = r.x, y = r.y + 1, w = r.w, h = 4),
         "pomar",
         st    = charm::fg(charm::pink()),
         to    = charm::indigo(),
         scale = scale,
-        align = tui::Align.Center,
+        align = Align.Center,
     )
     // the local time of day
     let secs = ((time::unix_nanos() / 1000000000) + time::utc_offset()) % 86400
     let clock = fmt(two(secs / 3600), ":", two((secs % 3600) / 60), ":", two(secs % 60))
-    tui::big_text(
+    big_text(
         mut f,
-        tui::Rect(x = r.x, y = r.y + 7, w = r.w, h = 4),
+        Rect(x = r.x, y = r.y + 7, w = r.w, h = 4),
         clock,
         st    = charm::fg(charm::mint()),
         to    = charm::yellow(),
         scale = scale,
-        align = tui::Align.Center,
+        align = Align.Center,
     )
-    tui::big_text(
+    big_text(
         mut f,
-        tui::Rect(x = r.x, y = r.y + 13, w = r.w, h = 4),
+        Rect(x = r.x, y = r.y + 13, w = r.w, h = 4),
         "A-Z 0-9 !?",
         st    = charm::fg(charm::hsv(t * 0.1, 0.55, 1.0)),
         scale = scale,
-        align = tui::Align.Center,
+        align = Align.Center,
     )
 }
 

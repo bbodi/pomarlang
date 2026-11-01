@@ -8,6 +8,8 @@ import "std/rand"
 import "std/strings"
 import "std/tui"
 
+use tui
+
 struct Item { title: Str, desc: Str }
 
 static POOL: Array(Item) = [
@@ -64,7 +66,7 @@ struct App {
 static NOTE_SECS = 2.5
 
 fn main() {
-    let own t = tui::open() orelse e {
+    let own t = open() orelse e {
         eprintln("groceries: ", e.why)
         return
     }
@@ -83,13 +85,13 @@ fn main() {
             // only a fading note needs frames without events
             let mut fading = false
             if let n = app.note { set fading = (os::now() - n.at) < NOTE_SECS }
-            let mut f = tui::frame(&mut t, wait = if fading then 0.05 else -1.0)
+            let mut f = frame(&mut t, wait = if fading then 0.05 else -1.0)
             set quit = draw(&mut f, &mut app)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own t)
+    close(own t)
 }
 
 fn matches(it: Item, filter: Str) -> bool {
@@ -97,8 +99,8 @@ fn matches(it: Item, filter: Str) -> bool {
 }
 
 // true to quit
-fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
-    let area = tui::inset(f.area, 1)
+fn draw(f: *mut Frame, app: *mut App) -> bool {
+    let area = inset(f.area, 1)
     let filter = app.filter.as_str()
     // the items the filter lets through, as indexes into items
     let mut shown = Array(int).with_cap(len(app.items))
@@ -106,24 +108,20 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
     let mut n = len(shown)
     let per_page = max((area.h - 6) / 3, 1)
     // before the branch, so the filter line shows in this frame
-    if (not app.typing) and tui::pressed(mut f, tui::Key.Slash) then set app.typing = true
+    if (not app.typing) and pressed(mut f, Key.Slash) then set app.typing = true
     if app.typing {
-        let r = tui::Rect(x = area.x, y = area.y, w = area.w, h = 1)
+        let r = Rect(x = area.x, y = area.y, w = area.w, h = 1)
         let x = tui::put(mut f, r.x, r.y, "Filter: ", st = charm::fg(charm::pink()))
-        if tui::input(
-            mut f,
-            tui::Rect(x = x, y = r.y, w = min(r.w - 8, 30), h = 1),
-            &mut app.filter,
-        ) then set app.typing = false
-        if tui::pressed(mut f, tui::Key.Esc) {
+        if input(mut f, Rect(x = x, y = r.y, w = min(r.w - 8, 30), h = 1), &mut app.filter) then set app.typing = false
+        if pressed(mut f, Key.Esc) {
             set app.typing = false
             (&mut app.filter).clear()
         }
         // the header above was drawn for typing
-        if not app.typing then tui::again(mut f)
+        if not app.typing then again(mut f)
         set app.sel = 0
     } else {
-        if tui::pressed(mut f, tui::Key.Esc) then (&mut app.filter).clear()
+        if pressed(mut f, Key.Esc) then (&mut app.filter).clear()
         let x = charm::badge(mut f, area.x, area.y, "Groceries", charm::cream(), charm::mint())
         if app.filter.len() > 0 then tui::put(
             mut f,
@@ -132,35 +130,33 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
             fmt("“", app.filter.as_str(), "”"),
             st = charm::fg(charm::dim()),
         )
-        if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set app.sel -= 1
-        if tui::pressed(mut f, tui::Key.Down) or tui::pressed(mut f, tui::Key.J) then set app.sel += 1
-        if tui::pressed(mut f, tui::Key.Right) or
-            tui::pressed(mut f, tui::Key.L) or
-            tui::pressed(mut f, tui::Key.PageDown) then set app.sel += per_page
-        if tui::pressed(mut f, tui::Key.Left) or
-            tui::pressed(mut f, tui::Key.H) or
-            tui::pressed(mut f, tui::Key.PageUp) then set app.sel -= per_page
-        if tui::pressed(mut f, tui::Key.Home) or tui::pressed(mut f, tui::Key.G) then set app.sel = 0
-        if tui::pressed(mut f, tui::Key.End) or tui::pressed(mut f, tui::Key.G, shift = true) then set app.sel = n - 1
+        if pressed(mut f, Key.Up) or pressed(mut f, Key.K) then set app.sel -= 1
+        if pressed(mut f, Key.Down) or pressed(mut f, Key.J) then set app.sel += 1
+        if pressed(mut f, Key.Right) or
+            pressed(mut f, Key.L) or
+            pressed(mut f, Key.PageDown) then set app.sel += per_page
+        if pressed(mut f, Key.Left) or pressed(mut f, Key.H) or pressed(mut f, Key.PageUp) then set app.sel -= per_page
+        if pressed(mut f, Key.Home) or pressed(mut f, Key.G) then set app.sel = 0
+        if pressed(mut f, Key.End) or pressed(mut f, Key.G, shift = true) then set app.sel = n - 1
         set app.sel = clamp(app.sel, 0, max(n - 1, 0))
-        if tui::pressed(mut f, tui::Key.A) {
+        if pressed(mut f, Key.A) {
             let it = POOL[rand::intn(&mut app.rng, len(POOL))]
             insert_at(&mut app.items, 0, it)
             set app.sel = 0
             (&mut app.filter).clear()
             say(mut app, fmt("Added ", it.title), charm::green())
         }
-        if (n > 0) and (tui::pressed(mut f, tui::Key.X) or tui::pressed(mut f, tui::Key.Delete)) {
+        if (n > 0) and (pressed(mut f, Key.X) or pressed(mut f, Key.Delete)) {
             let it = remove_at(&mut app.items, shown[app.sel])
             say(mut app, fmt("Deleted ", it.title), charm::red())
             if app.sel >= (n - 1) then set app.sel = max(n - 2, 0)
         }
-        if (n > 0) and tui::pressed(mut f, tui::Key.Enter) then say(
+        if (n > 0) and pressed(mut f, Key.Enter) then say(
             mut app,
             fmt("You chose ", app.items[shown[app.sel]].title),
             charm::pink(),
         )
-        if tui::pressed(mut f, tui::Key.Q) or tui::pressed(mut f, tui::Key.C, ctrl = true) then return true
+        if pressed(mut f, Key.Q) or pressed(mut f, Key.C, ctrl = true) then return true
     }
     // the shown set may have changed above: count again
     set shown = Array(int).with_cap(len(app.items))
@@ -174,7 +170,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
         let age = os::now() - note.at
         if age < NOTE_SECS {
             let k = max(age - (NOTE_SECS - 1.0), 0.0)
-            tui::put(mut f, area.x, sy, note.text, st = charm::fg(tui::blend(note.color, tui::hex(0x1A1A1A), k)))
+            tui::put(mut f, area.x, sy, note.text, st = charm::fg(blend(note.color, tui::hex(0x1A1A1A), k)))
             set noted = true
         }
     }
@@ -194,8 +190,8 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
         if idx >= n then break
         let y = area.y + 4 + (k * 3)
         let it = app.items[shown[idx]]
-        let row = tui::Rect(x = area.x, y = y, w = area.w, h = 2)
-        if tui::clicked(mut f, row) then set app.sel = idx
+        let row = Rect(x = area.x, y = y, w = area.w, h = 2)
+        if clicked(mut f, row) then set app.sel = idx
         if idx == app.sel {
             tui::put(mut f, area.x, y, "│", st = charm::fg(charm::orchid()))
             tui::put(mut f, area.x, y + 1, "│", st = charm::fg(charm::orchid()))
@@ -221,7 +217,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
 }
 
 // a title with what the filter matched underlined
-fn title(f: *mut tui::Frame, x: int, y: int, s: Str, filter: Str, color: u32) {
+fn title(f: *mut Frame, x: int, y: int, s: Str, filter: Str, color: u32) {
     let st = charm::fg(color)
     if filter.len() > 0 {
         if let at = strings::to_lower(s).find(strings::to_lower(filter)) {

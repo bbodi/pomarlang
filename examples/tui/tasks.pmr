@@ -4,11 +4,13 @@
 import "std/rand"
 import "std/tui"
 
+use tui
+
 struct Task { title: Str, done: bool }
 
 struct App {
     tasks: Array(Task),
-    list:  tui::ListState,
+    list:  ListState,
     entry: String,
     page:  int,
     load:  Array(f64),
@@ -16,13 +18,13 @@ struct App {
 }
 
 fn main() {
-    let own t = tui::open() orelse e {
+    let own t = open() orelse e {
         eprintln("tui: ", e.why)
         return
     }
     let mut app = App(
         tasks = Array(Task).with_cap(64),
-        list  = tui::ListState(sel = 0, top = 0),
+        list  = ListState(sel = 0, top = 0),
         entry = String.with_cap(60),
         page  = 0,
         load  = Array(f64).with_cap(200),
@@ -35,17 +37,17 @@ fn main() {
         let mut quit = false
         arena {
             // a tick every 0.2 s keeps the chart moving
-            let mut f = tui::frame(&mut t, wait = 0.2)
+            let mut f = frame(&mut t, wait = 0.2)
             if not has_event(&f) then tick(&mut app)
             set quit = draw(&mut f, &mut app)
-            tui::show(&mut f)
+            show(&mut f)
         }
         if quit then break
     }
-    tui::close(own t)
+    close(own t)
 }
 
-fn has_event(f: *tui::Frame) -> bool {
+fn has_event(f: *Frame) -> bool {
     let e = f.event orelse return false
     return true
 }
@@ -57,43 +59,43 @@ fn tick(app: *mut App) {
 }
 
 // true to quit
-fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
-    let r = tui::rows(f.area, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(3), tui::Size.Len(1)])
-    tui::tabs(mut f, r[0], ["Tasks", "Load"], &mut app.page)
+fn draw(f: *mut Frame, app: *mut App) -> bool {
+    let r = rows(f.area, [Size.Len(1), Size.Fill(1), Size.Len(3), Size.Len(1)])
+    tabs(mut f, r[0], ["Tasks", "Load"], &mut app.page)
     if app.page == 0 {
         draw_tasks(mut f, r[1], mut app)
     } else {
-        let inner = tui::block(mut f, r[1], title = "load", border = tui::Border.Rounded)
-        tui::sparkline(mut f, inner, app.load, max_value = 1.0, st = tui::style().fg(tui::CYAN))
+        let inner = block(mut f, r[1], title = "load", border = Border.Rounded)
+        sparkline(mut f, inner, app.load, max_value = 1.0, st = style().fg(CYAN))
     }
     let done = count_done(app.tasks)
     let ratio = if len(app.tasks) == 0 then 0.0 else f64(done) / f64(len(app.tasks))
-    let bar = tui::block(mut f, r[2], title = "done")
-    tui::gauge(mut f, bar, ratio, label = fmt(done, " of ", len(app.tasks)))
+    let bar = block(mut f, r[2], title = "done")
+    gauge(mut f, bar, ratio, label = fmt(done, " of ", len(app.tasks)))
     let help = "tab focus · ↑↓ move · enter done or add · q quit"
-    tui::text(mut f, r[3], help, st = tui::style().dim())
-    return tui::pressed(mut f, tui::Key.C, ctrl = true) or tui::pressed(mut f, tui::Key.Q)
+    text(mut f, r[3], help, st = style().dim())
+    return pressed(mut f, Key.C, ctrl = true) or pressed(mut f, Key.Q)
 }
 
-fn draw_tasks(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
-    let c = tui::cols(r, [tui::Size.Percent(60), tui::Size.Fill(1)])
-    let left = tui::rows(tui::block(mut f, c[0], title = "tasks"), [tui::Size.Fill(1), tui::Size.Len(1)])
+fn draw_tasks(f: *mut Frame, r: Rect, app: *mut App) {
+    let c = cols(r, [Size.Percent(60), Size.Fill(1)])
+    let left = rows(block(mut f, c[0], title = "tasks"), [Size.Fill(1), Size.Len(1)])
     let mut names = Array(Str).with_cap(len(app.tasks))
     for task in app.tasks { push(&mut names, fmt(if task.done then "✔" else "·", " ", task.title)) }
-    if tui::list(mut f, left[0], names, &mut app.list) then toggle(mut app)
-    if tui::input(mut f, left[1], &mut app.entry, hint = "a new task, then enter") {
+    if list(mut f, left[0], names, &mut app.list) then toggle(mut app)
+    if input(mut f, left[1], &mut app.entry, hint = "a new task, then enter") {
         if len(app.entry) > 0 {
             push(&mut app.tasks, Task(title = copy(app.entry.as_str()), done = false))
             (&mut app.entry).clear()
         }
     }
-    let info = tui::block(mut f, c[1], title = "about")
+    let info = block(mut f, c[1], title = "about")
     let mut lines = "No task."
     if len(app.tasks) > 0 {
         let task = app.tasks[app.list.sel]
         set lines = fmt(task.title, "\n\n", if task.done then "done" else "to do")
     }
-    tui::text(mut f, info, lines, wrap = true)
+    text(mut f, info, lines, wrap = true)
 }
 
 fn toggle(app: *mut App) {
