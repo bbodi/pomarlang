@@ -1,0 +1,73 @@
+// std/json speed: parse into a Value and encode it back, per file; then canada.json decoded into
+// structs. One line per measurement: file, what, the best of RUNS rounds in microseconds.
+// bench/json/run.sh downloads the files and runs this.
+import "std/os"
+import "std/json"
+import "std/time"
+
+static RUNS = 20
+
+struct Geometry { kind: Str, coordinates: Array(Array(Array(f64))) }
+struct Feature { kind: Str, name: Str, geometry: Geometry }
+struct Collection { kind: Str, features: Array(Feature) }
+
+pub fn op_from_json(out: *mut Geometry, v: *json::Value) -> Nothing or json::Mismatch {
+    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
+    json::read(v, "coordinates", &mut out.coordinates) orelse e { return err(e) }
+    return ok()
+}
+
+pub fn op_from_json(out: *mut Feature, v: *json::Value) -> Nothing or json::Mismatch {
+    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
+    let props = v.get("properties") orelse json::Value.Null
+    json::read(&props, "name", &mut out.name) orelse e { return err(e) }
+    json::read(v, "geometry", &mut out.geometry) orelse e { return err(e) }
+    return ok()
+}
+
+pub fn op_from_json(out: *mut Collection, v: *json::Value) -> Nothing or json::Mismatch {
+    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
+    json::read(v, "features", &mut out.features) orelse e { return err(e) }
+    return ok()
+}
+
+fn read_text(path: Str) -> Str {
+    let data = os::read_file(path) orelse e { panic("cannot read {}", path) }
+    return Str.from_bytes(data)
+}
+
+fn main() {
+    let dir = os::args()[0]
+    for name in ["twitter", "citm_catalog", "canada"] {
+        let text = read_text(fmt("{}/{}.json", dir, name))
+        let mut best_parse = 1 << 62
+        let mut best_encode = 1 << 62
+        for _ in 0..RUNS {
+            arena {
+                let t0 = time::now()
+                let v = json::parse(text) orelse e { panic("{}: {} at {}", name, e.why, e.at) }
+                let p = time::nanos(time::elapsed(t0))
+                let t1 = time::now()
+                let s = json::encode(v)
+                let en = time::nanos(time::elapsed(t1))
+                if s.len() == 0 then panic("empty output")
+                if p < best_parse then set best_parse = p
+                if en < best_encode then set best_encode = en
+            }
+        }
+        println("{} parse {}", name, best_parse / 1000)
+        println("{} encode {}", name, best_encode / 1000)
+    }
+    let text = read_text(fmt("{}/canada.json", dir))
+    let mut best = 1 << 62
+    for _ in 0..RUNS {
+        arena {
+            let t0 = time::now()
+            let c = json::decode[Collection](text) orelse e { panic("decode canada") }
+            let d = time::nanos(time::elapsed(t0))
+            if c.features.len() == 0 then panic("no features")
+            if d < best then set best = d
+        }
+    }
+    println("canada typed_decode {}", best / 1000)
+}
