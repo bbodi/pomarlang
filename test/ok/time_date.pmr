@@ -1,0 +1,69 @@
+// std/time dates: weekdays, month lengths, leap years, adding days and months, seconds since 1970 to a date
+import "std/time"
+
+fn text(d: time::Date) -> Str { return fmt(d.year, "-", d.month, "-", d.day) }
+
+fn main() {
+    // a date, its day number counted from 1970-01-01 (seconds are days * 86400), and its weekday (0 is Sunday)
+    let known = [
+        time::date(1970, 1, 1),
+        time::date(1900, 1, 1),
+        time::date(2000, 2, 29),
+        time::date(2024, 2, 29),
+        time::date(2026, 11, 1),
+        time::date(1969, 12, 31),
+        time::date(1, 1, 1),
+    ]
+    let days = [0, -25567, 11016, 19782, 20758, -1, -719162]
+    for i, d in known {
+        let back = time::from_unix(days[i] * 86400)
+        println(text(d), " day ", days[i], " weekday ", time::weekday(d), " same as day: ", back == d)
+    }
+    // every day from 1901 to 2079 leads to the next one: the date after it, and the weekday after that
+    let mut bad = 0
+    for n in -25000..40000 {
+        let d = time::from_unix(n * 86400)
+        let next = time::from_unix((n + 1) * 86400)
+        if time::add_days(d, 1) != next then set bad += 1
+        if time::weekday(next) != ((time::weekday(d) + 1) % 7) then set bad += 1
+        if time::add_days(next, -1) != d then set bad += 1
+    }
+    println("day by day failures: ", bad)
+    println("leap: ", time::is_leap(1900), " ", time::is_leap(2000), " ", time::is_leap(2024), " ", time::is_leap(2026))
+    println(
+        "days: ",
+        time::days_in_month(2024, 2),
+        " ",
+        time::days_in_month(2026, 2),
+        " ",
+        time::days_in_month(2026, 4),
+        " ",
+        time::days_in_month(2026, 12),
+    )
+    println("jan 31 + 1 month: ", text(time::add_months(time::date(2026, 1, 31), 1)))
+    println("jan 31 + 1 month, leap: ", text(time::add_months(time::date(2024, 1, 31), 1)))
+    println("jan 15 - 2 months: ", text(time::add_months(time::date(2026, 1, 15), -2)))
+    println("dec 15 + 14 months: ", text(time::add_months(time::date(2026, 12, 15), 14)))
+    println(
+        "days between: ",
+        time::days_between(time::date(2026, 11, 1), time::date(2026, 12, 25)),
+        " ",
+        time::days_between(time::date(2024, 3, 1), time::date(2024, 2, 1)),
+        " ",
+        time::days_between(time::date(2000, 1, 1), time::date(2000, 1, 1)),
+    )
+    println("mar 1 - 1 day: ", text(time::add_days(time::date(2024, 3, 1), -1)))
+    println(
+        "unix 0: ",
+        text(time::from_unix(0)),
+        ", -1: ",
+        text(time::from_unix(-1)),
+        ", 1.8e9: ",
+        text(time::from_unix(1800000000)),
+    )
+    let t = time::today()
+    println(
+        "today is a real date: ",
+        (t.year > 2000) and (t.month >= 1) and (t.month <= 12) and (t.day >= 1) and (t.day <= 31),
+    )
+}

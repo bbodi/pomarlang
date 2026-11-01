@@ -2,7 +2,8 @@
 // An Instant is a point on the clock, a Duration a length of time; both hold whole nanoseconds, so the
 // difference of two Instants loses nothing, and a Duration prints itself in the unit that fits. The clock
 // is the one os::now reads (seconds, as an f64): use that for a plain number, this for arithmetic and output.
-// unix_nanos and utc_offset are the wall clock and the time zone, for dates and log lines.
+// unix_nanos and utc_offset are the wall clock and the time zone, for dates and log lines; a Date is a calendar day
+// (proleptic Gregorian, no time zone) that today() reads from them.
 //
 //     let start = time::now()
 //     work()
@@ -121,4 +122,75 @@ fn scaled(out: *mut String, n: int, scale: int, unit: Str) {
         push_str(mut out, s)
     }
     push_str(mut out, unit)
+}
+
+// ---- dates ----
+
+// A calendar day: month 1 to 12, day 1 to 31. Compare two with ==.
+pub struct Date { pub year: int, pub month: int, pub day: int }
+
+pub fn date(year: int, month: int, day: int) -> Date { return Date(year = year, month = month, day = day) }
+
+pub fn op_eq(a: Date, b: Date) -> bool { return (a.year == b.year) and (a.month == b.month) and (a.day == b.day) }
+
+// Today's date by the local clock.
+pub fn today() -> Date { return from_unix((unix_nanos() / 1000000000) + utc_offset()) }
+
+// The date n seconds after 1970-01-01 UTC.
+pub fn from_unix(secs: int) -> Date {
+    let days = (if secs >= 0 then secs else secs - 86399) / 86400
+    return from_days(days)
+}
+
+// Is year a leap year?
+pub fn is_leap(year: int) -> bool { return ((year % 4) == 0) and (((year % 100) != 0) or ((year % 400) == 0)) }
+
+// How many days month (1 to 12) of year has.
+pub fn days_in_month(year: int, month: int) -> int {
+    if month == 2 then return if is_leap(year) then 29 else 28
+    return if (month == 4) or (month == 6) or (month == 9) or (month == 11) then 30 else 31
+}
+
+// The day of the week: 0 is Sunday, 6 Saturday.
+pub fn weekday(d: Date) -> int {
+    let w = (to_days(d) + 4) % 7
+    return if w < 0 then w + 7 else w
+}
+
+// d moved n days (negative: back).
+pub fn add_days(d: Date, n: int) -> Date { return from_days(to_days(d) + n) }
+
+// How many days from a to b: negative when b is earlier.
+pub fn days_between(a: Date, b: Date) -> int { return to_days(b) - to_days(a) }
+
+// d moved n months, the day cut to the new month's length: Jan 31 plus one month is Feb 28 or 29.
+pub fn add_months(d: Date, n: int) -> Date {
+    let m = (d.year * 12) + (d.month - 1) + n
+    let year = (if m >= 0 then m else m - 11) / 12
+    let month = (m - (year * 12)) + 1
+    return Date(year = year, month = month, day = min(d.day, days_in_month(year, month)))
+}
+
+// days since 1970-01-01 (negative before it), for any date
+fn to_days(d: Date) -> int {
+    let y = if d.month <= 2 then d.year - 1 else d.year
+    let era = (if y >= 0 then y else y - 399) / 400
+    let yoe = y - (era * 400)
+    let doy = (((153 * (if d.month > 2 then d.month - 3 else d.month + 9)) + 2) / 5) + (d.day - 1)
+    let doe = ((yoe * 365) + (yoe / 4) + doy) - (yoe / 100)
+    return ((era * 146097) + doe) - 719468
+}
+
+// the date n days after 1970-01-01
+fn from_days(n: int) -> Date {
+    let z = n + 719468
+    let era = (if z >= 0 then z else z - 146096) / 146097
+    let doe = z - (era * 146097)
+    let yoe = ((doe + (doe / 36524)) - ((doe / 1460) + (doe / 146096))) / 365
+    let doy = doe - (((365 * yoe) + (yoe / 4)) - (yoe / 100))
+    let mp = ((5 * doy) + 2) / 153
+    let day = (doy - (((153 * mp) + 2) / 5)) + 1
+    let month = if mp < 10 then mp + 3 else mp - 9
+    let year = yoe + (era * 400) + (if month <= 2 then 1 else 0)
+    return Date(year = year, month = month, day = day)
 }
