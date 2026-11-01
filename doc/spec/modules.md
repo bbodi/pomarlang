@@ -26,6 +26,12 @@ and is never imported: `str::find(s, x)` and `array::len(a)` work as written, an
 Imports are not transitive, and cycles are an error:
 `net/pool imports net/conn imports net/pool`.
 
+An import costs what the program uses of it. Every module is checked whole,
+but only the functions `main` (or the tests, in `pomar test`) can reach are
+generated. A function no call and no `*fn` value reaches leaves nothing in
+the program, so a module with many functions is as cheap to build as the few
+a program calls.
+
 ## 1a. Projects
 
 A project is a folder. `pomar build dir` builds the folder's `main.pmr`, or
@@ -256,11 +262,11 @@ may call functions. There is no other init hook.
 | `#build is for std/build.pmr: import "std/build" and use build::DEBUG, build::OS, ...` | 1c |
 | `pomar: warning: --flag fast, and no build::flag("fast") asks for it` | 1c |
 | `push is not declared here, write array::push`   | 2 |
-| `no rename for *mut Pool in this module or net/pool` | 3 |
-| `pub fn parse uses private type Lexer`     | 4       |
-| `name is private to module ships`          | 4       |
 | `nowhere is not an imported module`        | 2a      |
 | `scale is declared in this module and in twin: rename this one, or write twin::scale without the use` | 2a |
 | `add is in both geom and twin, which are used here: write geom::add or twin::add` | 2a |
 | `use is never pub: it brings names into this module, it does not export them` | 2a |
 | `use goes in a block, it lasts to the end of the block` | 2a |
+| `no rename for *mut Pool in this module or net/pool` | 3 |
+| `pub fn parse uses private type Lexer`     | 4       |
+| `name is private to module ships`          | 4       |

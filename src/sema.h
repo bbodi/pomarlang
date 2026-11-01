@@ -147,7 +147,7 @@ enum {
 	BI_ASIN, BI_ACOS, BI_ATAN, BI_LOG2, BI_HYPOT, BI_FMOD, BI_SORT, BI_SORT_BY,
 	BI_WRAPPING_ADD, BI_WRAPPING_SUB, BI_WRAPPING_MUL, BI_POPCOUNT, BI_CTZ, BI_CLZ,
 	/* iteration */
-	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT, BI_CHARS,
+	BI_EACH, BI_EACH_INDEXED, BI_RANGE, BI_SPLIT,
 	/* reached only through a #builtin fn declaration in std: never a name in source */
 	BI_WITH_CAP, BI_WITH_LEN, BI_PTR, BI_FROM_PTR, BI_AS_BYTES, BI_AS_BYTES_MUT, BI_SIZE,
 	/* std/pool.pmr */
@@ -199,6 +199,7 @@ extern u32 main_decl;
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
+void prune_fns(void);        /* drops the fns main and the tests never reach from fn_order */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */
 extern VecU32 spawn_types;   /* the *fn types thread::spawn is called with: gen writes a thread entry per type */

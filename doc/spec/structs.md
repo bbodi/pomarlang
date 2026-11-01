@@ -82,7 +82,11 @@ index past the end is a compile error. Elements must not be own types. A
 struct holding only numbers and `[N]T` of them is plain data: the arena depth
 check skips it, while a `[N]Str` is checked element by element. There is no
 `==` on arrays; write a function. Big arrays are locals on the machine stack:
-keep them small, or put them in a `static` or a struct in an arena.
+keep them small, or put them in a `static` or a struct in an arena. A `static`
+`[N]T` of numbers whose every element is a literal (or a negated one, or a
+folded constant) is data in the program, read-only unless `static mut`: it
+costs nothing at startup and little to compile, so a generated table belongs
+in one. Any other initializer runs before `main`.
 
 `slices::equal(a, b)` compares two of plain elements.
 

@@ -90,8 +90,9 @@ Str.from_bytes(b)                // all of b: an Array(u8), a [N]u8 or a slice o
 
 ## 4. Iteration
 
-`for b in s` yields `u8`. `for cp in s.chars()` yields code points as
-`u32`, decoding as it goes, and is the only place UTF-8 is interpreted.
+`for b in s` yields `u8`. Code points are `std/utf8`'s: `for cp in utf8::chars(s)`
+yields each as a `u32`, decoding as it goes, and `std/unicode` gives them meaning
+(letters, case, grapheme clusters). The language itself never interprets UTF-8.
 `for part in split_byte(s, c',')` yields the pieces between a separator
 byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
 `Array`) and `split_each` (a `Str` separator).

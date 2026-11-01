@@ -1,0 +1,35 @@
+// Statics of [N]T whose elements are all constants are data in the program, not written at startup:
+// every number type, negatives, folded constants, the fill form, an untyped list, and a static mut
+// that is written to. A table with a computed element still works, set at startup.
+static COUNT        = 4
+static BYTES        = [COUNT]u8[1, 2, 254, 255]
+static SIGNED       = [COUNT]i32[-1, -2147483648, 2147483647, COUNT * 3]
+static WIDE: [3]i64 = [-9223372036854775807 - 1, 0, 9223372036854775807]
+static UNSIGNED     = [2]u64[0, 18446744073709551615]
+static HALF         = [3]f32[0.5, -1.25, 3]
+static FULL         = [3]f64[0.1, -2.5e300, 7]
+static SEVENS       = [5]u16(fill = 7)
+static mut COUNTERS = [3]int[10, 20, 30]
+
+fn seven() -> int { return 7 }
+
+static COMPUTED = [2]int[1, seven()]
+
+fn sum(t: *[i32]) -> int {
+    let mut s = 0
+    for x in t { set s += int(x) }
+    return s
+}
+
+fn main() {
+    println("{} {} {} {}", BYTES[0], BYTES[1], BYTES[2], BYTES[3])
+    println("{} {} {} {} sum {}", SIGNED[0], SIGNED[1], SIGNED[2], SIGNED[3], sum(&SIGNED))
+    println("{} {} {}", WIDE[0], WIDE[1], WIDE[2])
+    println("{} {}", UNSIGNED[0], UNSIGNED[1])
+    println("{} {} {}", HALF[0], HALF[1], HALF[2])
+    println("{} {} {}", FULL[0], FULL[1], FULL[2])
+    println("{} {}", SEVENS[0], SEVENS[4])
+    set COUNTERS[1] += 5
+    println("{} {} {}", COUNTERS[0], COUNTERS[1], COUNTERS[2])
+    println("{} {}", COMPUTED[0], COMPUTED[1])
+}

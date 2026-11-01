@@ -32,6 +32,7 @@ static __thread u32 dcap;
 typedef struct { u32 body; u32 drec; u32 np; u32 frame; TypeId bt; } BlockBind;
 static __thread VEC(BlockBind) binds;
 static __thread u32 *dbind;         /* per decl: block binding index */
+static u8 *static_data;              /* per decl, worker 0: 1 when a static is constant data, not set by pmr_entry */
 
 static tyg_addr store_addr(Store s) {
 	switch (s.kind) {
@@ -1697,7 +1698,7 @@ static void set_decl_local(u32 d, TypeId t) {
 	dstore[d].kind = ST_LOCAL; dstore[d].base = l;
 }
 
-enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT };
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointers to the live slots; the last consumes it */
 enum { FK_CHAN = 105 };   /* for over a Channel: received into the variable until closed and empty */
@@ -1924,24 +1925,6 @@ static void gen_for(u32 n) {
 		tyg_store(P, TYG_I64, addr_off(part, 8), tyg_bin(P, TYG_SUB, j, iv), 0);
 		break;
 	}
-	case FK_CHARS: {
-		tyg_addr s = to_mem(gen_value(cont_node), T_STR_ID);
-		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), tyg_addr_of(P, s), 0);
-		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
-		tyg_jump(P, head);
-		tyg_block_set(P, head);
-		tyg_val h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
-		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
-		tyg_branch(P, tyg_cmp(P, TYG_SLT, iv, tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0)), bodyb, done);
-		tyg_block_set(P, bodyb);
-		h = tyg_load(P, TYG_I64, tyg_at_local(hp, 0), 0);
-		tyg_local cp = tyg_local_new(P, 8, 8);
-		tyg_val adv = rtcall("rt_utf8_decode", 'l', "pllp", tyg_load(P, TYG_I64, tyg_at_val(h, 0), 0), tyg_load(P, TYG_I64, tyg_at_val(h, 8), 0),
-			tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), tyg_addr_of(P, tyg_at_local(cp, 0)));
-		tyg_store(P, TYG_I64, tyg_at_local(aux, 0), adv, 0);
-		tyg_store(P, TYG_I32, store_addr(dstore[vd[0]]), tyg_convert(P, TYG_TRUNC, TYG_I32, tyg_load(P, TYG_I64, tyg_at_local(cp, 0), 0)), 0);
-		break;
-	}
 	}
 	push_gloop(label, done, step);
 	gen_block(body);
@@ -1949,7 +1932,6 @@ static void gen_for(u32 n) {
 	if (!terminated()) tyg_jump(P, step);
 	tyg_block_set(P, step);
 	if (kind == FK_SPLIT) tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(1)), 0);
-	else if (kind == FK_CHARS) tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0)), 0);
 	else tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), ic(1)), 0);
 	tyg_jump(P, head);
 	tyg_block_set(P, done);
@@ -3058,6 +3040,38 @@ static void gen_thunk(u32 k) {
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in the thread entry for %s)\n", tyg_error(M), type_str(ft)); exit(1); }
 }
 
+/* The bytes of a static [N]T of numbers whose every element is a constant, or NULL: such a static is
+   data in the object, so a generated table costs neither codegen nor startup stores. */
+static u8 *const_fixed_bytes(u32 d) {
+	TypeId t = decls.v[d].type;
+	if (types.v[t].kind != TY_FIXED || !type_is_num(types.v[t].a)) return NULL;
+	u32 n = NA(decls.v[d].node), first, cnt; int fill = 0;
+	if (n == NONE || node_conv[n] != NONE || (node_cfl[n] & C_FOLD)) return NULL;
+	if (NK(n) == N_FIXEDLIT) { u32 rec = NB(n); fill = extra.v[rec] == 0; cnt = extra.v[rec + 1]; first = rec + 2; }
+	else if (NK(n) == N_ARRAYLIT) { cnt = NB(n); first = NA(n); }
+	else return NULL;
+	TypeId et = types.v[t].a;
+	u32 es = tsize(et), total = types.v[t].b;
+	if (fill ? cnt != 1 : cnt != total) return NULL;
+	u8 *bytes = xcalloc((size_t)total * es);
+	for (u32 i = 0; i < total; i++) {
+		u32 e = extra.v[first + (fill ? 0 : i)];
+		if (node_type[e] != et || (node_conv[e] != NONE && node_conv[e] != et)) { free(bytes); return NULL; }
+		u64 v;
+		int neg = NK(e) == N_UN && NX(e) == T_MINUS && !(node_cfl[e] & C_FOLD);   /* -literal is not folded */
+		u32 lit = neg ? NA(e) : e;
+		if (node_cfl[e] & C_FOLD) v = nums.v[node_aux[e]];
+		else if (NK(lit) == N_INT) { v = nums.v[NA(lit)]; if (type_is_float(et)) { double f = (double)v; memcpy(&v, &f, 8); } }
+		else if (NK(lit) == N_FLOAT) v = nums.v[NA(lit)];
+		else { free(bytes); return NULL; }
+		if (neg && type_is_float(et)) { double f; memcpy(&f, &v, 8); f = -f; memcpy(&v, &f, 8); }
+		else if (neg) v = (u64)-(i64)v;
+		if (types.v[et].kind == TY_F32) { double f; memcpy(&f, &v, 8); float g = (float)f; memcpy(bytes + (size_t)i * es, &g, 4); }
+		else memcpy(bytes + (size_t)i * es, &v, es);   /* little endian, as every target is */
+	}
+	return bytes;
+}
+
 static void gen_entry(void) {
 	const tyg_type *ps[1];
 	tyg_sig *sg = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, 0, 0);
@@ -3081,6 +3095,7 @@ static void gen_entry(void) {
 			u32 d = static_order.v[i];
 			if (decls.v[d].mod != m) continue;
 			TypeId t = decls.v[d].type;
+			if (static_data && static_data[d]) continue;   /* already data in the object */
 			GV v = gen_value(NA(decls.v[d].node));
 			if (tsize(t)) store(tyg_at_sym(dsym[d], 0), v, t);
 		}
@@ -3127,6 +3142,7 @@ static void gen_entry(void) {
 
 typedef struct { int index, count, emit_c; char path[4096]; u32 *fns; u32 nfns; int failed; } Worker;
 static u8 *fn_worker;   /* per decl: which worker defines the function */
+static u8 *fn_queued;   /* per decl: the function is in fn_order, so some worker defines it */
 
 /* the module part of the object symbols: its name with every other character as _ */
 static void sym_mod(u32 m, char *out, size_t cap) {
@@ -3176,6 +3192,7 @@ static void *gen_worker(void *arg) {
 	dsym = xcalloc(dcap * sizeof *dsym);
 	thsym = xcalloc((spawn_types.n + 1) * sizeof *thsym);
 	dbind = xcalloc(dcap * sizeof *dbind);
+	if (w->index == 0) static_data = xcalloc(dcap);
 	sigcache = xcalloc((sigs.n + 1) * sizeof *sigcache);
 	tgc = xcalloc((types.n + 1) * sizeof *tgc);
 	mod_file = xcalloc(mods.n * sizeof *mod_file);
@@ -3185,6 +3202,7 @@ static void *gen_worker(void *arg) {
 		Decl *dd = &decls.v[d];
 		if (dd->kind == D_FN && (dd->flags & (DF_GENERIC | DF_BUILTIN))) continue;   /* only its instances exist; a builtin is the compiler's own code */
 		if (dd->kind == D_FN && !(dd->flags & DF_INLINE)) {
+			if (!fn_queued[d]) continue;   /* never reached: not generated, never called */
 			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
@@ -3195,7 +3213,12 @@ static void *gen_worker(void *arg) {
 			sym_name(d, name, sizeof name);
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 			TypeId t = dd->type;
-			if (w->index == 0) tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
+			if (w->index == 0) {
+				u8 *bytes = const_fixed_bytes(d);   /* tinygen keeps the buffer */
+				static_data[d] = bytes != NULL;
+				if (bytes) tyg_data(M, dsym[d], (dd->flags & DF_MUT) ? TYG_SECTION_DATA : TYG_SECTION_RODATA, bytes, tsize(t), talign(t));
+				else tyg_data(M, dsym[d], TYG_SECTION_BSS, NULL, tsize(t) ? tsize(t) : 1, talign(t));
+			}
 		}
 	}
 	/* the thread entries, one per *fn type spawned: pt_fn<type>, which no p_ symbol can be; worker 0 writes them */
@@ -3252,7 +3275,11 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	find_sym_dups();
 	prepare_line_starts();
 	u64 work = 0;
-	for (u32 i = 0; i < fn_order.n; i++) work += decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
+	/* a function's size is its nodes, from the one before it in source order: taken before the unreached go */
+	u32 *fsize = xcalloc(sizeof(u32) * (decls.n + 1));
+	for (u32 i = 0; i < fn_order.n; i++) fsize[fn_order.v[i]] = decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0);
+	if (!getenv("POMAR_KEEP_ALL")) prune_fns();
+	for (u32 i = 0; i < fn_order.n; i++) work += fsize[fn_order.v[i]];
 	int count = threads;
 	/* ~40k nodes per tinygen worker before splitting pays; C compiles are ~50x slower, so the
 	   C paths split much finer */
@@ -3260,6 +3287,8 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	if (count > 16) count = 16;
 	if ((u32)count > fn_order.n) count = fn_order.n ? (int)fn_order.n : 1;
 	fn_worker = xcalloc(decls.n + 1);
+	fn_queued = xcalloc(decls.n + 1);
+	for (u32 i = 0; i < fn_order.n; i++) fn_queued[fn_order.v[i]] = 1;
 	fn_tid = xcalloc((decls.n + 1) * sizeof *fn_tid);
 	trace_nfn = 0;
 	if (gen_trace) build_fn_table(gen_shadow);
@@ -3272,7 +3301,7 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	/* deal the functions out by size, largest first, to the lightest worker */
 	u32 *order = xcalloc(sizeof(u32) * (fn_order.n + 1));
 	u64 *size = xcalloc(sizeof(u64) * (fn_order.n + 1));
-	for (u32 i = 0; i < fn_order.n; i++) { order[i] = i; size[i] = decls.v[fn_order.v[i]].node - (i ? decls.v[fn_order.v[i - 1]].node : 0); }
+	for (u32 i = 0; i < fn_order.n; i++) { order[i] = i; size[i] = fsize[fn_order.v[i]]; }
 	for (u32 i = 1; i < fn_order.n; i++) { u32 x = order[i], j = i; while (j > 0 && size[order[j - 1]] < size[x]) { order[j] = order[j - 1]; j--; } order[j] = x; }
 	u64 *load = xcalloc(sizeof(u64) * (size_t)count);
 	for (u32 i = 0; i < fn_order.n; i++) {

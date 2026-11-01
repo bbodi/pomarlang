@@ -147,6 +147,9 @@ pub fn set_timeout(c: *mut Conn, seconds: f64) {
     #unsafe c_timeout(c.h, if (ms == 0) and (seconds > 0.0) then 1 else ms)
 }
 
+// The OS socket under c, for C that drives it itself (std/tls). c still owns it: close c, not the socket.
+pub #unsafe fn handle(c: *Conn) -> int { return c.h }
+
 // Done writing: the other side reads the end of the stream, and this side can still read.
 pub fn shutdown_write(c: *mut Conn) {
     if SOCKETS then #unsafe c_shutdown_write(c.h)

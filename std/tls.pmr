@@ -1,0 +1,206 @@
+// TLS 1.2 over std/net, with BearSSL. `import "std/tls"`.
+//
+//     let own c = tls::connect("example.com", 443) orelse e { ... }   // checked against the system's CAs
+//     tls::write(&mut c, "GET / HTTP/1.0\r\nHost: example.com\r\n\r\n") orelse e { ... }
+//     let page = tls::read_all(&mut c) orelse e { ... }
+//     tls::close(own c)
+//
+//     let id = tls::identity(cert_pem, key_pem) orelse e { ... }      // once, at start
+//     let own raw = net::accept(&l) orelse e { ... }
+//     let own c = tls::server(own raw, id) orelse e { ... }          // the handshake happens here
+//
+// A client checks the server's certificate chain against Roots and its name against the host it was
+// given; there is no way to skip the check. system_roots reads the file named by SSL_CERT_FILE, else
+// the system's bundle (the usual paths on linux and macos, the ROOT store on windows), once per
+// program. A host must be a name: certificates for IP addresses are not checked by BearSSL, so a
+// client to an address fails.
+//
+// Only TLS 1.2: BearSSL has no 1.3. Nearly every server speaks 1.2; one that speaks only 1.3 fails
+// the handshake with a "protocol version" alert. Server keys may be RSA or EC.
+//
+// Roots and Identity are made once and kept until the program ends; they may be shared by threads.
+// A Conn wraps a net::Conn and is own: close sends close_notify and closes the socket. After a
+// TimedOut in a read the connection still works; after one in a write it does not.
+//
+// The C is c/tls.c and the parts of BearSSL it needs, in c/bearssl (see its README). Under wasm
+// there is no TLS: every call fails.
+import "std/net"
+import "std/strings"
+
+#link("pmr_tls_error") extern fn c_error() -> *u8
+#link("pmr_net_error") extern fn c_net_error() -> *u8
+#link("pmr_tls_roots_pem") extern fn c_roots_pem(pem: *u8, n: int) -> int
+#link("pmr_tls_roots_system") extern fn c_roots_system() -> int
+#link("pmr_tls_roots_count") extern fn c_roots_count(h: int) -> int
+#link("pmr_tls_identity") extern fn c_identity(cert: *u8, clen: int, key: *u8, klen: int) -> int
+#link("pmr_tls_client") extern fn c_client(fd: int, host: *u8, roots: int) -> int
+#link("pmr_tls_server") extern fn c_server(fd: int, id: int) -> int
+#link("pmr_tls_read") extern fn c_read(h: int, buf: *mut u8, n: int) -> int
+#link("pmr_tls_write") extern fn c_write(h: int, buf: *u8, n: int) -> int
+#link("pmr_tls_close") extern fn c_close(h: int)
+
+// The handshake or the stream failed: a certificate not trusted, no common cipher, a broken record.
+pub error TlsFailed { reason: Str }
+pub error TlsError = net::NetError | TlsFailed
+
+// Certificates of the CAs a client trusts.
+pub struct Roots { h: int }
+
+// A server's certificate chain, leaf first, and its private key.
+pub struct Identity { h: int }
+
+// A TLS connection over a net::Conn. peer is the net::Conn's.
+pub own struct Conn { raw: net::Conn, h: int, pub peer: Str }
+
+static TIMEOUT    = -2
+static NET_FAILED = -1
+
+fn reason() -> Str { return copy(#unsafe Str.from_cstr(#unsafe c_error(), 256)) }
+
+fn failed() -> TlsFailed { return TlsFailed(reason = reason()) }
+
+fn no_tls() -> TlsFailed { return TlsFailed(reason = "no TLS under wasm") }
+
+fn cstr(s: Str) -> Array(u8) {
+    let mut b = Array(u8).with_len(s.len() + 1)
+    if s.len() > 0 then #unsafe mem::copy(&mut b[0], s.ptr(), s.len())
+    return b
+}
+
+// a failure code of the C as an error
+fn error_of(code: int, op: Str) -> TlsError {
+    if code == TIMEOUT then return net::TimedOut
+    if code == NET_FAILED then return net::NetFailed(op = op, reason = reason())
+    return failed()
+}
+
+// The CAs the system trusts, or those in the file SSL_CERT_FILE names. Read once per program.
+pub fn system_roots() -> Roots or TlsFailed {
+    if not TLS then return no_tls()
+    let h = #unsafe c_roots_system()
+    if h == 0 then return failed()
+    return Roots(h = h)
+}
+
+// The certificates in PEM text (BEGIN CERTIFICATE blocks), as CAs to trust.
+pub fn roots_from_pem(pem: Str) -> Roots or TlsFailed {
+    if not TLS then return no_tls()
+    let h = #unsafe c_roots_pem(pem.ptr(), pem.len())
+    if h == 0 then return failed()
+    return Roots(h = h)
+}
+
+// The number of CAs in r.
+pub fn len(r: Roots) -> int {
+    if not TLS then return 0
+    return #unsafe c_roots_count(r.h)
+}
+
+// A server's identity from PEM text: the certificate chain, leaf first, and its RSA or EC private key
+// (PKCS#1, SEC 1 or PKCS#8, unencrypted).
+pub fn identity(cert_pem: Str, key_pem: Str) -> Identity or TlsFailed {
+    if not TLS then return no_tls()
+    let h = #unsafe c_identity(cert_pem.ptr(), cert_pem.len(), key_pem.ptr(), key_pem.len())
+    if h == 0 then return failed()
+    return Identity(h = h)
+}
+
+fn is_address(host: Str) -> bool {
+    if strings::contains_byte(host, 58) then return true   // IPv6
+    for b in host {
+        if (not strings::is_digit(b)) and (b != 46) then return false
+    }
+    return true
+}
+
+// The client side of TLS on c, to host, its certificate checked against roots. c is the
+// connection's from here on, closed on a failure too.
+pub fn client(own c: net::Conn, host: Str, roots: Roots) -> Conn or TlsError {
+    if not TLS {
+        net::close(own c)
+        return no_tls()
+    }
+    if is_address(host) {
+        net::close(own c)
+        return TlsFailed(
+            reason = fmt("TLS to an address ({}) is not supported: certificates are checked by name", host),
+        )
+    }
+    let name = cstr(host)
+    let h = #unsafe c_client(#unsafe net::handle(&c), name.ptr(), roots.h)
+    if h == 0 {
+        let e = failed()
+        net::close(own c)
+        return e
+    }
+    let peer = c.peer
+    return Conn(raw = own c, h = h, peer = peer)
+}
+
+// A connection to host at port, checked against the system's CAs.
+pub fn connect(host: Str, port: int) -> Conn or TlsError {
+    let roots = system_roots() orelse e { return e }
+    let own c = net::dial(host, port) orelse e { return e }
+    return client(own c, host, roots)
+}
+
+// The server side of TLS on c, with the certificate and key of id. c is the connection's from here
+// on, closed on a failure too. Set a timeout on c first: the handshake waits for the client.
+pub fn server(own c: net::Conn, id: Identity) -> Conn or TlsError {
+    if not TLS {
+        net::close(own c)
+        return no_tls()
+    }
+    let h = #unsafe c_server(#unsafe net::handle(&c), id.h)
+    if h == 0 {
+        let e = failed()
+        net::close(own c)
+        return e
+    }
+    let peer = c.peer
+    return Conn(raw = own c, h = h, peer = peer)
+}
+
+// Reads what has arrived into buf, waiting for at least one byte; 0 once the other side has closed.
+pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or TlsError {
+    if buf.len() == 0 then return 0
+    let n = #unsafe c_read(c.h, &mut buf[0], buf.len())
+    if n < 0 then return error_of(n, "read")
+    return n
+}
+
+// Everything up to the end of the stream, in a new Array.
+pub fn read_all(c: *mut Conn) -> Array(u8) or TlsError {
+    let mut out = Array(u8).with_len(4096)
+    let mut n = 0
+    loop {
+        if n == out.len() {
+            let mut more = Array(u8).with_len(out.len() * 2)
+            #unsafe mem::copy(&mut more[0], out.ptr(), n)
+            set out = more
+        }
+        let mut room = (&mut out).slice(n, out.len())
+        let got = read(mut c, &mut room) orelse e { return e }
+        if got == 0 then break
+        set n += got
+    }
+    (&mut out).resize(n)
+    return out
+}
+
+// Sends all of data.
+pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or TlsError {
+    if data.len() == 0 then return ok()
+    let r = #unsafe c_write(c.h, data.ptr(), data.len())
+    if r < 0 then return error_of(r, "write")
+    return ok()
+}
+
+// As net::set_timeout, for the connection under c.
+pub fn set_timeout(c: *mut Conn, seconds: f64) { net::set_timeout(&mut c.raw, seconds) }
+
+// Sends close_notify and closes the connection.
+pub fn close(own c: Conn) {
+    #unsafe c_close(c.h)
+    net::close(own c.raw)
+}

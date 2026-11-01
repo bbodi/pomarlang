@@ -33,7 +33,7 @@ const char *bi_names[] = {
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort", "sort_by",
 	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
-	"each", "each_indexed", "range", "split_byte", "chars",
+	"each", "each_indexed", "range", "split_byte",
 	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
@@ -901,16 +901,19 @@ static int scan_block_calls(u32 n, StrId name, int depth);
 
 /* a generic function for these type arguments: its declaration parsed again into fresh
    nodes, its signature resolved with the parameters bound; the body is checked later */
+static void push_span(u32 d, u32 lo, u32 hi);
 static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	Inst *have = inst_find(&fn_insts, d, args, n);
 	if (have) return have->result;
 	if (fn_insts.n > 20000) { error_at(tok, "too many instances of generic functions: one that calls itself with growing type arguments?"); return NONE; }
 	u32 ft, prec = decl_tparams(d, &ft);
+	u32 first = nodes.n;
 	u32 node = reparse_decl(ft);
 	sema_tables_grow();
 	u32 d2 = new_decl(D_FN, decls.v[d].mod, decls.v[d].name, node, NT(node));
 	decls.v[d2].flags = (u16)((decls.v[d].flags & DF_PUB) | DF_INSTANCE);
 	node_ref[node] = d2;
+	push_span(d2, first, node + 1);
 	Inst in; memset(&in, 0, sizeof in);
 	in.decl = d; in.n = n; in.result = d2; in.tok = tok;
 	for (u32 k = 0; k < n && k < 16; k++) in.args[k] = args[k];
@@ -3817,7 +3820,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = type_thread(t->b);
 		break;
 	}
-	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT: case BI_CHARS:
+	case BI_EACH: case BI_EACH_INDEXED: case BI_RANGE: case BI_SPLIT:
 		error_at(NT(n), "%s is only for for loops: for x in %s(...)", nm, nm);
 		for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
 		r = T_BAD_ID; break;
@@ -4783,7 +4786,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 	pop_loop(tok, 1);
 }
 
-enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT, FK_CHARS };
+enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT };
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: read-only slots, writable slots, a consumed pool */
 enum { FK_CHAN = 105 };   /* for over a Channel: every message until it is closed and empty */
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
@@ -4813,7 +4816,7 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 		d = lookup_for_call(call, *name, rt);
 		if (d == NONE) return 1;
 	} else return 0;
-	if (decls.v[d].flags & DF_BUILTIN) return 1;   /* a for-loop source the compiler runs: free, chars, split, each */
+	if (decls.v[d].flags & DF_BUILTIN) return 1;   /* a for-loop source the compiler runs: free, split, each */
 	return decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE);
 }
 
@@ -4872,9 +4875,9 @@ static void check_for(u32 n) {
 		if (nv != 1) error_at(NT(n), "a range gives one variable");
 	} else if ((NK(iter) == N_CALL || NK(iter) == N_DOTCALL) && iter_is_special(iter, &bname, &is_dot)) {
 		const char *nm = str_of(bname);
-		int is_free = !strcmp(nm, "free"), is_drain = !strcmp(nm, "drain"), is_split = !strcmp(nm, "split_byte"), is_chars = !strcmp(nm, "chars");
+		int is_free = !strcmp(nm, "free"), is_drain = !strcmp(nm, "drain"), is_split = !strcmp(nm, "split_byte");
 		int is_each = !strcmp(nm, "each"), is_eachi = !strcmp(nm, "each_indexed");
-		int builtin_name = is_free || is_drain || is_split || is_chars || is_each || is_eachi;
+		int builtin_name = is_free || is_drain || is_split || is_each || is_eachi;
 		int user = 0;
 		/* the declaration the callee names, when it is a #builtin fn of std */
 		u32 bdecl = NONE;
@@ -4925,13 +4928,13 @@ static void check_for(u32 n) {
 				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array, not %s", nm, type_str(c));
 				cont = args[0];
 				if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
-			} else if (is_split || is_chars) {
-				kind = is_split ? FK_SPLIT : FK_CHARS;
-				node_ref[iter] = is_split ? BI_SPLIT : BI_CHARS;
-				if (na != (is_split ? 2u : 1u)) error_at(NT(iter), is_split ? "split_byte(s, sep)" : "chars(s)");
+			} else if (is_split) {
+				kind = FK_SPLIT;
+				node_ref[iter] = BI_SPLIT;
+				if (na != 2) error_at(NT(iter), "split_byte(s, sep)");
 				if (na >= 1) check_value(args[0], T_STR_ID, MV_BORROW);
-				if (is_split && na >= 2) check_value(args[1], T_U8_ID, MV_BORROW);
-				vtypes[0] = is_split ? T_STR_ID : T_U32_ID;
+				if (na >= 2) check_value(args[1], T_U8_ID, MV_BORROW);
+				vtypes[0] = T_STR_ID;
 				cont = args[0];
 			} else {
 				/* explicit each / each_indexed: same as the plain forms */
@@ -5412,7 +5415,9 @@ void check_program(void) {
 			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
 	}
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN))) {
+		u32 first = nodes.n;
 		check_fn(d);
+		push_span(d, first, nodes.n);
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
 	}
 	/* the instances the program uses, including ones those instances make */
@@ -5424,7 +5429,9 @@ void check_program(void) {
 		u32 idx = (u32)(fi - fn_insts.v);
 		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
 		inst_ctx = idx;
+		u32 first = nodes.n;
 		check_fn(d2);
+		push_span(d2, first, nodes.n);
 		inst_ctx = NONE;
 		tenv.n = 0;
 		if (!(decls.v[d2].flags & DF_INLINE)) vpush(fn_order, d2);
