@@ -12,17 +12,15 @@
 //     http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // threads answer, it never returns
 //     http::serve("0.0.0.0", 443, hello, tls = some(id)) orelse e { ... }   // https: id from tls::identity
 //
-// Or one request at a time, in a loop of your own. The request is taken in a function of its own:
-// inside an arena block, an own value holding memory cannot be handed to respond.
+// Or one request at a time, in a loop of your own:
 //
-//     fn answer(l: *net::Listener) {
-//         let own x = http::next(l) orelse e { return }   // a 400 went out already
-//         let r = http::text(200, fmt("you asked for {}", x.req.path))
-//         http::respond(own x, r)
-//     }
 //     let own l = net::listen("127.0.0.1", 8080) orelse e { ... }
 //     loop {
-//         arena { answer(&l) }   // what a request allocates ends here
+//         arena {   // what a request allocates ends here
+//             let own x = http::next(&l) orelse e { continue }   // a 400 went out already
+//             let r = http::text(200, fmt("you asked for {}", x.req.path))
+//             http::respond(own x, r)
+//         }
 //     }
 //
 // The client sends one request per connection and follows no redirects. An https:// URL is checked

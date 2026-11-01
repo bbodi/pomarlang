@@ -56,6 +56,10 @@ and `set`, `return`, and `push` compare depths. No flow analysis. It is
 conservative: a value that merely passes through an inner binding counts as
 inner. The fix is to declare the binding outside the block.
 
+Passing a value to a function is not leaving the block, by own included:
+`respond(own x, r)` inside an `arena` block is fine. The callee's stores are
+its own, and the depth check below catches one that keeps the value.
+
 Three kinds of value are outer, that is, they belong to the enclosing arena:
 the result of `copy`, a value declared outside the block, and plain data. A
 struct, union, or `some`/`ok`/`err` constructor is outer when every field that

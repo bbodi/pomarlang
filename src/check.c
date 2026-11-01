@@ -2398,8 +2398,8 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		int returns = j == 0 && pt == s.ret && !is_place(a);
 		if (sp->own && !marked && !returns && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
 			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
+		/* no escape check: where the callee puts the value is not visible here, the debug depth check sees the store */
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
-		if (type_is_own(pt)) check_escape(a, t, 0, NT(a));
 		if (sp->own && marked && (node_cfl[NA(a)] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(NA(a)))
 			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut that %s could write through", type_str(t), fname);
 	}
@@ -3023,7 +3023,6 @@ static void check_fnptr_arg(u32 a, TField f) {
 	if (f.offset && !marked && !(type_is_own(pt) && is_place(a)))
 		error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 	TypeId vt = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
-	if (type_is_own(pt)) check_escape(a, vt, 0, NT(a));
 	if (f.offset && marked && (node_cfl[NA(a)] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(NA(a)))
 		error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut the function could write through", type_str(vt));
 }
