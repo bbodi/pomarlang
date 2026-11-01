@@ -1,0 +1,304 @@
+// bubbles: small widgets after Charm's Bubbles, on std/tui. `import "std/tui/bubbles"`.
+//
+// Spinners, a progress bar, a help line, a paginator, a timer, a stopwatch and a toast. None of them keeps time
+// itself: the program passes the time in seconds (os::now()), so every widget is stateless or a small struct.
+//
+//     bubbles::spinner(&mut f, x, y, bubbles::SPIN_DOT, os::now())
+//     bubbles::progress(&mut f, row, 0.4, tui::hex(0x5A56E0), tui::hex(0xEE6FF8))
+//     bubbles::help(&mut f, row, ["q", "quit", "?", "more"])
+import "std/tui"
+import "std/utf8"
+
+// ---- spinners ----
+
+// A spinner set: its frames, shown at fps frames a second.
+pub struct Spinner { pub name: Str, pub frames: Array(Str), pub fps: f64 }
+
+// The numbers of the sets, as Bubbles names them.
+pub static SPIN_LINE      = 0
+pub static SPIN_DOT       = 1
+pub static SPIN_MINI_DOT  = 2
+pub static SPIN_JUMP      = 3
+pub static SPIN_PULSE     = 4
+pub static SPIN_POINTS    = 5
+pub static SPIN_GLOBE     = 6
+pub static SPIN_MOON      = 7
+pub static SPIN_MONKEY    = 8
+pub static SPIN_METER     = 9
+pub static SPIN_HAMBURGER = 10
+pub static SPIN_ELLIPSIS  = 11
+
+static SETS: Array(Spinner) = [
+    Spinner(name = "Line", frames = ["|", "/", "-", "\\"], fps = 10.0),
+    Spinner(name = "Dot", frames = ["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"], fps = 10.0),
+    Spinner(name = "MiniDot", frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"], fps = 12.0),
+    Spinner(name = "Jump", frames = ["⢄", "⢂", "⢁", "⡁", "⡈", "⡐", "⡠"], fps = 10.0),
+    Spinner(name = "Pulse", frames = ["█", "▓", "▒", "░"], fps = 8.0),
+    Spinner(name = "Points", frames = ["∙∙∙", "●∙∙", "∙●∙", "∙∙●"], fps = 7.0),
+    Spinner(name = "Globe", frames = ["🌍", "🌎", "🌏"], fps = 4.0),
+    Spinner(name = "Moon", frames = ["🌑", "🌒", "🌓", "🌔", "🌕", "🌖", "🌗", "🌘"], fps = 8.0),
+    Spinner(name = "Monkey", frames = ["🙈", "🙉", "🙊"], fps = 3.0),
+    Spinner(name = "Meter", frames = ["▱▱▱", "▰▱▱", "▰▰▱", "▰▰▰", "▰▰▱", "▰▱▱", "▱▱▱"], fps = 7.0),
+    Spinner(name = "Hamburger", frames = ["☱", "☲", "☴", "☲"], fps = 3.0),
+    Spinner(name = "Ellipsis", frames = ["", ".", "..", "..."], fps = 3.0),
+]
+
+// How many spinner sets there are.
+pub fn spinner_count() -> int { return len(SETS) }
+
+// Set number i (SPIN_DOT and the like). Out of range panics.
+pub fn spinner_set(i: int) -> *Spinner { return &SETS[i] }
+
+// The frame set i shows at time t, in seconds. The same t always gives the same frame.
+pub fn spinner_frame(i: int, t: f64) -> Str {
+    let s = &SETS[i]
+    return s.frames[int(max(t, 0.0) * s.fps) % len(s.frames)]
+}
+
+// Set i's frame for time t at x, y: the x after it.
+pub fn spinner(f: *mut tui::Frame, x: int, y: int, i: int, t: f64, st: tui::Style = tui::style()) -> int {
+    return tui::put(mut f, x, y, spinner_frame(i, t), st = st)
+}
+
+// ---- progress ----
+
+// A bar on r's first row: the filled part in full blocks shaded from color a to color b, the rest light shade.
+// With percent, the number sits at the right end.
+pub fn progress(f: *mut tui::Frame, r: tui::Rect, ratio: f64, a: u32, b: u32, percent: bool = true) {
+    let w = if percent then r.w - 5 else r.w
+    if (w <= 0) or (r.h <= 0) then return
+    let k = clamp(ratio, 0.0, 1.0)
+    let full = int(round(k * f64(w)))
+    for i in 0..w {
+        if i < full {
+            let c = tui::blend(a, b, f64(i) / f64(max(w - 1, 1)))
+            tui::put(mut f, r.x + i, r.y, "█", st = tui::style().fg(c))
+        } else {
+            tui::put(mut f, r.x + i, r.y, "░", st = tui::style().fg(tui::hex(0x4A4A4A)))
+        }
+    }
+    if percent {
+        let box = tui::Rect(x = r.x + w + 1, y = r.y, w = 4, h = 1)
+        tui::text(
+            mut f,
+            box,
+            fmt(int(round(k * 100.0)), "%"),
+            st    = tui::style().fg(tui::hex(0x777777)),
+            align = tui::Align.Right,
+        )
+    }
+}
+
+// ---- help ----
+
+// Key and description pairs on r's first row, like "q quit • ? more", dimmed. What does not fit is left out and the
+// line ends in "…". pairs is key, description, key, description... Returns the x after the last thing drawn.
+pub fn help(
+    f: *mut tui::Frame,
+    r: tui::Rect,
+    pairs: *[Str],
+    key: tui::Style = tui::style().fg(tui::hex(0x909090)),
+    desc: tui::Style = tui::style().fg(tui::hex(0x5C5C5C)),
+    sep: tui::Style = tui::style().fg(tui::hex(0x4A4A4A)),
+) -> int {
+    let end = r.x + r.w
+    let mut at = r.x
+    let mut i = 0
+    while (i + 1) < len(pairs) {
+        let lead = if i > 0 then 3 else 0
+        let need = lead + tui::str_width(pairs[i]) + 1 + tui::str_width(pairs[i + 1])
+        let last = (i + 3) >= len(pairs)
+        // room for the "…" unless this is the last item
+        if ((at + need) + (if last then 0 else 2)) > end {
+            if (at + 1) <= end then set at = clipped(mut f, r, at, "…", sep)
+            return at
+        }
+        if i > 0 then set at = clipped(mut f, r, at, " • ", sep)
+        set at = clipped(mut f, r, at, pairs[i], key)
+        set at = clipped(mut f, r, at + 1, pairs[i + 1], desc)
+        set i += 2
+    }
+    return at
+}
+
+// s at x on r's first row, cut to r: the x after it
+fn clipped(f: *mut tui::Frame, r: tui::Rect, x: int, s: Str, st: tui::Style) -> int {
+    let room = (r.x + r.w) - x
+    if room <= 0 then return x
+    tui::text(mut f, tui::Rect(x = x, y = r.y, w = room, h = 1), s, st = st)
+    return x + min(tui::str_width(s), room)
+}
+
+// ---- paginator ----
+
+// Page dots at x, y: one per page, the current one (0-based) in active, the rest in idle. The x after them.
+pub fn page_dots(
+    f: *mut tui::Frame,
+    x: int,
+    y: int,
+    page: int,
+    pages: int,
+    active: tui::Style = tui::style().bold(),
+    idle: tui::Style = tui::style().dim(),
+) -> int {
+    let mut at = x
+    for i in 0..pages {
+        set at = tui::put(mut f, at, y, if i == page then "•" else "○", st = if i == page then active else idle)
+    }
+    return at
+}
+
+// "n/m" with a 1-based page, at x, y. The x after it.
+pub fn page_count(f: *mut tui::Frame, x: int, y: int, page: int, pages: int, st: tui::Style = tui::style()) -> int {
+    return tui::put(mut f, x, y, fmt(page + 1, "/", pages), st = st)
+}
+
+// ---- time ----
+
+// Seconds as 7s, 1m05s or 1h02m03s, the seconds cut down. With tenths, a time under a minute shows 7.3s.
+pub fn duration_text(secs: f64, tenths: bool = false) -> Str {
+    let s = max(secs, 0.0)
+    let total = int(floor(s))
+    let h = total / 3600
+    let m = (total % 3600) / 60
+    let sec = total % 60
+    if h > 0 then return fmt(h, "h", pad2(m), "m", pad2(sec), "s")
+    if m > 0 then return fmt(m, "m", pad2(sec), "s")
+    if tenths then return fmt(fixed(floor(s * 10.0) / 10.0, 1), "s")
+    return fmt(sec, "s")
+}
+
+fn pad2(n: int) -> Str { return if n < 10 then fmt("0", n) else fmt(n) }
+
+// Counts up from the time it was started. Make one with stopwatch().
+pub struct Stopwatch { pub running: bool, since: f64, before: f64 }
+
+pub fn stopwatch() -> Stopwatch { return Stopwatch(running = false, since = 0.0, before = 0.0) }
+
+// Starts, or goes on after a stop. now is the time in seconds.
+pub fn watch_start(w: *mut Stopwatch, now: f64) {
+    if w.running then return
+    set w.running = true
+    set w.since = now
+}
+
+// Stops; the time so far is kept.
+pub fn watch_stop(w: *mut Stopwatch, now: f64) {
+    if not w.running then return
+    set w.before += max(now - w.since, 0.0)
+    set w.running = false
+}
+
+// Back to zero and stopped.
+pub fn watch_reset(w: *mut Stopwatch) {
+    set w.running = false
+    set w.before = 0.0
+}
+
+// Seconds counted at time now.
+pub fn watch_elapsed(w: *Stopwatch, now: f64) -> f64 {
+    return w.before + (if w.running then max(now - w.since, 0.0) else 0.0)
+}
+
+// The elapsed time as text: 1m05s.
+pub fn watch_text(w: *Stopwatch, now: f64, tenths: bool = false) -> Str {
+    return duration_text(watch_elapsed(w, now), tenths = tenths)
+}
+
+// Counts down from total seconds. Make one with timer(total).
+pub struct Timer { pub total: f64, pub running: bool, since: f64, used: f64 }
+
+pub fn timer(total: f64) -> Timer { return Timer(total = total, running = false, since = 0.0, used = 0.0) }
+
+// Starts, or goes on after a stop.
+pub fn timer_start(t: *mut Timer, now: f64) {
+    if t.running then return
+    set t.running = true
+    set t.since = now
+}
+
+// Stops; what is left is kept.
+pub fn timer_stop(t: *mut Timer, now: f64) {
+    if not t.running then return
+    set t.used += max(now - t.since, 0.0)
+    set t.running = false
+}
+
+// Back to the full time and stopped.
+pub fn timer_reset(t: *mut Timer) {
+    set t.running = false
+    set t.used = 0.0
+}
+
+// Seconds left at time now, never below 0.
+pub fn timer_left(t: *Timer, now: f64) -> f64 {
+    let spent = t.used + (if t.running then max(now - t.since, 0.0) else 0.0)
+    return max(t.total - spent, 0.0)
+}
+
+// Has it run out?
+pub fn timer_done(t: *Timer, now: f64) -> bool { return timer_left(t, now) <= 0.0 }
+
+// What is left as text, rounded up so 0s shows only at the end: 1m05s.
+pub fn timer_text(t: *Timer, now: f64) -> Str { return duration_text(ceil(timer_left(t, now))) }
+
+// ---- toast ----
+
+// Where a toast goes in its area. BottomLine is the whole last row.
+pub union Place { TopLeft, TopRight, BottomLeft, BottomRight, BottomLine }
+
+// A note that shows for a while and fades out. Make one with toast(), show text with toast_show.
+pub struct Toast { text: String, start: f64, life: f64, fade: f64, on: bool }
+
+// An empty toast that holds up to 120 bytes of text.
+pub fn toast() -> Toast { return Toast(text = String.with_cap(120), start = 0.0, life = 0.0, fade = 0.0, on = false) }
+
+// Shows text from time now for life seconds, the last fade seconds fading. Too long a text is cut. The text is
+// copied into the toast, so a frame's string is fine.
+pub fn toast_show(t: *mut Toast, text: Str, now: f64, life: f64 = 2.0, fade: f64 = 0.5) {
+    (&mut t.text).clear()
+    (&mut t.text).push_str(utf8::truncate(text, 120))
+    set t.start = now
+    set t.life = life
+    set t.fade = min(fade, life)
+    set t.on = true
+}
+
+// How visible the toast is at time now: 1 while it shows, falling to 0 over its fade, 0 when over or never shown.
+pub fn toast_alpha(t: *Toast, now: f64) -> f64 {
+    if not t.on then return 0.0
+    let age = now - t.start
+    if (age < 0.0) or (age >= t.life) then return 0.0
+    let left = t.life - age
+    if (t.fade <= 0.0) or (left >= t.fade) then return 1.0
+    return left / t.fade
+}
+
+// Draws the toast in area at time now: its text on a box of color bg that fades to nothing. True while it shows.
+pub fn toast_draw(
+    f: *mut tui::Frame,
+    area: tui::Rect,
+    t: *Toast,
+    now: f64,
+    place: Place = Place.BottomRight,
+    fg: u32 = tui::hex(0xFFFDF5),
+    bg: u32 = tui::hex(0x7D56F4),
+) -> bool {
+    let a = toast_alpha(t, now)
+    if (a <= 0.0) or (area.h <= 0) or (area.w <= 0) then return false
+    let w = min(tui::str_width(t.text.as_str()) + 2, area.w)
+    let right = (area.x + area.w) - w
+    let bottom = (area.y + area.h) - 1
+    let box = if place as Place.{
+        TopLeft     { tui::Rect(x = area.x, y = area.y, w = w, h = 1) }
+        TopRight    { tui::Rect(x = right, y = area.y, w = w, h = 1) }
+        BottomLeft  { tui::Rect(x = area.x, y = bottom, w = w, h = 1) }
+        BottomRight { tui::Rect(x = right, y = bottom, w = w, h = 1) }
+        BottomLine  { tui::Rect(x = area.x, y = bottom, w = area.w, h = 1) }
+    }
+    // the text sinks into the box color as it fades
+    let st = tui::style().fg(tui::blend(bg, fg, a)).bg(bg).bold()
+    tui::fill(mut f, box, st)
+    tui::text(mut f, tui::Rect(x = box.x + 1, y = box.y, w = max(box.w - 2, 0), h = 1), t.text.as_str(), st = st)
+    return true
+}
