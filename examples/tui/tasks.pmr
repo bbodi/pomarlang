@@ -17,7 +17,7 @@ struct App {
 
 fn main() {
     let own t = tui::open() orelse e {
-        eprintln("tui: {}", e.why)
+        eprintln("tui: ", e.why)
         return
     }
     let mut app = App(
@@ -69,7 +69,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
     let done = count_done(app.tasks)
     let ratio = if len(app.tasks) == 0 then 0.0 else f64(done) / f64(len(app.tasks))
     let bar = tui::block(mut f, r[2], title = "done")
-    tui::gauge(mut f, bar, ratio, label = fmt("{} of {}", done, len(app.tasks)))
+    tui::gauge(mut f, bar, ratio, label = fmt(done, " of ", len(app.tasks)))
     let help = "tab focus · ↑↓ move · enter done or add · q quit"
     tui::text(mut f, r[3], help, st = tui::style().dim())
     return tui::pressed(mut f, tui::Key.C, ctrl = true) or tui::pressed(mut f, tui::Key.Q)
@@ -79,7 +79,7 @@ fn draw_tasks(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
     let c = tui::cols(r, [tui::Size.Percent(60), tui::Size.Fill(1)])
     let left = tui::rows(tui::block(mut f, c[0], title = "tasks"), [tui::Size.Fill(1), tui::Size.Len(1)])
     let mut names = Array(Str).with_cap(len(app.tasks))
-    for task in app.tasks { push(&mut names, fmt("{} {}", if task.done then "✔" else "·", task.title)) }
+    for task in app.tasks { push(&mut names, fmt(if task.done then "✔" else "·", " ", task.title)) }
     if tui::list(mut f, left[0], names, &mut app.list) then toggle(mut app)
     if tui::input(mut f, left[1], &mut app.entry, hint = "a new task, then enter") {
         if len(app.entry) > 0 {
@@ -91,7 +91,7 @@ fn draw_tasks(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
     let mut lines = "No task."
     if len(app.tasks) > 0 {
         let task = app.tasks[app.list.sel]
-        set lines = fmt("{}\n\n{}", task.title, if task.done then "done" else "to do")
+        set lines = fmt(task.title, "\n\n", if task.done then "done" else "to do")
     }
     tui::text(mut f, info, lines, wrap = true)
 }

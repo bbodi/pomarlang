@@ -92,7 +92,7 @@ fn main() {
             heap_push(&mut heap, &nodes, #cast(i32, nodes.len() - 1))
         }
     }
-    println("{} distinct symbols in {} bytes", heap.len(), TEXT.len())
+    println(heap.len(), " distinct symbols in ", TEXT.len(), " bytes")
 
     // 3. Merge the two lightest until one tree remains. The new node links
     //    to its children by index within the same array it is pushed into.
@@ -108,7 +108,7 @@ fn main() {
         heap_push(&mut heap, &nodes, #cast(i32, nodes.len() - 1))
     }
     let root = int(pop(&mut heap) orelse 0)
-    println("{} nodes, {} bytes of tree", nodes.len(), nodes.len() * 10)
+    println(nodes.len(), " nodes, ", nodes.len() * 10, " bytes of tree")
 
     // 4. Codes.
     let mut codes = Array(Code).with_len(256)
@@ -117,14 +117,14 @@ fn main() {
         let mut line = String.with_cap(64)
         push(&mut line, c'\'')
         if c == c' ' then push_str(&mut line, "space") else push(&mut line, c)
-        push_str(&mut line, fmt("' x{}: ", freq[int(c)]))
+        push_str(&mut line, fmt("' x", freq[int(c)], ": "))
         let code = codes[int(c)]
         let mut k = int(code.len)
         while k > 0 {
             set k -= 1
             if ((code.bits >> #cast(u32, k)) & 1) == 1 then push(&mut line, c'1') else push(&mut line, c'0')
         }
-        println("{}", line)
+        println(line)
     }
 
     // 5. Encode: append each code's bits, most significant first, into a
@@ -144,7 +144,7 @@ fn main() {
             set nbits += 1
         }
     }
-    println("{} bits = {} bytes; {}% of the original", nbits, packed.len(), (packed.len() * 100) / TEXT.len())
+    println(nbits, " bits = ", packed.len(), " bytes; ", (packed.len() * 100) / TEXT.len(), "% of the original")
 
     // 6. Decode: walk from the root, one bit per step, emitting at leaves.
     let mut out = Array(u8).with_cap(1024)
@@ -159,6 +159,6 @@ fn main() {
             set cur = root
         }
     }
-    println("round trip ok: {}", same(&out, TEXT))
-    println("{}", Str.from_bytes(out.slice(0, 40)))
+    println("round trip ok: ", same(&out, TEXT))
+    println(Str.from_bytes(out.slice(0, 40)))
 }

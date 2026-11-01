@@ -39,7 +39,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             while (i < line.len()) and is_digit(line[i]) { set i += 1 }
             let text = line.slice(start, i)
             let v = parse_float(text) orelse {
-                return err(fail(fmt("bad number '{}'", text)))
+                return err(fail(fmt("bad number '", text, "'")))
             }
             push(&mut p.tokens, Token.Num(v))
             continue
@@ -52,7 +52,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             continue
         }
         if ("+-*/()=^".find(line.slice(i, i + 1)) orelse -1) < 0 {
-            return err(fail(fmt("unexpected character '{}'", line.slice(i, i + 1))))
+            return err(fail(fmt("unexpected character '", line.slice(i, i + 1), "'")))
         }
         push(&mut p.tokens, Token.Op(c))
         set i += 1
@@ -149,14 +149,14 @@ fn parse_unary(p: *mut Parser) -> f64 or CalcError {
         Name {
             let key = name_of(p, t)
             let v = get(vars, key) orelse {
-                return err(fail(fmt("unknown variable '{}'", key)))
+                return err(fail(fmt("unknown variable '", key, "'")))
             }
             return ok(v)
         }
         Op {
             let mut s = String.with_cap(8)
             push(&mut s, t.value)
-            return err(fail(fmt("unexpected '{}'", s)))
+            return err(fail(fmt("unexpected '", s, "'")))
         }
         End { return err(fail("unexpected end of input")) }
     }
@@ -196,13 +196,13 @@ fn main() {
         if t.eq("quit") then break
         if let v = evaluate(line) {
             // Trim trailing zeros and a dangling point, so 3 prints as 3.
-            let s = fmt("{.6}", v)
+            let s = fmt(fixed(v, 6))
             let mut end = s.len()
             while (end > 1) and (s[end - 1] == c'0') { set end -= 1 }
             if s[end - 1] == c'.' then set end -= 1
-            println("{}", s.slice(0, end))
+            println(s.slice(0, end))
         } else e {
-            println("error: {}", e.msg)
+            println("error: ", e.msg)
         }
     }
     println("bye")

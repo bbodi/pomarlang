@@ -24,7 +24,7 @@ struct App {
 
 fn main() {
     let own t = tui::open() orelse e {
-        eprintln("compose: {}", e.why)
+        eprintln("compose: ", e.why)
         return
     }
     let mut app = App(
@@ -59,7 +59,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
     let area = tui::inset(f.area, 1)
     let main = tui::rows(area, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(1)], gap = 1)
     let x = charm::badge(mut f, area.x, area.y, "Compose", charm::cream(), charm::purple())
-    tui::put(mut f, x + 1, area.y, fmt("{} sent", app.sent), st = charm::fg(charm::dim()))
+    tui::put(mut f, x + 1, area.y, fmt(app.sent, " sent"), st = charm::fg(charm::dim()))
     let c = tui::cols(main[1], [tui::Size.Percent(55), tui::Size.Fill(1)], gap = 2)
     fields(mut f, c[0], mut app)
     let pv = tui::block(
@@ -97,7 +97,7 @@ fn fields(f: *mut tui::Frame, r: tui::Rect, app: *mut App) {
         mut f,
         rows[3].x,
         rows[3].y,
-        fmt("{} word{} · {} of {} bytes", words, if words == 1 then "" else "s", text.len(), app.body.cap()),
+        fmt(words, " word", if words == 1 then "" else "s", " · ", text.len(), " of ", app.body.cap(), " bytes"),
         st = charm::fg(charm::dim()),
     )
 }
@@ -108,7 +108,7 @@ fn field(f: *mut tui::Frame, r: tui::Rect, title: Str) -> tui::Rect {
     let inner = tui::block(
         mut f,
         r,
-        title  = fmt(" {} ", title),
+        title  = fmt(" ", title, " "),
         st     = charm::fg(if on then charm::pink() else charm::faint()),
         border = tui::Border.Rounded,
     )
@@ -121,10 +121,13 @@ fn rendered(app: *App) -> Str {
     let subject = if app.subject.len() > 0 then app.subject.as_str() else "(no subject)"
     let body = if app.body.len() > 0 then app.body.as_str() else "(nothing yet)"
     return fmt(
-        "to {}\n\n{}\n{}\n\n{}",
+        "to ",
         CHANNELS[app.channel],
+        "\n\n",
         subject,
+        "\n",
         strings::repeat("─", min(tui::str_width(subject), 40)),
+        "\n\n",
         body,
     )
 }
@@ -145,7 +148,7 @@ fn send(app: *mut App) {
         return
     }
     set app.sent += 1
-    say(mut app, fmt("Sent to {}", CHANNELS[app.channel]))
+    say(mut app, fmt("Sent to ", CHANNELS[app.channel]))
     clear(mut app)
 }
 

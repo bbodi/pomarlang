@@ -13,12 +13,12 @@ struct Row { name: Str, total: int, orders: int }
 // Money renders as dollars everywhere it is printed.
 fn money(cents: int) -> String {
     let r = cents % 100
-    if r < 10 then return fmt("${}.0{}", cents / 100, r)
-    return fmt("${}.{}", cents / 100, r)
+    if r < 10 then return fmt("$", cents / 100, ".0", r)
+    return fmt("$", cents / 100, ".", r)
 }
 
 fn num(s: Str) -> int {
-    return parse_int(s) orelse panic("bad number {}", s)
+    return parse_int(s) orelse panic("bad number ", s)
 }
 
 // "SKU:qty:cents;..." into items.
@@ -93,17 +93,17 @@ fn main() {
             set biggest_id = o.id
         }
     }
-    println("{} orders, {} items, {} in total", book.len(), items, money(grand))
-    println("biggest order #{} at {}", biggest_id, money(biggest))
+    println(book.len(), " orders, ", items, " items, ", money(grand), " in total")
+    println("biggest order #", biggest_id, " at ", money(biggest))
     for o in &book {
         if o.id == biggest_id {
             // Braces are placeholders in a format string, so the literal one is an argument.
-            print("Order {} {}, \"{}\", [", "{", o.id, o.customer)
+            print("Order { ", o.id, ", \"", o.customer, "\", [")
             for k, item in o.items {
                 if k > 0 then print(", ")
-                print("Item {} \"{}\", {}, {} {}", "{", item.sku, item.qty, item.cents, "}")
+                print("Item { \"", item.sku, "\", ", item.qty, ", ", item.cents, " }")
             }
-            println("] {}", "}")
+            println("] }")
         }
     }
 
@@ -131,10 +131,10 @@ fn main() {
         let mut line = String.with_cap(64)
         push_str(&mut line, r.name)
         while line.len() < 10 { push(&mut line, c' ') }
-        push_str(&mut line, pad_left(fmt("{}", r.orders), 6))
+        push_str(&mut line, pad_left(fmt(r.orders), 6))
         push_str(&mut line, "  ")
         push_str(&mut line, money(r.total))
-        println("{}", line)
+        println(line)
     }
 
     // Per SKU: quantities sold.
@@ -152,5 +152,5 @@ fn main() {
     for sku, qty in sold { push(&mut skus, Row(name = sku, total = qty, orders = 0)) }
     sort_rows(&mut skus)
     println("")
-    for s in skus { println("{}: {} sold", s.name, s.total) }
+    for s in skus { println(s.name, ": ", s.total, " sold") }
 }

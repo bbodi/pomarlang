@@ -9,9 +9,9 @@ fn produce(p: Pipe) -> int {
     for n in p.input {
         arena {
             let mut words = Array(Str).with_cap(n % 4)
-            for i in 0..(n % 4) { push(&mut words, fmt("w{}", i).as_str()) }
-            let text = fmt("line {}", n)
-            p.output.send(Line(n = n, text = text.as_str(), words = words, note = fmt("{} words", words.len())))
+            for i in 0..(n % 4) { push(&mut words, fmt("w", i).as_str()) }
+            let text = fmt("line ", n)
+            p.output.send(Line(n = n, text = text.as_str(), words = words, note = fmt(words.len(), " words")))
         }
         set sent += 1
     }
@@ -21,14 +21,14 @@ fn produce(p: Pipe) -> int {
 
 fn main() {
     let ch = thread::Channel(int).make(4)
-    println("empty: {} {}", ch.len(), ch.try_recv() orelse -1)
+    println("empty: ", ch.len(), " ", ch.try_recv() orelse -1)
     ch.send(1)
     ch.send(2)
-    println("len {}", ch.len())
-    println("try {}", ch.try_recv() orelse -1)
+    println("len ", ch.len())
+    println("try ", ch.try_recv() orelse -1)
     ch.close()
-    for x in ch { println("left {}", x) }
-    println("after close: {}", ch.recv() orelse -1)
+    for x in ch { println("left ", x) }
+    println("after close: ", ch.recv() orelse -1)
 
     // 300 lines through a ring of 256 bytes: it wraps, and the producer waits for room
     let input = thread::Channel(int).make(300)
@@ -41,10 +41,10 @@ fn main() {
     let mut ok = true
     for l in output {
         if l.n != count then set ok = false
-        if not l.text.eq(fmt("line {}", l.n).as_str()) then set ok = false
-        if not l.note.as_str().eq(fmt("{} words", l.words.len()).as_str()) then set ok = false
+        if not l.text.eq(fmt("line ", l.n).as_str()) then set ok = false
+        if not l.note.as_str().eq(fmt(l.words.len(), " words").as_str()) then set ok = false
         for w in l.words { set words += w.len() }
         set count += 1
     }
-    println("received {} in order: {}, {} word bytes, producer sent {}", count, ok, words, thread::join(own t))
+    println("received ", count, " in order: ", ok, ", ", words, " word bytes, producer sent ", thread::join(own t))
 }

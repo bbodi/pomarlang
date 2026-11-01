@@ -1,9 +1,9 @@
 // log: leveled messages on stderr, in color when stderr is a terminal. `import "std/log"`.
 //
-//     log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: --release drops it, block and all
+//     log::debug({ fmt("frame ", n, " took ", ms, "ms") })   // debug builds only: --release drops it, block and all
 //     log::info("listening")
-//     log::warn(fmt("retry {} of {}", i, max))
-//     log::fail(fmt("{} is gone", path))                 // error is a keyword
+//     log::warn(fmt("retry ", i, " of ", max))
+//     log::fail(fmt(path, " is gone"))                 // error is a keyword
 //
 // prints the local time, the level, the caller's file and line, and the message:
 //
@@ -117,23 +117,26 @@ fn stamp() -> String {
     let m = (day / 60000) % 60
     let s = (day / 1000) % 60
     return fmt(
-        "{}{}:{}{}:{}{}.{}{}{} ",
         h / 10,
         h % 10,
+        ":",
         m / 10,
         m % 10,
+        ":",
         s / 10,
         s % 10,
+        ".",
         (day % 1000) / 100,
         (day % 100) / 10,
         day % 10,
+        " ",
     )
 }
 
 fn put(r: int, msg: Str, loc: SourceLoc) {
     let t = stamp()
     if let path = file_path {
-        let line = fmt("{}{} {}:{} {}\n", t, NAMES[r], loc.file, loc.line, msg)
+        let line = fmt(t, NAMES[r], " ", loc.file, ":", loc.line, " ", msg, "\n")
         // two handles appending at once can overwrite each other on Windows: one line at a time
         while (thread::atomic_add(&mut file_lock, 1)) != 0 { thread::atomic_add(&mut file_lock, -1) }
         let own wrote = os::append_file(path, line)
@@ -142,15 +145,20 @@ fn put(r: int, msg: Str, loc: SourceLoc) {
     }
     if color() {
         eprintln(
-            "\x1b[2m{}\x1b[0m\x1b[{}m{}\x1b[0m \x1b[2m{}:{}\x1b[0m {}",
+            "\x1b[2m",
             t,
+            "\x1b[0m\x1b[",
             COLORS[r],
+            "m",
             NAMES[r],
+            "\x1b[0m \x1b[2m",
             loc.file,
+            ":",
             loc.line,
+            "\x1b[0m ",
             msg,
         )
     } else {
-        eprintln("{}{} {}:{} {}", t, NAMES[r], loc.file, loc.line, msg)
+        eprintln(t, NAMES[r], " ", loc.file, ":", loc.line, " ", msg)
     }
 }

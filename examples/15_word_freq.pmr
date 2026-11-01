@@ -43,7 +43,7 @@ fn main() {
     let mut path = "data/alice.txt"
     if argv.len() > 0 then set path = argv[0]
     let mut data = os::read_file(path) orelse e {
-        panic("cannot read {}", path)
+        panic("cannot read ", path)
     }
     for k in 0..data.len() {
         if (data[k] >= c'A') and (data[k] <= c'Z') then set data[k] = data[k] + 32
@@ -75,21 +75,21 @@ fn main() {
     for w, n in counts { push(&mut rows, Entry(word = w, count = n)) }
     sort_rows(&mut rows)
 
-    println("{}: {} bytes, {} words, {} distinct", path, text.len(), total, rows.len())
-    println("longest word: {}", longest)
+    println(path, ": ", text.len(), " bytes, ", total, " words, ", rows.len(), " distinct")
+    println("longest word: ", longest)
     let mut once = 0
     for r in rows { if r.count == 1 then set once += 1 }
-    println("{} words appear once", once)
+    println(once, " words appear once")
     println("")
     println("  count  word")
     for k in 0..15 {
         let r = rows[k]
-        let num = fmt("{}", r.count)
+        let num = fmt(r.count)
         let mut line = String.with_cap(64)
         for pad in 0..(7 - num.len()) { push(&mut line, c' ') }
         push_str(&mut line, num)
         push_str(&mut line, "  ")
         push_str(&mut line, r.word)
-        println("{}", line)
+        println(line)
     }
 }

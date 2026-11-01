@@ -207,7 +207,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
     let mut exe = c.program
     if let d = c.dir {
         if is_relative(c.program) and (strings::contains_byte(c.program, 47) or strings::contains_byte(c.program, 92)) {
-            set exe = fmt("{}/{}", d, c.program)
+            set exe = fmt(d, "/", c.program)
         }
     }
     let found = which(exe) orelse { return err(NoProgram(program = c.program)) }
@@ -326,7 +326,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
         if (failed == ERROR_FILE_NOT_FOUND) or (failed == ERROR_PATH_NOT_FOUND) then return err(NoProgram(
             program = c.program,
         ))
-        return err(SpawnFailed(program = c.program, reason = fmt("windows error {}", failed)))
+        return err(SpawnFailed(program = c.program, reason = fmt("windows error ", failed)))
     }
     #unsafe win_close(pi.thread)
     let mut fds = [3]int(fill = -1)
@@ -350,7 +350,7 @@ fn release(handle: int) { #unsafe win_close(handle) }
 
 // dir/name when it is a file; without an extension, name.exe and name.com are tried instead
 fn find_exe(dir: Str, name: Str) -> ?Str {
-    let p = if dir.len() == 0 then name else fmt("{}/{}", dir, name)
+    let p = if dir.len() == 0 then name else fmt(dir, "/", name)
     let mut has_ext = false
     for i in 0..name.len() {
         let b = name[i]
@@ -361,9 +361,9 @@ fn find_exe(dir: Str, name: Str) -> ?Str {
         if os::is_file(p) then return some(p)
         return none
     }
-    let exe = fmt("{}.exe", p)
+    let exe = fmt(p, ".exe")
     if os::is_file(exe) then return some(exe)
-    let com = fmt("{}.com", p)
+    let com = fmt(p, ".com")
     if os::is_file(com) then return some(com)
     return none
 }

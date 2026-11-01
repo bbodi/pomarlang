@@ -99,17 +99,36 @@ byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
 
 ## 5. Formatting
 
-`fmt(pattern, args…)` builds a `String` in the current arena with `{}`
-placeholders. Arguments are numbers, `bool`, `Str`, `String`, pointers,
-payload-less unions and errors, and any struct or union whose module declares
-`op_fmt` (functions chapter, 3c), a function from the type to a `Str` or a
-`String`; `{}` then prints what it gives. `std/time`'s `Duration` prints
-itself as `1.52ms` that way.
+`fmt(values…)` builds a `String` in the current arena from its arguments, printed one after another
+with nothing between them; `print`, `println` and `eprintln` write the same text to stdout or stderr,
+`panic` makes it the message. A value is a number, `bool`, `Str`, `String`, a pointer (printed in hex),
+a payload-less union or error (its tag's name), or a struct or union whose module declares `op_fmt`
+(functions chapter, 3c):
+
+```
+println("x = ", x, " of ", n)              // x = 3 of 10
+let s = fmt("took ", fixed(ms, 1), "ms")    // one digit after the point
+println(hex(id), " ", p)                    // 0xff 0x7ffd...: hex(n) for any integer, a pointer by itself
+
+struct V2 { x: f64, y: f64 }
+pub fn op_fmt(v: V2, w: *mut Writer) {      // how a V2 prints
+    put_str(mut w, "(")
+    write(mut w, v.x)                       // any value that prints, as println would
+    put_str(mut w, ", ")
+    write(mut w, v.y)
+    put_str(mut w, ")")
+}
+```
+
+`Writer`, `put_str`, `write`, `fixed` and `hex` are the prelude's, visible everywhere. A `Writer` is where
+text goes: a `String` being built by `fmt`, growing as needed in the current arena, or stdout or stderr.
+An `op_fmt` writes into it with `put_str` and `write`, and may allocate or call `fmt` itself. `std/time`'s
+`Duration` prints itself as `1.52ms` so. A call takes at most 32 values.
 
 A float prints with the fewest digits that read back as the same value, an `f32` with its own
 (`0.1`, not the `0.100000001490116` of the `f64` it widens to). A whole number ends in `.0`. The
 notation is decimal while the first digit's exponent is in -4..15 and `1.5e-07` or `1e+22` beyond, as
-Python prints. `{.3}` gives fixed digits after the point instead.
+Python prints. `fixed(x, 3)` gives fixed digits after the point instead.
 
 ## 6. Errors
 
@@ -121,7 +140,7 @@ Python prints. `{.3}` gives fixed digits after the point instead.
 | `a Str is read-only: write into a copy made with bytes()` | 3 |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `from_cstr is unsafe, write #unsafe from_cstr(...)` | 3a |
-| `Point cannot be formatted, write op_fmt`  | 5       |
-| `op_fmt gives int; it must give a Str or a String` | 5 |
+| `Point cannot be formatted, write op_fmt(x, w: *mut Writer)` | 5 |
+| `op_fmt for Point must be op_fmt(x: Point, w: *mut Writer) with no result` | 5 |
 | `ptr is private to module str`     | 1       |
 | `Str has private fields (ptr, len), build it with a function from its module` | 1 |

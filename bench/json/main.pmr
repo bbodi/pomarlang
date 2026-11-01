@@ -32,20 +32,20 @@ pub fn op_from_json(out: *mut Collection, v: *json::Value) -> Nothing or json::M
 }
 
 fn read_text(path: Str) -> Str {
-    let data = os::read_file(path) orelse e { panic("cannot read {}", path) }
+    let data = os::read_file(path) orelse e { panic("cannot read ", path) }
     return Str.from_bytes(data)
 }
 
 fn main() {
     let dir = os::args()[0]
     for name in ["twitter", "citm_catalog", "canada"] {
-        let text = read_text(fmt("{}/{}.json", dir, name))
+        let text = read_text(fmt(dir, "/", name, ".json"))
         let mut best_parse = 1 << 62
         let mut best_encode = 1 << 62
         for _ in 0..RUNS {
             arena {
                 let t0 = time::now()
-                let v = json::parse(text) orelse e { panic("{}: {} at {}", name, e.why, e.at) }
+                let v = json::parse(text) orelse e { panic(name, ": ", e.why, " at ", e.at) }
                 let p = time::nanos(time::elapsed(t0))
                 let t1 = time::now()
                 let s = json::encode(v)
@@ -55,10 +55,10 @@ fn main() {
                 if en < best_encode then set best_encode = en
             }
         }
-        println("{} parse {}", name, best_parse / 1000)
-        println("{} encode {}", name, best_encode / 1000)
+        println(name, " parse ", best_parse / 1000)
+        println(name, " encode ", best_encode / 1000)
     }
-    let text = read_text(fmt("{}/canada.json", dir))
+    let text = read_text(fmt(dir, "/canada.json"))
     let mut best = 1 << 62
     for _ in 0..RUNS {
         arena {
@@ -69,5 +69,5 @@ fn main() {
             if d < best then set best = d
         }
     }
-    println("canada typed_decode {}", best / 1000)
+    println("canada typed_decode ", best / 1000)
 }

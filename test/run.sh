@@ -149,6 +149,9 @@ rel=$(tail -n 1 "$tmp/release.out")
 rp=${rel%% passed*}
 rf=${rel#*, }; rf=${rf%% failed*}
 case "$rp$rf" in *[!0-9]*|"") echo "FAIL test/release.sh: no summary line"; fail=$((fail+1)) ;; *) pass=$((pass+rp)); fail=$((fail+rf)) ;; esac
+# the runtime's float printing against glibc: round trip, fewest digits, closest text
+if sh test/float_fmt.sh 300000 > "$tmp/float.out" 2>&1 && grep -q '^ok: 0 failures' "$tmp/float.out"; then pass=$((pass+1))
+else echo "FAIL test/float_fmt.sh"; tail -n 5 "$tmp/float.out"; fail=$((fail+1)); fi
 # wasm: a few programs again under node (skipped without `make wasm` and node)
 sh test/wasm.sh > "$tmp/wasm.out" 2>&1
 sed '$d' "$tmp/wasm.out" | grep -v '^$'

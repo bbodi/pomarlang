@@ -40,16 +40,16 @@ fn disassemble(code: *[Op]) {
         let mut l = String.with_cap(64)
         if i < 100 then push(&mut l, c' ')
         if i < 10 then push(&mut l, c' ')
-        push_str(&mut l, fmt("{}  {}", i, op_name(o)))
+        push_str(&mut l, fmt(i, "  ", op_name(o)))
         if o as Op.{
-            Push       { push_str(&mut l, fmt(" {}", o.value)) }
-            Load       { push_str(&mut l, fmt(" {}", o.value)) }
-            Store      { push_str(&mut l, fmt(" {}", o.value)) }
-            Jump       { push_str(&mut l, fmt(" {}", o.value)) }
-            JumpIfZero { push_str(&mut l, fmt(" {}", o.value)) }
+            Push       { push_str(&mut l, fmt(" ", o.value)) }
+            Load       { push_str(&mut l, fmt(" ", o.value)) }
+            Store      { push_str(&mut l, fmt(" ", o.value)) }
+            Jump       { push_str(&mut l, fmt(" ", o.value)) }
+            JumpIfZero { push_str(&mut l, fmt(" ", o.value)) }
             else {}
         }
-        println("{}", l)
+        println(l)
     }
 }
 
@@ -96,7 +96,7 @@ fn run(code: *[Op]) -> int {
             }
             Print {
                 let a = pop(&mut stack) orelse 0
-                println("  out: {}", a)
+                println("  out: ", a)
             }
             Halt { break }
         }
@@ -125,7 +125,7 @@ fn main() {
     println("countdown:")
     disassemble(&countdown)
     let steps = run(&countdown)
-    println("ran {} instructions", steps)
+    println("ran ", steps, " instructions")
 
     // factorial: acc = 1; n = 10; while n != 0 { acc = acc * n; n = n - 1 }; print acc
     let mut fact = Array(Op).with_cap(32)
@@ -150,6 +150,6 @@ fn main() {
     println("factorial:")
     disassemble(&fact)
     let steps2 = run(&fact)
-    println("ran {} instructions", steps2)
-    println("an instruction is {} bytes: a tag and the largest operand", 1 + 8)
+    println("ran ", steps2, " instructions")
+    println("an instruction is ", 1 + 8, " bytes: a tag and the largest operand")
 }

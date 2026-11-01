@@ -159,7 +159,7 @@ fn same(a: *[i32], b: *[i32]) -> bool {
 }
 
 fn timed(label: Str, t0: f64) {
-    eprintln("{}: {.1} ms", label, (os::now() - t0) * 1000.0)
+    eprintln(label, ": ", fixed((os::now() - t0) * 1000.0, 1), " ms")
 }
 
 struct City { name: Str, pop: i32 }
@@ -181,7 +181,7 @@ fn show(xs: *[i32]) {
     print("[")
     for i, x in xs {
         if i > 0 then print(", ")
-        print("{}", x)
+        print(x)
     }
     print("]")
 }
@@ -192,8 +192,8 @@ fn main() {
     for v in [5, 2, 9, 1, 5, 6, 3] { push(&mut small, #cast(i32, v)) }
     insertion_sort(&mut small, 0, small.len())
     show(&small)
-    println(" {}", is_sorted(&small))
-    println("{} {} {}", bsearch(&small, 6), bsearch(&small, 4), bsearch(&small, 1))
+    println(" ", is_sorted(&small))
+    println(bsearch(&small, 6), " ", bsearch(&small, 4), " ", bsearch(&small, 1))
     // A sub-range: only the middle five are sorted.
     let mut part = Array(i32).with_cap(9)
     for v in [9, 8, 7, 6, 5, 4, 3, 2, 1] { push(&mut part, #cast(i32, v)) }
@@ -209,19 +209,19 @@ fn main() {
     let mut t = os::now()
     merge_sort(&mut a, &mut scratch, 0, n)
     timed("merge sort", t)
-    println("{} {} {} {}", is_sorted(&a), a[0], a[n / 2], a[n - 1])
+    println(is_sorted(&a), " ", a[0], " ", a[n / 2], " ", a[n - 1])
 
     let mut b = random_ints(n, 1)
     set t = os::now()
     quick_sort(&mut b, 0, n - 1)   // a second algorithm, to cross-check
     timed("quick sort", t)
-    println("{}", same(&a, &b))
+    println(same(&a, &b))
 
     let mut c = random_ints(20000, 1)
     set t = os::now()
     insertion_sort(&mut c, 0, c.len())
     timed("insertion sort (20000)", t)
-    println("{}", is_sorted(&c))
+    println(is_sorted(&c))
 
     // Searching the sorted million: two searches agree, on hits and misses.
     let mut hits = 0
@@ -232,7 +232,7 @@ fn main() {
         if k >= 0 then set hits += 1
         if (k >= 0) != contains(&a, v) then set agree = false
     }
-    println("{} hits, agree {}", hits, agree)
+    println(hits, " hits, agree ", agree)
 
     // Structs sort by a comparator block. The insertion sort is stable, so
     // equal keys keep their order, which matters when sorting by one field.
@@ -243,7 +243,7 @@ fn main() {
     push(&mut cities, City(name = "rome", pop = 2800))
     push(&mut cities, City(name = "riga", pop = 600))
     sort_cities(&mut cities, { x, y => x.pop > y.pop })
-    for c in cities { println("  {} {}", c.name, c.pop) }
+    for c in cities { println("  ", c.name, " ", c.pop) }
     sort_cities(&mut cities, { x, y => x.name[0] < y.name[0] })   // by first letter only
-    for c in cities { println("  {} {}", c.name, c.pop) }
+    for c in cities { println("  ", c.name, " ", c.pop) }
 }

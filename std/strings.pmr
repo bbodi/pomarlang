@@ -248,7 +248,7 @@ pub fn join(parts: *[Str], sep: Str) -> Str {
 
 // s written n times, as a new Str. Panics when n is negative. "" when n is 0 or s is empty.
 pub fn repeat(s: Str, n: int) -> Str {
-    if n < 0 then panic("strings::repeat: negative count {}", n)
+    if n < 0 then panic("strings::repeat: negative count ", n)
     if (n == 0) or (s.len() == 0) then return ""
     let mut out = String.with_cap(s.len() * n)
     for _ in 0..n { push_str(&mut out, s) }
@@ -357,7 +357,7 @@ struct Cut2 { rest: Str, base: int }
 // digit, a sign or a value past u64. Base 0 reads a 0x, 0b, 0o or leading-0 (octal) prefix and otherwise means 10; with
 // any other base a prefix is a bad digit. Panics when base is not 0 or 2..36.
 pub fn parse_uint_base(s: Str, base: int) -> ?u64 {
-    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_uint_base: bad base {}", base)
+    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_uint_base: bad base ", base)
     let p = base_prefix(s, base)
     return parse_digits(p.rest, #cast(u64, p.base), 18446744073709551615)
 }
@@ -366,7 +366,7 @@ pub fn parse_uint_base(s: Str, base: int) -> ?u64 {
 // digit or a value outside int. Base 0 reads a 0x, 0b, 0o or leading-0 (octal) prefix after the sign and
 // otherwise means 10. Panics when base is not 0 or 2..36.
 pub fn parse_int_base(s: Str, base: int) -> ?int {
-    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_int_base: bad base {}", base)
+    if (base < 0) or (base == 1) or (base > 36) then panic("strings::parse_int_base: bad base ", base)
     let mut neg = false
     let mut body = s
     if (s.len() > 0) and ((s[0] == 45) or (s[0] == 43)) {
@@ -396,7 +396,7 @@ pub fn format_uint(n: u64, base: int) -> Str {
 }
 
 fn format_digits(n: u64, base: int, neg: bool) -> Str {
-    if (base < 2) or (base > 36) then panic("strings::format: bad base {}", base)
+    if (base < 2) or (base > 36) then panic("strings::format: bad base ", base)
     let b = #cast(u64, base)
     let mut buf = [64]u8(fill = 0)
     let mut i = 64

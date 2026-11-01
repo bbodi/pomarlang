@@ -39,79 +39,32 @@ pub #builtin fn slice(s: String, from: int, to: int) -> Str
 
 // ---- Writer: where printed text goes ----
 
-// fmt, println and eprintln make a Writer and hand it to every value's op_fmt. A type prints itself
-// by declaring `pub fn op_fmt(x: T, w: *mut Writer)` in its module and writing into w with put_str and
-// the op_fmt of the types it holds; the compiler finds that function wherever {} would be printed.
+// fmt, println and eprintln make a Writer and print every value into it: the builtin types as the
+// compiler knows them, a struct or union through the `pub fn op_fmt(x: T, w: *mut Writer)` its module
+// declares. An op_fmt writes with put_str, or write(mut w, x) for any value that prints.
 pub union Writer {
-    Buffer: String,   // the text so far, in the current arena; it moves to a bigger String when full
+    Buffer: String,   // the text so far, in the current arena; it moves to a bigger String when full (the runtime knows this layout)
     Stdout,
     Stderr,
 }
 
-#link("rt_out") extern fn rt_out(fd: int, p: *u8, n: int)
-#link("rt_fmt_i64") extern fn rt_fmt_i64(v: int, buf: *mut u8) -> int
-#link("rt_fmt_u64") extern fn rt_fmt_u64(v: u64, buf: *mut u8) -> int
-#link("rt_fmt_hex") extern fn rt_fmt_hex(v: u64, buf: *mut u8) -> int
-#link("rt_fmt_f64") extern fn rt_fmt_f64(v: f64, prec: int, buf: *mut u8) -> int
-#link("rt_fmt_f32") extern fn rt_fmt_f32(v: f32, buf: *mut u8) -> int
+// the runtime's, over the Writer's bytes: a union cannot cross to C, its address can
+#link("rt_w_bytes") extern fn rt_w_bytes(w: *mut u8, p: *u8, n: int)
+#link("rt_w_f64") extern fn rt_w_f64(w: *mut u8, v: f64, prec: int)
+#link("rt_w_hex") extern fn rt_w_hex(w: *mut u8, v: u64)
 
-// A Writer that builds a String, with room for cap bytes before it first grows. fmt starts with 64.
-pub fn buffer(cap: int) -> Writer { return Writer.Buffer(String.with_cap(cap)) }
-
-// Adds the bytes of s. A full Buffer moves to a String twice the size; the old one is left to the arena.
-pub fn put_str(w: *mut Writer, s: Str) {
-    if mut w as Writer.Buffer {
-        if (w.value.len() + s.len()) > w.value.cap() {
-            let mut big = String.with_cap(2 * (w.value.cap() + s.len()))
-            (&mut big).push_str(w.value)
-            set w.value = big
-        }
-        (&mut w.value).push_str(s)
-    } else if w as Writer.Stdout {
-        #unsafe rt_out(1, s.ptr(), s.len())
-    } else {
-        #unsafe rt_out(2, s.ptr(), s.len())
-    }
-}
-
-// How the builtin types print. Every integer type prints through int or u64, every float through its own.
-pub fn op_fmt(s: Str, w: *mut Writer) { put_str(mut w, s) }
-pub fn op_fmt(b: bool, w: *mut Writer) { put_str(mut w, if b then "true" else "false") }
-pub fn op_fmt(n: int, w: *mut Writer) {
-    let mut d = [24]u8(fill = 0)
-    let k = #unsafe rt_fmt_i64(n, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
-}
-pub fn op_fmt(n: u64, w: *mut Writer) {
-    let mut d = [24]u8(fill = 0)
-    let k = #unsafe rt_fmt_u64(n, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
-}
-pub fn op_fmt(x: f64, w: *mut Writer) {
-    let mut d = [32]u8(fill = 0)
-    let k = #unsafe rt_fmt_f64(x, -1, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
-}
-pub fn op_fmt(x: f32, w: *mut Writer) {
-    let mut d = [32]u8(fill = 0)
-    let k = #unsafe rt_fmt_f32(x, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
-}
+// Adds the bytes of s. The runtime appends to the Buffer, or writes to the stream; a full Buffer moves to a
+// String twice the size, and the old one is left to the arena.
+pub fn put_str(w: *mut Writer, s: Str) { #unsafe rt_w_bytes(mut #cast(*mut u8, w), s.ptr(), s.len()) }
 
 // x with digits after the point: println("took ", fixed(ms, 2), "ms"). At most 300 digits.
 pub struct Fixed { v: f64, digits: int }
 pub fn fixed(v: f64, digits: int) -> Fixed { return Fixed(v = v, digits = digits) }
 pub fn op_fmt(x: Fixed, w: *mut Writer) {
-    let mut d = [512]u8(fill = 0)
-    let k = #unsafe rt_fmt_f64(x.v, if x.digits < 0 then 0 else x.digits, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
+    #unsafe rt_w_f64(mut #cast(*mut u8, w), x.v, if x.digits < 0 then 0 else x.digits)
 }
 
 // n in hex with a 0x, for any integer type: println("id ", hex(id)). A pointer prints this way by itself.
 pub struct Hex { v: u64 }
 pub fn hex[T](v: T) -> Hex { return Hex(v = #cast(u64, v)) }
-pub fn op_fmt(x: Hex, w: *mut Writer) {
-    let mut d = [24]u8(fill = 0)
-    let k = #unsafe rt_fmt_hex(x.v, &mut d[0])
-    put_str(mut w, Str.from_bytes(d.slice(0, k)))
-}
+pub fn op_fmt(x: Hex, w: *mut Writer) { #unsafe rt_w_hex(mut #cast(*mut u8, w), x.v) }

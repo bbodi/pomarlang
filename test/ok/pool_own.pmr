@@ -18,14 +18,14 @@ fn main() {
     let b = pool::insert(&mut conns, Conn(id = 2))
     let c = pool::insert(&mut conns, Conn(id = 3))
     let d = pool::insert(&mut conns, Conn(id = 4))
-    println("len {} has b {}", conns.len(), conns.has(b))
-    println("c is {}", conns[c].id)
+    println("len ", conns.len(), " has b ", conns.has(b))
+    println("c is ", conns[c].id)
     set conns[c].id = 30
     for h, mut x in &mut conns { set x.id += 1 }
     close(own pool::remove(&mut conns, b))
     let e = pool::insert(&mut conns, Conn(id = 5))   // reuses b's slot
-    println("e at slot {}, b was {}, has b {}", e.slot(), b.slot(), conns.has(b))
-    for h, x in conns { println("slot {} id {}", h.slot(), x.id) }
+    println("e at slot ", e.slot(), ", b was ", b.slot(), ", has b ", conns.has(b))
+    for h, x in conns { println("slot ", h.slot(), " id ", x.id) }
     for k in pool::free(own conns) { close(own k) }
-    println("closed {} sum {}", closed, closed_sum)
+    println("closed ", closed, " sum ", closed_sum)
 }

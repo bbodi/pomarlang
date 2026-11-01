@@ -26,19 +26,22 @@ pub struct Uvarint { pub value: u64, pub n: int }
 pub struct Varint { pub value: i64, pub n: int }
 
 fn check_get(name: Str, b: *[u8], at: int, n: int) {
-    if (at < 0) or (at > (b.len() - n)) then panic("bin::{}: offset {} + {} past length {}", name, at, n, b.len())
+    if (at < 0) or (at > (b.len() - n)) then panic("bin::", name, ": offset ", at, " + ", n, " past length ", b.len())
 }
 
 fn check_put(name: Str, b: *[u8], at: int, n: int) {
-    if (at < 0) or (at > (b.len() - n)) then panic("bin::{}: offset {} + {} past length {}", name, at, n, b.len())
+    if (at < 0) or (at > (b.len() - n)) then panic("bin::", name, ": offset ", at, " + ", n, " past length ", b.len())
 }
 
 fn check_room(name: Str, b: *Array(u8), n: int) {
     if (b.len() + n) > b.cap() then panic(
-        "bin::{}: {} bytes do not fit, length {} of capacity {}",
+        "bin::",
         name,
+        ": ",
         n,
+        " bytes do not fit, length ",
         b.len(),
+        " of capacity ",
         b.cap(),
     )
 }
@@ -375,7 +378,7 @@ pub fn uvarint_len(v: u64) -> int {
 // Reads an unsigned varint at offset at (0 to len(b); at len there is nothing to read, so n is 0).
 // Panics when at is outside that. See Uvarint for n.
 pub fn uvarint(b: *[u8], at: int) -> Uvarint {
-    if (at < 0) or (at > b.len()) then panic("bin::uvarint: offset {} past length {}", at, b.len())
+    if (at < 0) or (at > b.len()) then panic("bin::uvarint: offset ", at, " past length ", b.len())
     let mut v: u64 = 0
     let mut shift = 0
     let mut i = at

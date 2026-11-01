@@ -19,7 +19,7 @@ fn main() {
     let own a = Array(Conn).with_cap(4)
     push(&mut a, Conn(id = 1, name = "one"))
     let own c = pull(mut at_mut(&mut a, 0))
-    println("{} {}", c.id, c.name)
+    println(c.id, " ", c.name)
     close(own c)
     #unsafe forget(own a)   // the slot is spent, the array is not used again
 
@@ -27,7 +27,7 @@ fn main() {
     let mut p = &mut n
     let x = #unsafe mem::move_out(p)
     let y = #unsafe mem::move_out(&mut n)
-    println("{} {}", x, y)
+    println(x, " ", y)
 
     // a pool of own structs: insert, remove, free
     let own conns: pool::Pool(Conn) = pool::make(4)
@@ -35,19 +35,19 @@ fn main() {
     let h2 = pool::insert(&mut conns, Conn(id = 20, name = "twenty"))
     let h3 = pool::insert(&mut conns, Conn(id = 30, name = "thirty"))
     let own r = pool::remove(&mut conns, h2)
-    println("removed {} {}", r.id, r.name)
+    println("removed ", r.id, " ", r.name)
     close(own r)
     let h4 = pool::insert(&mut conns, Conn(id = 40, name = "forty"))
-    println("{} {} {}", conns.len(), h4.slot(), conns[h1].name)
+    println(conns.len(), " ", h4.slot(), " ", conns[h1].name)
     for k in pool::free(own conns) {
-        println("free {}", k.name)
+        println("free ", k.name)
         close(own k)
     }
-    println("closed {}", closed)
+    println("closed ", closed)
 
     // a pool of plain values and of values holding strings
     let mut names: pool::Pool(Str) = pool::make(2)
     let s1 = pool::insert(&mut names, "a")
     let s2 = pool::insert(&mut names, "b")
-    println("{}{}", pool::remove(&mut names, s2), pool::remove(&mut names, s1))
+    println(pool::remove(&mut names, s2), pool::remove(&mut names, s1))
 }

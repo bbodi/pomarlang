@@ -144,8 +144,8 @@ let c = Shape.Circle(1.5)             // a single payload is positional, read as
 
 if s as Shape.{                        // exhaustive; s is narrowed in each arm
     Empty { println("empty") }
-    Circle { println("r = {}", s.value) }
-    Rect { println("{} x {}", s.w, s.h) }
+    Circle { println("r = ", s.value) }
+    Rect { println(s.w, " x ", s.h) }
 }
 if s as Shape.Rect { ... } else { ... }
 
@@ -230,7 +230,7 @@ let s = String.with_cap(256)
 let ships: pool::Pool(Ship) = pool::make(100)   // std/pool: slots with handles, see below
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
-    let tmp = fmt("{}", 1)       // allocated in the temporary arena
+    let tmp = fmt(1)       // allocated in the temporary arena
     set kept = copy(tmp)         // copy allocates in the enclosing arena, so kept survives
 }                                // `set kept = tmp` here is an error: tmp dies with the block
 ```
@@ -263,7 +263,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 |---|---|
 | Maps | `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
-| Output | `print println eprintln fmt panic assert` with `{}` placeholders; `{.3}` sets float digits, `{x}` prints hex, `{{` and `}}` print braces; a struct prints through its module's `op_fmt(x) -> Str` |
+| Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond, msg)` |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked in debug builds |
@@ -341,7 +341,7 @@ what may be written, as everywhere.
 
 `Str` is a plain struct declared in `std/str.pmr`, which every program loads
 with no import: `pub #builtin struct Str`, a declaration with no fields, because the compiler supplies the layout (a
-pointer and a length). Literals, `{}`,
+pointer and a length). Literals, printing,
 `for b in s`, `s[i]`, `len(s)`, `split_byte` and the builtins above work on
 it. No program can forge a `Str` from fields: read the
 pointer with `s.ptr()` and the length with `s.len()` or `len(s)`, and build one
@@ -366,7 +366,7 @@ The path is a string literal, relative to the folder of the `.pmr` file that
 holds the `#embed` (absolute paths work too). A missing file is a compile error
 naming the resolved path. Binary-safe; `{}` inside the file is data. No copy:
 `FONT.bytes()` copies into the arena, `FONT[i]` and `for b in FONT` read in place.
-Costs nothing in programs that do not use it. Not usable as a format string.
+Costs nothing in programs that do not use it.
 
 ## Array and Map
 
@@ -408,7 +408,7 @@ the like take `*mut Array(T)`, and `cap` stays on `*Array(T)`. A `String` is pas
 ```
 let mut a = [1, 2, 3, 4, 5]
 let s = a.slice(1, 3)               // Slice(int) [2, 3], shares a's buffer, bounds-checked
-println("{}", sum(s))               // fn sum(xs: *[int]) -> int
+println(sum(s))               // fn sum(xs: *[int]) -> int
 let mut w = (&mut a).slice(1, 3)    // marked: a writable view
 set w[0] = 7                        // a is now [1, 7, 3, 4, 5]
 s.len  s.ptr  len(s)  s[i]  for x in s  for i, x in s  for p in &s  for mut p in &mut w
@@ -427,7 +427,7 @@ s.push(9)                           // error: Slice has no push
   By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
 - **A slice is a pointer.** One cut from a local `[N]T` cannot be returned or stored longer than the function, a slice of
   inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a static or
-  an outer place like any pointer. `Slice(T)` has no `{}` format, like `Array`.
+  an outer place like any pointer. `Slice(T)` does not print, like `Array`.
 - Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `copy` gives an `Array`.
 
 ## Loops and blocks
@@ -447,7 +447,7 @@ loop { } while c { }
 fn each_even(n: int, body: #block(i: int)) {   // a #block function is expanded inline
     for i in 0..n { if (i % 2) == 0 then body(i) }
 }
-for i in each_even(10) { println("{}", i) }
+for i in each_even(10) { println(i) }
 sort_by(&mut xs, { a, b => a > b })               // a block argument to a builtin
 find_first(&xs, { x => x > 8 })                // or to your own #block function
 twice({ set n += 1 })                          // no parameters, no =>
@@ -468,8 +468,8 @@ struct Op { name: Str, run: *fn(x: int) -> int }
 static OPS: Array(Op) = [Op(name = "double", run = double)]
 
 let f: *fn(int) -> int = double
-println("{} {}", f(21), apply(double, 4))
-for op in OPS { println("{} {}", op.name, op.run(5)) }   // a field of *fn type is called like a function
+println(f(21), " ", apply(double, 4))
+for op in OPS { println(op.name, " ", op.run(5)) }   // a field of *fn type is called like a function
 let fs: Array(*fn(int) -> int) = [double]
 (fs[0])(1)                                               // fs[0](1) would be a call with type arguments
 ```
@@ -501,8 +501,8 @@ the module that declares the type of `v`.
 the other is still checked, but no code is made for it and the functions only it calls are not compiled.
 
 ```
-if build::DEBUG { println("frame {} took {}ms", n, ms) }   // nothing in --release
-println("{} {}", build::OS, build::ARCH)                     // linux x64
+if build::DEBUG { println("frame ", n, " took ", ms, "ms") }   // nothing in --release
+println(build::OS, " ", build::ARCH)                     // linux x64
 static VERBOSE = build::DEBUG and build::flag("verbose")   // your own constant: an if on it folds too
 static BUF = if build::WASM then 1024 else 65536            // sizes a [BUF]u8
 fn trace(body: #block()) { if build::DEBUG then body() }    // trace({ dump(x) }) is free in --release, dump too
@@ -518,10 +518,10 @@ whose only call of it sits in a dead arm is dead too, so the functions only that
 stderr, the level in color when stderr is a terminal (not with `NO_COLOR` set or `TERM=dumb`):
 
 ```
-log::debug({ fmt("frame {} took {}ms", n, ms) })   // debug builds only: in --release the block is gone, and what only it calls
+log::debug({ fmt("frame ", n, " took ", ms, "ms") })   // debug builds only: in --release the block is gone, and what only it calls
 log::info("listening")                             // 14:03:07.124 INFO  main.pmr:8 listening
-log::warn(fmt("retry {} of {}", i, max))           // WARN, in yellow
-log::fail(fmt("{} is gone", path))                 // ERROR, in red (error is a keyword)
+log::warn(fmt("retry ", i, " of ", max))           // WARN, in yellow
+log::fail(fmt(path, " is gone"))                 // ERROR, in red (error is a keyword)
 log::set_level(log::Level.Warn)                    // Debug Info Warn Error Off; LOG_LEVEL=warn does the same, this wins
 log::set_time(false)                               // no time: output that must not change between runs
 log::to_file("app.log") orelse e { }               // append the lines there instead, no color; log::to_stderr() goes back
@@ -648,7 +648,7 @@ v.get("k")  v.at(0)  v.pointer("/a/0")  -> ?Value      v.len()  v.kind()  v.is_n
 v.as_str()  v.as_int()  v.as_f64()  v.as_bool()         // ?T; as_int only for integer text that fits
 for x in json::items(&v) { }  for k, x in json::members(&v) { }
 json::put(&mut obj, "k", json::number(1.5))  json::append(&mut arr, json::integer(3))  json::new_object()
-println("{}", v)  json::encode(x)  json::encode_indent(x, 2)
+println(v)  json::encode(x)  json::encode_indent(x, 2)
 let mut w = json::Writer.make(2)                        // 0: compact
 json::object(&mut w, { json::field(&mut w, "id", 7); json::key(&mut w, "xs"); json::array(&mut w, { ... }) })
 json::write(&mut w, x)  json::null(&mut w)  json::raw(&mut w, text)  json::finish(&w)   // finish panics while open
@@ -688,7 +688,7 @@ clock as an f64 of seconds.
 ```
 let start = time::now()                       // Instant
 let took = time::now() - start                // Duration; or start.elapsed()
-println("{}", took)                           // 1.52ms: ns, us, ms or s, up to three decimals
+println(took)                           // 1.52ms: ns, us, ms or s, up to three decimals
 if took > time::from_ms(16) { }               // from_nanos from_us from_ms from_secs(f64); + - * k / k == < ...
 took.nanos()  took.us()  took.ms()  took.secs()
 time::unix_nanos()                            // the wall clock: ns since 1970 UTC; it jumps when the clock is set
@@ -1024,7 +1024,7 @@ one is the error `more than N ... is not supported`.
 | What | At most |
 |---|---|
 | Parameters of a function | 64 |
-| Arguments of a builtin like `println` or `fmt`, the format string included | 16 |
+| Arguments of a builtin like `println` or `fmt` | 32 |
 | Parameters of a `#block` | 16 |
 | Variables of a `for` | 8 |
 | Type parameters, type arguments | 16 |

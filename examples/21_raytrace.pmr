@@ -134,16 +134,16 @@ fn main() {
     let ms = (os::now() - t0) * 1000.0
 
     // The same bytes as a PPM, with its header in front.
-    let header = fmt("P6 {} {} 255\n", WIDTH, HEIGHT)
+    let header = fmt("P6 ", WIDTH, " ", HEIGHT, " 255\n")
     let mut ppm = Array(u8).with_cap(header.len() + rgb.len())
     for b in header { push(&mut ppm, b) }
     for b in rgb { push(&mut ppm, b) }
     let mut ok = true
     os::write_file("raytrace.ppm", as_str(ppm)) orelse e { set ok = false }
-    println("wrote raytrace.ppm: {} ({} bytes)", ok, ppm.len())
+    println("wrote raytrace.ppm: ", ok, " (", ppm.len(), " bytes)")
     let saved = png::save("raytrace.png", WIDTH, HEIGHT, &rgb)
-    eprintln("wrote raytrace.png: {}", saved)
-    eprintln("traced {} pixels in {.1} ms", WIDTH * HEIGHT, ms)
+    eprintln("wrote raytrace.png: ", saved)
+    eprintln("traced ", WIDTH * HEIGHT, " pixels in ", fixed(ms, 1), " ms")
 
     // The same scene, 80x25, as brightness characters.
     let ramp = " .:-=+*#%@"
@@ -156,6 +156,6 @@ fn main() {
             let lum = (((int(rgb[i]) * 3) + (int(rgb[i + 1]) * 6)) + int(rgb[i + 2])) / 10
             push(&mut line, ramp[(lum * ramp.len()) / 256])
         }
-        println("{}", line)
+        println(line)
     }
 }

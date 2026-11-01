@@ -17,7 +17,7 @@ fn found(p: ?Str) -> bool {
 fn missing() {
     let own nc = process::spawn(process::program("pomar-no-such-program")) orelse e {
         if e as process::SpawnError.{
-            NoProgram { println("no program: {}", e.program) }
+            NoProgram { println("no program: ", e.program) }
             else { println("other error") }
         }
         return
@@ -30,8 +30,8 @@ fn main() {
     let o = process::output(process::cmd("cmd", ["/c", "echo out& echo err 1>&2& exit /b 3"])) orelse e {
         panic("output failed")
     }
-    println("code {} ok {}", o.status.code, o.status.success())
-    println("stdout [{}] stderr [{}]", s(o.stdout), s(o.stderr))
+    println("code ", o.status.code, " ok ", o.status.success())
+    println("stdout [", s(o.stdout), "] stderr [", s(o.stderr), "]")
 
     // stdin and stdout piped: sort reads to the end, then writes
     let mut c = process::program("sort")
@@ -42,33 +42,33 @@ fn main() {
     let own from = process::take_stdout(&mut ch)
     os::write(&mut to, "pear\r\napple\r\nfig\r\n") orelse e { panic("write failed") }
     os::close(own to)
-    for line in os::lines(&mut from) { println("sort: {}", line) }
+    for line in os::lines(&mut from) { println("sort: ", line) }
     os::close(own from)
-    println("sort ok {}", process::wait(own ch).success())
+    println("sort ok ", process::wait(own ch).success())
 
     // the working folder and an added variable
     let mut d = process::cmd("cmd", ["/c", "cd& echo %POMAR_T%"])
     set d.dir = some("C:/windows")
     process::set_env(&mut d, "POMAR_T", "yes")
     let dout = process::output(d) orelse e { panic("dir failed") }
-    print("{}", s(dout.stdout))
+    print(s(dout.stdout))
 
     // Null
     let mut n = process::cmd("cmd", ["/c", "echo gone"])
     set n.stdin = process::Stdio.Null
     set n.stdout = process::Stdio.Null
     let ns = process::run(n) orelse e { panic("run failed") }
-    println("null code {}", ns.code)
+    println("null code ", ns.code)
 
     missing()
 
     // kill
     let own k = process::spawn(process::cmd("ping", ["-n", "30", "127.0.0.1"])) orelse e { panic("spawn ping failed") }
-    println("running: {}", running(process::poll(&mut k)))
+    println("running: ", running(process::poll(&mut k)))
     process::kill(&mut k)
     let ks = process::wait(own k)
-    println("killed: code {}", ks.code)
+    println("killed: code ", ks.code)
 
-    println("which cmd: {}", found(process::which("cmd")))
-    println("which missing: {}", not found(process::which("pomar-no-such-program")))
+    println("which cmd: ", found(process::which("cmd")))
+    println("which missing: ", not found(process::which("pomar-no-such-program")))
 }

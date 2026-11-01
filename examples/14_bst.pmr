@@ -120,7 +120,7 @@ fn show(xs: *[i32], n: int) {
     print("[")
     for i in 0..min(n, xs.len()) {
         if i > 0 then print(", ")
-        print("{}", xs[i])
+        print(xs[i])
     }
     println("]")
 }
@@ -133,24 +133,24 @@ fn main() {
         insert(&mut pool, #cast(i32, rand_int(&mut r, 500)))
         set inserted += 1
     }
-    println("{} inserts, {} distinct keys, {} bytes of tree", inserted, pool.len(), pool.len() * #sizeof(Node))
-    println("height {}, min {}, max {}", height(&pool, 0), min_key(&pool), max_key(&pool))
+    println(inserted, " inserts, ", pool.len(), " distinct keys, ", pool.len() * #sizeof(Node), " bytes of tree")
+    println("height ", height(&pool, 0), ", min ", min_key(&pool), ", max ", max_key(&pool))
 
     let mut sorted = Array(i32).with_cap(1000)
     in_order(&pool, 0, &mut sorted)
-    print("{} keys in order, first ten ", sorted.len())
+    print(sorted.len(), " keys in order, first ten ")
     show(&sorted, 10)
     let mut ok = true
     for i in 1..sorted.len() {
         if sorted[i - 1] > sorted[i] then set ok = false
     }
-    println("sorted: {}", ok)
+    println("sorted: ", ok)
 
     for k in [17, 42, 250, 499] {
         if let slot = find(&pool, #cast(i32, k)) {
-            println("{} present, seen {} times", k, pool[slot].count)
+            println(k, " present, seen ", pool[slot].count, " times")
         } else {
-            println("{} absent", k)
+            println(k, " absent")
         }
     }
     let mut mid = Array(i32).with_cap(1000)
@@ -162,5 +162,5 @@ fn main() {
     // shows why balanced trees exist.
     let mut chain = Array(Node).with_cap(100)
     for i in 0..100 { insert(&mut chain, #cast(i32, i)) }
-    println("100 sorted inserts: height {}", height(&chain, 0))
+    println("100 sorted inserts: height ", height(&chain, 0))
 }

@@ -29,14 +29,14 @@ fn main() {
     let mut name = "sample.md"
     if len(args) > 0 {
         let b = os::read_file(args[0]) orelse e {
-            eprintln("glow: cannot read {}", args[0])
+            eprintln("glow: cannot read ", args[0])
             return
         }
         set src = Str.from_bytes(b)
         set name = path::base(args[0])
     }
     let own t = tui::open() orelse e {
-        eprintln("glow: {}", e.why)
+        eprintln("glow: ", e.why)
         return
     }
     let mut doc = Doc(lines = Array(Line).with_cap(0), width = -1)
@@ -120,9 +120,9 @@ fn status(f: *mut tui::Frame, y: int, name: Str, top: int, shown: int, total: in
     let w = f.area.w
     tui::fill(mut f, tui::Rect(x = 0, y = y, w = w, h = 1), tui::style().bg(charm::bar()))
     let x = charm::badge(mut f, 0, y, "Glow", charm::cream(), charm::hot_pink())
-    tui::put(mut f, x, y, fmt(" {}", name), st = charm::fg(charm::dim()))
+    tui::put(mut f, x, y, fmt(" ", name), st = charm::fg(charm::dim()))
     let pct = if total <= shown then 100 else ((top * 100) / max(total - shown, 1))
-    let right = fmt(" {}% ", pct)
+    let right = fmt(" ", pct, "% ")
     let rest = " ? Help "
     let rx = (w - tui::str_width(right)) - tui::str_width(rest)
     tui::put(mut f, rx, y, right, st = charm::fg(charm::text()).bg(tui::hex(0x3C3C3C)))
@@ -192,10 +192,10 @@ fn layout(src: Str, width: int) -> Array(Line) {
             let text = t.slice(level, t.len()).trim()
             if level == 1 {
                 let st = tui::style().fg(tui::hex(0xFFFF87)).bg(tui::hex(0x5F5FFF)).bold()
-                plain(&mut out, [Span(text = fmt(" {} ", text), st = st)])
+                plain(&mut out, [Span(text = fmt(" ", text, " "), st = st)])
             } else {
                 let mut spans = Array(Span).with_cap(8)
-                charm::add(&mut spans, Span(text = fmt("{} ", strings::repeat("#", level)), st = heading()))
+                charm::add(&mut spans, Span(text = fmt(strings::repeat("#", level), " "), st = heading()))
                 inline(&mut spans, text, if level == 2 then heading() else heading().fg(tui::hex(0x5FAFFF)))
                 wrap(&mut out, spans, width, nothing(), nothing())
             }
@@ -225,7 +225,7 @@ fn layout(src: Str, width: int) -> Array(Line) {
             let mark = if item.number.len() > 0 then item.number else "•"
             let first = [
                 Span(text = pad, st = tui::style()),
-                Span(text = fmt("{} ", mark), st = charm::fg(charm::pink())),
+                Span(text = fmt(mark, " "), st = charm::fg(charm::pink())),
             ]
             let rest = [Span(text = strings::repeat(" ", item.indent + 3 + tui::str_width(mark)), st = tui::style())]
             let mut spans = Array(Span).with_cap(16)
@@ -357,7 +357,7 @@ fn inline(out: *mut Array(Span), s: Str, base: tui::Style) {
                     emit(mut out, s.slice(start, i), base, bold, italic)
                     let label = s.slice(open + 1, close)
                     if c == c'!' {
-                        charm::add(mut out, Span(text = fmt("Image: {}", label), st = charm::fg(charm::dim()).italic()))
+                        charm::add(mut out, Span(text = fmt("Image: ", label), st = charm::fg(charm::dim()).italic()))
                     } else {
                         charm::add(mut out, Span(text = label, st = charm::fg(tui::hex(0x00AF87)).underline()))
                     }

@@ -1,30 +1,35 @@
-// std/time: Instant and Duration in whole nanoseconds, with the operators and {}
+// std/time: Instant and Duration in whole nanoseconds, with the operators and printing
 import "std/time"
 fn main() {
     let start = time::now()
     let mut spins = 0
     while start.elapsed() < time::from_ms(2) { set spins += 1 }   // sleep does nothing under wasm: spin
     let took = time::now() - start
-    println("waited at least 2ms: {} {} {}", took >= time::from_ms(2), took.ms() >= 2.0, spins > 0)
-    println("elapsed grows: {}", start.elapsed() >= took)
-    println("later: {}", (start + took) > start)
+    println("waited at least 2ms: ", took >= time::from_ms(2), " ", took.ms() >= 2.0, " ", spins > 0)
+    println("elapsed grows: ", start.elapsed() >= took)
+    println("later: ", (start + took) > start)
     let d = time::from_ms(1520)
     println(
-        "{} {} {} {} {}",
         d,
+        " ",
         time::from_us(12500),
+        " ",
         time::from_nanos(830),
+        " ",
         time::from_secs(2.001),
+        " ",
         time::from_secs(0.0),
     )
-    println("{} {} {} {}", d + time::from_ms(480), d - time::from_ms(1520), -d, (d * 2) / 4)
-    println("{} {} {} {}", d.nanos(), d.us(), d.ms(), d.secs())
+    println(d + time::from_ms(480), " ", d - time::from_ms(1520), " ", -d, " ", (d * 2) / 4)
+    println(d.nanos(), " ", d.us(), " ", d.ms(), " ", d.secs())
     println(
-        "{} {} {} {}",
         d == time::from_us(1520000),
+        " ",
         d != time::from_ms(1),
+        " ",
         d < time::from_secs(1.0),
+        " ",
         time::from_ms(1) <= time::from_us(1000),
     )
-    println("{} {}", time::from_secs(90.0), time::from_nanos(1000))
+    println(time::from_secs(90.0), " ", time::from_nanos(1000))
 }

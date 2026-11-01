@@ -2066,12 +2066,26 @@ static void call_fmt(u32 d, GV x, TypeId pt, tyg_addr w) {
 	tyg_call(P, sig_of(decls.v[d].aux), tyg_direct(dsym[d]), args, na, NULL, NULL);
 }
 
-static void put_lit(StrId text, tyg_addr w) { call_fmt(pr_str_fmt, gen_strlit(text), T_STR_ID, w); }
+static void put_lit(StrId text, tyg_addr w) { rtcall("rt_w_bytes", 'v', "ppl", tyg_addr_of(P, w), str_ptr(text), ic(str_len(text))); }
 
-/* a value of type t into w through op (its op_fmt decl, or PR_NAME for a union tag's name) */
+/* a value of type t into w through op: PR_BI | kind for a builtin type, PR_NAME for a union tag's name,
+   else its op_fmt decl */
 static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 	Type *ty = &types.v[t];
 	if (op == NONE) return;
+	if (op & PR_BI) {
+		tyg_val wp = tyg_addr_of(P, w);
+		switch (op & ~PR_BI) {
+		case PR_STR: rtcall("rt_w_bytes", 'v', "ppl", wp, tyg_load(P, TYG_I64, g.a, 0), tyg_load(P, TYG_I64, addr_off(g.a, 8), 0)); return;   /* a String's first two words are a Str */
+		case PR_BOOL: rtcall("rt_w_bool", 'v', "pl", wp, num_convert(g.v, T_U8_ID, T_U64_ID)); return;
+		case PR_INT: rtcall("rt_w_i64", 'v', "pl", wp, num_convert(g.v, t, T_INT_ID)); return;
+		case PR_U64: rtcall("rt_w_u64", 'v', "pl", wp, g.v); return;
+		case PR_F64: rtcall("rt_w_f64", 'v', "pdl", wp, g.v, ic(-1)); return;
+		case PR_F32: rtcall("rt_w_f32", 'v', "pf", wp, g.v); return;
+		case PR_HEX: rtcall("rt_w_hex", 'v', "pl", wp, g.v); return;
+		}
+		return;
+	}
 	if (op == PR_NAME) {
 		if (ty->kind != TY_UNION && ty->kind != TY_ERRSET) { put_lit(ty->name, w); return; }   /* an error or variant struct */
 		tyg_val tag = tyg_load(P, TYG_I32, g.a, 0);
@@ -2091,31 +2105,35 @@ static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 		return;
 	}
 	Sig *sg = &sigs.v[decls.v[op].aux];
-	TypeId pt = sparams.v[sg->pstart].type;
-	if (type_is_int(t) && t != pt) g = gv_val(num_convert(g.v, t, pt));
-	else if (ty->kind == TY_PTR) { tyg_addr h = temp(pt); tyg_store(P, TYG_I64, h, g.v, 0); g = gv_mem(h); }   /* Hex(v = p) */
-	/* a String is passed as the Str its first two words are */
-	call_fmt(op, g, pt, w);
+	call_fmt(op, g, sparams.v[sg->pstart].type, w);
 }
 
 /* print, println, eprintln, fmt and panic */
 static GV gen_print(u32 n, int bi, u32 *A, u32 na, u32 tok) {
 	u32 rec = node_aux[n];
 	tyg_addr w = temp(pr_writer_type);
+	u32 off = types.v[pr_writer_type].payload_off;
 	if (bi == BI_FMT || bi == BI_PANIC) {
-		tyg_arg arg; memset(&arg, 0, sizeof arg); arg.val = ic(64);
-		tyg_call(P, sig_of(decls.v[pr_buffer_decl].aux), tyg_direct(dsym[pr_buffer_decl]), &arg, 1, NULL, &w);
+		/* Writer.Buffer(String.with_cap(64)) */
+		tyg_store(P, TYG_I32, w, tyg_iconst(P, TYG_I32, 0), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off), rtcall("rt_alloc", 'p', "ll", ic(64), ic(1)), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off + 8), ic(0), 0);
+		tyg_store(P, TYG_I64, addr_off(w, off + 16), ic(64), 0);
 	} else tyg_store(P, TYG_I32, w, tyg_iconst(P, TYG_I32, bi == BI_EPRINTLN ? 2 : 1), 0);   /* Writer.Stdout, Writer.Stderr */
-	/* every argument is evaluated before anything is written, so a panicking one leaves no half line */
+	/* every argument is evaluated before anything is written, so a panicking one leaves no half line;
+	   a literal needs no temporary */
 	tyg_addr held[32]; TypeId ht[32];
 	for (u32 i = 0; i < na; i++) {
+		if (NK(A[i]) == N_STR) continue;
 		ht[i] = vtype(A[i]);
 		held[i] = temp(ht[i]);
 		store(held[i], gen_value(A[i]), ht[i]);
 	}
-	for (u32 i = 0; i < na; i++) put_value(load(held[i], ht[i]), ht[i], extra.v[rec + 1 + na + i], w);
+	for (u32 i = 0; i < na; i++) {
+		if (NK(A[i]) == N_STR) put_lit(NA(A[i]), w);
+		else put_value(load(held[i], ht[i]), ht[i], extra.v[rec + 1 + na + i], w);
+	}
 	if (bi == BI_PRINTLN || bi == BI_EPRINTLN) put_lit(intern_c("\n"), w);
-	u32 off = types.v[pr_writer_type].payload_off;
 	if (bi == BI_FMT) return gv_mem(addr_off(w, off));
 	if (bi == BI_PANIC) {
 		rtcall("rt_panic", 'n', "plpl", tyg_load(P, TYG_I64, addr_off(w, off), 0), tyg_load(P, TYG_I64, addr_off(w, off + 8), 0), str_ptr(file_str(tok)), ic(line_of(tok)));
@@ -2571,6 +2589,14 @@ static GV gen_builtin(u32 n, int bi) {
 		return gv_mem(r);
 	}
 	case BI_PRINT: case BI_PRINTLN: case BI_EPRINTLN: case BI_FMT: case BI_PANIC: return gen_print(n, bi, A, na, tok);
+	case BI_WRITE: {
+		tyg_val wp = gen_ptr_arg(A[0]);
+		tyg_local wl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(wl, 0), wp, 0);
+		TypeId t = vtype(A[1]);
+		tyg_addr h = temp(t); store(h, gen_value(A[1]), t);
+		put_value(load(h, t), t, extra.v[node_aux[n] + 1 + 2 + 1], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(wl, 0), 0), 0));
+		return gv_val(0);
+	}
 	case BI_ASSERT: {
 		tyg_val c = gen_value(A[0]).v;
 		tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);

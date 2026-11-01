@@ -646,7 +646,7 @@ fn craft_batches(recipe: int, all: bool) -> int {
         set batches += 1
     }
     if batches > 1 {
-        say(fmt("MADE {}{}", batches * 4, if recipe == 0 then " PLANKS" else " LAMPS"))
+        say(fmt("MADE ", batches * 4, if recipe == 0 then " PLANKS" else " LAMPS"))
     }
     return batches
 }
@@ -1338,7 +1338,7 @@ fn hud(
     text(mut out, 34.0, 31.0, "MINI MINECRAFT", GOLD, 2.0)
     text(mut out, 34.0, 56.0, next_goal(), INK, 1.5)
     let tool = if game.tool == 0 then "HANDS" else if game.tool == 1 then "WOODEN PICK" else "STONE PICK"
-    text(mut out, 34.0, 79.0, fmt("{}  /  SEED {}", tool, game.seed), MUTED, 1.0)
+    text(mut out, 34.0, 79.0, fmt(tool, "  /  SEED ", game.seed), MUTED, 1.0)
     let phase = if daylight() < 0.2 then "NIGHT - LIGHT YOUR HOME"
         else if day_time > 450.0 then "DAWN"
         else if day_time > 270.0 then "DUSK - CRAFT SOME LAMPS"
@@ -1364,9 +1364,9 @@ fn hud(
         let tile = if i == 7 then 10 else tile_for(slot_block(i), 4)
         let tint = if game.bag[i] == 0 then GREY_TINT else WHITE
         quad(mut out, x + 17.0, bar_y + 8.0, 28.0, 28.0, tint, tile)
-        text(mut out, x + 7.0, bar_y + 8.0, fmt("{}", i + 1), GOLD, 1.0)
+        text(mut out, x + 7.0, bar_y + 8.0, fmt(i + 1), GOLD, 1.0)
         text(mut out, x + 7.0, bar_y + 40.0, SLOT_NAME[i], MUTED, 1.0)
-        text(mut out, x + 7.0, bar_y + 51.0, fmt("{}", game.bag[i]), INK, 1.0)
+        text(mut out, x + 7.0, bar_y + 51.0, fmt(game.bag[i]), INK, 1.0)
     }
     centred(mut out, size.x * 0.5, bar_y - 25.0, SLOT_NAME[#cast(int, game.selected)], INK)
     if (not crafting) and (not paused) {
@@ -1678,7 +1678,7 @@ struct Gpu {
 
 fn build(vs: Str, fs: Str) -> u32 {
     return gl::program(vs, fs) orelse e {
-        eprintln("renderer: {}", e.log)
+        eprintln("renderer: ", e.log)
         os::exit(1)
     }
 }
@@ -2043,13 +2043,16 @@ fn run(win: *mut sdl::Window, frames: int) {
         let total = os::now() - started
         let shot = gl::read_rgb(WIDTH_PX, HEIGHT_PX)
         let saved = png::save("mini_minecraft.png", WIDTH_PX, HEIGHT_PX, &shot)
-        println("drew {} frames; saved mini_minecraft.png: {}", drawn, saved)
+        println("drew ", drawn, " frames; saved mini_minecraft.png: ", saved)
         eprintln(
-            "{.3} ms per frame ({} frames of {}x{})",
-            (total * 1000.0) / #cast(f64, drawn),
+            fixed((total * 1000.0) / #cast(f64, drawn), 3),
+            " ms per frame (",
             drawn,
+            " frames of ",
             WIDTH_PX,
+            "x",
             HEIGHT_PX,
+            ")",
         )
     } else {
         sdl::capture_mouse(mut win, false)
@@ -2090,7 +2093,7 @@ fn main() {
     }
     generate(#cast(u32, seed))
     let own win = sdl::open_gl("Pomar: mini Minecraft", WIDTH_PX, HEIGHT_PX, frames > 0, frames <= 0) orelse e {
-        eprintln("gfx: {}", e.reason)
+        eprintln("gfx: ", e.reason)
         return
     }
     run(&mut win, frames)

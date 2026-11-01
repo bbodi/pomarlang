@@ -30,7 +30,7 @@ struct App { sel: int, speed: f64, paused: bool, t: f64, last: f64 }
 
 fn main() {
     let own term = tui::open() orelse e {
-        eprintln("spinners: {}", e.why)
+        eprintln("spinners: ", e.why)
         return
     }
     let all = spinners()
@@ -84,7 +84,7 @@ fn draw(f: *mut tui::Frame, app: *mut App, all: *[Spinner]) -> bool {
         mut f,
         x + 2,
         rows[0].y,
-        fmt("speed ×{.2}{}", app.speed, if app.paused then "  paused" else ""),
+        fmt("speed ×", fixed(app.speed, 2), if app.paused then "  paused" else ""),
         st = charm::fg(charm::dim()),
     )
     // the cards, four a row
@@ -109,7 +109,7 @@ fn draw(f: *mut tui::Frame, app: *mut App, all: *[Spinner]) -> bool {
     let bar = tui::rows(rows[3], [tui::Size.Len(1), tui::Size.Len(1), tui::Size.Len(1)])
     let s = all[app.sel]
     let spin = s.frames[int(app.t * s.fps) % len(s.frames)]
-    let label = if phase < 0.8 then fmt("{} Downloading pomarlang.tar.gz{}", spin, dots(app.t)) else "✓ Done"
+    let label = if phase < 0.8 then fmt(spin, " Downloading pomarlang.tar.gz", dots(app.t)) else "✓ Done"
     tui::put(mut f, bar[0].x, bar[0].y, label, st = charm::fg(if phase < 0.8 then charm::pink() else charm::green()))
     charm::progress(
         mut f,
@@ -141,7 +141,7 @@ fn card(f: *mut tui::Frame, r: tui::Rect, s: Spinner, selected: bool, t: f64, k:
     let name = tui::Rect(x = inner.x, y = (inner.y + inner.h) - 1, w = inner.w, h = 1)
     if inner.h >= 3 {
         let st = if selected then charm::fg(charm::pink()).bold() else charm::fg(charm::dim())
-        tui::text(mut f, name, fmt("{} · {}fps", s.name, int(s.fps)), st = st, align = tui::Align.Center)
+        tui::text(mut f, name, fmt(s.name, " · ", int(s.fps), "fps"), st = st, align = tui::Align.Center)
     }
 }
 

@@ -5,11 +5,11 @@ fn show(pat: Str, s: Str) {
     if let re = regex::compile(pat) {
         let mut out = String.with_cap(256)
         for m in regex::matches(&re, s) {
-            push_str(&mut out, fmt(" [{},{}) {}", m.start, m.end, s.slice(m.start, m.end)))
+            push_str(&mut out, fmt(" [", m.start, ",", m.end, ") ", s.slice(m.start, m.end)))
         }
-        println("{} on {}:{}", pat, s, out)
+        println(pat, " on ", s, ":", out)
     } else e {
-        println("{}: error at {}: {}", pat, e.at, e.why)
+        println(pat, ": error at ", e.at, ": ", e.why)
     }
 }
 
@@ -57,42 +57,44 @@ fn main() {
     // the API
     let re = regex::must("(?P<key>\\w+)=(?P<val>\\d+)")
     let line = "a=1 bb=22 c=x"
-    println("groups {} key {} val {}", re.groups(), re.group_index("key") orelse -1, re.group_index("val") orelse -1)
-    println("is_match {} {}", re.is_match(line), re.is_match("none"))
-    if let m = re.find(line) { println("find {} {}", m.start, m.end) }
-    if let m = re.find_at(line, 1) { println("find_at {} {}", m.start, m.end) }
+    println("groups ", re.groups(), " key ", re.group_index("key") orelse -1, " val ", re.group_index("val") orelse -1)
+    println("is_match ", re.is_match(line), " ", re.is_match("none"))
+    if let m = re.find(line) { println("find ", m.start, " ", m.end) }
+    if let m = re.find_at(line, 1) { println("find_at ", m.start, " ", m.end) }
     let all = re.find_all(line)
-    println("find_all {}", all.len())
+    println("find_all ", all.len())
     if let caps = re.captures(line) {
         println(
-            "captures {} {} {}",
+            "captures ",
             caps.len(),
+            " ",
             re.group(&caps, line, 1) orelse "-",
+            " ",
             re.group(&caps, line, 2) orelse "-",
         )
     }
     let opt = regex::must("(a)|(b)")
-    if let caps = opt.captures("b") { println("unset group {}", opt.group(&caps, "b", 1) orelse "none") }
-    println("{}", re.replace_all(line, "$val:${key}"))
-    println("{}", re.replace_all(line, "<${1}x $1x $$ $>"))
-    println("{}", regex::must("a*").replace_all("baaac", "-"))
+    if let caps = opt.captures("b") { println("unset group ", opt.group(&caps, "b", 1) orelse "none") }
+    println(re.replace_all(line, "$val:${key}"))
+    println(re.replace_all(line, "<${1}x $1x $$ $>"))
+    println(regex::must("a*").replace_all("baaac", "-"))
     let q = regex::quote("1+1=2? (yes) [a] {b} ^$ \\ |.")
-    println("{}", q)
-    println("quote matches itself {}", regex::must(q).is_match("1+1=2? (yes) [a] {b} ^$ \\ |."))
+    println(q)
+    println("quote matches itself ", regex::must(q).is_match("1+1=2? (yes) [a] {b} ^$ \\ |."))
     let p = regex::must("foo(bar)?").literal_prefix()
     let p2 = regex::must("foobar").literal_prefix()
     let p3 = regex::must("(?i)foo").literal_prefix()
-    println("prefix '{}' {} '{}' {} '{}' {}", p.lit, p.complete, p2.lit, p2.complete, p3.lit, p3.complete)
+    println("prefix '", p.lit, "' ", p.complete, " '", p2.lit, "' ", p2.complete, " '", p3.lit, "' ", p3.complete)
     let anchored = regex::must("^ab")
-    println("anchored {} {}", anchored.is_match("abab"), anchored.is_match("xab"))
+    println("anchored ", anchored.is_match("abab"), " ", anchored.is_match("xab"))
 
     // a long line costs no native stack, and a pattern that would take forever gives up
     let mut long = String.with_cap(200000)
     for i in 0..200000 { push(&mut long, c'a') }
-    if let m = regex::must("\\w+").find(long.as_str()) { println("long {}", m.end) }
-    if let m = regex::must("a*?$").find(long.as_str()) { println("lazy to end {}", m.end) }
+    if let m = regex::must("\\w+").find(long.as_str()) { println("long ", m.end) }
+    if let m = regex::must("a*?$").find(long.as_str()) { println("lazy to end ", m.end) }
     let mut xs = String.with_cap(64)
     for i in 0..40 { push(&mut xs, c'x') }
     let bomb = regex::must("(x+x+)+y")
-    println("runaway gives up {}", bomb.is_match(xs.as_str()))
+    println("runaway gives up ", bomb.is_match(xs.as_str()))
 }

@@ -30,7 +30,7 @@ struct Cache {
 
 fn show(c: ??int) -> Str {
     if let inner = c {
-        if let v = inner { return fmt("value {}", v) }
+        if let v = inner { return fmt("value ", v) }
         return "looked up, empty"
     }
     return "never looked up"
@@ -40,7 +40,7 @@ fn describe(s: *Settings) {
     let w = s.width orelse -1
     let h = s.height orelse -1
     let t = s.title orelse "untitled"
-    println("{}x{} {} scale {}", w, h, t, s.scale orelse 1.0)
+    println(w, "x", h, " ", t, " scale ", s.scale orelse 1.0)
 }
 
 fn find(key: Str) -> Result(int, LookupError) {
@@ -51,18 +51,18 @@ fn find(key: Str) -> Result(int, LookupError) {
 
 fn report(own l: Lookup) {
     if let v = own l.found {
-        println("{}: found {}", l.key, v)
+        println(l.key, ": found ", v)
     } else e {
         if e as LookupError.{
-            NotFound { println("{}: no key {}", l.key, e.key) }
-            Empty    { println("{}: empty key", l.key) }
+            NotFound { println(l.key, ": no key ", e.key) }
+            Empty    { println(l.key, ": empty key") }
         }
     }
     if let f = own l.file {
-        println("{}: closing fd {}", l.key, f.fd)
+        println(l.key, ": closing fd ", f.fd)
         close(own f)
     } else {
-        println("{}: no file", l.key)
+        println(l.key, ": no file")
     }
 }
 
@@ -75,7 +75,7 @@ fn main() {
     let mut c = Settings(width = none, height = none, title = none, scale = none)
     set c.width = 10
     set c.height = same_type(c.width)
-    if let h = c.height { println("height copied: {}", h) }
+    if let h = c.height { println("height copied: ", h) }
 
     // a Maybe(int) and a ?int are interchangeable everywhere
     let x: Maybe(int) = some(7)
@@ -84,19 +84,19 @@ fn main() {
     push(&mut list, y)
     push(&mut list, none)
     let z: Maybe(int) = list[0]
-    println("x {} y {} z {} list[1] {}", x orelse 0, y orelse 0, z orelse 0, list[1] orelse 0)
+    println("x ", x orelse 0, " y ", y orelse 0, " z ", z orelse 0, " list[1] ", list[1] orelse 0)
 
     let never: ??int = none
     let empty: ??int = some(none)
     let full: Maybe(Maybe(int)) = 5   // lifts through both levels
-    println("{} | {} | {}", show(never), show(empty), show(full))
+    println(show(never), " | ", show(empty), " | ", show(full))
     let mut cache = Cache(hit = none, also = some(some(9)))
-    println("{} | {}", show(cache.hit), show(cache.also))
+    println(show(cache.hit), " | ", show(cache.also))
     set cache.hit = some(none)
     set cache.also = cache.hit        // ??int and Maybe(Maybe(int)) are one type
-    println("{} | {}", show(cache.hit), show(cache.also))
+    println(show(cache.hit), " | ", show(cache.also))
     let flat = cache.also orelse some(1) orelse 2
-    println("flat {}", flat)
+    println("flat ", flat)
 
     report(own Lookup(key = "answer", found = find("answer"), file = some(File(fd = 3))))
     report(own Lookup(key = "missing", found = find("missing"), file = none))

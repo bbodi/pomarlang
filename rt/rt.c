@@ -579,15 +579,33 @@ i64 rt_fmt_f32(float v, u8 *b) {
 	return fmt_decimal(neg, d, k, (char *)b);
 }
 
-/* digits into b, for std/string's op_fmt of int and u64 */
-i64 rt_fmt_i64(i64 v, u8 *b) { return fmt_i64(v, (char *)b); }
-i64 rt_fmt_u64(u64 v, u8 *b) { return fmt_u64(v, (char *)b); }
-i64 rt_fmt_hex(u64 v, u8 *b) {
-	char t[20]; int k = 0, n = 0;
+/* std/string's Writer, `union Writer { Buffer: String, Stdout, Stderr }`: the tag an i32 at 0, the String
+   at 8. A Buffer that is full moves to one twice the size in the current arena; the tags of Stdout and
+   Stderr are their fds. */
+typedef struct { int32_t tag, pad; u64 ptr; i64 len, cap; } RtWriter;
+void *rt_alloc(i64 size, i64 align);
+void rt_w_bytes(RtWriter *w, const u8 *p, i64 n) {
+	if (w->tag != 0) { rt_out(w->tag, p, n); return; }
+	if (w->len + n > w->cap) {
+		i64 cap = 2 * (w->cap + n);
+		u8 *b = rt_alloc(cap, 1);
+		memcpy(b, (const u8 *)(uintptr_t)w->ptr, (size_t)w->len);
+		w->ptr = (u64)(uintptr_t)b; w->cap = cap;
+	}
+	memcpy((u8 *)(uintptr_t)w->ptr + w->len, p, (size_t)n);
+	w->len += n;
+}
+void rt_w_i64(RtWriter *w, i64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_i64(v, b)); }
+void rt_w_u64(RtWriter *w, u64 v) { char b[24]; rt_w_bytes(w, (u8 *)b, fmt_u64(v, b)); }
+void rt_w_bool(RtWriter *w, i64 v) { if (v) rt_w_bytes(w, (const u8 *)"true", 4); else rt_w_bytes(w, (const u8 *)"false", 5); }
+void rt_w_f64(RtWriter *w, double v, i64 prec) { u8 b[512]; rt_w_bytes(w, b, rt_fmt_f64(v, prec, b)); }
+void rt_w_f32(RtWriter *w, float v) { u8 b[64]; rt_w_bytes(w, b, rt_fmt_f32(v, b)); }
+void rt_w_hex(RtWriter *w, u64 v) {
+	char t[20], b[24]; int k = 0, n = 0;
 	do { t[k++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
 	b[n++] = '0'; b[n++] = 'x';
-	while (k) b[n++] = (u8)t[--k];
-	return n;
+	while (k) b[n++] = t[--k];
+	rt_w_bytes(w, (u8 *)b, n);
 }
 
 static void err_write(const char *s, size_t n) { plat_write(2, s, n); }

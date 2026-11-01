@@ -46,13 +46,13 @@ fn plain(l: *net::Listener) -> int {
 }
 
 fn id_of(cert: Str, key: Str) -> tls::Identity {
-    return tls::identity(cert, key) orelse e { panic("identity: {}", e.reason) }
+    return tls::identity(cert, key) orelse e { panic("identity: ", e.reason) }
 }
 
 fn say(what: Str, e: tls::TlsError) {
     if e as tls::TlsError.{
-        TlsFailed { println("{}: {}", what, e.reason) }
-        else { println("{}: a network error", what) }
+        TlsFailed { println(what, ": ", e.reason) }
+        else { println(what, ": a network error") }
     }
 }
 
@@ -72,7 +72,7 @@ fn try_server(what: Str, id: tls::Identity, host: Str, roots: tls::Roots) {
                 if n == 0 then break
                 set got += n
             }
-            println("{}: [{}]", what, Str.from_bytes(buf.slice(0, got)))
+            println(what, ": [", Str.from_bytes(buf.slice(0, got)), "]")
             tls::close(own c)
         } else e {
             say(what, e)
@@ -86,33 +86,33 @@ fn try_server(what: Str, id: tls::Identity, host: Str, roots: tls::Roots) {
 }
 
 fn hello(r: *http::Request) -> http::Response {
-    return http::text(200, fmt("secure {} {} [{}]", r.method, r.path, Str.from_bytes(r.body)))
+    return http::text(200, fmt("secure ", r.method, " ", r.path, " [", Str.from_bytes(r.body), "]"))
 }
 
 fn run_https(s: Serve) -> int { http::serve_on(s.l, hello, workers = 2, tls = some(s.id)) }
 
 fn pull_one(s: Serve) -> int {
     let own x = http::next(s.l, tls = some(s.id)) orelse e { return -1 }
-    let r = http::text(200, fmt("pulled {}", x.req.path))
+    let r = http::text(200, fmt("pulled ", x.req.path))
     http::respond(own x, r)
     return 1
 }
 
 fn show(what: Str, own got: http::Response or http::HttpError) {
     if let r = own got {
-        println("{}: {} [{}]", what, r.status, Str.from_bytes(r.body))
+        println(what, ": ", r.status, " [", Str.from_bytes(r.body), "]")
     } else e {
         if e as http::HttpError.{
-            TlsFailed  { println("{}: {}", what, e.reason) }
-            BadMessage { println("{}: bad message: {}", what, e.why) }
-            else { println("{}: other error", what) }
+            TlsFailed  { println(what, ": ", e.reason) }
+            BadMessage { println(what, ": bad message: ", e.why) }
+            else { println(what, ": other error") }
         }
     }
 }
 
 fn main() {
-    let ca = tls::roots_from_pem(CA) orelse e { panic("roots: {}", e.reason) }
-    println("CA roots: {}", tls::len(ca))
+    let ca = tls::roots_from_pem(CA) orelse e { panic("roots: ", e.reason) }
+    println("CA roots: ", tls::len(ca))
     let ec = id_of(EC_CERT, EC_KEY)
     let rsa = id_of(RSA_CERT, RSA_KEY)
 
@@ -147,54 +147,54 @@ fn main() {
     if let x = tls::identity(RSA_CERT, EC_KEY) {
         println("mismatch accepted?")
     } else e {
-        println("mismatch: {}", e.reason)
+        println("mismatch: ", e.reason)
     }
     if let x = tls::identity("no pem here", EC_KEY) {
         println("garbage accepted?")
     } else e {
-        println("garbage cert: {}", e.reason)
+        println("garbage cert: ", e.reason)
     }
     if let x = tls::identity(EC_CERT, "") {
         println("no key accepted?")
     } else e {
-        println("no key: {}", e.reason)
+        println("no key: ", e.reason)
     }
     if let x = tls::roots_from_pem("nothing") {
         println("garbage roots?")
     } else e {
-        println("garbage roots: {}", e.reason)
+        println("garbage roots: ", e.reason)
     }
 
     // https through std/http: the client trusts SSL_CERT_FILE, read on its first use
-    let path = fmt("{}/pomar_tls_test_ca.pem", os::temp_dir())
+    let path = fmt(os::temp_dir(), "/pomar_tls_test_ca.pem")
     os::write_file(path, CA) orelse e { panic("write ca") }
     os::setenv("SSL_CERT_FILE", path) orelse e { panic("setenv") }
-    let sys = tls::system_roots() orelse e { panic("system roots: {}", e.reason) }
-    println("SSL_CERT_FILE roots: {}", tls::len(sys))
+    let sys = tls::system_roots() orelse e { panic("system roots: ", e.reason) }
+    println("SSL_CERT_FILE roots: ", tls::len(sys))
 
     let own hl = net::listen("127.0.0.1", 0) orelse e { panic("listen https") }
-    let base = fmt("https://localhost:{}", net::port(&hl))
+    let base = fmt("https://localhost:", net::port(&hl))
     let own server = thread::spawn(run_https, Serve(l = &hl, id = ec))
-    show("https get", own http::get(fmt("{}/a?b", base)))
-    show("https post", own http::post(fmt("{}/form", base), "text/plain", "x=1"))
+    show("https get", own http::get(fmt(base, "/a?b")))
+    show("https post", own http::post(fmt(base, "/form"), "text/plain", "x=1"))
     let big = Array(u8).with_len(100000)
-    if let r = http::post(fmt("{}/big", base), "application/octet-stream", big) {
-        println("https big: {} {} bytes", r.status, r.body.len())
+    if let r = http::post(fmt(base, "/big"), "application/octet-stream", big) {
+        println("https big: ", r.status, " ", r.body.len(), " bytes")
     } else e {
         println("https big failed")
     }
     // the server's alert or a reset, whichever the client sees first: a failure either way
-    if let r = http::get(fmt("http://localhost:{}/", net::port(&hl))) {
-        println("http to https: answered {}?", r.status)
+    if let r = http::get(fmt("http://localhost:", net::port(&hl), "/")) {
+        println("http to https: answered ", r.status, "?")
     } else e {
         println("http to https: failed")
     }
-    show("https by address", own http::get(fmt("https://127.0.0.1:{}/", net::port(&hl))))
+    show("https by address", own http::get(fmt("https://127.0.0.1:", net::port(&hl), "/")))
 
     let own pl = net::listen("127.0.0.1", 0) orelse e { panic("listen pull") }
     let own pt = thread::spawn(pull_one, Serve(l = &pl, id = ip))
-    show("https next", own http::get(fmt("https://127.0.0.1:{}/p", net::port(&pl))))
-    println("pulled {}", thread::join(own pt))
+    show("https next", own http::get(fmt("https://127.0.0.1:", net::port(&pl), "/p")))
+    println("pulled ", thread::join(own pt))
     net::close_listener(own pl)
     os::remove_file(path) orelse e {}
 

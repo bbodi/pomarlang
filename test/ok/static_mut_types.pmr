@@ -4,7 +4,7 @@ union Mode { Idle, Busy: int, Named: Str }
 
 static mut name: Str            = ""
 static mut greeting: Str        = "hello"
-static mut computed: Str        = fmt("c{}", 42)
+static mut computed: Str        = fmt("c", 42)
 static mut buf: String          = String.with_cap(32)
 static mut nums: Array(int)     = Array(int).with_cap(8)
 static mut words: Array(Str)    = Array(Str).with_cap(4)
@@ -22,37 +22,48 @@ static LIMIT: Str               = "limit"
 
 fn show() {
     println(
-        "name=[{}] greeting={} computed={} buf={} nums={} words={}",
+        "name=[",
         name,
+        "] greeting=",
         greeting,
+        " computed=",
         computed,
+        " buf=",
         buf,
+        " nums=",
         len(nums),
+        " words=",
         len(words),
     )
     println(
-        "pt={} {} points={} ratio={.2} flag={} small={} limit={}",
+        "pt=",
         pt.x,
+        " ",
         pt.label,
+        " points=",
         len(points),
-        ratio,
+        " ratio=",
+        fixed(ratio, 2),
+        " flag=",
         flag,
+        " small=",
         small,
+        " limit=",
         LIMIT,
     )
 }
 
 fn describe() {
-    println("maybe_n={} maybe_s={} some_s={}", maybe_n orelse -1, maybe_s orelse "-", some_s orelse "-")
+    println("maybe_n=", maybe_n orelse -1, " maybe_s=", maybe_s orelse "-", " some_s=", some_s orelse "-")
     if mode as Mode.{
         Idle  { println("mode idle") }
-        Busy  { println("mode busy {}", mode.value) }
-        Named { println("mode named {}", mode.value) }
+        Busy  { println("mode busy ", mode.value) }
+        Named { println("mode named ", mode.value) }
     }
 }
 
 fn update(i: int) {
-    set name = fmt("n{}", i)
+    set name = fmt("n", i)
     set greeting = "bye"
     push_str(&mut buf, "ab")
     push(&mut nums, i)
@@ -79,15 +90,15 @@ fn main() {
     show()
     set mode = Mode.Named("nm")
     describe()
-    println("table k={} len={}", get(table, "k") orelse -1, len(table))
-    println("point0 {} {}", points[0].x, points[0].label)
+    println("table k=", get(table, "k") orelse -1, " len=", len(table))
+    println("point0 ", points[0].x, " ", points[0].label)
     // a Str static takes a copy out of an arena block
     arena {
-        let tmp = fmt("arena{}", 1)
+        let tmp = fmt("arena", 1)
         set name = copy(tmp)
     }
-    println("after arena {}", name)
+    println("after arena ", name)
     let mut p = &mut pt
     set p.label = "via ptr"
-    println("{}", pt.label)
+    println(pt.label)
 }

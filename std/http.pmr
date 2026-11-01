@@ -1,7 +1,7 @@
 // HTTP/1.1 over std/net, and HTTPS over std/tls: a client and a server. `import "std/http"`.
 //
 //     let r = http::get("https://example.com/") orelse e { ... }
-//     println("{} {}", r.status, Str.from_bytes(r.body))
+//     println(r.status, " ", Str.from_bytes(r.body))
 //     let r = http::post("http://localhost:8080/api", "application/json", body) orelse e { ... }
 //     let r = http::send("PUT", url, [http::Header(name = "X-Token", value = t)], body) orelse e { ... }
 //
@@ -18,7 +18,7 @@
 //     loop {
 //         arena {   // what a request allocates ends here
 //             let own x = http::next(&l) orelse e { continue }   // a 400 went out already
-//             let r = http::text(200, fmt("you asked for {}", x.req.path))
+//             let r = http::text(200, fmt("you asked for ", x.req.path))
 //             http::respond(own x, r)
 //         }
 //     }
@@ -505,10 +505,10 @@ fn write_message(c: *mut Stream, first: Str, hs: *[Header], auto: Str, body: *[u
 
 // true when it went out
 fn write_response(c: *mut Stream, resp: *Response, keep: bool, head_only: bool) -> bool {
-    let first = fmt("HTTP/1.1 {} {}", resp.status, status_text(resp.status))
+    let first = fmt("HTTP/1.1 ", resp.status, " ", status_text(resp.status))
     let mut auto = String.with_cap(64)
     let none_sent = no_body_status(resp.status)
-    if not none_sent then push_str(&mut auto, fmt("Content-Length: {}\r\n", resp.body.len()))
+    if not none_sent then push_str(&mut auto, fmt("Content-Length: ", resp.body.len(), "\r\n"))
     push_str(&mut auto, if keep then "Connection: keep-alive\r\n" else "Connection: close\r\n")
     let body = if head_only or none_sent then resp.body.slice(0, 0) else resp.body.slice(0, resp.body.len())
     if let x = write_message(mut c, first, resp.headers, auto, body) {
@@ -521,7 +521,7 @@ fn write_response(c: *mut Stream, resp: *Response, keep: bool, head_only: bool) 
 fn bad_request(c: *mut Stream, e: HttpError) {
     if e as HttpError.{
         BadMessage {
-            let r = text(400, fmt("bad request: {}\n", e.why))
+            let r = text(400, fmt("bad request: ", e.why, "\n"))
             write_response(mut c, &r, false, false)
         }
         else {}
@@ -556,7 +556,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     let authority = rest.slice(0, k)
     let mut target = rest.slice(k, rest.len())
     if let f = strings::cut(target, "#") { set target = f.before }
-    if target.len() == 0 then set target = "/" else if target[0] == 63 then set target = fmt("/{}", target)
+    if target.len() == 0 then set target = "/" else if target[0] == 63 then set target = fmt("/", target)
     if strings::contains_byte(authority, 64) then return BadUrl(
         url = url,
         why = "user names in the URL are not supported",
@@ -638,8 +638,8 @@ fn is_redirect(s: int) -> bool { return (s == 301) or (s == 302) or (s == 303) o
 fn resolve(base: *Url, loc: Str) -> Str {
     if has_scheme(loc) then return loc   // parse_url refuses one that is not http or https
     let scheme = if base.secure then "https:" else "http:"
-    if loc.starts_with("//") then return fmt("{}{}", scheme, loc)
-    if loc.starts_with("/") then return fmt("{}//{}{}", scheme, base.authority, loc)
+    if loc.starts_with("//") then return fmt(scheme, loc)
+    if loc.starts_with("/") then return fmt(scheme, "//", base.authority, loc)
     // relative to the directory of the base's path
     let mut path = base.target
     if let c = strings::cut(path, "?") { set path = c.before }
@@ -647,7 +647,7 @@ fn resolve(base: *Url, loc: Str) -> Str {
     for i, b in path {
         if b == 47 then set dir = i + 1   // /
     }
-    return fmt("{}//{}{}{}", scheme, base.authority, path.slice(0, dir), loc)
+    return fmt(scheme, "//", base.authority, path.slice(0, dir), loc)
 }
 
 // whether s starts with a scheme: a letter, then letters, digits, + - or ., then a colon
@@ -674,14 +674,14 @@ fn without(hs: *[Header], names: *[Str]) -> Array(Header) {
 
 fn send_once(method: Str, u: *Url, headers: *[Header], body: *[u8]) -> Response or HttpError {
     let mut auto = String.with_cap(128)
-    if not has_header(headers, "host") then push_str(&mut auto, fmt("Host: {}\r\n", u.authority))
+    if not has_header(headers, "host") then push_str(&mut auto, fmt("Host: ", u.authority, "\r\n"))
     if not has_header(headers, "user-agent") then push_str(&mut auto, "User-Agent: pomarlang\r\n")
     if (body.len() > 0) or (method == "POST") or (method == "PUT") or (method == "PATCH") {
-        push_str(&mut auto, fmt("Content-Length: {}\r\n", body.len()))
+        push_str(&mut auto, fmt("Content-Length: ", body.len(), "\r\n"))
     }
     push_str(&mut auto, "Connection: close\r\n")
     let own c = dial(u) orelse e { return e }
-    if let w = write_message(&mut c, fmt("{} {} HTTP/1.1", method, u.target), headers, auto, body) {} else e {
+    if let w = write_message(&mut c, fmt(method, " ", u.target, " HTTP/1.1"), headers, auto, body) {} else e {
         s_close(own c)
         return e
     }

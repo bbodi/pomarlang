@@ -30,30 +30,25 @@ fn main() {
     // at: element i from p, in elements, for any element size; *T gives *T, *mut T gives *mut T
     let xs = [10, 20, 30, 40]
     let p: *int = &xs[0]
-    println(
-        "{} {} {}",
-        *(#unsafe mem::at(p, 0)),
-        *(#unsafe mem::at(p, 2)),
-        *(#unsafe mem::at(#unsafe mem::at(p, 1), 2)),
-    )
+    println(*(#unsafe mem::at(p, 0)), " ", *(#unsafe mem::at(p, 2)), " ", *(#unsafe mem::at(#unsafe mem::at(p, 1), 2)))
     let vs = [Vec3(x = 1.0, y = 2.0, z = 3.0), Vec3(x = 4.0, y = 5.0, z = 6.0)]
     let v1 = #unsafe mem::at(&vs[0], 1)
-    println("{} {}", v1.x, v1.z)
+    println(v1.x, " ", v1.z)
     let mut bytes = [3]u8[1, 2, 3]
     let mut m: *mut u8 = #unsafe mem::at(&mut bytes[0], 1)
     set *m = 9
-    println("{} {} {}", bytes[0], bytes[1], bytes[2])
+    println(bytes[0], " ", bytes[1], " ", bytes[2])
 
     // alloc: room for n values, in the current arena; write puts values in without reading what was there
     let mut r = ring(4)
     put(&mut r, 3)
     put(&mut r, 4)
     put(&mut r, 5)
-    println("{} {}", r.n, sum(&r))
+    println(r.n, " ", sum(&r))
 
     // alloc_zeroed is zero
     let z = #unsafe mem::alloc_zeroed[i32](4)
-    println("{} {} {}", *z, *(#unsafe mem::at(z, 3)), mem::is_null(z))
+    println(*z, " ", *(#unsafe mem::at(z, 3)), " ", mem::is_null(z))
 
     // write of an own value, and move_out of it again
     let mut slots = #unsafe mem::alloc[Conn](2)
@@ -61,27 +56,27 @@ fn main() {
     #unsafe mem::write(#unsafe mem::at(slots, 1), Conn(id = 8, name = "eight"))
     let own a = #unsafe mem::move_out(#unsafe mem::at(slots, 1))
     let own b = #unsafe mem::move_out(slots)
-    println("{} {} {} {}", a.id, a.name, b.id, b.name)
+    println(a.id, " ", a.name, " ", b.id, " ", b.name)
     close(own a)
     close(own b)
-    println("{}", closed)
+    println(closed)
 
     // copy: n elements, memmove semantics, so overlapping ranges work either way
     let mut buf = [1, 2, 3, 4, 5, 6]
     #unsafe mem::copy(&mut buf[2], &buf[0], 3)
-    println("{} {} {} {} {} {}", buf[0], buf[1], buf[2], buf[3], buf[4], buf[5])
+    println(buf[0], " ", buf[1], " ", buf[2], " ", buf[3], " ", buf[4], " ", buf[5])
     let mut buf2 = [1, 2, 3, 4, 5, 6]
     #unsafe mem::copy(&mut buf2[0], &buf2[2], 4)
-    println("{} {} {} {} {} {}", buf2[0], buf2[1], buf2[2], buf2[3], buf2[4], buf2[5])
+    println(buf2[0], " ", buf2[1], " ", buf2[2], " ", buf2[3], " ", buf2[4], " ", buf2[5])
     let mut dst = [Vec3(x = 0.0, y = 0.0, z = 0.0), Vec3(x = 0.0, y = 0.0, z = 0.0)]
     #unsafe mem::copy(&mut dst[0], &vs[0], 2)
-    println("{} {}", dst[1].y, dst[0].x)
+    println(dst[1].y, " ", dst[0].x)
     #unsafe mem::copy(&mut dst[0], &vs[1], 0)
-    println("{}", dst[0].x)
+    println(dst[0].x)
 
     // is_null needs no mark and works on every pointer type
     let q: *u8 = #cast(*u8, 0)
     let mp: *mut int = &mut buf[0]
-    println("{} {} {}", mem::is_null(q), mem::is_null(p), mem::is_null(mp))
-    println("{}", mem::is_null(#cast(*Vec3, 0)))
+    println(mem::is_null(q), " ", mem::is_null(p), " ", mem::is_null(mp))
+    println(mem::is_null(#cast(*Vec3, 0)))
 }

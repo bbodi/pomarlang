@@ -6,30 +6,30 @@ struct P { x: int, y: int }
 fn main() {
     // fixed sequences
     let mut r = rand::make(42)
-    for i in 0..5 { println("{}", rand::next_u64(&mut r)) }
+    for i in 0..5 { println(rand::next_u64(&mut r)) }
     let mut z = rand::Rng.make(0)
-    for i in 0..3 { println("zero {}", rand::next_u64(&mut z)) }
+    for i in 0..3 { println("zero ", rand::next_u64(&mut z)) }
 
     let mut q = rand::make(7)
-    for i in 0..8 { print("{} ", rand::intn(&mut q, 100)) }
+    for i in 0..8 { print(rand::intn(&mut q, 100), " ") }
     println("")
     let mut f = rand::make(7)
-    for i in 0..3 { println("{.6}", rand::float(&mut f)) }
+    for i in 0..3 { println(fixed(rand::float(&mut f), 6)) }
     let mut n = rand::make(5)
-    println("normal {.6}", rand::normal(&mut n))
+    println("normal ", fixed(rand::normal(&mut n), 6))
 
     // same seed, same sequence; a copy forks the sequence
     let mut a = rand::make(99)
     let mut b = rand::make(99)
     let mut same = true
     for i in 0..100 { if rand::next_u64(&mut a) != rand::next_u64(&mut b) { set same = false } }
-    println("same {}", same)
+    println("same ", same)
     let mut c = a
-    println("fork {}", rand::next_u64(&mut a) == rand::next_u64(&mut c))
+    println("fork ", rand::next_u64(&mut a) == rand::next_u64(&mut c))
 
     // bounds
     let mut g = rand::make(1)
-    println("n=1: {} {} {}", rand::intn(&mut g, 1), rand::intn(&mut g, 1), rand::intn(&mut g, 1))
+    println("n=1: ", rand::intn(&mut g, 1), " ", rand::intn(&mut g, 1), " ", rand::intn(&mut g, 1))
     let mut ok = true
     let mut seen = [10]int(fill = 0)
     for i in 0..20000 {
@@ -46,19 +46,19 @@ fn main() {
         let y = rand::float_range(&mut g, 2.0, 3.0)
         if (y < 2.0) or (y >= 3.0) { set ok = false }
     }
-    println("bounds {}", ok)
+    println("bounds ", ok)
     // every bucket of 10 got 2000 +- a lot
     let mut spread = true
     for k in seen { if (k < 1700) or (k > 2300) then set spread = false }
-    println("spread {}", spread)
-    println("range 1 wide: {}", rand::range(&mut g, 7, 8))
-    println("big n ok {}", rand::intn(&mut g, 9223372036854775807) >= 0)
+    println("spread ", spread)
+    println("range 1 wide: ", rand::range(&mut g, 7, 8))
+    println("big n ok ", rand::intn(&mut g, 9223372036854775807) >= 0)
 
     // chance
     let mut hits = 0
     for i in 0..10000 { if rand::chance(&mut g, 0.25) then set hits += 1 }
-    println("chance {}", (hits > 2200) and (hits < 2800))
-    println("chance 0 {} 1 {}", rand::chance(&mut g, 0.0), rand::chance(&mut g, 1.0))
+    println("chance ", (hits > 2200) and (hits < 2800))
+    println("chance 0 ", rand::chance(&mut g, 0.0), " 1 ", rand::chance(&mut g, 1.0))
 
     // normal: mean near 0, deviation near 1
     let mut sum = 0.0
@@ -70,7 +70,7 @@ fn main() {
     }
     let mean = sum / 20000.0
     let var = (sq / 20000.0) - (mean * mean)
-    println("normal mean {} var {}", abs(mean) < 0.05, abs(var - 1.0) < 0.05)
+    println("normal mean ", abs(mean) < 0.05, " var ", abs(var - 1.0) < 0.05)
 
     // shuffle is a permutation, for ints and structs; edge sizes
     let mut xs = Array(int).with_cap(50)
@@ -82,18 +82,18 @@ fn main() {
     for m in mark { if m != 1 then set perm = false }
     let mut moved = 0
     for i, v in xs { if v != i then set moved += 1 }
-    println("perm {} moved {}", perm, moved > 30)
+    println("perm ", perm, " moved ", moved > 30)
     let mut s9 = rand::make(9)
     let mut e = Array(int).with_cap(8)
     for i in 0..8 { push(&mut e, i) }
     rand::shuffle(&mut s9, &mut e)
-    for v in e { print("{} ", v) }
+    for v in e { print(v, " ") }
     println("")
     let mut empty = Array(int).with_cap(1)
     rand::shuffle(&mut g, &mut empty)
     let mut one = [7]
     rand::shuffle(&mut g, &mut one)
-    println("empty {} one {}", empty.len(), one[0])
+    println("empty ", empty.len(), " one ", one[0])
     let mut ps = Array(P).with_cap(3)
     push(&mut ps, P(x = 1, y = 2))
     push(&mut ps, P(x = 3, y = 4))
@@ -104,7 +104,7 @@ fn main() {
         set sx += p.x
         if p.y != (p.x + 1) then set sx = -1000
     }
-    println("structs {}", sx)
+    println("structs ", sx)
 
     // pick
     let names = ["a", "b", "c"]
@@ -115,5 +115,5 @@ fn main() {
         if s.eq("b") then set got[1] += 1
         if s.eq("c") then set got[2] += 1
     }
-    println("pick {}", (got[0] > 50) and (got[1] > 50) and (got[2] > 50) and ((got[0] + got[1] + got[2]) == 300))
+    println("pick ", (got[0] > 50) and (got[1] > 50) and (got[2] > 50) and ((got[0] + got[1] + got[2]) == 300))
 }

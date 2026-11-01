@@ -5,14 +5,14 @@ import "../../tools/pomarc/pomarc"
 static FIXTURE = "test/lib/fixture.pmr"
 
 fn at(text: Str, needle: Str, k: int) -> int {
-    let n = text.find(needle) orelse panic("no {} in the fixture", needle)
+    let n = text.find(needle) orelse panic("no ", needle, " in the fixture")
     return n + k
 }
 
 // line:col of a span in the fixture, or the file's name for another file
 fn place(fx: int, s: pomarc::Span) -> String {
     if s.file < 0 then return fmt("nowhere")
-    if s.file != fx then return fmt("{}", pomarc::module_name(pomarc::file_module(s.file)))
+    if s.file != fx then return fmt(pomarc::module_name(pomarc::file_module(s.file)))
     let text = pomarc::file_text(fx)
     let mut line = 1
     let mut col = 1
@@ -24,15 +24,15 @@ fn place(fx: int, s: pomarc::Span) -> String {
             set col += 1
         }
     }
-    return fmt("{}:{}", line, col)
+    return fmt(line, ":", col)
 }
 
 fn hover(fx: int, what: Str, off: int) {
     let n = pomarc::node_at(fx, off)
     let d = pomarc::decl_at(fx, off)
     let ty = pomarc::type_str(pomarc::node_type(n))
-    let sig = fmt("{}", pomarc::decl_signature(d))
-    println("{}: type {}, [{}], defined at {}", what, ty, sig, place(fx, pomarc::decl_span(d)))
+    let sig = fmt(pomarc::decl_signature(d))
+    println(what, ": type ", ty, ", [", sig, "], defined at ", place(fx, pomarc::decl_span(d)))
 }
 
 fn refs(fx: int, name: Str, off: int) {
@@ -41,7 +41,7 @@ fn refs(fx: int, name: Str, off: int) {
         push_str(&mut out, " ")
         push_str(&mut out, place(fx, r))
     }
-    println("refs of {}:{}", name, out)
+    println("refs of ", name, ":", out)
 }
 
 fn names(ds: *Array(int)) -> String {
@@ -55,7 +55,7 @@ fn names(ds: *Array(int)) -> String {
 
 fn main() {
     pomarc::set_std_dir("std")
-    println("load: {} errors, check: {} errors", pomarc::load(FIXTURE), pomarc::check())
+    println("load: ", pomarc::load(FIXTURE), " errors, check: ", pomarc::check(), " errors")
     let fx = pomarc::file_find(FIXTURE)
     let text = pomarc::file_text(fx)
 
@@ -70,44 +70,56 @@ fn main() {
     hover(fx, "*Point", at(text, "*Point", 2))
     hover(fx, "for x", at(text, ", x in", 2))
     let fd = pomarc::node_def(pomarc::node_at(fx, at(text, "p.x", 2)))
-    println("p.x: the field is at {}", place(fx, fd))
+    println("p.x: the field is at ", place(fx, fd))
 
-    println("doc of Point: {}", pomarc::decl_doc(pomarc::decl_at(fx, at(text, "Point(x", 1))))
-    println("doc of push: {}", pomarc::decl_doc(pomarc::decl_at(fx, at(text, "push(", 1))))
+    println("doc of Point: ", pomarc::decl_doc(pomarc::decl_at(fx, at(text, "Point(x", 1))))
+    println("doc of push: ", pomarc::decl_doc(pomarc::decl_at(fx, at(text, "push(", 1))))
 
     refs(fx, "xs", at(text, "let mut xs", 8))
     refs(fx, "dist2", at(text, "fn dist2", 3))
     refs(fx, "first", at(text, "fn first", 3))
 
-    for spot in ["println(\"{} {}\", i", "let f", "return (p.x", "return xs[0]"] {
+    for spot in ["println(i, \" \", x", "let f", "return (p.x", "return xs[0]"] {
         let ds = pomarc::scope(fx, at(text, spot, 0))
-        println("in scope at {}: {}", spot, names(&ds))
+        println("in scope at ", spot, ": ", names(&ds))
     }
 
     let pt = pomarc::node_type(pomarc::node_at(fx, at(text, "p.dist2", 0)))
     let ms = pomarc::members(pt, fx)
-    println("members of {}: {}", pomarc::type_str(pt), names(&ms))
+    println("members of ", pomarc::type_str(pt), ": ", names(&ms))
     let xt = pomarc::node_type(pomarc::node_at(fx, at(text, "&mut xs, d", 6)))
     let xm = pomarc::members(xt, fx)
-    println("members of {}: more than 20 {}, the first {}", pomarc::type_str(xt), xm.len() > 20, names(&xm).slice(0, 5))
+    println(
+        "members of ",
+        pomarc::type_str(xt),
+        ": more than 20 ",
+        xm.len() > 20,
+        ", the first ",
+        names(&xm).slice(0, 5),
+    )
     let tf = pomarc::type_field_count(pt)
     println(
-        "fields of Point: {}, {} {}",
+        "fields of Point: ",
         tf,
+        ", ",
         pomarc::type_field_name(pt, 0),
+        " ",
         pomarc::type_str(pomarc::type_field_type(pt, 1)),
     )
 
     // an unsaved buffer with errors stands for the file, and the checker still answers
     pomarc::overlay(FIXTURE, "fn main() {\n    let a = 1\n    let b: Str = a\n    let c = (a +\n}\n")
-    println("broken buffer: load {} errors, check {} errors", pomarc::load(FIXTURE), pomarc::check())
+    println("broken buffer: load ", pomarc::load(FIXTURE), " errors, check ", pomarc::check(), " errors")
     for i in 0..pomarc::diag_count() {
         let dg = pomarc::diag(i)
         println(
-            "  {} at {}+{}: {}",
+            "  ",
             if dg.kind == pomarc::ERROR then "error" else "note",
+            " at ",
             place(pomarc::file_find(FIXTURE), pomarc::Span(file = dg.file, off = dg.off, len = dg.len)),
+            "+",
             dg.len,
+            ": ",
             pomarc::diag_msg(i),
         )
     }
@@ -115,8 +127,8 @@ fn main() {
     hover(bx, "a in the buffer", at(pomarc::file_text(bx), "= a", 2))
     pomarc::overlay_drop(FIXTURE)
 
-    if let out = pomarc::fmt("fn  main( ) {\nlet x=1\n}\n") { print("fmt:\n{}", out) }
+    if let out = pomarc::fmt("fn  main( ) {\nlet x=1\n}\n") { print("fmt:\n", out) }
     let broken = pomarc::fmt("fn main( {") orelse "none"
-    println("fmt of broken code: {}", broken)
-    println("again: load {} errors, check {} errors", pomarc::load(FIXTURE), pomarc::check())
+    println("fmt of broken code: ", broken)
+    println("again: load ", pomarc::load(FIXTURE), " errors, check ", pomarc::check(), " errors")
 }

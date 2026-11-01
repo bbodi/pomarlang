@@ -79,7 +79,7 @@ static mut wad   = Array(u8).with_cap(0)
 static mut lumps = Array(Lump).with_cap(0)
 
 fn require(cond: bool, message: Str) {
-    if not cond then panic("mini doom: {}", message)
+    if not cond then panic("mini doom: ", message)
 }
 fn range_ok(data: *[u8], at: int, n: int) -> bool {
     return (at >= 0) and (n >= 0) and ((at + n) <= data.len())
@@ -90,7 +90,7 @@ fn i16le(data: *[u8], at: int) -> int { return int(bin::i16le(data, at)) }
 fn u32le(data: *[u8], at: int) -> int { return int(bin::u32le(data, at)) }
 // An 8-byte name field, cut at the first zero byte. The Str points into the data.
 fn name_at(data: *[u8], at: int) -> Str {
-    if not range_ok(data, at, 8) then panic("mini doom: truncated WAD name at byte {}", at)
+    if not range_ok(data, at, 8) then panic("mini doom: truncated WAD name at byte ", at)
     let mut n = 0
     while (n < 8) and (data[at + n] != 0) { set n += 1 }
     return as_str(data).slice(at, at + n)
@@ -111,11 +111,11 @@ fn lump_bytes(i: int) -> Slice(u8) {
 }
 fn lump(name: Str) -> Slice(u8) {
     let i = find_lump(name)
-    if i < 0 then panic("mini doom: missing lump {}", name)
+    if i < 0 then panic("mini doom: missing lump ", name)
     return lump_bytes(i)
 }
 fn load_wad(path: Str) {
-    set wad = os::read_file(path) orelse e { panic("mini doom: cannot read {}", path) }
+    set wad = os::read_file(path) orelse e { panic("mini doom: cannot read ", path) }
     if wad.len() < 12 then panic("mini doom: truncated WAD header")
     let signature = as_str(wad).slice(0, 4)
     let count = u32le(wad, 4)
@@ -230,7 +230,7 @@ fn flat(name: Str) -> int {
 fn wall_texture(name: Str) -> int {
     if name.eq("-") then return -1
     let id = find_picture(name, 1)
-    if id < 0 then panic("mini doom: missing wall texture {}", name)
+    if id < 0 then panic("mini doom: missing wall texture ", name)
     return id
 }
 fn load_pictures() {
@@ -267,7 +267,7 @@ fn load_pictures() {
     require((first >= 0) and (last_sprite > first), "missing sprite markers")
     for i in (first + 1)..last_sprite { if lumps[i].size > 0 then patch(lumps[i].name) }
     for c in 33..96 {
-        set font[c] = patch(fmt("STCFN{}{}", if c < 100 then "0" else "", c))
+        set font[c] = patch(fmt("STCFN", if c < 100 then "0" else "", c))
     }
     patch("STBAR")
     patch("STFST00")
@@ -407,7 +407,7 @@ fn build_floors(child: int, poly: Slice(Float2), depth: int, scratch: *mut Array
 }
 fn records(name: Str, size: int) -> Slice(u8) {
     let mut data = lump(name)   // a writable view comes back as one
-    if (data.len() <= 0) or ((data.len() % size) != 0) then panic("mini doom: bad {} record size", name)
+    if (data.len() <= 0) or ((data.len() % size) != 0) then panic("mini doom: bad ", name, " record size")
     return data
 }
 fn load_map() {
@@ -697,7 +697,7 @@ fn reset_game() {
         let name = thing_picture(kind)
         if name.len() == 0 then continue
         let picture = find_picture(name, 0)
-        if picture < 0 then panic("mini doom: missing thing sprite {}", name)
+        if picture < 0 then panic("mini doom: missing thing sprite ", name)
         let enemy = monster(kind)
         let solid = enemy or
             (kind == 2035) or
@@ -1289,10 +1289,10 @@ fn animated_flat(id: int) -> int {
     if id < 0 then return sky_picture
     let name = pictures[id].name
     if name.eq("NUKAGE1") or name.eq("NUKAGE2") or name.eq("NUKAGE3") {
-        return find_picture(fmt("NUKAGE{}", 1 + (#cast(int, game_time * 4.0) % 3)), 2)
+        return find_picture(fmt("NUKAGE", 1 + (#cast(int, game_time * 4.0) % 3)), 2)
     }
     if name.eq("FWATER1") or name.eq("FWATER2") or name.eq("FWATER3") or name.eq("FWATER4") {
-        return find_picture(fmt("FWATER{}", 1 + (#cast(int, game_time * 4.0) % 4)), 2)
+        return find_picture(fmt("FWATER", 1 + (#cast(int, game_time * 4.0) % 4)), 2)
     }
     return id
 }
@@ -1300,7 +1300,7 @@ fn switch_texture(id: int, activated: bool) -> int {
     if (id < 0) or (not activated) then return id
     let name = pictures[id].name
     if (name.len() >= 3) and name.slice(0, 3).eq("SW1") {
-        let on = find_picture(fmt("SW2{}", name.slice(3, name.len())), 1)
+        let on = find_picture(fmt("SW2", name.slice(3, name.len())), 1)
         if on >= 0 then return on
     }
     return id
@@ -1417,9 +1417,9 @@ fn world_mesh(out: *mut Array(Vertex)) {
 }
 fn frame_picture(prefix: Str, frame: int) -> int {
     let letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".slice(frame, frame + 1)
-    let mut id = find_picture(fmt("{}{}0", prefix, letter), 0)
-    if id < 0 then set id = find_picture(fmt("{}{}1", prefix, letter), 0)
-    if id < 0 then panic("mini doom: missing sprite frame {}{}", prefix, letter)
+    let mut id = find_picture(fmt(prefix, letter, "0"), 0)
+    if id < 0 then set id = find_picture(fmt(prefix, letter, "1"), 0)
+    if id < 0 then panic("mini doom: missing sprite frame ", prefix, letter)
     return id
 }
 fn actor_picture(a: *Actor) -> int {
@@ -1585,15 +1585,15 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
         hud_quad(mut out, 0.0, 0.0, screen.x, bar_y, 0, float4(1.0, 0.8, 0.2, player.bonus * 0.6))
     }
     hud_quad(mut out, 0.0, bar_y, screen.x, 34.0, 0, float4(0.12, 0.12, 0.13, 1.0))
-    let face = if player.health <= 0 then "STFDEAD0" else fmt("STFST{}0", clamp((100 - player.health) / 20, 0, 4))
+    let face = if player.health <= 0 then "STFDEAD0" else fmt("STFST", clamp((100 - player.health) / 20, 0, 4), "0")
     hud_picture(mut out, center - 12.0, bar_y + 3.0, 1.0, find_picture(face, 0))
-    text(mut out, 7.0, bar_y + 4.0, fmt("HEALTH {}%", player.health), WHITE)
-    text(mut out, 7.0, bar_y + 18.0, fmt("ARMOR  {}%", player.armor), WHITE)
+    text(mut out, 7.0, bar_y + 4.0, fmt("HEALTH ", player.health, "%"), WHITE)
+    text(mut out, 7.0, bar_y + 18.0, fmt("ARMOR  ", player.armor, "%"), WHITE)
     let ammo = if player.weapon == 1 then "FISTS"
-        else if player.weapon == 3 then fmt("SHELLS {}", player.shells)
-        else fmt("AMMO {}", player.bullets)
+        else if player.weapon == 3 then fmt("SHELLS ", player.shells)
+        else fmt("AMMO ", player.bullets)
     text(mut out, center + 28.0, bar_y + 4.0, ammo, WHITE)
-    text(mut out, center + 28.0, bar_y + 18.0, fmt("KILLS {}/{}", kills, total_monsters), WHITE)
+    text(mut out, center + 28.0, bar_y + 18.0, fmt("KILLS ", kills, "/", total_monsters), WHITE)
     if player.blue_key then hud_picture(mut out, screen.x - 14.0, bar_y + 3.0, 0.7, find_picture("BKEYA0", 0))
     if message_time > 0.0 then centered(mut out, screen.x, 7.0, message)
     if help {
@@ -1617,7 +1617,7 @@ fn draw_hud(out: *mut Array(HudVertex), screen: Float2, paused: bool, help: bool
             bar_y * 0.5,
             if won or (player.health <= 0) then "R: RESTART" else "ESC OR CLICK TO RESUME",
         )
-        if won then centered(mut out, screen.x, (bar_y * 0.5) + 12.0, fmt("SECRETS {}/{}", secrets, total_secrets))
+        if won then centered(mut out, screen.x, (bar_y * 0.5) + 12.0, fmt("SECRETS ", secrets, "/", total_secrets))
     }
 }
 
@@ -1767,8 +1767,8 @@ fn load_gpu() {
     // the sampler: nearest, clamped
     #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE)
     #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE)
-    set world_program = gl::program(WORLD_VERTEX, WORLD_FRAGMENT) orelse e { panic("mini doom: {}", e.log) }
-    set hud_program = gl::program(HUD_VERTEX, HUD_FRAGMENT) orelse e { panic("mini doom: {}", e.log) }
+    set world_program = gl::program(WORLD_VERTEX, WORLD_FRAGMENT) orelse e { panic("mini doom: ", e.log) }
+    set hud_program = gl::program(HUD_VERTEX, HUD_FRAGMENT) orelse e { panic("mini doom: ", e.log) }
     set loc_view_proj = gl::uniform(world_program, "view_proj")
     set loc_eye = gl::uniform(world_program, "eye")
     set loc_screen = gl::uniform(hud_program, "screen")
@@ -1882,7 +1882,7 @@ fn main() {
             require(argument < argv.len(), "--wad needs one path")
             set path = argv[argument]
         } else {
-            panic("mini doom: unknown option: {}", option)
+            panic("mini doom: unknown option: ", option)
         }
         set argument += 1
     }
@@ -1893,18 +1893,23 @@ fn main() {
     reset_game()
 
     let own win = sdl::open_gl("Pomar: Mini Doom / Freedoom E1M1", WINDOW_W, WINDOW_H, frames > 0, true) orelse e {
-        panic("mini doom: cannot open a window: {}", e.reason)
+        panic("mini doom: cannot open a window: ", e.reason)
     }
     load_gpu()
     // frames: draw into an offscreen target of the window's size
     let mut screen_target = gl::target(WINDOW_W, WINDOW_H)
     eprintln(
-        "loaded {} sectors, {} segs, {} pictures, {} floor triangles in {.1} ms",
+        "loaded ",
         sectors.len(),
+        " sectors, ",
         segs.len(),
+        " segs, ",
         pictures.len(),
+        " pictures, ",
         floor_triangles.len(),
-        (os::now() - t_load) * 1000.0,
+        " floor triangles in ",
+        fixed((os::now() - t_load) * 1000.0, 1),
+        " ms",
     )
 
     // A hidden window has no focus; a shown one starts focused (a focus-lost event pauses).
@@ -2019,9 +2024,9 @@ fn main() {
     if mouse_relative then sdl::capture_mouse(&mut win, false)
     if frames > 0 {
         let t_end = os::now()
-        eprintln("{.2} ms per frame over {} frames", ((t_end - t_frames) * 1000.0) / fl(drawn), drawn)
+        eprintln(fixed(((t_end - t_frames) * 1000.0) / fl(drawn), 2), " ms per frame over ", drawn, " frames")
         let saved = screenshot("mini_doom.png", WINDOW_W, WINDOW_H)
-        println("drew {} frames; saved mini_doom.png: {}", drawn, saved)
+        println("drew ", drawn, " frames; saved mini_doom.png: ", saved)
     }
     sdl::close(own win)
 }

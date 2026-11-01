@@ -237,7 +237,7 @@ pub fn remove_all(path: Str) -> Nothing or FsError {
     }
     let entries = read_dir(path) orelse e { return err(e) }
     for en in entries {
-        remove_all(fmt("{}/{}", path, en.name)) orelse e { return err(e) }
+        remove_all(fmt(path, "/", en.name)) orelse e { return err(e) }
     }
     if not delete_dir(path) then return err(OpFailed(op = "remove_all", path = path))
     return ok()
@@ -418,7 +418,7 @@ pub fn close(own f: File) -> bool {
 
 // The lines of the rest of the file, without their \n or \r\n; the last one only when not empty. A read
 // error ends it like the end of the file. A line is valid inside the block only, copy it to keep it.
-//     for line in os::lines(&mut f) { println("{}", line) }
+//     for line in os::lines(&mut f) { println(line) }
 pub fn lines(f: *mut File, body: #block(line: Str)) {
     let mut buf = Array(u8).with_len(65536)
     let mut start = 0   // the unread bytes are buf[start..end]

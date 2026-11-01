@@ -139,7 +139,7 @@ enum {
 	BI_PUSH, BI_POP, BI_LEN, BI_CAP, BI_CLEAR, BI_AT, BI_AT_MUT, BI_GET, BI_SWAP_REMOVE, BI_SLICE,
 	BI_LAST, BI_FREE, BI_DRAIN, BI_RESIZE, BI_INSERT_AT, BI_REMOVE_AT,
 	BI_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
-	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_PARSE_INT, BI_PARSE_FLOAT,
+	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_WRITE, BI_PARSE_INT, BI_PARSE_FLOAT,
 	BI_TRIM, BI_BYTES,
 	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_COPY, BI_FORGET,
 	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE, BI_MOVE_OUT,
@@ -201,8 +201,11 @@ extern int check_need_main;   /* the main module must have fn main: not for the 
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
-extern u32 pr_writer_type, pr_buffer_decl, pr_str_fmt;   /* std/string's Writer, buffer(cap) and op_fmt(Str): how printing is generated */
-#define PR_NAME 0x80000000u  /* in a print record: no op_fmt, the union tag's name is printed */
+extern u32 pr_writer_type;   /* std/string's Writer: the type a print call builds its text through */
+/* in a print record, instead of an op_fmt decl: the union tag's name is printed, or a builtin type's text is made inline */
+#define PR_NAME 0x80000000u
+#define PR_BI 0x40000000u
+enum { PR_STR = 1, PR_BOOL, PR_INT, PR_U64, PR_F64, PR_F32, PR_HEX };
 void prune_fns(void);        /* drops the fns main and the tests never reach from fn_order */
 extern VecU32 static_order;
 extern VecU32 module_init_order;  /* static decls in init order */

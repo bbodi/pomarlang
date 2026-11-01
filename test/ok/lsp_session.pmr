@@ -13,9 +13,9 @@ static FIXTURE = "test/lib/fixture.pmr"
 // the log of a test run holds timings: it is left out
 fn send(s: *mut server::Server, root: Str, body: Str) {
     for m in server::handle(mut s, body) {
-        if not strings::contains(m, "window/logMessage") then println("{}", strings::replace(m, root, "$ROOT"))
+        if not strings::contains(m, "window/logMessage") then println(strings::replace(m, root, "$ROOT"))
     }
-    for m in server::idle(mut s) { println("{}", strings::replace(m, root, "$ROOT")) }
+    for m in server::idle(mut s) { println(strings::replace(m, root, "$ROOT")) }
 }
 
 // a request about the fixture at the position of needle, moved on by k bytes
@@ -24,8 +24,8 @@ fn ask(s: *mut server::Server, root: Str, id: int, method: Str, needle: Str, k: 
 }
 
 fn ask_at(s: *mut server::Server, root: Str, id: int, method: Str, file: Str, needle: Str, k: int, more: Str) {
-    let text = Str.from_bytes(os::read_file(file) orelse { panic("no {}", file) })
-    let at = (text.find(needle) orelse { panic("no {}", needle) }) + k
+    let text = Str.from_bytes(os::read_file(file) orelse { panic("no ", file) })
+    let at = (text.find(needle) orelse { panic("no ", needle) }) + k
     let mut line = 0
     let mut col = 0
     for i in 0..at {
@@ -36,29 +36,29 @@ fn ask_at(s: *mut server::Server, root: Str, id: int, method: Str, file: Str, ne
             set col += 1
         }
     }
-    println("--- {} {}", method, needle)
+    println("--- ", method, " ", needle)
     let mut m = """{"jsonrpc":"2.0","id":ID,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"position":{"line":LINE,"character":COL}MORE}}"""
-    set m = strings::replace(m, "ID", fmt("{}", id))
+    set m = strings::replace(m, "ID", fmt(id))
     set m = strings::replace(m, "METHOD", method)
-    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, file))
-    set m = strings::replace(m, "LINE", fmt("{}", line))
-    set m = strings::replace(m, "COL", fmt("{}", col))
+    set m = strings::replace(m, "URI", fmt("file://", root, "/", file))
+    set m = strings::replace(m, "LINE", fmt(line))
+    set m = strings::replace(m, "COL", fmt(col))
     send(mut s, root, strings::replace(m, "MORE", more))
 }
 
 // didOpen of a file as it is on disk
 fn open_doc(s: *mut server::Server, root: Str, file: Str) {
-    let text = Str.from_bytes(os::read_file(file) orelse { panic("no {}", file) })
+    let text = Str.from_bytes(os::read_file(file) orelse { panic("no ", file) })
     let mut m = """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}"""
-    set m = strings::replace(m, "URI", fmt("file://{}/{}", root, file))
-    println("--- didOpen {}", file)
+    set m = strings::replace(m, "URI", fmt("file://", root, "/", file))
+    println("--- didOpen ", file)
     send(mut s, root, strings::replace(m, "TEXT", strings::replace(strings::replace(text, "\"", "\\\""), "\n", "\\n")))
 }
 
 fn main() {
     let root = os::cwd() orelse { panic("no cwd") }
-    let mut s = server::Server.make(fmt("{}/std", root))
-    let uri = fmt("file://{}/{}", root, FIXTURE)
+    let mut s = server::Server.make(fmt(root, "/std"))
+    let uri = fmt("file://", root, "/", FIXTURE)
     let text = Str.from_bytes(os::read_file(FIXTURE) orelse { panic("no fixture") })
 
     send(
@@ -198,5 +198,5 @@ fn main() {
     send(&mut s, root, """{"jsonrpc":"2.0","id":18,"method":"textDocument/hover","params":{}}""")
     send(&mut s, root, """{"jsonrpc":"2.0","method":"exit"}""")
     send(&mut s, root, "{ not json")
-    println("shutdown {}, exit {}", s.shutdown, s.exit)
+    println("shutdown ", s.shutdown, ", exit ", s.exit)
 }

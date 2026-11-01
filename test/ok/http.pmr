@@ -21,7 +21,7 @@ fn handle(r: *http::Request) -> http::Response {
     if r.path == "/empty" {
         return http::Response(status = 204, headers = Array(http::Header).with_cap(0), body = Array(u8).with_cap(0))
     }
-    return http::text(404, fmt("no page {}", r.path))
+    return http::text(404, fmt("no page ", r.path))
 }
 
 fn moved(status: int, to: Str) -> http::Response {
@@ -32,7 +32,7 @@ fn moved(status: int, to: Str) -> http::Response {
 
 fn redirect(r: *http::Request) -> http::Response {
     let port = http::header(r.headers, "host") orelse "?"
-    if r.path == "/r/abs" then return moved(302, fmt("http://{}/hello", port))
+    if r.path == "/r/abs" then return moved(302, fmt("http://", port, "/hello"))
     if r.path == "/r/path" then return moved(301, "/hello")
     if r.path == "/r/rel" then return moved(302, "/dir/start?x")
     if r.path == "/dir/start" then return moved(302, "end")
@@ -41,7 +41,7 @@ fn redirect(r: *http::Request) -> http::Response {
     if r.path == "/r/see" then return moved(303, "/echo?q=see")
     if r.path == "/r/keep" then return moved(307, "/echo?q=keep")
     if r.path == "/r/same" then return moved(302, "/auth")
-    if r.path == "/r/other" then return moved(302, fmt("http://localhost:{}/auth", port.slice(10, port.len())))
+    if r.path == "/r/other" then return moved(302, fmt("http://localhost:", port.slice(10, port.len()), "/auth"))
     if r.path == "/r/bad" then return moved(302, "ftp://example.com/")
     return http::text(302, "no location")
 }
@@ -65,7 +65,7 @@ fn pull_one(l: *net::Listener) {
         println("next: an error")
         return
     }
-    let body = fmt("pulled {} {}", x.req.method, x.req.path)
+    let body = fmt("pulled ", x.req.method, " ", x.req.path)
     http::respond(own x, http::text(200, body))
 }
 
@@ -96,22 +96,27 @@ fn raw(port: int, data: Str) -> Str {
 fn show(what: Str, own got: http::Response or http::HttpError) {
     if let r = own got {
         println(
-            "{}: {} [{}] type={} method={} query={} token={}",
             what,
+            ": ",
             r.status,
+            " [",
             Str.from_bytes(r.body),
+            "] type=",
             http::header(r.headers, "content-type") orelse "-",
+            " method=",
             http::header(r.headers, "x-method") orelse "-",
+            " query=",
             http::header(r.headers, "x-query") orelse "-",
+            " token=",
             http::header(r.headers, "x-token") orelse "-",
         )
     } else e {
         if e as http::HttpError.{
-            BadUrl           { println("{}: bad url {}: {}", what, e.url, e.why) }
-            BadMessage       { println("{}: bad message: {}", what, e.why) }
-            ConnectFailed    { println("{}: connect failed to {}", what, e.addr) }
-            TooManyRedirects { println("{}: more than {} redirects", what, e.redirects) }
-            else { println("{}: other error", what) }
+            BadUrl           { println(what, ": bad url ", e.url, ": ", e.why) }
+            BadMessage       { println(what, ": bad message: ", e.why) }
+            ConnectFailed    { println(what, ": connect failed to ", e.addr) }
+            TooManyRedirects { println(what, ": more than ", e.redirects, " redirects") }
+            else { println(what, ": other error") }
         }
     }
 }
@@ -120,35 +125,35 @@ fn main() {
     let own l = net::listen("127.0.0.1", 0) orelse e { panic("listen") }
     let port = net::port(&l)
     let own server = thread::spawn(run_server, &l)
-    let base = fmt("http://127.0.0.1:{}", port)
+    let base = fmt("http://127.0.0.1:", port)
 
-    show("get", own http::get(fmt("{}/hello", base)))
-    show("404", own http::get(fmt("{}/nope?x=1", base)))
-    show("post", own http::post(fmt("{}/echo?q=a%20b+c&z", base), "text/plain", "posted body"))
+    show("get", own http::get(fmt(base, "/hello")))
+    show("404", own http::get(fmt(base, "/nope?x=1")))
+    show("post", own http::post(fmt(base, "/echo?q=a%20b+c&z"), "text/plain", "posted body"))
     let hs = [http::Header(name = "X-Token", value = "secret"), http::Header(name = "Connection", value = "dropped")]
-    show("send", own http::send("PUT", fmt("{}/echo", base), hs, ""))
-    show("head", own http::send("HEAD", fmt("{}/hello", base), hs, ""))
-    show("204", own http::get(fmt("{}/empty", base)))
-    show("localhost", own http::get(fmt("http://localhost:{}/hello#frag", port)))
+    show("send", own http::send("PUT", fmt(base, "/echo"), hs, ""))
+    show("head", own http::send("HEAD", fmt(base, "/hello"), hs, ""))
+    show("204", own http::get(fmt(base, "/empty")))
+    show("localhost", own http::get(fmt("http://localhost:", port, "/hello#frag")))
 
     println("--- redirects")
-    show("not followed", own http::get(fmt("{}/r/path", base)))
-    show("absolute", own http::get(fmt("{}/r/abs", base), redirects = 5))
-    show("path", own http::get(fmt("{}/r/path", base), redirects = 5))
-    show("relative", own http::get(fmt("{}/r/rel", base), redirects = 5))
-    show("twice", own http::get(fmt("{}/r/twice", base), redirects = 2))
-    show("one too few", own http::get(fmt("{}/r/twice", base), redirects = 1))
-    show("loop", own http::get(fmt("{}/r/loop", base), redirects = 5))
-    show("303 post", own http::post(fmt("{}/r/see", base), "text/plain", "dropped", redirects = 5))
-    show("307 post", own http::post(fmt("{}/r/keep", base), "text/plain", "kept", redirects = 5))
-    show("no location", own http::get(fmt("{}/r/none", base), redirects = 5))
-    show("bad location", own http::get(fmt("{}/r/bad", base), redirects = 5))
+    show("not followed", own http::get(fmt(base, "/r/path")))
+    show("absolute", own http::get(fmt(base, "/r/abs"), redirects = 5))
+    show("path", own http::get(fmt(base, "/r/path"), redirects = 5))
+    show("relative", own http::get(fmt(base, "/r/rel"), redirects = 5))
+    show("twice", own http::get(fmt(base, "/r/twice"), redirects = 2))
+    show("one too few", own http::get(fmt(base, "/r/twice"), redirects = 1))
+    show("loop", own http::get(fmt(base, "/r/loop"), redirects = 5))
+    show("303 post", own http::post(fmt(base, "/r/see"), "text/plain", "dropped", redirects = 5))
+    show("307 post", own http::post(fmt(base, "/r/keep"), "text/plain", "kept", redirects = 5))
+    show("no location", own http::get(fmt(base, "/r/none"), redirects = 5))
+    show("bad location", own http::get(fmt(base, "/r/bad"), redirects = 5))
     let auth = [http::Header(name = "Authorization", value = "Bearer t")]
-    show("same host auth", own http::send("GET", fmt("{}/r/same", base), auth, "", redirects = 5))
-    show("other host auth", own http::send("GET", fmt("{}/r/other", base), auth, "", redirects = 5))
+    show("same host auth", own http::send("GET", fmt(base, "/r/same"), auth, "", redirects = 5))
+    show("other host auth", own http::send("GET", fmt(base, "/r/other"), auth, "", redirects = 5))
     let big = strings::repeat("0123456789", 20000)
-    if let r = http::post(fmt("{}/echo", base), "text/plain", big) {
-        println("big echo: {} bytes, same {}", r.body.len(), Str.from_bytes(r.body) == big)
+    if let r = http::post(fmt(base, "/echo"), "text/plain", big) {
+        println("big echo: ", r.body.len(), " bytes, same ", Str.from_bytes(r.body) == big)
     } else e {
         println("big echo failed")
     }
@@ -156,7 +161,6 @@ fn main() {
     // keep-alive: two pipelined requests on one connection, then the close
     println("--- pipelined")
     print(
-        "{}",
         raw(
             port,
             "GET /hello HTTP/1.1\r\nHost: x\r\n\r\nPOST /echo?q=2 HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
@@ -164,28 +168,27 @@ fn main() {
     )
     println("--- chunked upload, 100-continue, bare LF lines")
     print(
-        "{}",
         raw(
             port,
             "POST /echo HTTP/1.1\nHost: x\nExpect: 100-continue\nTransfer-Encoding: chunked\nConnection: close\n\n3\nabc\n4\ndefg\n0\n\n",
         ),
     )
     println("--- HTTP/1.0 closes")
-    print("{}", raw(port, "GET /hello HTTP/1.0\r\n\r\nGET /hello HTTP/1.0\r\n\r\n"))
+    print(raw(port, "GET /hello HTTP/1.0\r\n\r\nGET /hello HTTP/1.0\r\n\r\n"))
     println("--- bad requests")
-    print("{}", raw(port, "GET /hello\r\n\r\n"))
-    print("{}", raw(port, "GET / HTTP/1.1\r\nno colon here\r\n\r\n"))
-    print("{}", raw(port, "POST / HTTP/1.1\r\nContent-Length: zz\r\n\r\n"))
-    println("--- nothing sent: no answer [{}]", raw(port, ""))
+    print(raw(port, "GET /hello\r\n\r\n"))
+    print(raw(port, "GET / HTTP/1.1\r\nno colon here\r\n\r\n"))
+    print(raw(port, "POST / HTTP/1.1\r\nContent-Length: zz\r\n\r\n"))
+    println("--- nothing sent: no answer [", raw(port, ""), "]")
 
     // the client on canned answers
     let own cl = net::listen("127.0.0.1", 0) orelse e { panic("listen canned") }
     let cport = net::port(&cl)
     let own t1 = thread::spawn(run_canned, &cl)
-    show("chunked", own http::get(fmt("http://127.0.0.1:{}/chunked", cport)))
+    show("chunked", own http::get(fmt("http://127.0.0.1:", cport, "/chunked")))
     thread::join(own t1)
     let own t2 = thread::spawn(run_canned, &cl)
-    show("until close", own http::get(fmt("http://127.0.0.1:{}/plain", cport)))
+    show("until close", own http::get(fmt("http://127.0.0.1:", cport, "/plain")))
     thread::join(own t2)
     net::close_listener(own cl)
 
@@ -193,9 +196,9 @@ fn main() {
     let own pl = net::listen("127.0.0.1", 0) orelse e { panic("listen pull") }
     let pport = net::port(&pl)
     let own tp = thread::spawn(run_pull, &pl)
-    show("pull", own http::get(fmt("http://127.0.0.1:{}/a", pport)))
-    show("pull", own http::post(fmt("http://127.0.0.1:{}/b", pport), "text/plain", "x"))
-    println("pulled {}", thread::join(own tp))
+    show("pull", own http::get(fmt("http://127.0.0.1:", pport, "/a")))
+    show("pull", own http::post(fmt("http://127.0.0.1:", pport, "/b"), "text/plain", "x"))
+    println("pulled ", thread::join(own tp))
     net::close_listener(own pl)
 
     // URLs the client refuses, and a port nobody listens on
@@ -203,12 +206,12 @@ fn main() {
     show("port", own http::get("http://example.com:99999/"))
     show("empty host", own http::get("http:///x"))
     show("ipv6", own http::get("http://[::1/"))
-    if let r = http::get(fmt("http://127.0.0.1:{}/", pport)) {
+    if let r = http::get(fmt("http://127.0.0.1:", pport, "/")) {
         println("closed: answered?")
     } else e {
         if e as http::HttpError.{
             ConnectFailed {
-                println("closed: connect failed, on the port asked {}", e.addr == fmt("127.0.0.1:{}", pport))
+                println("closed: connect failed, on the port asked ", e.addr == fmt("127.0.0.1:", pport))
             }
             else { println("closed: other error") }
         }

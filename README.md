@@ -10,7 +10,7 @@ wasm32 through tinygen's C output.
 fn main() {
     let mut xs = [5, 3, 9, 1]
     sort(&mut xs)
-    for i, x in xs { println("{}: {}", i, x) }
+    for i, x in xs { println(i, ": ", x) }
 }
 ```
 

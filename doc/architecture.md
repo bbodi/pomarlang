@@ -213,7 +213,7 @@ calls: memory, output, the unwinder, threads and channels.
 ### Threads
 
 `std/thread` (spec chapter `threads.md`). The native image is 64 slots of arena regions, one per
-running thread, and the arena stack, the print sink and the unwinder's stop frame are
+running thread, and the arena stack, the output buffer and the unwinder's stop frame are
 thread-local. Programs link with `-lpthread`.
 
 - **Check.** `spawn`'s first argument is any value of a `*fn` type with one parameter, and its

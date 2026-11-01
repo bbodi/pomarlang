@@ -63,9 +63,9 @@ the variant type inside each branch.
 fn describe(p: Packet) -> Str {
     if p as Packet.{
         Empty   { "empty" }
-        Ping    { fmt("ping {}", p.value) }          // p: Packet.Ping
-        Welcome { fmt("hi {}", p.id) }               // p: Packet.Welcome
-        Data    { fmt("{} bytes", len(p.bytes)) }    // p: Packet.Data
+        Ping    { fmt("ping ", p.value) }          // p: Packet.Ping
+        Welcome { fmt("hi ", p.id) }               // p: Packet.Welcome
+        Data    { fmt(len(p.bytes), " bytes") }    // p: Packet.Data
     }
 }
 ```

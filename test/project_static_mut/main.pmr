@@ -6,25 +6,31 @@ static mut local_note: Str = "local"
 fn report() {
     let last = state::last orelse "-"
     println(
-        "name={} title={} log={} last={} entry={}:{} entries={}",
+        "name=",
         state::name,
+        " title=",
         state::title,
+        " log=",
         len(state::log),
+        " last=",
         last,
+        " entry=",
         state::entry.id,
+        ":",
         state::entry.tag,
+        " entries=",
         len(state::entries),
     )
     let ph = state::phase
     if ph as state::Phase.{
         Start { println("phase start") }
-        Run   { println("phase run {}", ph.value) }
-        Done  { println("phase done {}", ph.value) }
+        Run   { println("phase run ", ph.value) }
+        Done  { println("phase done ", ph.value) }
     }
 }
 
 fn main() {
-    println("banner=[{}] local={}", writer::banner, local_note)
+    println("banner=[", writer::banner, "] local=", local_note)
     report()
     writer::rename("alpha")
     writer::advance()
@@ -39,10 +45,12 @@ fn main() {
     report()
     set local_note = state::name
     println(
-        "local={} counts a={} b={}",
+        "local=",
         local_note,
+        " counts a=",
         get(state::counts, "alpha") orelse -1,
+        " b=",
         get(state::counts, "beta") orelse -1,
     )
-    println("entries {} {}", state::entries[0].tag, state::entries[1].id)
+    println("entries ", state::entries[0].tag, " ", state::entries[1].id)
 }

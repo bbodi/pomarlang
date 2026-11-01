@@ -50,7 +50,7 @@ pub fn make(std: Str) -> Server {
 pub fn handle(s: *mut Server, body: Str) -> Array(Str) {
     let mut o = Array(Str).with_cap(4)
     let msg = json::parse(body) orelse e {
-        reply_error(&mut o, json::Value.Null, -32700, fmt("{} at byte {}", e.why, e.at))
+        reply_error(&mut o, json::Value.Null, -32700, fmt(e.why, " at byte ", e.at))
         return o
     }
     let method = text_at(&msg, "/method")
@@ -258,7 +258,7 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
     let mut is_known = false
     for k in known { if k == method then set is_known = true }
     if not is_known {
-        reply_error(mut o, id, -32601, fmt("no method {}", method))
+        reply_error(mut o, id, -32601, fmt("no method ", method))
         return
     }
     if f < 0 {
@@ -290,7 +290,7 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         if d < 0 {
             reply_error(mut o, id, -32602, "nothing to rename here")
         } else if not is_name(name) {
-            reply_error(mut o, id, -32602, fmt("{} is not a name", name))
+            reply_error(mut o, id, -32602, fmt(name, " is not a name"))
         } else {
             reply(mut o, id, { mut w => rename(mut w, d, name, s.utf8) })
         }
@@ -441,7 +441,7 @@ fn prepare(s: *mut Server, o: *mut Array(Str), p: Str) -> int {
 // the OS a file is for by its name, x_linux.pmr, x_unix.pmr; "" for every OS
 fn os_of(stem: Str) -> Str {
     for x in ["linux", "macos", "windows", "wasm", "unix"] {
-        if stem.ends_with(fmt("_{}", x)) then return x
+        if stem.ends_with(fmt("_", x)) then return x
     }
     return ""
 }
@@ -505,10 +505,10 @@ struct Root {
 fn project_root(s: *mut Server, p: Str) -> Root {
     let stem = path::stem(p)
     let alone = Root(file = p, dir = "")
-    if p.starts_with(fmt("{}/", s.std)) or not os_here(os_of(strings::trim_suffix(stem, "_test"))) then return alone
+    if p.starts_with(fmt(s.std, "/")) or not os_here(os_of(strings::trim_suffix(stem, "_test"))) then return alone
     if stem.ends_with("_test") {
         // the program of the module it tests
-        let m = path::join(path::dir(p), fmt("{}.pmr", strings::trim_suffix(stem, "_test")))
+        let m = path::join(path::dir(p), fmt(strings::trim_suffix(stem, "_test"), ".pmr"))
         if not os::exists(m) then return alone
         let r = project_root(mut s, m)
         return Root(file = p, dir = if r.file != m then path::dir(r.file) else r.dir)
@@ -768,14 +768,13 @@ fn hover(w: *mut json::Writer, h: *Here) {
     let mut head: Str = ""
     let mut doc: Str = ""
     if d >= 0 {
-        set head = fmt("{}", pomarc::decl_signature(d)).as_str()
-        set doc = fmt("{}", pomarc::decl_doc(d)).as_str()
+        set head = fmt(pomarc::decl_signature(d)).as_str()
+        set doc = fmt(pomarc::decl_doc(d)).as_str()
     } else if (n >= 0) and (pomarc::node_type(n) >= 0) {
-        set head = fmt("{}: {}", token_text(h.f, t), pomarc::type_str(pomarc::node_type(n))).as_str()
+        set head = fmt(token_text(h.f, t), ": ", pomarc::type_str(pomarc::node_type(n))).as_str()
         // a field's doc: the lines above it, when it has a line of its own
         let def = pomarc::node_def(n)
         if (def.file >= 0) and starts_line(def.file, def.off) then set doc = fmt(
-            "{}",
             pomarc::doc_above(def.file, def.off),
         ).as_str()
     }
@@ -788,9 +787,9 @@ fn hover(w: *mut json::Writer, h: *Here) {
         json::object(mut w, {
             json::field(mut w, "kind", "markdown")
             if doc.len() > 0 {
-                json::field(mut w, "value", fmt("```pomar\n{}\n```\n\n{}", head, doc))
+                json::field(mut w, "value", fmt("```pomar\n", head, "\n```\n\n", doc))
             } else {
-                json::field(mut w, "value", fmt("```pomar\n{}\n```", head))
+                json::field(mut w, "value", fmt("```pomar\n", head, "\n```"))
             }
         })
         json::key(mut w, "range")
@@ -851,7 +850,7 @@ fn renamable(s: *Server, h: *Here) -> int {
     if token_text(h.f, pomarc::token_at(h.f, h.off)) != pomarc::decl_name(d) then return -1
     let sp = pomarc::decl_span(d)
     if sp.file < 0 then return -1
-    if pomarc::file_path(sp.file).starts_with(fmt("{}/", s.std)) then return -1
+    if pomarc::file_path(sp.file).starts_with(fmt(s.std, "/")) then return -1
     return d
 }
 
@@ -1146,7 +1145,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
     let mut starts = Array(int).with_cap(16)   // each parameter's text in label: [starts[i], ends[i])
     let mut ends = Array(int).with_cap(16)
     if (k == pomarc::D_FN) or (k == pomarc::D_EXTERN) {
-        set label = fmt("{}", pomarc::decl_signature(d)).as_str()
+        set label = fmt(pomarc::decl_signature(d)).as_str()
         if (a > 0) and (text[a - 1] == c'.') then set active += 1   // x.f(...): x is the first argument
         params_in(label, pomarc::decl_name(d), &mut starts, &mut ends)
     } else if k == pomarc::D_TYPE {
@@ -1164,7 +1163,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
             out_int(&mut starts, b.len())
             push_str(
                 &mut b,
-                fmt("{}: {}", pomarc::type_field_name(t, fi), pomarc::type_str(pomarc::type_field_type(t, fi))),
+                fmt(pomarc::type_field_name(t, fi), ": ", pomarc::type_str(pomarc::type_field_type(t, fi))),
             )
             out_int(&mut ends, b.len())
         }
@@ -1174,13 +1173,13 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
         json::null(mut w)
         return
     }
-    let doc = fmt("{}", pomarc::decl_doc(d)).as_str()
+    let doc = fmt(pomarc::decl_doc(d)).as_str()
     put_signature(mut w, label, doc, &starts, &ends, active, h.lines.utf8)
 }
 
 // The parameters of a function's header as written, "fn name[T](a: int, b: Str) -> R": where each is.
 fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(int)) {
-    let at = label.find(fmt("{}", name)) orelse { return }
+    let at = label.find(fmt(name)) orelse { return }
     let mut i = at + name.len()
     if (i < label.len()) and (label[i] == c'[') {
         let mut depth = 0
@@ -1338,10 +1337,7 @@ fn variant_help(w: *mut json::Writer, t: int, written: Str, name: Str, arg: int,
     for fi in 0..n {
         if fi > 0 then push_str(&mut b, ", ")
         out_int(&mut starts, b.len())
-        push_str(
-            &mut b,
-            fmt("{}: {}", pomarc::type_field_name(vt, fi), pomarc::type_str(pomarc::type_field_type(vt, fi))),
-        )
+        push_str(&mut b, fmt(pomarc::type_field_name(vt, fi), ": ", pomarc::type_str(pomarc::type_field_type(vt, fi))))
         out_int(&mut ends, b.len())
     }
     push(&mut b, c')')
@@ -1417,7 +1413,7 @@ fn inlay_hints(w: *mut json::Writer, h: *Here, a: int, b: int) {
                 json::object(mut w, {
                     json::key(mut w, "position")
                     put_pos(mut w, &h.lines, hs[i].off)
-                    json::field(mut w, "label", fmt(": {}", pomarc::type_str(hs[i].t)))
+                    json::field(mut w, "label", fmt(": ", pomarc::type_str(hs[i].t)))
                     json::field(mut w, "kind", 1)
                 })
             }
@@ -1545,22 +1541,22 @@ fn mut_fix(w: *mut json::Writer, h: *Here, di: int, name: Str) {
         let sp = pomarc::decl_span(d)
         if (sp.file != h.f) or (sp.off < 4) or (text.slice(sp.off - 4, sp.off) != "let ") then return
         let edits = [Edit(off = sp.off, len = 0, text = "mut ")]
-        put_action(mut w, h, fmt("Declare {} let mut", name), &edits, true, di)
+        put_action(mut w, h, fmt("Declare ", name, " let mut"), &edits, true, di)
         return
     }
 }
 
 // m is not an imported module: import std's m, among the imports in order
 fn import_fix(w: *mut json::Writer, s: *Server, h: *Here, di: int, m: Str) {
-    if not is_name(m) or not os::is_file(path::join(s.std, fmt("{}.pmr", m))) then return
+    if not is_name(m) or not os::is_file(path::join(s.std, fmt(m, ".pmr"))) then return
     let edits = [import_edit(pomarc::file_text(h.f), m)]
-    put_action(mut w, h, fmt("Import std/{}", m), &edits, true, di)
+    put_action(mut w, h, fmt("Import std/", m), &edits, true, di)
 }
 
 // The edit that imports std's m: before the first import that sorts after it, else after the last,
 // else after the comments at the top.
 fn import_edit(text: Str, m: Str) -> Edit {
-    let line = fmt("import \"std/{}\"\n", m)
+    let line = fmt("import \"std/", m, "\"\n")
     let mut at = -1
     let mut after_last = -1
     let mut header_end = 0
@@ -1570,7 +1566,7 @@ fn import_edit(text: Str, m: Str) -> Edit {
         let nl = text.slice(i, text.len()).find("\n") orelse (text.len() - i)
         let l = text.slice(i, i + nl)
         if l.starts_with("import ") {
-            if (at < 0) and before(line.as_str(), fmt("{}\n", l).as_str()) then set at = i
+            if (at < 0) and before(line.as_str(), fmt(l, "\n").as_str()) then set at = i
             set after_last = min(i + nl + 1, text.len())
         }
         if in_header and l.starts_with("//") {
@@ -1584,7 +1580,7 @@ fn import_edit(text: Str, m: Str) -> Edit {
     if at < 0 then set at = after_last
     if at < 0 {
         set at = header_end
-        set ins = fmt("{}\n", line).as_str()
+        set ins = fmt(line, "\n").as_str()
     }
     return Edit(off = at, len = 0, text = ins)
 }
@@ -1714,17 +1710,17 @@ fn paren_fixes(w: *mut json::Writer, h: *Here, di: int) {
     // (a + b) * c
     let l_close = ts[k - 1].off + ts[k - 1].len
     let left = [Edit(off = a, len = 0, text = "("), Edit(off = l_close, len = 0, text = ")")]
-    let lt = fmt("({}){}", text.slice(a, l_close), text.slice(l_close, z))
+    let lt = fmt("(", text.slice(a, l_close), ")", text.slice(l_close, z))
     // a + (b * c)
     let r_open = ts[prev + 1].off
     let right = [Edit(off = r_open, len = 0, text = "("), Edit(off = z, len = 0, text = ")")]
-    let rt = fmt("{}({})", text.slice(a, r_open), text.slice(r_open, z))
+    let rt = fmt(text.slice(a, r_open), "(", text.slice(r_open, z), ")")
     if right_first {
-        put_action(mut w, h, fmt("Add parentheses: {}", rt), &right, true, di)
-        put_action(mut w, h, fmt("Add parentheses: {}", lt), &left, false, di)
+        put_action(mut w, h, fmt("Add parentheses: ", rt), &right, true, di)
+        put_action(mut w, h, fmt("Add parentheses: ", lt), &left, false, di)
     } else {
-        put_action(mut w, h, fmt("Add parentheses: {}", lt), &left, true, di)
-        put_action(mut w, h, fmt("Add parentheses: {}", rt), &right, false, di)
+        put_action(mut w, h, fmt("Add parentheses: ", lt), &left, true, di)
+        put_action(mut w, h, fmt("Add parentheses: ", rt), &right, false, di)
     }
 }
 
@@ -1806,7 +1802,7 @@ fn name_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str) {
     for i, x in near {
         if i == 3 then break
         let edits = [Edit(off = d.off, len = name.len(), text = x.name)]
-        put_action(mut w, h, fmt("Change to {}", x.name), &edits, i == 0, di)
+        put_action(mut w, h, fmt("Change to ", x.name), &edits, i == 0, di)
     }
     std_fixes(mut w, s, h, di, name, near.len() == 0)
 }
@@ -1831,7 +1827,7 @@ fn std_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str, pre
     let mut n = 0
     for m in files {
         if n == 3 then break
-        let bytes = os::read_file(path::join(s.std, fmt("{}.pmr", m))) orelse { continue }
+        let bytes = os::read_file(path::join(s.std, fmt(m, ".pmr"))) orelse { continue }
         let src = Str.from_bytes(bytes)
         let mut has = false
         for x in pomarc::outline(src) {
@@ -1843,13 +1839,20 @@ fn std_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str, pre
         for x in pomarc::module_decls(pomarc::file_module(h.f)) {
             if (pomarc::decl_kind(x) == pomarc::D_IMPORT) and (pomarc::decl_name(x) == m) then set imported = true
         }
-        let use = Edit(off = d.off, len = name.len(), text = fmt("{}::{}", m, name))
+        let use = Edit(off = d.off, len = name.len(), text = fmt(m, "::", name))
         if imported {
             let edits = [use]
-            put_action(mut w, h, fmt("Write {}::{}", m, name), &edits, preferred and (n == 1), di)
+            put_action(mut w, h, fmt("Write ", m, "::", name), &edits, preferred and (n == 1), di)
         } else {
             let edits = [import_edit(text, m), use]
-            put_action(mut w, h, fmt("Import std/{} and write {}::{}", m, m, name), &edits, preferred and (n == 1), di)
+            put_action(
+                mut w,
+                h,
+                fmt("Import std/", m, " and write ", m, "::", name),
+                &edits,
+                preferred and (n == 1),
+                di,
+            )
         }
     }
 }
@@ -1975,12 +1978,12 @@ fn run_test(s: *Server, o: *mut Array(Str), file: Str, name: Str) {
     let mut msg: Str = ""
     let mut log: Str = ""
     if let r = process::output(&c) {
-        let all = fmt("{}{}", Str.from_bytes(r.stdout), Str.from_bytes(r.stderr)).as_str()
+        let all = fmt(Str.from_bytes(r.stdout), Str.from_bytes(r.stderr)).as_str()
         set log = all
         for l in strings::lines(all) { if l.trim().len() > 0 then set msg = l.trim() }
         if r.status.success() then set kind = 3
     } else e {
-        set msg = fmt("cannot run {}", pomar_exe(s)).as_str()
+        set msg = fmt("cannot run ", pomar_exe(s)).as_str()
     }
     if msg.len() == 0 then set msg = "no output"
     notify(mut o, "window/logMessage", { mut w =>
@@ -1992,7 +1995,7 @@ fn run_test(s: *Server, o: *mut Array(Str), file: Str, name: Str) {
     notify(mut o, "window/showMessage", { mut w =>
         json::object(mut w, {
             json::field(mut w, "type", kind)
-            json::field(mut w, "message", fmt("{}: {}", if name.len() > 0 then name else path::base(file), msg))
+            json::field(mut w, "message", fmt(if name.len() > 0 then name else path::base(file), ": ", msg))
         })
     })
 }

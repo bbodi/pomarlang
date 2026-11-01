@@ -32,20 +32,20 @@ fn png_roundtrip() {
         return
     }
     let own img = image::decode(&png, 0) orelse e {
-        println("decode failed: {}", e.reason)
+        println("decode failed: ", e.reason)
         return
     }
-    println("png: {}x{}, {} channels", img.w, img.h, img.channels)
+    println("png: ", img.w, "x", img.h, ", ", img.channels, " channels")
     let back = #unsafe image::pixels(&img)
-    println("pixels equal: {}, checksum {}", checksum(&back) == checksum(&px), checksum(&back))
+    println("pixels equal: ", checksum(&back) == checksum(&px), ", checksum ", checksum(&back))
     image::free(own img)
     // asking for RGBA converts while decoding
     let own rgba = image::decode(&png, image::RGBA) orelse e { return }
-    println("as rgba: {} bytes", (#unsafe image::pixels(&rgba)).len())
+    println("as rgba: ", (#unsafe image::pixels(&rgba)).len(), " bytes")
     image::free(own rgba)
     let bad = Array(u8).with_len(16)
     let own r = image::decode(&bad, 0) orelse e {
-        println("garbage: {}", e.reason)
+        println("garbage: ", e.reason)
         return
     }
     image::free(own r)
@@ -56,8 +56,8 @@ fn atlas() {
     let sizes = [6]int[20, 12, 30, 8, 16, 24]
     for i in 0..6 { push(&mut rs, rect_pack::rect(i, sizes[i], 10 + (sizes[i] / 2))) }
     let fit = rect_pack::pack(96, 64, &mut rs)
-    println("atlas fits: {}", fit)
-    for r in rs { println("  rect {} at {},{} size {}x{}", r.id, r.x, r.y, r.w, r.h) }
+    println("atlas fits: ", fit)
+    for r in rs { println("  rect ", r.id, " at ", r.x, ",", r.y, " size ", r.w, "x", r.h) }
 }
 
 fn text() {
@@ -72,9 +72,9 @@ fn text() {
     truetype::draw_text(&f, &mut gray, w, h, 6, 34, "Pomar stb", px)
     let mut ink = 0
     for v in gray { if v > 127 then set ink += 1 }
-    println("text: ink drawn: {}", ink > 100)
+    println("text: ink drawn: ", ink > 100)
     let width = truetype::text_width(&f, "Pomar stb", truetype::scale(&f, px))
-    println("text: fits in canvas: {}", width < 188.0)
+    println("text: fits in canvas: ", width < 188.0)
     let path = "stb_text.png"
     image_write::write_png(path, w, h, 1, &gray) orelse e {
         println("text: write failed")
@@ -85,14 +85,17 @@ fn text() {
         return
     }
     println(
-        "text: png {}x{}, {} channel, same pixels: {}",
+        "text: png ",
         back.w,
+        "x",
         back.h,
+        ", ",
         back.channels,
+        " channel, same pixels: ",
         checksum(&(#unsafe image::pixels(&back))) == checksum(&gray),
     )
     image::free(own back)
-    os::remove_file(path) orelse e { println("cannot remove {}", path) }
+    os::remove_file(path) orelse e { println("cannot remove ", path) }
 }
 
 fn sound() {
@@ -106,7 +109,7 @@ fn sound() {
     }
     let mut peak = 0
     for s in a.samples { set peak = max(peak, abs(#cast(int, s))) }
-    println("sound: {} channel, {} Hz, {} frames, loud: {}", a.channels, a.sample_rate, a.frames, peak > 1000)
+    println("sound: ", a.channels, " channel, ", a.sample_rate, " Hz, ", a.frames, " frames, loud: ", peak > 1000)
     // the same through the streaming reader, in blocks
     let own st = vorbis::open(&bytes) orelse e { return }
     let mut buf = Array(i16).with_len(1024)
@@ -116,7 +119,7 @@ fn sound() {
         set total += n
         set n = vorbis::read(&st, &mut buf)
     }
-    println("sound: streamed {} frames", total)
+    println("sound: streamed ", total, " frames")
     vorbis::close(own st)
 }
 

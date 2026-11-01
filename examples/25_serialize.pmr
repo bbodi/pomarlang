@@ -386,7 +386,7 @@ fn main() {
     let argv = os::args()
     let path = if argv.len() > 0 then argv[0] else "data/alice.txt"
     let loaded_text = os::read_file(path) orelse e {
-        println("cannot read {}", path)
+        println("cannot read ", path)
         os::exit(1)
     }
     let mut text = loaded_text
@@ -414,7 +414,7 @@ fn main() {
         }
     }
     let nodes = index.len() / NODE
-    println("indexed {} words from {}", nodes, path)
+    println("indexed ", nodes, " words from ", path)
 
     // Saving is a write of the element region behind a ULEB byte count.
     let mut head = Array(u8).with_cap(10)
@@ -426,7 +426,7 @@ fn main() {
         println("cannot write")
         os::exit(1)
     }
-    println("image {} bytes = {} nodes x {} + {}", head.len() + index.len(), nodes, index.len() / nodes, head.len())
+    println("image ", head.len() + index.len(), " bytes = ", nodes, " nodes x ", index.len() / nodes, " + ", head.len())
 
     // Loading is a read, a verify and a copy.
     let file = os::read_file("index.gsx") orelse e {
@@ -436,13 +436,13 @@ fn main() {
     let mut p = 0
     let n = read_uleb(&file, &mut p, file.len())
     let k = p
-    println("prefix says {} bytes after {}, file has {}", n, k, file.len() - k)
+    println("prefix says ", n, " bytes after ", k, ", file has ", file.len() - k)
     let t0 = os::now()
     let back = verify_nodes(&file, 0)
     let t1 = os::now()
     let mut empty_pool = Array(u8).with_cap(0)
     let loaded = back orelse empty_pool
-    println("loaded {}, {} nodes, same size {}", accepted(back), loaded.len() / NODE, loaded.len() == index.len())
+    println("loaded ", accepted(back), ", ", loaded.len() / NODE, " nodes, same size ", loaded.len() == index.len())
 
     // The same queries against the loaded copy.
     let queries = "alice rabbit down think curiosity nonexistentword"
@@ -455,11 +455,11 @@ fn main() {
             let a = lookup(&index, &q, 0, q.len())
             let b = lookup(&loaded, &q, 0, q.len())
             if a != b then set same = false
-            println("  {} = {}", word_str(&q, 0, q.len()), b)
+            println("  ", word_str(&q, 0, q.len()), " = ", b)
             set qstart = qi + 1
         }
     }
-    println("answers match {}, depth {} = {}", same, depth(&loaded, 0), depth(&index, 0))
+    println("answers match ", same, ", depth ", depth(&loaded, 0), " = ", depth(&index, 0))
 
     // The compact form: variable-size elements, varint links.
     let mut tiny = Array(u8).with_cap(index.len())
@@ -478,7 +478,7 @@ fn main() {
         set treload = sum >= 0
         set ttotals = sum == walk_compact(&tiny, 0, tiny.len())
     }
-    println("compact {} bytes for {} nodes, reload {} totals {}", timage.len(), nodes, treload, ttotals)
+    println("compact ", timage.len(), " bytes for ", nodes, " nodes, reload ", treload, " totals ", ttotals)
 
     // What a verifier is for. Flipping a byte of a link makes an offset that
     // points somewhere the array does not reach; in a language that trusted
@@ -488,7 +488,7 @@ fn main() {
     for b in image { push(&mut tampered, b) }
     set tampered[pfx + 29] = tampered[pfx + 29] ^ 0x40   // inside the first link
     let bad = verify_nodes(&tampered, 0)
-    println("tampered link {}, nodes {}", accepted(bad), max(nodes_of(bad), 0))
+    println("tampered link ", accepted(bad), ", nodes ", max(nodes_of(bad), 0))
 
     // Verification is about safety, not integrity: a byte inside a *count*
     // still describes a valid tree, so the image is accepted with the wrong
@@ -497,7 +497,7 @@ fn main() {
     for b in image { push(&mut edited, b) }
     set edited[pfx + 25] = edited[pfx + 25] ^ 0x01   // inside the first count
     let ed = verify_nodes(&edited, 0)
-    println("edited count {}, still a tree {}", accepted(ed), nodes_of(ed) == nodes)
+    println("edited count ", accepted(ed), ", still a tree ", nodes_of(ed) == nodes)
 
     // Truncation, extension, and an empty file.
     let mut cut = Array(u8).with_cap(image.len())
@@ -512,11 +512,15 @@ fn main() {
     let e1 = verify_nodes(&e0, 0)
     let z1 = verify_nodes(&zero, 0)
     println(
-        "truncated {}, extended {}, empty {} {}, no prefix {}",
+        "truncated ",
         accepted(verify_nodes(&cut, 0)),
+        ", extended ",
         accepted(verify_nodes(&grown, 0)),
+        ", empty ",
         accepted(e1),
+        " ",
         nodes_of(e1),
+        ", no prefix ",
         accepted(z1),
     )
 
@@ -527,13 +531,16 @@ fn main() {
     for b in image { push(&mut msg, b) }
     let wire = verify_nodes(&msg, 4)
     println(
-        "message {} bytes, tag {}, reload {} {}",
+        "message ",
         msg.len(),
+        " bytes, tag ",
         word_str(&msg, 0, 4),
+        ", reload ",
         accepted(wire),
+        " ",
         nodes_of(wire) == nodes,
     )
 
     os::remove_file("index.gsx") orelse e { println("cannot remove index.gsx") }
-    eprintln("verify+copy of {} bytes: {.3} ms", image.len(), (t1 - t0) * 1000.0)
+    eprintln("verify+copy of ", image.len(), " bytes: ", fixed((t1 - t0) * 1000.0, 3), " ms")
 }

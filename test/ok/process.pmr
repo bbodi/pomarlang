@@ -28,7 +28,7 @@ fn count_lines(own f: os::File) -> int {
 fn missing() {
     let own nc = process::spawn(process::program("pomar-no-such-program")) orelse e {
         if e as process::SpawnError.{
-            NoProgram { println("no program: {}", e.program) }
+            NoProgram { println("no program: ", e.program) }
             else { println("other error") }
         }
         return
@@ -40,20 +40,20 @@ fn missing() {
 fn main() {
     // output: both streams, the exit code
     let o = process::output(sh("echo out; echo err >&2; exit 3")) orelse e { panic("output failed") }
-    println("code {} signal {} ok {}", o.status.code, o.status.signal, o.status.success())
-    println("stdout [{}] stderr [{}]", s(o.stdout), s(o.stderr))
+    println("code ", o.status.code, " signal ", o.status.signal, " ok ", o.status.success())
+    println("stdout [", s(o.stdout), "] stderr [", s(o.stderr), "]")
 
     // arguments arrive as they are: no shell splits or expands them
     let a = process::output(process::cmd("printf", ["<%s>", "a b", "$HOME", "", "*"])) orelse e {
         panic("printf failed")
     }
-    println("{}", s(a.stdout))
+    println(s(a.stdout))
 
     // a big output on both pipes at once does not hang
     let big = process::output(sh("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2")) orelse e {
         panic("big failed")
     }
-    println("big {} {}", big.stdout.len(), big.stderr.len())
+    println("big ", big.stdout.len(), " ", big.stderr.len())
 
     // stdin and stdout piped: write, close, read what came back
     let mut c = process::cmd("tr", ["a-z", "A-Z"])
@@ -64,32 +64,32 @@ fn main() {
     let own from = process::take_stdout(&mut ch)
     os::write(&mut to, "hello\nworld\n") orelse e { panic("write failed") }
     os::close(own to)
-    for line in os::lines(&mut from) { println("tr: {}", line) }
+    for line in os::lines(&mut from) { println("tr: ", line) }
     os::close(own from)
-    println("tr ok {}", process::wait(own ch).success())
+    println("tr ok ", process::wait(own ch).success())
 
     // a pipe read on another thread while this one waits
     let mut sq = process::cmd("seq", ["1", "1000"])
     set sq.stdout = process::Stdio.Pipe
     let own sc = process::spawn(sq) orelse e { panic("spawn seq failed") }
     let own counter = thread::spawn(count_lines, own process::take_stdout(&mut sc))
-    println("seq lines {}", thread::join(own counter))
-    println("seq code {}", process::wait(own sc).code)
+    println("seq lines ", thread::join(own counter))
+    println("seq code ", process::wait(own sc).code)
 
     // the working folder, an added variable, a cleared environment
     let mut d = sh("pwd; echo \"$POMAR_T\"; echo \"${HOME:+home set}\"")
     set d.dir = some("/")
     process::set_env(&mut d, "POMAR_T", "yes")
     let dout = process::output(d) orelse e { panic("dir failed") }
-    print("{}", s(dout.stdout))
+    print(s(dout.stdout))
     let mut ce = process::program("/usr/bin/env")
     set ce.clear_env = true
     process::set_env(&mut ce, "ONLY", "1")
     let ceo = process::output(ce) orelse e { panic("env failed") }
-    print("cleared: {}", s(ceo.stdout))
+    print("cleared: ", s(ceo.stdout))
     os::setenv("POMAR_PARENT", "inherited") orelse e { panic("setenv failed") }
     let po = process::output(sh("echo $POMAR_PARENT")) orelse e { panic("inherit failed") }
-    print("parent: {}", s(po.stdout))
+    print("parent: ", s(po.stdout))
 
     // Null: nothing to read, the output goes nowhere
     let mut n = sh("cat; echo gone; echo gone >&2")
@@ -97,14 +97,14 @@ fn main() {
     set n.stdout = process::Stdio.Null
     set n.stderr = process::Stdio.Null
     let ns = process::run(n) orelse e { panic("run failed") }
-    println("null code {}", ns.code)
+    println("null code ", ns.code)
 
     // no such program
     missing()
 
     // kill, then poll and wait agree
     let own k = process::spawn(process::cmd("sleep", ["10"])) orelse e { panic("spawn sleep failed") }
-    println("running: {}", running(process::poll(&mut k)))
+    println("running: ", running(process::poll(&mut k)))
     process::kill(&mut k)
     let mut polled = process::poll(&mut k)
     while running(polled) {
@@ -113,7 +113,7 @@ fn main() {
     }
     process::kill(&mut k)   // ended already: nothing happens
     let ks = process::wait(own k)
-    println("killed: code {} signal {}", ks.code, ks.signal)
+    println("killed: code ", ks.code, " signal ", ks.signal)
 
     // writing to a child that ended is an error here, not SIGPIPE; the child gets SIGPIPE at its default
     let mut gone = process::program("true")
@@ -127,13 +127,13 @@ fn main() {
         os::write(&mut gin, chunk) orelse e { set wrote = false }
     }
     os::close(own gin)
-    println("write to ended child failed: {}, code {}", not wrote, process::wait(own g).code)
+    println("write to ended child failed: ", not wrote, ", code ", process::wait(own g).code)
     let sp = process::run(sh("kill -PIPE $$; echo still here")) orelse e { panic("sigpipe run failed") }
-    println("child SIGPIPE: signal {}", sp.signal)
+    println("child SIGPIPE: signal ", sp.signal)
 
     // which
-    println("which sh: {}", found(process::which("sh")))
-    println("which missing: {}", not found(process::which("pomar-no-such-program")))
-    println("which path: {}", process::which("/bin/sh") orelse "none")
-    println("which not a program: {}", not found(process::which("/etc/passwd")))
+    println("which sh: ", found(process::which("sh")))
+    println("which missing: ", not found(process::which("pomar-no-such-program")))
+    println("which path: ", process::which("/bin/sh") orelse "none")
+    println("which not a program: ", not found(process::which("/etc/passwd")))
 }

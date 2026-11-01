@@ -69,17 +69,17 @@ fn main() {
     }
 
     let own win = sdl::open_gl("Pomar: OpenGL 4.5 compute and instancing", 800, 600, false, true) orelse e {
-        panic("cannot open a window: {}", e.reason)
+        panic("cannot open a window: ", e.reason)
     }
     if not gl::version_at_least(4, 5) {
-        eprintln("this demo needs OpenGL 4.5, the context is {}", gl::string(gl::VERSION))
+        eprintln("this demo needs OpenGL 4.5, the context is ", gl::string(gl::VERSION))
         sdl::close(own win)
         return
     }
-    eprintln("{} on {}", gl::string(gl::VERSION), gl::string(gl::RENDERER))
+    eprintln(gl::string(gl::VERSION), " on ", gl::string(gl::RENDERER))
 
-    let plasma = gl::compute_program(PLASMA) orelse e { panic("{}", e.log) }
-    let draw_program = gl::program(VERTEX, FRAGMENT) orelse e { panic("{}", e.log) }
+    let plasma = gl::compute_program(PLASMA) orelse e { panic(e.log) }
+    let draw_program = gl::program(VERTEX, FRAGMENT) orelse e { panic(e.log) }
 
     // the texture the compute shader writes and the fragment shader samples
     let mut tex: u32 = 0
@@ -146,7 +146,7 @@ fn main() {
         #unsafe gl::bind_vertex_array(vao)
         #unsafe gl::draw_arrays_instanced(gl::TRIANGLE_STRIP, 0, 4, #cast(i32, COUNT))
         let code = gl::error_code()
-        if code != 0 { panic("GL error {}", code) }
+        if code != 0 { panic("GL error ", code) }
         sdl::swap(&win)
 
         set drawn += 1

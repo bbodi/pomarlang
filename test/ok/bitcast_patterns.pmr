@@ -8,48 +8,62 @@ fn from64(b: u64) -> f64 { return #bitcast(f64, b) }
 
 fn nan32(b: u32) {
     let f = from32(b)
-    println("f32 {x} nan={} back={x}", b, f != f, bits32(f))
+    println("f32 ", hex(b), " nan=", f != f, " back=", hex(bits32(f)))
 }
 
 fn nan64(b: u64) {
     let f = from64(b)
-    println("f64 {x} nan={} back={x}", b, f != f, bits64(f))
+    println("f64 ", hex(b), " nan=", f != f, " back=", hex(bits64(f)))
 }
 
 fn main() {
-    println("f32 {x} {x} {x} {x}", bits32(1.0), bits32(2.0), bits32(-2.0), bits32(0.5))
-    println("f32 zero {x} {x}", bits32(0.0), bits32(-0.0))
-    println("f32 round {x} {x}", bits32(0.1), bits32(3.1415927))
-    println("f32 limits {x} {x} {x}", bits32(3.4028235e38), bits32(1.17549435e-38), bits32(1.4e-45))
+    println("f32 ", hex(bits32(1.0)), " ", hex(bits32(2.0)), " ", hex(bits32(-2.0)), " ", hex(bits32(0.5)))
+    println("f32 zero ", hex(bits32(0.0)), " ", hex(bits32(-0.0)))
+    println("f32 round ", hex(bits32(0.1)), " ", hex(bits32(3.1415927)))
+    println("f32 limits ", hex(bits32(3.4028235e38)), " ", hex(bits32(1.17549435e-38)), " ", hex(bits32(1.4e-45)))
     let f1: f32 = 1.0
     let f0: f32 = 0.0
-    println("f32 inf {x} {x}", bits32(f1 / f0), bits32(-f1 / f0))
+    println("f32 inf ", hex(bits32(f1 / f0)), " ", hex(bits32(-f1 / f0)))
 
-    println("f64 {x} {x} {x}", bits64(1.0), bits64(-2.0), bits64(0.1))
-    println("f64 zero {x} {x}", bits64(0.0), bits64(-0.0))
-    println("f64 more {x} {x} {x}", bits64(9007199254740992.0), bits64(3.141592653589793), bits64(0.1 + 0.2))
-    println("f64 limits {x} {x} {x}", bits64(1.7976931348623157e308), bits64(2.2250738585072014e-308), bits64(5e-324))
+    println("f64 ", hex(bits64(1.0)), " ", hex(bits64(-2.0)), " ", hex(bits64(0.1)))
+    println("f64 zero ", hex(bits64(0.0)), " ", hex(bits64(-0.0)))
+    println(
+        "f64 more ",
+        hex(bits64(9007199254740992.0)),
+        " ",
+        hex(bits64(3.141592653589793)),
+        " ",
+        hex(bits64(0.1 + 0.2)),
+    )
+    println(
+        "f64 limits ",
+        hex(bits64(1.7976931348623157e308)),
+        " ",
+        hex(bits64(2.2250738585072014e-308)),
+        " ",
+        hex(bits64(5e-324)),
+    )
     let d1 = 1.0
     let d0 = 0.0
-    println("f64 inf {x} {x}", bits64(d1 / d0), bits64(-d1 / d0))
+    println("f64 inf ", hex(bits64(d1 / d0)), " ", hex(bits64(-d1 / d0)))
 
     // signed views of the same bits
-    println("signed f32 {} {} {}", sbits32(1.0), sbits32(-1.0), sbits32(-0.0))
-    println("signed f64 {} {} {}", sbits64(1.0), sbits64(-1.0), sbits64(-0.0))
+    println("signed f32 ", sbits32(1.0), " ", sbits32(-1.0), " ", sbits32(-0.0))
+    println("signed f64 ", sbits64(1.0), " ", sbits64(-1.0), " ", sbits64(-0.0))
 
     // integers to floats
-    println("from u32 {} {} {}", from32(0x3f800000) == 1.0, from32(0xbf800000) == -1.0, from32(0x3dcccccd) == 0.1)
+    println("from u32 ", from32(0x3f800000) == 1.0, " ", from32(0xbf800000) == -1.0, " ", from32(0x3dcccccd) == 0.1)
     let n32: i32 = -1082130432
-    println("from i32 {}", #bitcast(f32, n32) == -1.0)
-    println("from u64 {} {}", from64(0x4000000000000000) == 2.0, from64(0x3fb999999999999a) == 0.1)
+    println("from i32 ", #bitcast(f32, n32) == -1.0)
+    println("from u64 ", from64(0x4000000000000000) == 2.0, " ", from64(0x3fb999999999999a) == 0.1)
     let neg: i64 = -4616189618054758400
-    println("from i64 {} {}", #bitcast(f64, neg) == -1.0, #bitcast(f64, 4607182418800017408) == 1.0)
-    println("f32 shown {}", from32(0x40490fdb) == 3.1415927)
+    println("from i64 ", #bitcast(f64, neg) == -1.0, " ", #bitcast(f64, 4607182418800017408) == 1.0)
+    println("f32 shown ", from32(0x40490fdb) == 3.1415927)
 
     // -0.0 equals 0.0 but is not the same bits; it shows in a division
     let nz = -0.0
     let pz = 0.0
-    println("negative zero {} {} {}", nz == pz, bits64(nz) == bits64(pz), (1.0 / nz) < 0.0)
+    println("negative zero ", nz == pz, " ", bits64(nz) == bits64(pz), " ", (1.0 / nz) < 0.0)
 
     // NaN payloads and signs survive: quiet, signaling, negative, all ones
     nan32(0x7fc00000)
@@ -67,8 +81,9 @@ fn main() {
     nan64(0xffffffffffffffff)
     nan64(0x7ff8dead0000beef)
     println(
-        "inf is not nan {} {}",
+        "inf is not nan ",
         from32(0x7f800000) != from32(0x7f800000),
+        " ",
         from64(0xfff0000000000000) != from64(0xfff0000000000000),
     )
 
@@ -81,5 +96,5 @@ fn main() {
         let c = wrapping_mul(#cast(u64, i), 11400714819323198485)
         if bits64(from64(c)) != c { set bad64 += 1 }
     }
-    println("walk {} {}", bad32, bad64)
+    println("walk ", bad32, " ", bad64)
 }

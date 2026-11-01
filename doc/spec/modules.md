@@ -109,7 +109,7 @@ names `OS` and `ARCH` as `Str`. The OS is the one section 1b reads files for.
 ```
 import "std/build"
 
-if build::DEBUG { println("frame {} took {}ms", n, ms) }
+if build::DEBUG { println("frame ", n, " took ", ms, "ms") }
 static VERBOSE = build::DEBUG and build::flag("verbose")
 static BUF = if build::WASM then 1024 else 65536   // sizes a [BUF]u8
 ```
@@ -128,7 +128,7 @@ in `--release`:
 
 ```
 fn trace(body: #block()) { if build::DEBUG then body() }
-trace({ println("pos {} {}", x, y) })
+trace({ println("pos ", x, " ", y) })
 ```
 
 A block handed to an inline function is dead when every use of that

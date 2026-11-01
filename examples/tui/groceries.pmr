@@ -65,7 +65,7 @@ static NOTE_SECS = 2.5
 
 fn main() {
     let own t = tui::open() orelse e {
-        eprintln("groceries: {}", e.why)
+        eprintln("groceries: ", e.why)
         return
     }
     let mut app = App(
@@ -129,7 +129,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
             mut f,
             x + 1,
             area.y,
-            fmt("“{}”", app.filter.as_str()),
+            fmt("“", app.filter.as_str(), "”"),
             st = charm::fg(charm::dim()),
         )
         if tui::pressed(mut f, tui::Key.Up) or tui::pressed(mut f, tui::Key.K) then set app.sel -= 1
@@ -148,16 +148,16 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
             insert_at(&mut app.items, 0, it)
             set app.sel = 0
             (&mut app.filter).clear()
-            say(mut app, fmt("Added {}", it.title), charm::green())
+            say(mut app, fmt("Added ", it.title), charm::green())
         }
         if (n > 0) and (tui::pressed(mut f, tui::Key.X) or tui::pressed(mut f, tui::Key.Delete)) {
             let it = remove_at(&mut app.items, shown[app.sel])
-            say(mut app, fmt("Deleted {}", it.title), charm::red())
+            say(mut app, fmt("Deleted ", it.title), charm::red())
             if app.sel >= (n - 1) then set app.sel = max(n - 2, 0)
         }
         if (n > 0) and tui::pressed(mut f, tui::Key.Enter) then say(
             mut app,
-            fmt("You chose {}", app.items[shown[app.sel]].title),
+            fmt("You chose ", app.items[shown[app.sel]].title),
             charm::pink(),
         )
         if tui::pressed(mut f, tui::Key.Q) or tui::pressed(mut f, tui::Key.C, ctrl = true) then return true
@@ -182,7 +182,7 @@ fn draw(f: *mut tui::Frame, app: *mut App) -> bool {
         mut f,
         area.x,
         sy,
-        fmt("{} item{}", n, if n == 1 then "" else "s"),
+        fmt(n, " item", if n == 1 then "" else "s"),
         st = charm::fg(charm::dim()),
     )
     // the page the selection is on

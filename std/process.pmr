@@ -1,7 +1,7 @@
 // Other programs: start them, talk to them through pipes, wait for them. `import "std/process"`.
 //
 //     let o = process::output(process::cmd("git", ["status", "--porcelain"])) orelse e { ... }
-//     if not o.status.success() then println("{}", Str.from_bytes(o.stderr))
+//     if not o.status.success() then println(Str.from_bytes(o.stderr))
 //
 //     let mut c = process::program("clangd")
 //     set c.stdin = process::Stdio.Pipe
@@ -101,7 +101,7 @@ pub fn program(name: Str) -> Cmd {
 pub fn arg(c: *mut Cmd, a: Str) { add(&mut c.args, a) }
 
 // Sets an environment variable for the child.
-pub fn set_env(c: *mut Cmd, name: Str, value: Str) { add(&mut c.env, fmt("{}={}", name, value)) }
+pub fn set_env(c: *mut Cmd, name: Str, value: Str) { add(&mut c.env, fmt(name, "=", value)) }
 
 // push, with room made first when the Array is full
 fn add(a: *mut Array(Str), s: Str) {
@@ -125,7 +125,7 @@ pub fn spawn(c: *Cmd) -> Child or SpawnError {
 
 fn pipe_file(fd: int, which: Str, program: Str) -> ?os::File {
     if fd < 0 then return none
-    return some(#unsafe os::from_handle(fd, fmt("{} of {}", which, program)))
+    return some(#unsafe os::from_handle(fd, fmt(which, " of ", program)))
 }
 
 // The pipe to the child's standard input. Close it to end the child's input. Panics when stdin was not

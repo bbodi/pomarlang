@@ -2,79 +2,79 @@
 // evaluated before the output sink is chosen, so none of them can steal or end it.
 struct P { x: int, y: f64, name: Str }
 
-fn p2(x: int) -> String { return fmt("<{}>", x) }
-fn wrap(s: Str) -> String { return fmt("[{}]", s) }
-fn twice(x: int) -> String { return fmt("{}{}", p2(x), p2(x + 1)) }
-fn shout(s: Str) -> String { return fmt("{}!", wrap(fmt("{}", s))) }
+fn p2(x: int) -> String { return fmt("<", x, ">") }
+fn wrap(s: Str) -> String { return fmt("[", s, "]") }
+fn twice(x: int) -> String { return fmt(p2(x), p2(x + 1)) }
+fn shout(s: Str) -> String { return fmt(wrap(fmt(s)), "!") }
 fn noisy(x: int) -> String {
-    println("noisy {}", x)
-    return fmt("n{}", x)
+    println("noisy ", x)
+    return fmt("n", x)
 }
-fn desc(p: *P) -> String { return fmt("{}:{.2}:{}", p.x, p.y, p.name) }
+fn desc(p: *P) -> String { return fmt(p.x, ":", fixed(p.y, 2), ":", p.name) }
 
 fn main() {
     // one level
-    println("{}", fmt("{}", 5))
-    println("a {} b", fmt("{}", 1))
-    println("c {}", p2(3))
-    let s1 = fmt("c {}", fmt("{}", 1))
-    println("{}|{}", s1, len(s1))
-    let s2 = fmt("c {}", p2(8))
-    println("{}|{}", s2, len(s2))
+    println(fmt(5))
+    println("a ", fmt(1), " b")
+    println("c ", p2(3))
+    let s1 = fmt("c ", fmt(1))
+    println(s1, "|", len(s1))
+    let s2 = fmt("c ", p2(8))
+    println(s2, "|", len(s2))
     // two and three deep
-    println("{}", fmt("x{}", fmt("y{}", 9)))
-    println("{}", fmt("x{}", fmt("y{}", fmt("z{}", 9))))
-    let deep = fmt("1{}", fmt("2{}", fmt("3{}", fmt("4{}", fmt("5{}", 6)))))
-    println("{} {}", deep, len(deep))
+    println(fmt("x", fmt("y", 9)))
+    println(fmt("x", fmt("y", fmt("z", 9))))
+    let deep = fmt("1", fmt("2", fmt("3", fmt("4", fmt("5", 6)))))
+    println(deep, " ", len(deep))
     // a call that returns a String, next to other arguments
-    println("{} {}", 5, p2(7))
-    println("{} {} {}", p2(1), p2(2), p2(3))
-    let m1 = fmt("{} {}", 5, p2(7))
-    println("{}|{}", m1, len(m1))
-    let m2 = fmt("{} {} {} {} {}", 1, 2.5, "str", p2(4), true)
-    println("{}|{}", m2, len(m2))
-    println("{} {} {}", twice(10), shout("hey"), wrap(shout("a")))
+    println(5, " ", p2(7))
+    println(p2(1), " ", p2(2), " ", p2(3))
+    let m1 = fmt(5, " ", p2(7))
+    println(m1, "|", len(m1))
+    let m2 = fmt(1, " ", 2.5, " ", "str", " ", p2(4), " ", true)
+    println(m2, "|", len(m2))
+    println(twice(10), " ", shout("hey"), " ", wrap(shout("a")))
     // mixed: ints, floats, Str, bool, hex, precision, nested fmt, calls
     let p = P(x = 3, y = 1.5, name = "pp")
-    println("{} {.1} {} {x} {} {}", 255, 2.26, "s", 255, fmt("({})", p.y), desc(p))
-    println("{.3} {} {}", 3.14159, fmt("{.1}", 2.56), true)
+    println(255, " ", fixed(2.26, 1), " ", "s", " ", hex(255), " ", fmt("(", p.y, ")"), " ", desc(p))
+    println(fixed(3.14159, 3), " ", fmt(fixed(2.56, 1)), " ", true)
     // a nested fmt as the only argument, as the format, braces escaped
-    println("{{{}}} {}", fmt("{{{}}}", 4), fmt("}}{{"))
-    println(fmt("lit {}", 1))
+    println("{", fmt("{", 4, "}"), "} ", fmt("}{"))
+    println(fmt("lit ", 1))
     // an argument that prints: its line comes first, then the line it belongs to
-    println("got {} {}", noisy(1), noisy(2))
+    println("got ", noisy(1), " ", noisy(2))
     // inside loops
     let mut acc = 0
     for i in 0..5 {
-        let t = fmt("{}-{}", i, fmt("{}", fmt("{}", i * i)))
+        let t = fmt(i, "-", fmt(fmt(i * i)))
         set acc += len(t)
-        println("{} {} {}", i, p2(i), fmt("{}{}", t, p2(acc)))
+        println(i, " ", p2(i), " ", fmt(t, p2(acc)))
     }
     let mut k = 0
     while k < 3 {
-        println("{}", fmt("w{}{}", k, twice(k)))
+        println(fmt("w", k, twice(k)))
         set k += 1
     }
     // inside arena blocks, and out of them through copy
     let mut kept: Str = ""
     arena {
-        let a = fmt("{}", fmt("a{}", fmt("b{}", 1)))
-        println("{} {}", a, p2(len(a)))
-        set kept = copy(fmt("{} {}", a, p2(9)))
+        let a = fmt(fmt("a", fmt("b", 1)))
+        println(a, " ", p2(len(a)))
+        set kept = copy(fmt(a, " ", p2(9)))
         arena {
-            let b = fmt("in{}", fmt("ner{}", p2(2)))
-            println("{}", b)
+            let b = fmt("in", fmt("ner", p2(2)))
+            println(b)
         }
     }
-    println("kept {}", kept)
+    println("kept ", kept)
     for i in 0..3 {
         arena {
-            let t = fmt("{}{}", i, p2(i))
-            println("arena {} {}", t, fmt("{}", len(t)))
+            let t = fmt(i, p2(i))
+            println("arena ", t, " ", fmt(len(t)))
         }
     }
     // the string many calls long: crosses the String's growth
-    let big = fmt("{}{}{}{}", twice(1000), twice(2000), twice(3000), fmt("{}{}", twice(4000), twice(5000)))
-    println("{} {}", len(big), big)
+    let big = fmt(twice(1000), twice(2000), twice(3000), fmt(twice(4000), twice(5000)))
+    println(len(big), " ", big)
     println("end")
 }

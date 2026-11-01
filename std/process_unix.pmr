@@ -166,7 +166,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
         }
         if failed == ENOENT then return err(NoProgram(program = c.program))
         let m = #unsafe c_strerror(i32(failed))
-        return err(SpawnFailed(program = c.program, reason = fmt("{}", #unsafe Str.from_ptr(m, #unsafe rt_strlen(m)))))
+        return err(SpawnFailed(program = c.program, reason = fmt(#unsafe Str.from_ptr(m, #unsafe rt_strlen(m)))))
     }
     return ok(Started(pid = int(pid), handle = 0, fds = mine))
 }
@@ -193,7 +193,7 @@ fn release(handle: int) {}
 
 // dir/name when it is a file this program may run; dir "" is name as it is
 fn find_exe(dir: Str, name: Str) -> ?Str {
-    let p = if dir.len() == 0 then name else fmt("{}/{}", dir, name)
+    let p = if dir.len() == 0 then name else fmt(dir, "/", name)
     if not os::is_file(p) then return none
     let b = cstr(p)
     if (#unsafe c_access(b.ptr(), X_OK)) != 0 then return none

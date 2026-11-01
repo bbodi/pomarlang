@@ -1,7 +1,7 @@
 // regex: regular expressions in RE2 syntax, a port of the engine in mujs (Tor Andersson's regexp.c, ISC
 // license). `import "std/regex"`.
 //
-//     let re = regex::compile("\\b(\\w+)=(\\d+)") orelse e { panic("{} at {}", e.why, e.at) }
+//     let re = regex::compile("\\b(\\w+)=(\\d+)") orelse e { panic(e.why, " at ", e.at) }
 //     if let m = re.find(line) { line.slice(m.start, m.end) }
 //     for m in regex::matches(&re, line) { }          // every match, left to right, no Array
 //     let caps = re.captures(line) orelse return      // 2 offsets per group, group 0 the whole match
@@ -1154,7 +1154,7 @@ pub fn compile(pattern: Str) -> Regex or BadRegex {
 
 // compile, panicking with the reason when the pattern does not compile: for patterns written in the program.
 pub fn must(pattern: Str) -> Regex {
-    let re = compile(pattern) orelse e { panic("regex: {} at offset {} in {}", e.why, e.at, pattern) }
+    let re = compile(pattern) orelse e { panic("regex: ", e.why, " at offset ", e.at, " in ", pattern) }
     return re
 }
 
@@ -1388,7 +1388,7 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
 
 // The leftmost match starting at or after from, its group offsets copied into caps when caps is not empty.
 fn search(re: *Regex, s: Str, from: int, caps: *mut [int]) -> ?Match {
-    if (from < 0) or (from > s.len()) then panic("regex: start {} outside 0..{}", from, s.len())
+    if (from < 0) or (from > s.len()) then panic("regex: start ", from, " outside 0..", s.len())
     let mut found: ?Match = none
     arena {
         let mut w = Work(

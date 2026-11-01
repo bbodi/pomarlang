@@ -17,7 +17,7 @@ fn sum_to(j: Job) -> int {
 fn report(n: int) -> Report {
     let mut sq = Array(int).with_cap(n)
     for i in 0..n { push(&mut sq, i * i) }
-    return Report(name = fmt("report of {}", n), squares = sq, tag = "static text")
+    return Report(name = fmt("report of ", n), squares = sq, tag = "static text")
 }
 
 // writes through the pointers it was given
@@ -43,16 +43,16 @@ struct Task { run: *fn(int) -> int, arg: int }
 
 fn main() {
     let own t = thread::spawn(sum_to, Job(id = 3, n = 5))
-    println("sum_to: {}", thread::join(own t))
+    println("sum_to: ", thread::join(own t))
 
     let r = thread::join(own thread::spawn(report, 6))
-    println("{}: {} squares, last {}, {}", r.name, r.squares.len(), r.squares[5], r.tag)
+    println(r.name, ": ", r.squares.len(), " squares, last ", r.squares[5], ", ", r.tag)
 
     let own threads = Array(thread::Thread(Report)).with_cap(4)
     for i in 1..5 { push(&mut threads, own thread::spawn(report, i)) }
     for th in free(own threads) {
         let rep = thread::join(own th)
-        println("{} ends with {}", rep.name, rep.squares[rep.squares.len() - 1])
+        println(rep.name, " ends with ", rep.squares[rep.squares.len() - 1])
     }
 
     // pointers into arena memory are fine to hand out: the threads end before it does
@@ -64,8 +64,8 @@ fn main() {
     let own fills = Array(thread::Thread(Nothing)).with_cap(3)
     for i in 0..3 { push(&mut fills, own thread::spawn(fill, &mut slots[i])) }
     for f in free(own fills) { thread::join(own f) }
-    for o in outs { println("filled {}: {}", o.len(), o[o.len() - 1]) }
-    println("counter {}", thread::atomic_load(&counter[0]))
+    for o in outs { println("filled ", o.len(), ": ", o[o.len() - 1]) }
+    println("counter ", thread::atomic_load(&counter[0]))
 
     // a pointer to a local works too, when the thread is joined in the same function
     let mut local = Array(int).with_cap(2)
@@ -73,18 +73,18 @@ fn main() {
     let mut s = Slot(out = &mut local, counter = &mut one)
     let own lt = thread::spawn(fill, &mut s)
     thread::join(own lt)
-    println("local {} {}", local.len(), one)
+    println("local ", local.len(), " ", one)
 
     // own values move into the thread and back out
     let own back = thread::join(own thread::spawn(stamp, own Ticket(id = 7)))
-    println("ticket {}", close(own back))
+    println("ticket ", close(own back))
 
     // any *fn of one parameter: a local, a field
     let g: *fn(int) -> int = square
     let task = Task(run = g, arg = 12)
     let own ft = thread::spawn(task.run, task.arg)
-    println("square {}", thread::join(own ft))
+    println("square ", thread::join(own ft))
 
     thread::join(own thread::spawn(nothing, 1))
-    println("cpus at least one: {}", thread::cpu_count() >= 1)
+    println("cpus at least one: ", thread::cpu_count() >= 1)
 }

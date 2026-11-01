@@ -5,17 +5,17 @@ import "std/strings"
 import "std/thread"
 
 fn work(id: int) -> int {
-    for i in 0..300 { log::info(fmt("thread {} line {} end", id, i)) }
+    for i in 0..300 { log::info(fmt("thread ", id, " line ", i, " end")) }
     return id
 }
 
 fn main() {
     log::set_time(false)
-    let path = fmt("{}/pomar_log_file_test.log", os::temp_dir())
+    let path = fmt(os::temp_dir(), "/pomar_log_file_test.log")
     os::remove_file(path) orelse {}
     arena {
         // the path given is gone after this block; log keeps its own copy
-        log::to_file(fmt("{}", path)) orelse e { panic("to_file failed") }
+        log::to_file(fmt(path)) orelse e { panic("to_file failed") }
     }
     let own ts = Array(thread::Thread(int)).with_cap(8)
     for k in 0..8 { push(&mut ts, own thread::spawn(work, k)) }
@@ -32,6 +32,6 @@ fn main() {
             set whole += 1
         }
     }
-    println("{} lines, {} whole", lines, whole)
+    println(lines, " lines, ", whole, " whole")
     os::remove_file(path) orelse {}
 }

@@ -157,7 +157,7 @@ A slice of own elements does not exist: `no slice of own elements`.
 `for mut p in &mut s` (writable source only), `at`, `at_mut`, `get`, `last`, `ptr`, `size`, `as_bytes`,
 `as_str` for `Slice(u8)`, `sort`, `sort_by` and `slice` work as they do on an `Array`. `copy(s)` is a new `Array(T)` of its
 own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
-`Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` has no `{}` format.
+`Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` does not print.
 
 ## 4b. Measuring
 

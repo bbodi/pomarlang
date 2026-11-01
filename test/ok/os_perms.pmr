@@ -3,14 +3,14 @@ import "std/os"
 import "std/strings"
 
 fn main() {
-    let dir = fmt("{}/pomar_test_perms", os::temp_dir())
+    let dir = fmt(os::temp_dir(), "/pomar_test_perms")
     os::remove_all(dir) orelse e { panic("cleanup failed") }
     os::make_dir_all(dir) orelse e { panic("mkdir failed") }
-    let path = fmt("{}/a.txt", dir)
+    let path = fmt(dir, "/a.txt")
 
     // create_new makes the file once; the second time something is there
     let own f = os::create_new(path) orelse e { panic("create_new failed") }
-    println("handle ok {}", os::handle(&f) > 2)
+    println("handle ok ", os::handle(&f) > 2)
     os::write(&mut f, "data") orelse e { panic("write failed") }
     os::sync(&mut f) orelse e { panic("sync failed") }
     os::close(own f)
@@ -19,7 +19,7 @@ fn main() {
         os::close(own again)
     } else e {
         if e as os::CreateError.{
-            Exists      { println("exists: {}", e.path == path) }
+            Exists      { println("exists: ", e.path == path) }
             NotFound    { println("not found") }
             WriteFailed { println("write failed") }
             OpFailed    { println("op failed") }
@@ -28,19 +28,19 @@ fn main() {
 
     // modes
     os::chmod(path, 0o600) orelse e { panic("chmod failed") }
-    println("mode {}", strings::format_int(os::file_mode(path) orelse -1, 8))
+    println("mode ", strings::format_int(os::file_mode(path) orelse -1, 8))
     os::chmod(path, 0o755) orelse e { panic("chmod failed") }
-    println("mode {}", strings::format_int(os::file_mode(path) orelse -1, 8))
-    let missing = os::file_mode(fmt("{}/none", dir)) orelse -1
-    println("missing {}", missing)
+    println("mode ", strings::format_int(os::file_mode(path) orelse -1, 8))
+    let missing = os::file_mode(fmt(dir, "/none")) orelse -1
+    println("missing ", missing)
 
     // links: a relative target counts from the link's folder
-    let link = fmt("{}/l", dir)
+    let link = fmt(dir, "/l")
     os::symlink("a.txt", link) orelse e { panic("symlink failed") }
-    println("is_symlink {} {}", os::is_symlink(link), os::is_symlink(path))
-    println("read_link {}", os::read_link(link) orelse "?")
-    println("through the link {}", Str.from_bytes(os::read_file(link) orelse Array(u8).with_len(0)))
-    println("read_link of a file: {}", os::read_link(path) orelse "fails")
+    println("is_symlink ", os::is_symlink(link), " ", os::is_symlink(path))
+    println("read_link ", os::read_link(link) orelse "?")
+    println("through the link ", Str.from_bytes(os::read_file(link) orelse Array(u8).with_len(0)))
+    println("read_link of a file: ", os::read_link(path) orelse "fails")
     // a dangling link counts as something there
     os::remove_file(path) orelse e { panic("remove failed") }
     if let h = os::create_new(link) {

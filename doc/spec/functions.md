@@ -172,7 +172,7 @@ the current module when the function's first parameter is the type.
 | `-a`              | `op_neg(a)`                 |
 | `a == b`, `a != b` | `op_eq(a, b)`, `not op_eq(a, b)` |
 | `a < b` `a <= b` `a > b` `a >= b` | `op_cmp(a, b) < 0` and so on: `op_cmp` returns an `int`, negative, zero or positive |
-| `{}` in a format    | `op_fmt(a)`, a `Str` or `String` (strings chapter, 5) |
+| `a` printed         | `op_fmt(a, w)`, which writes into the `Writer` (strings chapter, 5) |
 
 ```
 struct Vec2 { x: f64, y: f64 }
@@ -198,7 +198,7 @@ let c = (a + b) * 2.0              // op_mul(op_add(a, b), 2.0)
 - A call written out, `op_x(a)` or `a.op_x()`, also finds an `op_x` whose first
   parameter is a slice when `a` converts to one (an `Array`, a `[N]T`, a `Str`),
   and else the module's only `op_x`, whatever its first parameter. So a plain
-  function may start with `op_`; `a + b` and `{}` still need the exact type.
+  function may start with `op_`; `a + b` and printing still need the exact type.
 - The prelude gives `Str` its `op_eq`, so `s == "abc"` works (a `String`
   passes as a `Str`), and `std/pool` gives `Handle` one. Nothing else is
   defined by itself; a type without the function is the error `Vec2 has no
@@ -332,7 +332,7 @@ static TABLE: Array(Op) = [Op(name = "double", run = double), Op(name = "square"
 
 let f: *fn(int) -> int = double
 apply(square, 7)
-for op in TABLE { println("{} -> {}", op.name, op.run(5)) }
+for op in TABLE { println(op.name, " -> ", op.run(5)) }
 ```
 
 - A parameter is `[own] [name:] type`; the name is documentation, two types

@@ -61,18 +61,18 @@ fn data_lines(text: Str, body: #block(l: Line)) {
 }
 
 fn hex(s: Str) -> int {
-    let v = strings::parse_int_base(s, 16) orelse { panic("not a hex number: {}", s) }
+    let v = strings::parse_int_base(s, 16) orelse { panic("not a hex number: ", s) }
     return v
 }
 
 fn read(dir: Str, name: Str) -> Str {
-    let path = fmt("{}/{}", dir, name)
-    let b = os::read_file(path) orelse { panic("cannot read {}", path) }
+    let path = fmt(dir, "/", name)
+    let b = os::read_file(path) orelse { panic("cannot read ", path) }
     return Str.from_bytes(&b)
 }
 
 fn fail(msg: Str) -> Never {
-    eprintln("gen_unicode: {}", msg)
+    eprintln("gen_unicode: ", msg)
     os::exit(1)
 }
 
@@ -134,7 +134,7 @@ fn load(dir: Str) -> Ucd {
     for l in data_lines(read(dir, "emoji-data.txt")) {
         if l.f1 != "Extended_Pictographic" then continue
         for c in l.lo..(l.hi + 1) {
-            if u.gb[c] != GB_OTHER then fail(fmt("U+{} is Extended_Pictographic and has a grapheme class", hexs(c)))
+            if u.gb[c] != GB_OTHER then fail(fmt("U+", hexs(c), " is Extended_Pictographic and has a grapheme class"))
             set u.gb[c] = GB_EXT_PICT
         }
     }
@@ -150,7 +150,7 @@ fn load(dir: Str) -> Ucd {
             } else if (l.f2 == "Extend") and (g == GB_EXTEND) {
                 set u.gb[c] = GB_EXTEND_CB
             } else if not ((l.f2 == "Extend") and (g == GB_ZWJ)) {
-                fail(fmt("U+{} is InCB={} with grapheme class {}", hexs(c), l.f2, g))
+                fail(fmt("U+", hexs(c), " is InCB=", l.f2, " with grapheme class ", g))
             }
         }
     }
@@ -171,7 +171,7 @@ fn gb_class(name: Str) -> int {
     if name == "T" then return GB_T
     if name == "LV" then return GB_LV
     if name == "LVT" then return GB_LVT
-    fail(fmt("unknown Grapheme_Cluster_Break value {}", name))
+    fail(fmt("unknown Grapheme_Cluster_Break value ", name))
 }
 
 // The upper case hex digits of c.
@@ -185,19 +185,21 @@ fn check(u: *Ucd) {
         let g = #cast(int, u.gb[c])
         let hangul = (c >= 0xAC00) and (c <= 0xD7A3)
         let want = if not hangul then -1 else if ((c - 0xAC00) % 28) == 0 then GB_LV else GB_LVT
-        if hangul and (g != want) then fail(fmt("U+{} breaks the Hangul syllable formula", hexs(c)))
+        if hangul and (g != want) then fail(fmt("U+", hexs(c), " breaks the Hangul syllable formula"))
         if (not hangul) and ((g == GB_LV) or (g == GB_LVT)) then fail(
-            fmt("U+{} is LV or LVT outside AC00..D7A3", hexs(c)),
+            fmt("U+", hexs(c), " is LV or LVT outside AC00..D7A3"),
         )
         // ASCII: std/unicode answers it without tables
         if c < 0x80 {
             let ctl = (c < 0x20) or (c == 0x7F)
             let wantg = if c == 13 then GB_CR else if c == 10 then GB_LF else if ctl then GB_CONTROL else GB_OTHER
-            if g != wantg then fail(fmt("ASCII U+{} has grapheme class {}", hexs(c), g))
+            if g != wantg then fail(fmt("ASCII U+", hexs(c), " has grapheme class ", g))
         }
         // control is Cc, which std/unicode tests by range
         let cc = (u.cat[c] == c'C') and (u.sub[c] == c'c')
-        if cc != ((c < 0x20) or ((c >= 0x7F) and (c <= 0x9F))) then fail(fmt("U+{}: Cc is not 0..1F, 7F..9F", hexs(c)))
+        if cc != ((c < 0x20) or ((c >= 0x7F) and (c <= 0x9F))) then fail(
+            fmt("U+", hexs(c), ": Cc is not 0..1F, 7F..9F"),
+        )
     }
 }
 
@@ -224,9 +226,9 @@ fn runs(keep: #block(c: int) -> bool) -> Array(int) {
 
 // The table name, its length constant and its rows, per rows of w numbers and per line of `line` rows.
 fn table(out: *mut String, name: Str, ty: Str, v: *Array(int), w: int, per: int, doc: Str) {
-    push_str(mut out, fmt("\n// {}\n", doc))
-    push_str(mut out, fmt("static {}_LEN = {}\n", name, v.len()))
-    push_str(mut out, fmt("static {} = [{}_LEN]{}[\n", name, name, ty))
+    push_str(mut out, fmt("\n// ", doc, "\n"))
+    push_str(mut out, fmt("static ", name, "_LEN = ", v.len(), "\n"))
+    push_str(mut out, fmt("static ", name, " = [", name, "_LEN]", ty, "[\n"))
     let mut i = 0
     while i < v.len() {
         push_str(mut out, "    ")
@@ -235,7 +237,7 @@ fn table(out: *mut String, name: Str, ty: Str, v: *Array(int), w: int, per: int,
             // the first two of a row are code points, in hex; the rest are numbers
             let x = v[k]
             if ((k % w) < 2) or (x == ALTERNATE) {
-                push_str(mut out, fmt("0x{}", hexs(x)))
+                push_str(mut out, fmt("0x", hexs(x)))
             } else {
                 push_str(mut out, strings::format_int(x, 10))
             }
@@ -302,7 +304,7 @@ fn case_rows(u: *Ucd) -> Array(int) {
         }
         let wu = if u.upper[c] < 0 then c else u.upper[c]
         let wl = if u.lower[c] < 0 then c else u.lower[c]
-        if (gu != wu) or (gl != wl) then fail(fmt("the case rows map U+{} wrong", hexs(c)))
+        if (gu != wu) or (gl != wl) then fail(fmt("the case rows map U+", hexs(c), " wrong"))
     }
     return v
 }
@@ -330,7 +332,7 @@ fn main() {
     if args.len() != 2 then fail("usage: pomar run tools/gen_unicode.pmr -- <ucd folder> std/unicode.pmr")
     let target = args[1]
     let old = read(".", target)
-    let keep = (strings::cut(old, MARKER) orelse { fail(fmt("{} has no line {}", target, MARKER)) }).before
+    let keep = (strings::cut(old, MARKER) orelse { fail(fmt(target, " has no line ", MARKER)) }).before
     let u = load(args[0])
     check(&u)
     let digits = runs({ c => u.digit[c] >= 0 })
@@ -338,8 +340,10 @@ fn main() {
     let mut k = 0
     while k < digits.len() {
         for c in digits[k]..(digits[k + 1] + 1) {
-            if u.digit[c] != ((c - digits[k]) % 10) then fail(fmt("digit run at U+{} does not count 0..9", hexs(c)))
-            if (u.cat[c] != c'N') or (u.sub[c] != c'd') then fail(fmt("U+{} has a digit value but is not Nd", hexs(c)))
+            if u.digit[c] != ((c - digits[k]) % 10) then fail(fmt("digit run at U+", hexs(c), " does not count 0..9"))
+            if (u.cat[c] != c'N') or (u.sub[c] != c'd') then fail(
+                fmt("U+", hexs(c), " has a digit value but is not Nd"),
+            )
         }
         set k += 2
     }
@@ -347,12 +351,13 @@ fn main() {
     push_str(&mut out, keep)
     push_str(&mut out, MARKER)
     push_str(&mut out, "\n\n")
-    push_str(&mut out, fmt("// The version of Unicode the tables are from.\npub static VERSION = \"{}\"\n", VERSION))
+    push_str(&mut out, fmt("// The version of Unicode the tables are from.\npub static VERSION = \"", VERSION, "\"\n"))
     push_str(
         &mut out,
         fmt(
-            "\n// The deltas of a CASE row where upper and lower case take turns.\nstatic ALTERNATE: i32 = 0x{}\n",
+            "\n// The deltas of a CASE row where upper and lower case take turns.\nstatic ALTERNATE: i32 = 0x",
             hexs(ALTERNATE),
+            "\n",
         ),
     )
     push_str(&mut out, "\n// The grapheme classes in the GRAPHEME table.\n")
@@ -360,7 +365,7 @@ fn main() {
         "GB_OTHER",   "GB_CR",           "GB_LF", "GB_CONTROL", "GB_EXTEND", "GB_EXTEND_CB", "GB_LINKER", "GB_ZWJ",      "GB_RI",
         "GB_PREPEND", "GB_SPACING_MARK", "GB_L",  "GB_V",       "GB_T",      "GB_LV",        "GB_LVT",    "GB_EXT_PICT", "GB_CONSONANT",
     ]
-    for i, nm in names { push_str(&mut out, fmt("static {} = {}\n", nm, i)) }
+    for i, nm in names { push_str(&mut out, fmt("static ", nm, " = ", i, "\n")) }
     let letter = runs({ c => u.cat[c] == c'L' })
     table(&mut out, "LETTER", "u32", &letter, 2, 6, "General category L: lo, hi.")
     let mark = runs({ c => u.cat[c] == c'M' })
@@ -390,6 +395,6 @@ fn main() {
         4,
         "Grapheme classes other than GB_OTHER, Hangul syllables left out: lo, hi, class.",
     )
-    os::write_file(target, out.as_str()) orelse { fail(fmt("cannot write {}", target)) }
-    println("gen_unicode: wrote {} bytes to {}", out.len(), target)
+    os::write_file(target, out.as_str()) orelse { fail(fmt("cannot write ", target)) }
+    println("gen_unicode: wrote ", out.len(), " bytes to ", target)
 }

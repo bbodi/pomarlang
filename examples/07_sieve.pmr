@@ -5,10 +5,10 @@ import "std/os"
 static LIMIT = 10000000
 
 fn print_list(label: Str, xs: *[int]) {
-    print("{}[", label)
+    print(label, "[")
     for i, x in xs {
         if i > 0 then print(", ")
-        print("{}", x)
+        print(x)
     }
     println("]")
 }
@@ -43,15 +43,15 @@ fn main() {
     for k in 1..primes.len() {
         if (primes[k] - primes[k - 1]) == 2 then set twins += 1
     }
-    println("{} primes up to {}", primes.len(), LIMIT)
-    eprintln("sieve took {.1} ms", (t1 - t0) * 1000.0)
+    println(primes.len(), " primes up to ", LIMIT)
+    eprintln("sieve took ", fixed((t1 - t0) * 1000.0, 1), " ms")
     let mut last = Array(int).with_cap(10)
     for k in (primes.len() - 10)..primes.len() { push(&mut last, primes[k]) }
     print_list("last ten: ", &last)
-    println("twin pairs: {}", twins)
+    println("twin pairs: ", twins)
     print_list("by last digit: ", &by_last_digit)
     // Unsigned arithmetic wraps: a checksum with no overflow checks.
     let mut h: u32 = 0
     for p in primes { set h = wrapping_add(wrapping_mul(h, 31), #cast(u32, p)) }
-    println("hash {}", h)
+    println("hash ", h)
 }

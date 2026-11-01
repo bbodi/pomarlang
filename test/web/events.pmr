@@ -8,23 +8,26 @@ static mut frame_no = 0
 
 fn show(e: web::Event) {
     if e as web::Event.{
-        Key         { println("key {} down {} mods {}", e.code, e.down, e.mods) }
-        MouseMove   { println("move {} {}", e.x, e.y) }
-        MouseButton { println("button {} down {} at {} {}", e.button, e.down, e.x, e.y) }
-        Wheel       { println("wheel {} {}", e.dx, e.dy) }
+        Key         { println("key ", e.code, " down ", e.down, " mods ", e.mods) }
+        MouseMove   { println("move ", e.x, " ", e.y) }
+        MouseButton { println("button ", e.button, " down ", e.down, " at ", e.x, " ", e.y) }
+        Wheel       { println("wheel ", e.dx, " ", e.dy) }
         Touch       {
             println(
-                "touch {} {} at {} {}",
+                "touch ",
                 e.id,
+                " ",
                 if e.phase == web::TouchPhase.Start then "start"
                     else if e.phase == web::TouchPhase.Move then "move"
                     else "end",
+                " at ",
                 e.x,
+                " ",
                 e.y,
             )
         }
-        Resize { println("resize {} {}", e.w, e.h) }
-        Focus  { println("focus {}", e.value) }
+        Resize { println("resize ", e.w, " ", e.h) }
+        Focus  { println("focus ", e.value) }
     }
 }
 
@@ -37,22 +40,22 @@ fn frame(dt: f64) -> bool {
         set n += 1
     }
     let s = web::canvas_size()
-    println("frame {} dt {.3}: {} events, canvas {}x{}", frame_no, dt, n, s.w, s.h)
+    println("frame ", frame_no, " dt ", fixed(dt, 3), ": ", n, " events, canvas ", s.w, "x", s.h)
     if frame_no == 3 {
         // what main wrote to the file is still there
         let b = os::read_file("data/written.txt") orelse panic("lost the written file")
-        println("written: {}", Str.from_bytes(b))
+        println("written: ", Str.from_bytes(b))
     }
     return frame_no < 4
 }
 
 fn main() {
     let hi = "from pomarlang"
-    println("lib returned {}", #unsafe test_lib_len(hi.ptr(), hi.len()))
+    println("lib returned ", #unsafe test_lib_len(hi.ptr(), hi.len()))
     let a = os::args()
-    println("args {} {}", len(a), a[0])
+    println("args ", len(a), " ", a[0])
     let b = os::read_file("data/hello.txt") orelse panic("no preloaded file")
-    print("{}", Str.from_bytes(b))
+    print(Str.from_bytes(b))
     if let m = os::read_file("data/missing.txt") {
         println("read a missing file")
     } else e {

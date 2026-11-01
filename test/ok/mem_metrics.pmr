@@ -4,31 +4,37 @@ fn main() {
     let u0 = mem::used()
     let xs = Array(u8).with_cap(100)
     println(
-        "one allocation {}, at least 100 bytes {}, depth {}",
+        "one allocation ",
         mem::allocs() - a0,
+        ", at least 100 bytes ",
         (mem::used() - u0) >= 100,
+        ", depth ",
         mem::depth(),
     )
     arena {
-        println("block starts empty {} {}", mem::used(), mem::peak())
+        println("block starts empty ", mem::used(), " ", mem::peak())
         let ys = Array(int).with_len(10)
         let before = mem::used()
         arena {
             let zs = Array(u8).with_cap(1000)
-            println("inner: depth {}, holds {} ", mem::depth(), mem::used() >= 1000)
+            println("inner: depth ", mem::depth(), ", holds ", mem::used() >= 1000, " ")
         }
         println(
-            "after the inner block: {} same {}, peak {}",
+            "after the inner block: ",
             mem::depth(),
+            " same ",
             mem::used() == before,
+            ", peak ",
             mem::peak() >= before,
         )
-        println("len {} {} {}", xs.len(), ys.len(), mem::peak() >= 80)
+        println("len ", xs.len(), " ", ys.len(), " ", mem::peak() >= 80)
     }
     println(
-        "back: depth {}, used as before {}, two or more allocations {}",
+        "back: depth ",
         mem::depth(),
+        ", used as before ",
         mem::used() >= (u0 + 100),
+        ", two or more allocations ",
         (mem::allocs() - a0) >= 2,
     )
 }

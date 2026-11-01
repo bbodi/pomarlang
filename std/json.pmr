@@ -1,12 +1,12 @@
 // json: JSON as RFC 8259 has it, read into a Value tree or straight into your types, and written from either.
 // `import "std/json"`.
 //
-//     let v = json::parse(text) orelse e { panic("{} at byte {}", e.why, e.at) }
+//     let v = json::parse(text) orelse e { panic(e.why, " at byte ", e.at) }
 //     v.get("name")  v.at(0)  v.len()  v.kind()  v.pointer("/users/0/id")      // ?Value, int, Str
 //     v.as_str()  v.as_int()  v.as_f64()  v.as_bool()  v.is_null()               // ?T: none on another kind
 //     for x in json::items(&v) { }  for k, x in json::members(&v) { }
 //     json::put(&mut v, "k", json::number(1.5))  json::append(&mut v, json::Value.Null)
-//     println("{}", v)                                                          // compact JSON
+//     println(v)                                                          // compact JSON
 //
 //     let s = json::encode(p)  json::encode_indent(p, 2)       // any type with an op_to_json, see below
 //     let p = json::decode[Point](text) orelse e { ... }       // any type with an op_from_json; JsonError
@@ -166,14 +166,14 @@ fn enter(p: *mut Parser) -> Nothing or BadJson {
 // After an item: true at the closing byte, false at a comma, both stepped over.
 fn item_end(p: *mut Parser, close: u8, what: Str) -> bool or BadJson {
     skip_space(mut p)
-    if p.pos >= p.text.len() then return err(fail(p, p.pos, fmt("unclosed {}", what)))
+    if p.pos >= p.text.len() then return err(fail(p, p.pos, fmt("unclosed ", what)))
     let c = p.text[p.pos]
     set p.pos += 1
     if c == close then return true
     if c == c',' then return false
     let mut s = String.with_cap(1)
     push(&mut s, close)
-    return err(fail(p, p.pos - 1, fmt("expected , or {} in {}", s, what)))
+    return err(fail(p, p.pos - 1, fmt("expected , or ", s, " in ", what)))
 }
 
 fn parse_array(p: *mut Parser) -> Value or BadJson {
@@ -521,11 +521,11 @@ pub fn number(x: f64) -> Value {
     return Value.Num(fmt(x))
 }
 
-pub fn integer(n: int) -> Value { return Value.Num(fmt("{}", n)) }
+pub fn integer(n: int) -> Value { return Value.Num(fmt(n)) }
 
 // x as a Value, through its op_to_json.
 pub fn to_value[T](x: T) -> Value {
-    return parse(encode(x)) orelse e { panic("json::to_value: op_to_json wrote bad JSON: {} at {}", e.why, e.at) }
+    return parse(encode(x)) orelse e { panic("json::to_value: op_to_json wrote bad JSON: ", e.why, " at ", e.at) }
 }
 
 // Sets member key of an object, replacing the last one of that name or adding it at the end. Panics when
@@ -544,7 +544,7 @@ pub fn put(v: *mut Value, key: Str, x: Value) {
         push_grow(&mut v.vals, x)
         return
     }
-    panic("json::put on {}", kind(v))
+    panic("json::put on ", kind(v))
 }
 
 // Adds x at the end of an array. Panics when v is not an array.
@@ -553,7 +553,7 @@ pub fn append(v: *mut Value, x: Value) {
         push_grow(&mut v.value, x)
         return
     }
-    panic("json::append on {}", kind(v))
+    panic("json::append on ", kind(v))
 }
 
 // A new empty object or array, for put and append.
@@ -591,7 +591,7 @@ pub fn make(indent: int) -> Writer {
 
 // The text written. Panics while a { or [ is open, after a key with no value, or when nothing was written.
 pub fn finish(w: *Writer) -> Str {
-    if w.open.len() > 0 then panic("json::finish: {} not closed", w.open.len())
+    if w.open.len() > 0 then panic("json::finish: ", w.open.len(), " not closed")
     if not w.done then panic("json::finish: nothing written")
     return Str.from_bytes(w.out)
 }
@@ -705,7 +705,7 @@ fn close(w: *mut Writer, c: u8, end: u8) {
 }
 
 fn check_finite(x: f64) {
-    if (x != x) or ((x - x) != 0.0) then panic("json: {} is not a JSON number", x)
+    if (x != x) or ((x - x) != 0.0) then panic("json: ", x, " is not a JSON number")
 }
 
 // s in quotes, escaped; bytes that are not UTF-8 become U+FFFD.
@@ -881,20 +881,20 @@ pub fn read[T](v: *Value, key: Str, out: *mut T) -> Nothing or Mismatch {
 
 fn join_path(head: Str, rest: Str) -> Str {
     if rest.len() == 0 then return head
-    if rest[0] == c'[' then return fmt("{}{}", head, rest)
-    return fmt("{}.{}", head, rest)
+    if rest[0] == c'[' then return fmt(head, rest)
+    return fmt(head, ".", rest)
 }
 
 fn wrong(want: Str, v: *Value) -> Mismatch {
-    return Mismatch(path = "", why = fmt("expected {}, found {}", want, kind(v)))
+    return Mismatch(path = "", why = fmt("expected ", want, ", found ", kind(v)))
 }
 
 fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
     if v as Value.Num {
         let n = parse_int(v.value) orelse {
-            return err(Mismatch(path = "", why = fmt("{} is not an integer that fits", v.value)))
+            return err(Mismatch(path = "", why = fmt(v.value, " is not an integer that fits")))
         }
-        if (n < lo) or (n > hi) then return err(Mismatch(path = "", why = fmt("{} is out of range", n)))
+        if (n < lo) or (n > hi) then return err(Mismatch(path = "", why = fmt(n, " is out of range")))
         return n
     }
     return err(wrong("an integer", v))
@@ -948,9 +948,9 @@ pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
         let mut n: u64 = 0
         let max: u64 = 18446744073709551615
         for c in s {
-            if not is_digit(c) then return err(Mismatch(path = "", why = fmt("{} is not an integer that fits", s)))
+            if not is_digit(c) then return err(Mismatch(path = "", why = fmt(s, " is not an integer that fits")))
             let d = #cast(u64, c - c'0')
-            if n > ((max - d) / 10) then return err(Mismatch(path = "", why = fmt("{} is out of range", s)))
+            if n > ((max - d) / 10) then return err(Mismatch(path = "", why = fmt(s, " is out of range")))
             set n = (n * 10) + d
         }
         set *out = n
@@ -962,7 +962,7 @@ pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
 pub fn op_from_json(out: *mut f64, v: *Value) -> Nothing or Mismatch {
     if v as Value.Num {
         let x = parse_float(v.value) orelse {
-            return err(Mismatch(path = "", why = fmt("{} is not a number", v.value)))
+            return err(Mismatch(path = "", why = fmt(v.value, " is not a number")))
         }
         set *out = x
         return ok()
@@ -1025,7 +1025,7 @@ pub fn op_from_json[T](out: *mut Array(T), v: *Value) -> Nothing or Mismatch {
         let mut a = Array(T).with_len(n)
         for i in 0..n {
             (&mut a[i]).op_from_json(v.value.at(i)) orelse e {
-                return err(Mismatch(path = join_path(fmt("[{}]", i), e.path), why = e.why))
+                return err(Mismatch(path = join_path(fmt("[", i, "]"), e.path), why = e.why))
             }
         }
         set *out = a

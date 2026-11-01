@@ -165,7 +165,7 @@ runs the same on both targets: `examples/23_mandelbrot_threads.pmr` is one.
   main's, and each running thread owns another. An address still gives its region with one
   subtraction and a shift; the slot is the region divided by 32, and the depth what is left over.
   The runtime tries smaller regions and fewer slots when the system refuses the big reservation.
-- **Per-thread state.** The arena stack, the print sink and the unwinder's stop frame are
+- **Per-thread state.** The arena stack, the output buffer and the unwinder's stop frame are
   thread-local. While any thread runs, a print call collects its text in a thread-local buffer
   and appends it to stdout under a lock when it ends.
 - **Spawn.** gen allocates a record in the current arena: 64 bytes for the runtime, the `*fn`,

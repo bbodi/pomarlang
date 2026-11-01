@@ -19,23 +19,26 @@
 //     none                      the empty ?T, a value: let x: ?int = none
 //     range                     a..b is the range; there is no range function
 
-// Prints to stdout. The format is a string literal with {} where a value goes: print("{} + {}", a, b).
-pub #builtin fn print(format: Str, values: ...)
+// Prints its values to stdout, one after another, with nothing in between: print("a = ", a, ", b = ", b).
+pub #builtin fn print(values: ...)
 
-// print and a newline. println("x = {}", x). A single non-literal Str is printed as it is.
-pub #builtin fn println(format: Str, values: ...)
+// print and a newline: println("x = ", x).
+pub #builtin fn println(values: ...)
 
 // println to stderr.
-pub #builtin fn eprintln(format: Str, values: ...)
+pub #builtin fn eprintln(values: ...)
 
 // The same text as println would print, as a String allocated in the current arena (no newline).
-pub #builtin fn fmt(format: Str, values: ...) -> String
+pub #builtin fn fmt(values: ...) -> String
 
-// Ends the program with the message and, in a debug build, the call chain. The arguments are those of println.
-pub #builtin fn panic(format: Str, values: ...) -> Never
+// Ends the program with the values printed as println would, and in a debug build the call chain.
+pub #builtin fn panic(values: ...) -> Never
 
 // Panics with "assertion failed", or with message, unless cond holds.
 pub #builtin fn assert(cond: bool, message: Str = "")
+
+// x printed into the Writer as println would print it: for the body of an op_fmt.
+pub #builtin fn write[T](w: *mut string::Writer, x: T)
 
 // x as a ?T that holds a value.
 pub #builtin fn some[T](x: T) -> ?T

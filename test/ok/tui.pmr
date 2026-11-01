@@ -3,17 +3,19 @@ import "std/tui"
 
 fn screen(t: *tui::Terminal) {
     println("+----------------------------+")
-    println("{}", tui::dump(t))
+    println(tui::dump(t))
     println("+----------------------------+")
 }
 
 fn describe(e: ?tui::Event) -> Str {
     let ev = e orelse return "none"
     if ev as tui::Event.{
-        Key    { return fmt("key {x} mods {}", ev.code, ev.mods) }
-        Mouse  { return fmt("mouse {} button {} at {},{} mods {}", kind_name(ev.kind), ev.button, ev.x, ev.y, ev.mods) }
-        Resize { return fmt("resize {}x{}", ev.w, ev.h) }
-        Paste  { return fmt("paste [{}]", ev.value) }
+        Key   { return fmt("key ", hex(ev.code), " mods ", ev.mods) }
+        Mouse {
+            return fmt("mouse ", kind_name(ev.kind), " button ", ev.button, " at ", ev.x, ",", ev.y, " mods ", ev.mods)
+        }
+        Resize { return fmt("resize ", ev.w, "x", ev.h) }
+        Paste  { return fmt("paste [", ev.value, "]") }
     }
 }
 
@@ -31,38 +33,38 @@ fn kind_name(k: tui::MouseKind) -> Str {
 fn layout() {
     let r = tui::Rect(x = 0, y = 0, w = 30, h = 10)
     for p in tui::rows(r, [tui::Size.Len(1), tui::Size.Fill(1), tui::Size.Len(3)]) {
-        print("{},{} {}x{}  ", p.x, p.y, p.w, p.h)
+        print(p.x, ",", p.y, " ", p.w, "x", p.h, "  ")
     }
     println("")
     for p in tui::cols(r, [tui::Size.Percent(50), tui::Size.Fill(1), tui::Size.Fill(2)], gap = 1) {
-        print("{} {}  ", p.x, p.w)
+        print(p.x, " ", p.w, "  ")
     }
     println("")
-    for p in tui::cols(r, [tui::Size.Len(20), tui::Size.Len(20)]) { print("{} {}  ", p.x, p.w) }
+    for p in tui::cols(r, [tui::Size.Len(20), tui::Size.Len(20)]) { print(p.x, " ", p.w, "  ") }
     println("")
-    for p in tui::cols(r, [tui::Size.Min(10), tui::Size.Len(4)]) { print("{} {}  ", p.x, p.w) }
+    for p in tui::cols(r, [tui::Size.Min(10), tui::Size.Len(4)]) { print(p.x, " ", p.w, "  ") }
     println("")
     let c = tui::center(r, 10, 4)
-    println("center {},{} {}x{}", c.x, c.y, c.w, c.h)
+    println("center ", c.x, ",", c.y, " ", c.w, "x", c.h)
 }
 
 fn keys() {
     let own t = tui::headless(10, 2)
     let first = tui::frame(&mut t)
-    println("first: {}", describe(first.event))
+    println("first: ", describe(first.event))
     tui::feed(&mut t, "a\x01\x1b[A\x1b[1;5C\x1bx\x1b[3~\x1b[15~\x1bOP\x1b[Z\r\x7f")
     tui::feed(&mut t, "é漢\x1b[<0;5;3M\x1b[<64;1;1M\x1b[<32;2;2M\x1b[<0;5;3m\x1b[200~hi\nthere\x1b[201~\x1b[97;5u\x1b")
     loop {
         let f = tui::frame(&mut t)
         let e = f.event orelse break
-        println("{}", describe(some(e)))
+        println(describe(some(e)))
     }
     // kitty's keys with alternates and event types, a release among them; xterm's modifyOtherKeys
     tui::feed(&mut t, "\x1b[106:74u\x1b[106;1:3u\x1b[1;1:3B\x1b[106;5:2u\x1b[27;5;106~")
     loop {
         let f = tui::frame(&mut t)
         let e = f.event orelse break
-        println("{}", describe(some(e)))
+        println(describe(some(e)))
     }
     tui::close(own t)
 }
@@ -94,7 +96,7 @@ fn names() {
                 (&mut hits).push(c' ')
             }
         }
-        println("{}", hits.as_str())
+        println(hits.as_str())
     }
     tui::close(own t)
 }
@@ -168,16 +170,25 @@ fn widgets() {
         draw(&mut f, &mut app)
         tui::show(&mut f)
         println(
-            "step {} {}: sel {} top {} name [{}] on {} tab {} pressed {} entered [{}]",
+            "step ",
             i,
+            " ",
             describe_input(s),
+            ": sel ",
             app.sel.sel,
+            " top ",
             app.sel.top,
+            " name [",
             app.name.as_str(),
+            "] on ",
             app.on,
+            " tab ",
             app.tab,
+            " pressed ",
             app.pressed,
+            " entered [",
             app.entered,
+            "]",
         )
     }
     screen(&t)
@@ -193,7 +204,7 @@ fn describe_input(s: Str) -> Str {
     let mut out = String.with_cap(s.len() * 6)
     for b in s {
         if (b < 32) or (b == 127) {
-            (&mut out).push_str(fmt("<{}>", b))
+            (&mut out).push_str(fmt("<", b, ">"))
         } else {
             (&mut out).push(b)
         }
@@ -220,7 +231,16 @@ fn drawing() {
     tui::scrollbar(&mut f, tui::Rect(x = inner.x, y = inner.y, w = inner.w, h = 4), 0, 10, 4)
     tui::show(&mut f)
     screen(&t)
-    println("width {} {} {} {}", tui::str_width("abc"), tui::str_width("漢字"), tui::str_width("é"), tui::str_width("🙂"))
+    println(
+        "width ",
+        tui::str_width("abc"),
+        " ",
+        tui::str_width("漢字"),
+        " ",
+        tui::str_width("é"),
+        " ",
+        tui::str_width("🙂"),
+    )
     tui::close(own t)
 }
 
@@ -231,17 +251,17 @@ fn diffing() {
     tui::put(&mut f, 0, 0, "ab", st = tui::style().fg(tui::RED).bold())
     tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut f)
-    println("{}", describe_input(tui::output(&t)))
+    println(describe_input(tui::output(&t)))
     set f = tui::frame(&mut t, wait = 0.0)
     tui::put(&mut f, 0, 0, "ax", st = tui::style().fg(tui::RED).bold())
     tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut f)
-    println("{}", describe_input(tui::output(&t)))
+    println(describe_input(tui::output(&t)))
     set f = tui::frame(&mut t, wait = 0.0)
     tui::put(&mut f, 0, 0, "ax", st = tui::style().fg(tui::RED).bold())
     tui::put(&mut f, 0, 1, "c", st = tui::style().bg(tui::rgb(1, 2, 3)))
     tui::show(&mut f)
-    println("same frame: [{}]", describe_input(tui::output(&t)))
+    println("same frame: [", describe_input(tui::output(&t)), "]")
     tui::close(own t)
 }
 
@@ -294,17 +314,24 @@ fn popups() {
         form(&mut f, &mut app)
         tui::show(&mut f)
         println(
-            "step {} [{}]: color {} note [{}] top {} menu {} picked {} clicks {}",
+            "step ",
             i,
+            " [",
             describe_input(s),
+            "]: color ",
             app.color,
+            " note [",
             describe_input(app.note.as_str()),
+            "] top ",
             app.view.top,
+            " menu ",
             app.menu,
+            " picked ",
             app.picked,
+            " clicks ",
             app.clicks,
         )
-        if (i == 1) or (i == 12) or (i == 15) or (i == 24) or (i == 22) { println("{}", tui::dump(&t)) }
+        if (i == 1) or (i == 12) or (i == 15) or (i == 24) or (i == 22) { println(tui::dump(&t)) }
     }
     tui::close(own t)
 }
@@ -319,7 +346,7 @@ fn colors() {
         tui::put(&mut f, 1, 0, "b", st = tui::style().fg(tui::color(208)).bold())
         tui::put(&mut f, 2, 0, "c", st = tui::style().fg(tui::RED).bg(tui::hex(0x808080)))
         tui::show(&mut f)
-        println("{}", describe_input(tui::output(&t)))
+        println(describe_input(tui::output(&t)))
     }
     tui::close(own t)
 }

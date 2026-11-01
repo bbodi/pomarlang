@@ -58,23 +58,23 @@ fn main() {
     let mut b = Band(y0 = 0, y1 = 4, px = &mut fb)   // let mut: a plain let is read-only, and own hands over the right to write
     fill(own b)
     fill(own Band(y0 = 4, y1 = 8, px = &mut fb))
-    println("{} {} {}", fb[1], fb[7], b.y0)
+    println(fb[1], " ", fb[7], " ", b.y0)
 
     let mut a = Acc(n = 0, items = Array(int).with_cap(4))
     for i in 0..3 { set a = add(own a, i) }
-    println("{} {}", a.n, a.items.len())
+    println(a.n, " ", a.items.len())
 
-    println("{}", bump(own 1, 2))
+    println(bump(own 1, 2))
     let own t = keep(own Ticket(id = 5))
     set t.id += 1   // an own binding is writable
-    println("{} {} {}", keep(own 3), t.id, punch(own t))
+    println(keep(own 3), " ", t.id, " ", punch(own t))
 
     let mut log = Array(int).with_cap(8)
     let d = div(&mut log).column().p(16)
     let e = p(column(div(&mut log)), 8)
     let mut base = div(&mut log)
     let f = column(own base)
-    println("{} {} {} {} {}", d.pad, d.col, e.pad, f.col, log.len())
+    println(d.pad, " ", d.col, " ", e.pad, " ", f.col, " ", log.len())
 
     // a worker per band, each writing its rows of one framebuffer
     let mut img = Array(int).with_len(12)
@@ -82,5 +82,5 @@ fn main() {
     let own t1 = thread::spawn(render, own Band(y0 = 4, y1 = 8, px = &mut img))
     let own t2 = thread::spawn(render, own Band(y0 = 8, y1 = 12, px = &mut img))
     let rows = thread::join(own t0) + thread::join(own t1) + thread::join(own t2)
-    println("{} rows, {} {}", rows, img[3], img[11])
+    println(rows, " rows, ", img[3], " ", img[11])
 }
