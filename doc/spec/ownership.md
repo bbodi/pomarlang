@@ -146,7 +146,7 @@ Each path is in state **live** or **consumed**.
    writable. When its type is own it is also a path rooted in the function
    body: the callee must consume it. A `*T` or `*mut T` parameter
    is not a path: nothing behind it can be consumed. To take an own value out
-   through `*mut`, use `replace(&mut r.field, own new) -> old` or
+   through `*mut`, use `mem::replace(&mut r.field, own new) -> old` or
    `take(&mut r.maybe) -> ?T`.
 8. **A leaf own value ends with `forget`.** A type like `own struct File {
    fd: int }` has no own parts to consume, so the function that releases the
@@ -255,7 +255,7 @@ fn bad(own p: Pool, cond: bool) {
 
 ```
 fn rotate(p: *mut own Pool, own fresh: own File) {
-    let old = replace(&mut p.log, own fresh)   // the only way out through *mut
+    let old = mem::replace(&mut p.log, own fresh)   // the only way out through *mut
     close(own old)
 }
 ```

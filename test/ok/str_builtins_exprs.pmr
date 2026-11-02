@@ -4,7 +4,6 @@
 struct Doc { text: Str, parts: Array(Str) }
 
 import "std/utf8"
-import "std/strings"
 
 fn raw(src: Str) -> Array(u8) {
     let mut b = Array(u8).with_cap(64)
@@ -46,7 +45,7 @@ fn main() {
     for w in split_byte(copy(#unsafe Str.from_ptr(p, n)), c'c') { println("n [", w, "]") }
     let d = Doc(text = "f g h", parts = Array(Str).with_cap(1))
     for w in split_byte(d.text, c' ') { println("o [", w, "]") }
-    for w in split_byte(strings::trim(" pad,ded "), c',') { println("q [", w, "]") }
+    for w in split_byte(" pad,ded ".trim(), c',') { println("q [", w, "]") }
     for w in split_byte(fmt(len(two("a", "b"))), c'2') { println("r [", w, "]") }
     // the separator is an expression too
     for w in split_byte("a.b.c", u8(46 + (n - n))) { println("s [", w, "]") }
@@ -74,22 +73,27 @@ fn main() {
         " ",
         (#unsafe Str.from_ptr(p, 2)).eq("ab"),
         " ",
-        strings::starts_with((#unsafe Str.from_ptr(b.ptr(), len(b))), "ab,"),
+        ((#unsafe Str.from_ptr(b.ptr(), len(b)))).starts_with("ab,"),
     )
-    println("x ", strings::ends_with((#unsafe Str.from_ptr(p, n)), "e"), " ", strings::find((#unsafe Str.from_ptr(p, n)), "d") orelse -1)
-    println("y [", strings::trim(#unsafe Str.from_ptr(p, 2)), "] [", strings::trim(view(&b)), "]")
+    println(
+        "x ",
+        ((#unsafe Str.from_ptr(p, n))).ends_with("e"),
+        " ",
+        ((#unsafe Str.from_ptr(p, n))).find("d") orelse -1,
+    )
+    println("y [", (#unsafe Str.from_ptr(p, 2)).trim(), "] [", view(&b).trim(), "]")
     let num = raw(" 123")
     let num2 = raw("123")
     let b2 = raw("cd")
     let b3 = raw("e")
     println(
         "z ",
-        strings::parse_int(strings::trim(#unsafe Str.from_ptr(num.ptr(), len(num)))) orelse -1,
+        ((#unsafe Str.from_ptr(num.ptr(), len(num))).trim()).parse_int() orelse -1,
         " ",
-        strings::parse_int(#unsafe Str.from_ptr(num2.ptr(), 3)) orelse -1,
+        (#unsafe Str.from_ptr(num2.ptr(), 3)).parse_int() orelse -1,
     )
     let fl = raw("2.5")
-    println("A ", fixed(strings::parse_float(#unsafe Str.from_ptr(fl.ptr(), len(fl))) orelse -1.0, 2))
+    println("A ", fixed((#unsafe Str.from_ptr(fl.ptr(), len(fl))).parse_float() orelse -1.0, 2))
     println("B ", len(#unsafe Str.from_ptr(p, n)), " ", len(fmt(1, 2)))
     println("C ", two(#unsafe Str.from_ptr(p, 2), #unsafe Str.from_ptr(b2.ptr(), len(b2))), " ", view(&b))
     println("D ", fmt(#unsafe Str.from_ptr(p, 2), " ", fmt("<", #unsafe Str.from_ptr(b3.ptr(), len(b3)), ">")))

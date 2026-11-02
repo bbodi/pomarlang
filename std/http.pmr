@@ -41,7 +41,6 @@
 // given are not sent, and neither is a header holding a line break.
 import "std/net"
 import "std/os"
-import "std/strings"
 import "std/thread"
 import "std/tls"
 
@@ -86,7 +85,7 @@ pub let IDLE_TIMEOUT = 15.0
 // The value of the first header called name, ignoring case.
 pub fn header(hs: *[Header], name: Str) -> ?Str {
     for h in hs {
-        if strings::equal_fold(h.name, name) then return some(h.value)
+        if h.name.equal_fold(name) then return some(h.value)
     }
     return none
 }
@@ -146,7 +145,7 @@ pub fn status_text(code: int) -> Str {
 
 // s with %XX and + (a space) decoded, as in a query or a form; none when a % lacks two hex digits after it.
 pub fn decode(s: Str) -> ?Str {
-    if (not strings::contains_byte(s, 37)) and (not strings::contains_byte(s, 43)) then return some(s)
+    if (not s.contains_byte(37)) and (not s.contains_byte(43)) then return some(s)
     let mut out = String.with_cap(s.len())
     let mut i = 0
     while i < s.len() {
@@ -173,7 +172,7 @@ pub fn decode(s: Str) -> ?Str {
 pub fn encode(s: Str) -> Str {
     let mut out = String.with_cap(s.len() * 3)
     for b in s.as_bytes() {
-        if strings::is_alnum(b) or (b == 45) or (b == 46) or (b == 95) or (b == 126) {
+        if is_alnum(b) or (b == 45) or (b == 46) or (b == 95) or (b == 126) {
             push(&mut out, b)
         } else {
             push(&mut out, 37)
@@ -188,8 +187,8 @@ let HEX = "0123456789ABCDEF"
 
 // The decoded value of name in a query ("a=1&b=two"), or none when it is missing or badly encoded.
 pub fn query_value(query: Str, name: Str) -> ?Str {
-    for part in strings::split_each(query, "&") {
-        if let c = strings::cut(part, "=") {
+    for part in split_each(query, "&") {
+        if let c = part.cut("=") {
             if c.before == name then return decode(c.after)
         } else if part == name {
             return some("")
@@ -199,7 +198,7 @@ pub fn query_value(query: Str, name: Str) -> ?Str {
 }
 
 fn hex_digit(b: u8) -> int {
-    if strings::is_digit(b) then return int(b) - 48
+    if is_digit(b) then return int(b) - 48
     if (b >= 97) and (b <= 102) then return int(b) - 87
     if (b >= 65) and (b <= 70) then return int(b) - 55
     return -1
@@ -321,7 +320,7 @@ fn read_line(c: *mut own Stream, r: *mut Reader) -> Str or HttpError {
             if r.data[i] == 10 {
                 let line = Str.from_bytes(r.data.slice(r.at, i))
                 set r.at = i + 1
-                return copy(strings::trim_suffix(line, "\r"))
+                return copy(line.trim_suffix("\r"))
             }
         }
         set seen = r.end - r.at
@@ -366,8 +365,8 @@ fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
     loop {
         let line = read_line(mut c, mut r) orelse e { return e }
         let mut size_text = line
-        if let cut = strings::cut(line, ";") { set size_text = cut.before }   // chunk extensions
-        let n = strings::parse_int_base(strings::trim(size_text), 16) orelse -1
+        if let cut = line.cut(";") { set size_text = cut.before }   // chunk extensions
+        let n = size_text.trim().parse_int_base(16) orelse -1
         if n < 0 then return BadMessage(why = "bad chunk size")
         if n > (BODY_MAX - out.len()) then return BadMessage(why = "body too large")
         if n == 0 then break
@@ -387,12 +386,12 @@ fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
 // The body the headers announce; with neither length nor chunks, to_end reads until the close.
 fn read_body(c: *mut own Stream, r: *mut Reader, hs: *[Header], to_end: bool) -> Array(u8) or HttpError {
     if let te = header(hs, "transfer-encoding") {
-        if strings::contains(strings::to_lower(te), "chunked") then return read_chunked(mut c, mut r)
+        if te.to_lower().contains("chunked") then return read_chunked(mut c, mut r)
         if not to_end then return BadMessage(why = "unsupported transfer-encoding")
         return read_rest(mut c, mut r)
     }
     if let cl = header(hs, "content-length") {
-        let n = strings::parse_int(cl) orelse -1
+        let n = cl.parse_int() orelse -1
         if n < 0 then return BadMessage(why = "bad content-length")
         if n > BODY_MAX then return BadMessage(why = "body too large")
         return read_exact(mut c, mut r, n)
@@ -404,22 +403,22 @@ fn read_body(c: *mut own Stream, r: *mut Reader, hs: *[Header], to_end: bool) ->
 struct Head { first: Str, headers: Array(Header) }
 
 fn parse_head(head: Str) -> Head or BadMessage {
-    let lines = strings::split(head, "\n")
+    let lines = head.split("\n")
     let mut hs = Array(Header).with_cap(lines.len())
     for i, raw in lines {
-        let line = strings::trim_suffix(raw, "\r")
+        let line = raw.trim_suffix("\r")
         if (i == 0) or (line.len() == 0) then continue
         if (line.as_bytes()[0] == 32) or (line.as_bytes()[0] == 9) then return BadMessage(why = "folded header line")
-        if let c = strings::cut(line, ":") {
-            if (c.before.len() == 0) or strings::contains_byte(c.before, 32) or strings::contains_byte(c.before, 9) {
+        if let c = line.cut(":") {
+            if (c.before.len() == 0) or c.before.contains_byte(32) or c.before.contains_byte(9) {
                 return BadMessage(why = "bad header name")
             }
-            push(&mut hs, Header(name = c.before, value = strings::trim(c.after)))
+            push(&mut hs, Header(name = c.before, value = c.after.trim()))
         } else {
             return BadMessage(why = "header line without a colon")
         }
     }
-    return Head(first = strings::trim_suffix(lines[0], "\r"), headers = hs)
+    return Head(first = lines[0].trim_suffix("\r"), headers = hs)
 }
 
 fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
@@ -431,7 +430,7 @@ fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
         return none
     }
     let h = parse_head(text) orelse e { return e }
-    let parts = strings::split(h.first, " ")
+    let parts = h.first.split(" ")
     if (parts.len() != 3) or (parts[0].len() == 0) or (parts[1].len() == 0) {
         return BadMessage(why = "bad request line")
     }
@@ -439,13 +438,13 @@ fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
     if (version != "HTTP/1.1") and (version != "HTTP/1.0") then return BadMessage(why = "not HTTP/1.0 or 1.1")
     let mut path = parts[1]
     let mut query = ""
-    if let q = strings::cut(parts[1], "?") {
+    if let q = parts[1].cut("?") {
         set path = q.before
         set query = q.after
     }
     // a client that sent Expect: 100-continue waits for this before it sends the body
     if let ex = header(h.headers, "expect") {
-        if strings::equal_fold(ex, "100-continue") and (version == "HTTP/1.1") {
+        if ex.equal_fold("100-continue") and (version == "HTTP/1.1") {
             s_write(mut c, "HTTP/1.1 100 Continue\r\n\r\n") orelse e { return e }
         }
     }
@@ -466,11 +465,11 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
         }
         let h = parse_head(text) orelse e { return e }
         // HTTP/1.1 200 OK
-        if not strings::starts_with(h.first, "HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
-        let rest = strings::cut(h.first, " ") orelse return BadMessage(why = "bad status line")
+        if not h.first.starts_with("HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
+        let rest = h.first.cut(" ") orelse return BadMessage(why = "bad status line")
         let mut code_text = rest.after
-        if let cc = strings::cut(rest.after, " ") { set code_text = cc.before }
-        let status = strings::parse_int(code_text) orelse -1
+        if let cc = rest.after.cut(" ") { set code_text = cc.before }
+        let status = code_text.parse_int() orelse -1
         if (code_text.len() != 3) or (status < 100) then return BadMessage(why = "bad status code")
         // 100 Continue and the other interim answers come before the real one
         if (status >= 100) and (status < 200) and (status != 101) then continue
@@ -485,12 +484,10 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
 // ---- Writing
 
 fn ours(name: Str) -> bool {
-    return strings::equal_fold(name, "content-length") or
-        strings::equal_fold(name, "transfer-encoding") or
-        strings::equal_fold(name, "connection")
+    return name.equal_fold("content-length") or name.equal_fold("transfer-encoding") or name.equal_fold("connection")
 }
 
-fn breaks_line(s: Str) -> bool { return strings::contains_byte(s, 13) or strings::contains_byte(s, 10) }
+fn breaks_line(s: Str) -> bool { return s.contains_byte(13) or s.contains_byte(10) }
 
 // first, the headers, the lines in auto (each ending in CRLF), a blank line and body, in one write
 fn write_message(c: *mut own Stream, first: Str, hs: *[Header], auto: Str, body: *[u8]) -> Nothing or HttpError {
@@ -540,8 +537,8 @@ fn bad_request(c: *mut own Stream, e: HttpError) {
 // HTTP/1.1 keeps the connection unless told to close it; HTTP/1.0 closes unless told to keep it
 fn keeps(r: *Request) -> bool {
     let conn = header(r.headers, "connection") orelse ""
-    if r.version == "HTTP/1.0" then return strings::equal_fold(conn, "keep-alive")
-    return not strings::equal_fold(conn, "close")
+    if r.version == "HTTP/1.0" then return conn.equal_fold("keep-alive")
+    return not conn.equal_fold("close")
 }
 
 // ---- Client
@@ -549,8 +546,8 @@ fn keeps(r: *Request) -> bool {
 struct Url { secure: bool, host: Str, port: int, authority: Str, target: Str }
 
 fn parse_url(url: Str) -> Url or BadUrl {
-    let secure = strings::starts_with(url, "https://")
-    if (not secure) and (not strings::starts_with(url, "http://")) then return BadUrl(
+    let secure = url.starts_with("https://")
+    if (not secure) and (not url.starts_with("http://")) then return BadUrl(
         url = url,
         why = "not an http:// or https:// URL",
     )
@@ -564,16 +561,13 @@ fn parse_url(url: Str) -> Url or BadUrl {
     }
     let authority = rest.slice(0, k)
     let mut target = rest.slice(k, rest.len())
-    if let f = strings::cut(target, "#") { set target = f.before }
+    if let f = target.cut("#") { set target = f.before }
     if target.len() == 0 then set target = "/" else if target.as_bytes()[0] == 63 then set target = fmt("/", target)
-    if strings::contains_byte(authority, 64) then return BadUrl(
-        url = url,
-        why = "user names in the URL are not supported",
-    )
+    if authority.contains_byte(64) then return BadUrl(url = url, why = "user names in the URL are not supported")
     let mut host = authority
     let mut port_text = ""
-    if strings::starts_with(authority, "[") {
-        let close = strings::find_byte(authority, 93) orelse -1   // ]
+    if authority.starts_with("[") {
+        let close = authority.find_byte(93) orelse -1   // ]
         if close < 0 then return BadUrl(url = url, why = "no ] after an IPv6 address")
         set host = authority.slice(1, close)
         let after = authority.slice(close + 1, authority.len())
@@ -581,14 +575,14 @@ fn parse_url(url: Str) -> Url or BadUrl {
             if after.as_bytes()[0] != 58 then return BadUrl(url = url, why = "bad port")
             set port_text = after.slice(1, after.len())
         }
-    } else if let c = strings::cut(authority, ":") {
+    } else if let c = authority.cut(":") {
         set host = c.before
         set port_text = c.after
     }
     if host.len() == 0 then return BadUrl(url = url, why = "no host")
     let mut port = if secure then 443 else 80
     if port_text.len() > 0 {
-        set port = strings::parse_int(port_text) orelse -1
+        set port = port_text.parse_int() orelse -1
         if (port < 1) or (port > 65535) then return BadUrl(url = url, why = "bad port")
     }
     return Url(secure = secure, host = host, port = port, authority = authority, target = target)
@@ -648,11 +642,11 @@ fn is_redirect(s: int) -> bool { return (s == 301) or (s == 302) or (s == 303) o
 fn resolve(base: *Url, loc: Str) -> Str {
     if has_scheme(loc) then return loc   // parse_url refuses one that is not http or https
     let scheme = if base.secure then "https:" else "http:"
-    if strings::starts_with(loc, "//") then return fmt(scheme, loc)
-    if strings::starts_with(loc, "/") then return fmt(scheme, "//", base.authority, loc)
+    if loc.starts_with("//") then return fmt(scheme, loc)
+    if loc.starts_with("/") then return fmt(scheme, "//", base.authority, loc)
     // relative to the directory of the base's path
     let mut path = base.target
-    if let c = strings::cut(path, "?") { set path = c.before }
+    if let c = path.cut("?") { set path = c.before }
     let mut dir = 0
     for i, b in path.as_bytes() {
         if b == 47 then set dir = i + 1   // /
@@ -665,7 +659,7 @@ fn has_scheme(s: Str) -> bool {
     for i, b in s.as_bytes() {
         if b == 58 then return i > 0   // :
         let letter = ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122))
-        if not (letter or ((i > 0) and (strings::is_digit(b) or (b == 43) or (b == 45) or (b == 46)))) then return false
+        if not (letter or ((i > 0) and (is_digit(b) or (b == 43) or (b == 45) or (b == 46)))) then return false
     }
     return false
 }
@@ -675,7 +669,7 @@ fn without(hs: *[Header], names: *[Str]) -> Array(Header) {
     for h in hs {
         let mut drop = false
         for n in names {
-            if strings::equal_fold(h.name, n) then set drop = true
+            if h.name.equal_fold(n) then set drop = true
         }
         if not drop then push_grow(&mut out, h)
     }

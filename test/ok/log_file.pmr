@@ -1,7 +1,6 @@
 // std/log to a file: 8 threads log at once and every line arrives whole; the path may come from an arena
 import "std/log"
 import "std/os"
-import "std/strings"
 import "std/thread"
 
 fn work(id: int) -> int {
@@ -25,10 +24,10 @@ fn main() {
     let text = Str.from_bytes(os::read_file(path) orelse { panic("no log file") })
     let mut lines = 0
     let mut whole = 0
-    for line in strings::split(text, "\n") {
+    for line in text.split("\n") {
         if line.len() == 0 then continue
         set lines += 1
-        if strings::starts_with(line, "INFO  test/ok/log_file.pmr:8 thread ") and strings::ends_with(line, " end") {
+        if line.starts_with("INFO  test/ok/log_file.pmr:7 thread ") and line.ends_with(" end") {
             set whole += 1
         }
     }

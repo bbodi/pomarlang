@@ -30,7 +30,7 @@ make wasm                             # also builds the wasm32 runtime
 ./build/pomar build file.pmr --target macos-arm64   # another machine: zig cc compiles the runtime and links
 ./build/pomar run file.pmr --target linux-arm64     # runs under qemu-aarch64 (windows-x64 under wine)
 ./build/pomar fmt .                   # format in place, see Formatting
-./build/pomar api std/strings         # a module's pub surface, see Doc comments and pomar api
+./build/pomar api std/os              # a module's pub surface, see Doc comments and pomar api
 ```
 
 `--target` takes linux-x64, linux-arm64, macos-x64, macos-arm64 and windows-x64 too.
@@ -61,7 +61,7 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   newline right after the opening quotes is dropped). Shaders are written so.
 
 An unknown name gets the closest one in scope of its kind, `unknown type Playr, did you mean Player?`, also
-after a module name (`strings::contians`), after a dot (`s.bytes()`, did you mean `as_bytes`) and for the
+after a module name (`path::jion`), after a dot (`s.bytes()`, did you mean `as_bytes`) and for the
 module name itself; two swapped letters are one edit. The first error of a line is the one to fix: a value
 whose type failed reports nothing further, and an error shows the fix on the code as written, `write
 add(&mut inv)`. A habit from another language is reported with the form to write and taken as that form, so
@@ -250,7 +250,7 @@ after the extern call that does the releasing.
 for f in free(own files) { close(own f) }   // consume an Array of own values
 for k, c in free(own conns) { close(own c) } // a Map of own values the same way
 for f in drain(&mut files) { close(own f) } // empty it, keep the array
-let old = replace(&mut p.name, own new)     // take an own field out through a pointer
+let old = mem::replace(&mut p.name, own new)     // take an own field out through a pointer
 ```
 
 ## Memory
@@ -297,8 +297,8 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
 |---|---|
-| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
-| Strings | `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; text functions are `std/strings`: `strings::trim find starts_with ends_with parse_int parse_float split cut fields join replace to_upper` |
+| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
+| Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper to_lower equal_fold parse_int parse_float parse_int_base format_int`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
@@ -476,7 +476,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in strings::split_byte(s, c',')
+for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
@@ -611,7 +611,6 @@ walks each module with its idioms, the part the signatures cannot show.
 
 | Module | What it is |
 |---|---|
-| `std/strings` | Go's strings on bytes; a part of the input is a slice of it, new text allocates in the arena |
 | `std/utf8`, `std/unicode` | the encoding, strict as Go's; categories, simple case mapping, grapheme clusters |
 | `std/regex` | RE2 syntax, leftmost-first, byte offsets; a backtracker with a step limit, no lookbehind |
 | `std/json` | strict RFC 8259: a `Value` tree, a `Writer` that nests with blocks, `encode`/`decode` through `op_to_json`/`op_from_json` |
@@ -816,11 +815,11 @@ pub fn split(s: Str, sep: Str) -> Array(Str) {
 fields, an enum with its variants), and the first sentence of its doc, with the `panics:` line beside it.
 
 ```
-pomar api std/strings            # one module; std/ and vendor/ resolve like an import
-pomar api std/strings split      # one name: the signature and the whole doc
+pomar api std/os                 # one module; std/ and vendor/ resolve like an import
+pomar api std/os read_file       # one name: the signature and the whole doc
 pomar api .                      # every module under a folder
 pomar api vendor/gl | grep -i texture
-pomar api std/strings --all      # private declarations too
+pomar api std/os --all           # private declarations too
 ```
 
 A `#builtin` constructor is shown as it is called, `Array(T).with_cap(cap: int) -> Array(T)`, since

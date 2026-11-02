@@ -14,7 +14,6 @@
 //
 // A read costs one call of the clock. In a browser the clock is the page's performance.now, which the
 // browser rounds to between 5 and 100 microseconds; natively and under node it is as fine as the OS gives.
-import "std/strings"
 
 #link("rt_now_ns") extern fn rt_now_ns() -> int
 
@@ -86,7 +85,7 @@ pub fn op_fmt(d: Duration, w: *mut Writer) {
     let mut out = String.with_cap(32)
     if neg then push(&mut out, c'-')
     if n < 1000 {
-        push_str(&mut out, strings::format_int(n, 10))
+        push_str(&mut out, format_int(n, 10))
         push_str(&mut out, "ns")
     } else if n < 1000000 {
         scaled(&mut out, n, 1000, "us")
@@ -100,7 +99,7 @@ pub fn op_fmt(d: Duration, w: *mut Writer) {
 
 // whole units, then up to three decimals without the trailing zeros
 fn scaled(out: *mut String, n: int, scale: int, unit: Str) {
-    push_str(mut out, strings::format_int(n / scale, 10))
+    push_str(mut out, format_int(n / scale, 10))
     let mut frac = ((n % scale) * 1000) / scale
     if frac > 0 {
         push(mut out, c'.')
@@ -109,7 +108,7 @@ fn scaled(out: *mut String, n: int, scale: int, unit: Str) {
             set frac = frac / 10
             set digits -= 1
         }
-        let s = strings::format_int(frac, 10)
+        let s = format_int(frac, 10)
         for i in 0..(digits - s.len()) { push(mut out, c'0') }
         push_str(mut out, s)
     }

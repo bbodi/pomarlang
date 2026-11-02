@@ -2,7 +2,7 @@
 
 What each module is for and how it is used, the part `pomar api std/x` cannot show: which results are slices of
 the input, what allocates, and the shapes to follow. The signatures and the `panics:` lines are in the doc
-comments: `pomar api std/strings` lists a module, `pomar api std/strings split` one name. doc/guide.md has the
+comments: `pomar api std/os` lists a module, `pomar api std/os read_file` one name. doc/guide.md has the
 language itself; its chapters named here are its sections.
 
 ## vendor: C bindings
@@ -30,23 +30,24 @@ against a fake context under node.
 
 `std/pool`: `Pool(T)` and `Handle(T)`, see the guide, Pools and index overloading.
 
-## std/strings
+## Str
 
-`std/strings` (`import "std/strings"`, Go's strings): ASCII, byte based, UTF-8 passes through. A part of the input is a
-slice sharing its bytes (no allocation); new text allocates in the current arena. The prelude has only Str's representation.
+Every text function is on `Str` itself, in the prelude (std/str.pmr): `s.trim()`, `s.split(",")`, `"x".repeat(3)`, no
+import. ASCII, byte based, UTF-8 passes through. A part of the input is a slice sharing its bytes (no allocation);
+new text allocates in the current arena.
 
 ```
-strings::contains(s, sub)  contains_byte(s, b)  find_byte(s, b)  find_last(s, sub)  count(s, sub)
-if let c = strings::cut(s, "=") { c.before; c.after }                 // ?Cut, both slices of s
-trim(s)  trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset)  trim_space_left  trim_space_right   // slices
-starts_with(s, p)  ends_with(s, p)  find(s, sub) -> ?int  parse_int(s) -> ?int  parse_float(s) -> ?f64
-for part in strings::split_byte(s, c',') { }                          // the pieces between one byte, no Array
-fields(s)  split(s, sep)  lines(s)  -> Array(Str) of slices (an empty sep panics)
-for part in strings::split_each(s, ",") { }                           // no Array
-join(parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
-to_upper to_lower equal_fold                                          // ASCII
-is_space is_digit is_alpha is_alnum is_upper is_lower                 // on a u8
-parse_int_base(s, base) parse_uint_base format_int(n, base) format_uint parse_bool  // base 0: 0x 0b 0o 0
+s.starts_with(p)  s.ends_with(p)  s.find(sub) -> ?int  s.contains(sub)  s.contains_byte(b)  s.find_byte(b)  s.find_last(sub)  s.count(sub)
+if let c = s.cut("=") { c.before; c.after }                            // ?Cut, both slices of s
+s.trim()  s.trim_prefix(p)  s.trim_suffix(p)  s.trim_left(cutset)  s.trim_right(cutset)  s.trim_chars(cutset)   // slices
+s.trim_space_left()  s.trim_space_right()
+s.fields()  s.split(sep)  s.lines()  -> Array(Str) of slices (an empty sep panics)
+for part in split_byte(s, c',') { }   for part in split_each(s, ",") { }   // the pieces, no Array
+join(parts, sep)  s.repeat(n)  s.replace(old, new)  s.replace_n(old, new, n)   // new text
+s.to_upper()  s.to_lower()  a.equal_fold(b)                            // ASCII; std/unicode has the rest
+is_space(b) is_digit(b) is_alpha(b) is_alnum(b) is_upper(b) is_lower(b)   // on a u8
+s.parse_int() -> ?int  s.parse_float() -> ?f64  s.parse_bool()  s.parse_int_base(base)  s.parse_uint_base(base)
+format_int(n, base)  format_uint(n, base)                             // base 0 reads 0x 0b 0o and a leading 0
 ```
 
 ## std/utf8
@@ -174,7 +175,7 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `str::len(s)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
 `m[k]` on a Map reads a value that must be there and panics otherwise; `set m[k] = v` puts it, new or not; `set m[k] += 1`,
 `&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. A Map of own values is filled with
-`set m[k] = own v` (a new key, else a panic), swapped with `replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`set m[k] = own v` (a new key, else a panic), swapped with `mem::replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,

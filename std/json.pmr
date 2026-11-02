@@ -52,7 +52,6 @@
 // slices of the parsed text, so keep the text alive as long as the Value. The writer grows its buffer by
 // doubling; the result is that buffer.
 
-import "std/strings"
 // How deep arrays and objects may nest: deeper text is a BadJson, not a stack overflow.
 pub let MAX_DEPTH = 512
 
@@ -456,13 +455,13 @@ pub fn as_bool(v: *Value) -> ?bool {
 
 // A number written as an integer that fits in an int; none for 1.0, 1e3 or 2^63.
 pub fn as_int(v: *Value) -> ?int {
-    if v as Value.Num { return strings::parse_int(v.value) }
+    if v as Value.Num { return v.value.parse_int() }
     return none
 }
 
 // Any number, the nearest f64; none for another kind.
 pub fn as_f64(v: *Value) -> ?f64 {
-    if v as Value.Num { return strings::parse_float(v.value) }
+    if v as Value.Num { return v.value.parse_float() }
     return none
 }
 
@@ -506,7 +505,7 @@ pub fn pointer(v: *Value, ptr: Str) -> ?Value {
 }
 
 fn unescape_pointer(s: Str) -> Str {
-    if (strings::find(s, "~") orelse -1) < 0 then return s
+    if (s.find("~") orelse -1) < 0 then return s
     let mut out = Array(u8).with_cap(s.len())
     let mut i = 0
     while i < s.len() {
@@ -949,7 +948,7 @@ fn wrong(want: Str, v: *Value) -> Mismatch {
 
 fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
     if v as Value.Num {
-        let n = strings::parse_int(v.value) orelse {
+        let n = v.value.parse_int() orelse {
             return err(Mismatch(path = "", why = fmt(v.value, " is not an integer that fits")))
         }
         if (n < lo) or (n > hi) then return err(Mismatch(path = "", why = fmt(n, " is out of range")))
@@ -1020,7 +1019,7 @@ pub fn op_from_json(v: *Value) -> u64 or Mismatch {
 // Reads any number, the nearest f64; a Mismatch for another kind.
 pub fn op_from_json(v: *Value) -> f64 or Mismatch {
     if v as Value.Num {
-        let x = strings::parse_float(v.value) orelse {
+        let x = v.value.parse_float() orelse {
             return err(Mismatch(path = "", why = fmt(v.value, " is not a number")))
         }
         return x

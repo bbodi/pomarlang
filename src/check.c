@@ -29,15 +29,15 @@ const char *bi_names[] = {
 	"", "push", "pop", "len", "cap", "clear", "at", "at_mut", "get", "swap_remove", "slice",
 	"last", "free", "drain", "resize", "insert_at", "remove_at",
 	"put", "has", "remove", "get_ptr",
-	"eq", "#starts_with", "#ends_with", "#find", "push_str", "as_str", "write", "#parse_int", "#parse_float",
-	"#trim", "#str_as_bytes",   /* #name: std/strings declares it, no bare or dot call reaches it */
+	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "write", "parse_int", "parse_float",
+	"trim", "#str_as_bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
-	"some", "none", "ok", "err", "replace", "take", "move_out",
+	"some", "none", "ok", "err", "#replace", "take", "move_out",   /* #replace: mem::replace, like move_out */
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort", "sort_by",
 	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
-	"each", "each_indexed", "range", "#split_byte",
+	"each", "each_indexed", "range", "split_byte",
 	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
@@ -55,6 +55,7 @@ static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the re
 static int mem_builtin(StrId name) {
 	const char *s = str_of(name);
 	if (!strcmp(s, "move_out")) return BI_MOVE_OUT;
+	if (!strcmp(s, "replace")) return BI_REPLACE;
 	for (int b = BI_MEM_AT; b <= BI_MEM_DEPTH; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
 	return 0;
 }
@@ -259,6 +260,8 @@ static COLD int source_has_public_fn(const char *s, const char *name, TypeId rec
 	return 0;
 }
 
+static int prelude_fn(StrId name);
+
 /* Cold path, imported names first, then at most three std alternatives in stable
    alphabetical order. No persistent cache: library clients can change std/overlays. */
 static COLD const char *module_function_hint(StrId name, TypeId receiver) {
@@ -268,7 +271,7 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 	for (u32 d = 0; d < decls.n; d++) if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod) {
 		int f = module_lookup(decls.v[d].aux, name);
 		if (f >= 0 && (decls.v[f].kind == D_FN || decls.v[f].kind == D_EXTERN) && (decls.v[f].flags & DF_PUB)) {
-			if (dot && !(decls.v[f].flags & DF_BUILTIN)) {   /* a #builtin fn has no Sig; std/strings' take a Str */
+			if (dot && !(decls.v[f].flags & DF_BUILTIN)) {   /* a #builtin fn has no Sig to read a parameter from */
 				if (decls.v[f].flags & DF_GENERIC) continue;
 				Sig *sig = &sigs.v[decls.v[f].aux];
 				if (!sig->np) continue;
@@ -307,7 +310,10 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 		char alias[280]; snprintf(alias, sizeof alias, "%s", found[i]);
 		int d = module_lookup(cur_mod, intern_c(alias));
 		if (d >= 0) snprintf(alias, sizeof alias, "%s_std", found[i]);
-		int written = snprintf(out + at, sizeof out - at, "%simport \"std/%s\"%s%s and write %s::%s(%s)",
+		int written;
+		if (!strcmp(found[i], "str") || !strcmp(found[i], "core") || !strcmp(found[i], "array") || !strcmp(found[i], "map") || !strcmp(found[i], "string"))
+			written = snprintf(out + at, sizeof out - at, "%swrite %s(%s)", i ? "; or " : "; ", nm, dot ? "receiver, ..." : "...");   /* the prelude: no import */
+		else written = snprintf(out + at, sizeof out - at, "%simport \"std/%s\"%s%s and write %s::%s(%s)",
 			i ? "; or " : "; ", found[i], d >= 0 ? " as " : "", d >= 0 ? alias : "", alias, nm, dot ? "receiver, ..." : "...");
 		if (written < 0 || (size_t)written >= sizeof out - at) break;
 		at += (size_t)written;
@@ -413,10 +419,16 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 		nodes.v[n].a = intern_c(mod_shown(decls.v[d].mod));
 		return resolve_type_name(n, allow_variant);
 	}
-	/* the prelude's types, Writer and the formatters, need no module name */
-	if (NA(n) == NONE && prelude_string_mod < mods.n && mod != prelude_string_mod && (d = module_lookup(prelude_string_mod, first)) >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_PUB)) {
-		nodes.v[n].a = intern_c(mod_shown(prelude_string_mod));
-		return resolve_type_name(n, allow_variant);
+	/* the prelude's pub types, Writer, the formatters and Cut, need no module name */
+	if (NA(n) == NONE) {
+		u32 pre[] = {prelude_string_mod, prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod};
+		for (u32 i = 0; i < 5; i++) {
+			if (pre[i] >= mods.n || mod == pre[i]) continue;
+			if ((d = module_lookup(pre[i], first)) >= 0 && decls.v[d].kind == D_TYPE && (decls.v[d].flags & DF_PUB)) {
+				nodes.v[n].a = intern_c(mod_shown(pre[i]));
+				return resolve_type_name(n, allow_variant);
+			}
+		}
 	}
 	/* a bare variant name: point at its enum */
 	for (u32 d2 = 0; d2 < decls.n; d2++) {
@@ -796,12 +808,12 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 /* ---- collection ---- */
 
 /* the std files that declare builtins, by name */
-enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_BUILD, SK_STRINGS, SK_OTHER };
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_BUILD, SK_OTHER };
 static int std_kind(u32 mi) {
 	if (!mods.v[mi].is_std) return SK_NONE;
-	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread", "build", "strings"};
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread", "build"};
 	const char *n = str_of(mods.v[mi].std_name);
-	for (int i = 0; i < 11; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	for (int i = 0; i < 10; i++) if (!strcmp(n, names[i])) return SK_STR + i;
 	return SK_OTHER;
 }
 
@@ -836,11 +848,6 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
-	if (sk == SK_STRINGS) {   /* the text builtins live in std/strings, not in the prelude */
-		static const int text[] = {BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_TRIM, BI_PARSE_INT, BI_PARSE_FLOAT, BI_SPLIT};
-		for (u32 i = 0; i < sizeof text / sizeof *text; i++) if (!strcmp(nm, bi_names[text[i]] + 1)) return text[i];
-		return 0;
-	}
 	if (sk == SK_WEB) return !strcmp(nm, "run") ? BI_WEB_RUN : 0;
 	if (sk == SK_BUILD) { have_build = 1; return !strcmp(nm, "flag") ? BI_BUILD_FLAG : 0; }   /* std/build is loaded */
 	if (sk == SK_THREAD) {
@@ -3890,6 +3897,7 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
+		if ((d = prelude_fn(name)) >= 0) { node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
 		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
 			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
@@ -5860,6 +5868,17 @@ enum { FK_MAP_FREE = 106 };   /* for k, v in free(own m): the map consumed, each
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
+/* a plain pub function of the prelude (is_digit, join, split_each), callable by its bare name; builtins are found before this */
+static int prelude_fn(StrId name) {
+	u32 pre[] = {prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod};
+	for (u32 i = 0; i < 5; i++) {
+		if (pre[i] >= mods.n) continue;
+		int d = module_lookup(pre[i], name);
+		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB) && !(decls.v[d].flags & DF_BUILTIN)) return d;
+	}
+	return -1;
+}
+
 static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 	*is_dot = NK(call) == N_DOTCALL;
 	u32 d = NONE;
@@ -5869,6 +5888,7 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 		if (lookup_local(nm) >= 0) return 0;
 		int md = module_lookup(cur_mod, nm);
 		if (md < 0 && parsed_use) md = use_lookup(cur_mod, nm, NONE);
+		if (md < 0) md = prelude_fn(nm);
 		if (md < 0) return 1; /* a builtin name, checked later */
 		d = (u32)md;
 	} else if (NK(call) == N_CALL && NK(NA(call)) == N_QUAL) {
@@ -5967,7 +5987,6 @@ static void check_for(u32 n) {
 			u32 m = qual_module(cur_mod, NA(NA(iter)));
 			if (m != NONE) { int fd = module_lookup(m, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
 		}
-		if (is_split && bdecl == NONE) builtin_name = 0;   /* split_byte is std/strings', reached as strings::split_byte */
 		if (bdecl != NONE && decls.v[bdecl].aux2 == BI_POOL_FREE) kind = FK_POOL_FREE;
 		else if (!builtin_name) user = 1;
 		else if (bdecl != NONE) user = 0;

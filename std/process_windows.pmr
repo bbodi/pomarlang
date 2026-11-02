@@ -1,6 +1,5 @@
 // std/process on windows: CreateProcessW and pipes from kernel32. The parent's end of a pipe becomes a C
 // runtime descriptor, which is what os::File is here.
-import "std/strings"
 
 #link("CreatePipe") extern fn win_create_pipe(r: *mut int, w: *mut int, sa: *SecAttr, size: u32) -> i32
 #link("SetHandleInformation") extern fn win_set_handle_info(h: int, mask: u32, flags: u32) -> i32
@@ -182,7 +181,7 @@ fn env_block(c: *Cmd) -> Array(u8) {
             set i += 1
             let mut kept = true
             for o in c.env {
-                if strings::equal_fold(env_name(o), env_name(e)) then set kept = false   // names ignore case here
+                if env_name(o).equal_fold(env_name(e)) then set kept = false   // names ignore case here
             }
             if kept then push(&mut entries, e)
         }
@@ -206,7 +205,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
     // the program is found here, not by CreateProcessW, which would look in the working folder first
     let mut exe = c.program
     if let d = c.dir {
-        if is_relative(c.program) and (strings::contains_byte(c.program, 47) or strings::contains_byte(c.program, 92)) {
+        if is_relative(c.program) and (c.program.contains_byte(47) or c.program.contains_byte(92)) {
             set exe = fmt(d, "/", c.program)
         }
     }

@@ -1,5 +1,4 @@
 // std/tui text areas on a headless terminal: wrapping at words, line numbers, undo and redo; the log view
-import "std/strings"
 import "std/tui"
 import "std/utf8"
 
@@ -12,16 +11,13 @@ fn screen(t: *own tui::Terminal) {
 // where the last show put the cursor: row;column, 1-based
 fn cursor_of(t: *own tui::Terminal) -> Str {
     let out = tui::output(t)
-    let mut k = strings::find_last(out, "\x1b[") orelse -1
+    let mut k = out.find_last("\x1b[") orelse -1
     if k >= 0 {
-        if strings::starts_with(out.slice(k, out.len()), "\x1b[?") then set k = strings::find_last(
-            out.slice(0, k),
-            "\x1b[",
-        ) orelse -1
+        if (out.slice(k, out.len())).starts_with("\x1b[?") then set k = out.slice(0, k).find_last("\x1b[") orelse -1
     }
     if k < 0 then return "none"
     let rest = out.slice(k + 2, out.len())
-    return rest.slice(0, strings::find(rest, "H") orelse 0)
+    return rest.slice(0, rest.find("H") orelse 0)
 }
 
 // the events in keys: an escape sequence, a character or a byte of its own
@@ -39,7 +35,7 @@ fn events(keys: Str) -> Array(Str) {
                 set end += 1
                 // a paste is one event, up to its end
                 if keys.slice(at, end) == "\x1b[200~" {
-                    set end = (at + (strings::find(keys.slice(at, keys.len()), "\x1b[201~") orelse (keys.len() - at))) + 6
+                    set end = (at + ((keys.slice(at, keys.len())).find("\x1b[201~") orelse (keys.len() - at))) + 6
                 }
             }
         } else if keys.as_bytes()[at] >= 0xC0 {

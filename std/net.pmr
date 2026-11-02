@@ -17,7 +17,6 @@
 //
 // Under wasm there are no sockets: every call gives NetFailed. The C is in c/net.c, built by
 // net_unix.pmr and net_windows.pmr; net_wasm.pmr builds none.
-import "std/strings"
 
 #link("pmr_net_dial") extern fn c_dial(host: *u8, port: int) -> int
 #link("pmr_net_listen") extern fn c_listen(host: *u8, port: int) -> int
@@ -64,7 +63,7 @@ fn reason() -> Str {
 }
 
 fn addr_of(host: Str, port: int) -> Str {
-    if strings::contains_byte(host, 58) then return fmt("[", host, "]:", port)   // an IPv6 address
+    if host.contains_byte(58) then return fmt("[", host, "]:", port)   // an IPv6 address
     return fmt(host, ":", port)
 }
 

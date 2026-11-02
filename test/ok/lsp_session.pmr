@@ -6,16 +6,15 @@
 // run from its code lens; close and shutdown.
 import "../../tools/lsp/server"
 import "std/os"
-import "std/strings"
 
 let FIXTURE = "test/lib/fixture.pmr"
 
 // the log of a test run holds timings: it is left out
 fn send(s: *mut server::Server, root: Str, body: Str) {
     for m in server::handle(mut s, body) {
-        if not strings::contains(m, "window/logMessage") then println(strings::replace(m, root, "$ROOT"))
+        if not m.contains("window/logMessage") then println(m.replace(root, "$ROOT"))
     }
-    for m in server::idle(mut s) { println(strings::replace(m, root, "$ROOT")) }
+    for m in server::idle(mut s) { println(m.replace(root, "$ROOT")) }
 }
 
 // a request about the fixture at the position of needle, moved on by k bytes
@@ -25,7 +24,7 @@ fn ask(s: *mut server::Server, root: Str, id: int, method: Str, needle: Str, k: 
 
 fn ask_at(s: *mut server::Server, root: Str, id: int, method: Str, file: Str, needle: Str, k: int, more: Str) {
     let text = Str.from_bytes(os::read_file(file) orelse { panic("no ", file) })
-    let at = (strings::find(text, needle) orelse { panic("no ", needle) }) + k
+    let at = (text.find(needle) orelse { panic("no ", needle) }) + k
     let mut line = 0
     let mut col = 0
     for i in 0..at {
@@ -38,21 +37,21 @@ fn ask_at(s: *mut server::Server, root: Str, id: int, method: Str, file: Str, ne
     }
     println("--- ", method, " ", needle)
     let mut m = """{"jsonrpc":"2.0","id":ID,"method":"METHOD","params":{"textDocument":{"uri":"URI"},"position":{"line":LINE,"character":COL}MORE}}"""
-    set m = strings::replace(m, "ID", fmt(id))
-    set m = strings::replace(m, "METHOD", method)
-    set m = strings::replace(m, "URI", fmt("file://", root, "/", file))
-    set m = strings::replace(m, "LINE", fmt(line))
-    set m = strings::replace(m, "COL", fmt(col))
-    send(mut s, root, strings::replace(m, "MORE", more))
+    set m = m.replace("ID", fmt(id))
+    set m = m.replace("METHOD", method)
+    set m = m.replace("URI", fmt("file://", root, "/", file))
+    set m = m.replace("LINE", fmt(line))
+    set m = m.replace("COL", fmt(col))
+    send(mut s, root, m.replace("MORE", more))
 }
 
 // didOpen of a file as it is on disk
 fn open_doc(s: *mut server::Server, root: Str, file: Str) {
     let text = Str.from_bytes(os::read_file(file) orelse { panic("no ", file) })
     let mut m = """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}"""
-    set m = strings::replace(m, "URI", fmt("file://", root, "/", file))
+    set m = m.replace("URI", fmt("file://", root, "/", file))
     println("--- didOpen ", file)
-    send(mut s, root, strings::replace(m, "TEXT", strings::replace(strings::replace(text, "\"", "\\\""), "\n", "\\n")))
+    send(mut s, root, m.replace("TEXT", text.replace("\"", "\\\"").replace("\n", "\\n")))
 }
 
 fn main() {
@@ -64,8 +63,7 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://ROOT/test/lib"}}""",
+        ("""{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"rootUri":"file://ROOT/test/lib"}}""").replace(
             "ROOT",
             root,
         ),
@@ -75,25 +73,20 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            strings::replace(
-                """{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}""",
-                "URI",
-                uri,
-            ),
-            "TEXT",
-            strings::replace(strings::replace(text, "\"", "\\\""), "\n", "\\n"),
-        ),
+        ("""{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"URI","languageId":"pomar","version":1,"text":"TEXT"}}}""").replace(
+            "URI",
+            uri,
+        ).replace("TEXT", text.replace("\"", "\\\"").replace("\n", "\\n")),
     )
     ask(&mut s, root, 2, "textDocument/hover", "p.dist2", 3, "")
     ask(&mut s, root, 3, "textDocument/hover", "p.x", 2, "")
     ask(&mut s, root, 4, "textDocument/hover", "push(", 1, "")
     ask(&mut s, root, 5, "textDocument/definition", "p.dist2", 3, "")
-    ask(&mut s, root, 6, "textDocument/definition", "strings::", 1, "")
+    ask(&mut s, root, 6, "textDocument/definition", "path::", 1, "")
     ask(&mut s, root, 7, "textDocument/references", "let mut xs", 8, ""","context":{"includeDeclaration":false}""")
     ask(&mut s, root, 8, "textDocument/documentHighlight", "fn dist2", 3, "")
     ask(&mut s, root, 9, "textDocument/completion", "p.dist2", 2, "")
-    ask(&mut s, root, 10, "textDocument/completion", "strings::repeat", 9, "")
+    ask(&mut s, root, 10, "textDocument/completion", "path::join", 6, "")
     ask(&mut s, root, 11, "textDocument/prepareRename", "push(", 1, "")
     ask(&mut s, root, 12, "textDocument/rename", "fn first", 3, ",\"newName\":\"head\"")
     ask(&mut s, root, 13, "textDocument/rename", "fn first", 3, ",\"newName\":\"9x\"")
@@ -122,21 +115,15 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            strings::replace(
-                """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[EDITS]}}""",
-                "URI",
-                uri,
-            ),
-            "EDITS",
-            edits,
-        ),
+        ("""{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[EDITS]}}""").replace(
+            "URI",
+            uri,
+        ).replace("EDITS", edits),
     )
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","id":27,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":30,"character":0}},"context":{"diagnostics":[]}}}""",
+        ("""{"jsonrpc":"2.0","id":27,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":30,"character":0}},"context":{"diagnostics":[]}}}""").replace(
             "URI",
             uri,
         ),
@@ -146,8 +133,7 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"text":"fn  main( ) {\n    let a: Str = 1\n}\n"}]}}""",
+        ("""{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"URI","version":2},"contentChanges":[{"text":"fn  main( ) {\n    let a: Str = 1\n}\n"}]}}""").replace(
             "URI",
             uri,
         ),
@@ -155,8 +141,7 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","id":15,"method":"textDocument/formatting","params":{"textDocument":{"uri":"URI"},"options":{}}}""",
+        ("""{"jsonrpc":"2.0","id":15,"method":"textDocument/formatting","params":{"textDocument":{"uri":"URI"},"options":{}}}""").replace(
             "URI",
             uri,
         ),
@@ -176,8 +161,7 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","id":34,"method":"workspace/executeCommand","params":{"command":"pomar.runTest","arguments":["ROOT/test/lib/proj/lib/geom_test.pmr","test_area"]}}""",
+        ("""{"jsonrpc":"2.0","id":34,"method":"workspace/executeCommand","params":{"command":"pomar.runTest","arguments":["ROOT/test/lib/proj/lib/geom_test.pmr","test_area"]}}""").replace(
             "ROOT",
             root,
         ),
@@ -187,8 +171,7 @@ fn main() {
     send(
         &mut s,
         root,
-        strings::replace(
-            """{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""",
+        ("""{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"URI"}}}""").replace(
             "URI",
             uri,
         ),

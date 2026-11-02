@@ -24,7 +24,6 @@ import "server"
 import "std/json"
 import "std/os"
 import "std/path"
-import "std/strings"
 
 // What has been read from stdin and not yet used: buf[start..end].
 struct Reader { buf: Array(u8), start: int, end: int }
@@ -65,9 +64,9 @@ fn read_message(f: *mut own os::File, r: *mut Reader) -> ?Str {
         set he = header_end(r)
     }
     let mut n = -1
-    for line in strings::split(Str.from_bytes(r.buf.slice(r.start, he)), "\r\n") {
-        let kv = strings::cut(line, ":") orelse { continue }
-        if strings::equal_fold(strings::trim(kv.before), "content-length") then set n = strings::parse_int(strings::trim(kv.after)) orelse -1
+    for line in (Str.from_bytes(r.buf.slice(r.start, he))).split("\r\n") {
+        let kv = line.cut(":") orelse { continue }
+        if kv.before.trim().equal_fold("content-length") then set n = kv.after.trim().parse_int() orelse -1
     }
     set r.start = he + 4
     if n < 0 then return none
@@ -114,7 +113,7 @@ fn find_std() -> Str {
         }
     } else e {}
     let dirs = os::getenv("PATH") orelse ""
-    for dir in strings::split(dirs, ":") {
+    for dir in dirs.split(":") {
         let mut pomar = path::join(dir, "pomar")
         if not os::is_file(pomar) then continue
         if os::is_symlink(pomar) {

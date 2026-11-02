@@ -24,7 +24,6 @@
 //
 // A Regex is plain and read-only once compiled: compile allocates it in the current arena, a match call
 // allocates nothing that outlives it, and one Regex can serve any number of threads.
-import "std/strings"
 import "std/utf8"
 import "std/unicode"
 
@@ -1406,7 +1405,7 @@ fn search(re: *Regex, s: Str, from: int, caps: *mut [int]) -> ?Match {
         loop {
             if re.anchored and (at > 0) then break
             if re.prefix.len() > 0 {
-                let k = strings::find(s.slice(at, n), re.prefix) orelse break
+                let k = s.slice(at, n).find(re.prefix) orelse break
                 set at += k
             }
             let end = run(re, s, 0, at, &mut w)

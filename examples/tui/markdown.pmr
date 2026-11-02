@@ -8,7 +8,6 @@
 import "theme"
 import "std/os"
 import "std/path"
-import "std/strings"
 import "std/tui"
 
 use tui
@@ -147,19 +146,19 @@ fn rule() -> Style { return theme::fg(tui::hex(0x585858)) }
 
 fn layout(src: Str, width: int) -> Array(Line) {
     let mut out = Array(Line).with_cap(64)
-    let ls = strings::lines(src)
+    let ls = src.lines()
     let n = len(ls)
     let mut i = 0
     while i < n {
-        let t = strings::trim(ls[i])
-        if strings::starts_with(t, "```") {
-            let lang = strings::trim(t.slice(3, t.len()))
+        let t = ls[i].trim()
+        if t.starts_with("```") {
+            let lang = (t.slice(3, t.len())).trim()
             filled(&mut out, nothing())
             set i += 1
-            while (i < n) and (not strings::starts_with(strings::trim(ls[i]), "```")) {
+            while (i < n) and (not ls[i].trim().starts_with("```")) {
                 let mut spans = Array(Span).with_cap(16)
                 theme::add(&mut spans, Span(text = "  ", st = style()))
-                highlight(&mut spans, strings::trim_suffix(ls[i], "\r"), lang)
+                highlight(&mut spans, ls[i].trim_suffix("\r"), lang)
                 theme::add(&mut out, Line(spans = spans, fill = code_bg()))
                 set i += 1
             }
@@ -175,13 +174,13 @@ fn layout(src: Str, width: int) -> Array(Line) {
         }
         let level = hashes(t)
         if level > 0 {
-            let text = strings::trim(t.slice(level, t.len()))
+            let text = (t.slice(level, t.len())).trim()
             if level == 1 {
                 let st = style().fg(tui::hex(0xFFFF87)).bg(tui::hex(0x5F5FFF)).bold()
                 plain(&mut out, [Span(text = fmt(" ", text, " "), st = st)])
             } else {
                 let mut spans = Array(Span).with_cap(8)
-                theme::add(&mut spans, Span(text = fmt(strings::repeat("#", level), " "), st = heading()))
+                theme::add(&mut spans, Span(text = fmt("#".repeat(level), " "), st = heading()))
                 inline(&mut spans, text, if level == 2 then heading() else heading().fg(tui::hex(0x5FAFFF)))
                 wrap(&mut out, spans, width, nothing(), nothing())
             }
@@ -190,62 +189,62 @@ fn layout(src: Str, width: int) -> Array(Line) {
             continue
         }
         if (t == "---") or (t == "***") or (t == "___") {
-            plain(&mut out, [Span(text = strings::repeat("─", width), st = rule())])
+            plain(&mut out, [Span(text = "─".repeat(width), st = rule())])
             set i += 1
             continue
         }
-        if strings::starts_with(t, ">") {
+        if t.starts_with(">") {
             let mut parts = Array(Str).with_cap(8)
-            while (i < n) and strings::starts_with(strings::trim(ls[i]), ">") {
-                theme::add(&mut parts, strings::trim(strings::trim_prefix(strings::trim(ls[i]), ">")))
+            while (i < n) and ls[i].trim().starts_with(">") {
+                theme::add(&mut parts, (ls[i].trim().trim_prefix(">")).trim())
                 set i += 1
             }
             let mut spans = Array(Span).with_cap(16)
-            inline(&mut spans, strings::join(parts, " "), style().fg(tui::hex(0x8A8A8A)).italic())
+            inline(&mut spans, join(parts, " "), style().fg(tui::hex(0x8A8A8A)).italic())
             let bar = [Span(text = "│ ", st = theme::fg(theme::orchid()))]
             wrap(&mut out, spans, width, bar, bar)
             continue
         }
         if let item = list_item(ls[i]) {
-            let pad = strings::repeat(" ", item.indent + 2)
+            let pad = " ".repeat(item.indent + 2)
             let mark = if item.number.len() > 0 then item.number else "•"
             let first = [Span(text = pad, st = style()), Span(text = fmt(mark, " "), st = theme::fg(theme::pink()))]
-            let rest = [Span(text = strings::repeat(" ", item.indent + 3 + str_width(mark)), st = style())]
+            let rest = [Span(text = " ".repeat(item.indent + 3 + str_width(mark)), st = style())]
             let mut spans = Array(Span).with_cap(16)
             inline(&mut spans, item.text, body())
             wrap(&mut out, spans, width, first, rest)
             set i += 1
             continue
         }
-        if strings::starts_with(t, "|") {
+        if t.starts_with("|") {
             let from = i
-            while (i < n) and strings::starts_with(strings::trim(ls[i]), "|") { set i += 1 }
+            while (i < n) and ls[i].trim().starts_with("|") { set i += 1 }
             md_table(&mut out, ls.slice(from, i))
             continue
         }
         // a paragraph: lines up to a blank or the next block
         let mut parts = Array(Str).with_cap(8)
         while (i < n) and starts_paragraph(ls[i]) {
-            theme::add(&mut parts, strings::trim(ls[i]))
+            theme::add(&mut parts, ls[i].trim())
             set i += 1
             if (len(parts) > 0) and (i < n) and (not continues(ls[i])) then break
         }
         let mut spans = Array(Span).with_cap(32)
-        inline(&mut spans, strings::join(parts, " "), body())
+        inline(&mut spans, join(parts, " "), body())
         wrap(&mut out, spans, width, nothing(), nothing())
     }
     return out
 }
 
-fn starts_paragraph(l: Str) -> bool { return strings::trim(l).len() > 0 }
+fn starts_paragraph(l: Str) -> bool { return l.trim().len() > 0 }
 
 // can the line after a paragraph's line carry on the paragraph?
 fn continues(l: Str) -> bool {
-    let t = strings::trim(l)
+    let t = l.trim()
     if (t.len() == 0) or
-        strings::starts_with(t, "```") or
-        strings::starts_with(t, ">") or
-        strings::starts_with(t, "|") or
+        t.starts_with("```") or
+        t.starts_with(">") or
+        t.starts_with("|") or
         (hashes(t) > 0) then return false
     if let item = list_item(l) { return false }
     return true
@@ -267,12 +266,12 @@ fn list_item(l: Str) -> ?Item {
     if (i + 1) >= l.len() then return none
     let c = l.as_bytes()[i]
     if ((c == c'-') or (c == c'*') or (c == c'+')) and (l.as_bytes()[i + 1] == c' ') {
-        return some(Item(indent = i, number = "", text = strings::trim(l.slice(i + 2, l.len()))))
+        return some(Item(indent = i, number = "", text = (l.slice(i + 2, l.len())).trim()))
     }
     let mut j = i
-    while (j < l.len()) and strings::is_digit(l.as_bytes()[j]) { set j += 1 }
+    while (j < l.len()) and is_digit(l.as_bytes()[j]) { set j += 1 }
     if (j > i) and ((j + 1) < l.len()) and (l.as_bytes()[j] == c'.') and (l.as_bytes()[j + 1] == c' ') {
-        return some(Item(indent = i, number = l.slice(i, j + 1), text = strings::trim(l.slice(j + 2, l.len()))))
+        return some(Item(indent = i, number = l.slice(i, j + 1), text = (l.slice(j + 2, l.len())).trim()))
     }
     return none
 }
@@ -326,8 +325,7 @@ fn inline(out: *mut Array(Span), s: Str, base: Style) {
             set start = i
             continue
         }
-        if (c == c'*') or
-            ((c == c'_') and ((i == 0) or (s.as_bytes()[i - 1] == c' ') or (not strings::is_alnum(next)))) {
+        if (c == c'*') or ((c == c'_') and ((i == 0) or (s.as_bytes()[i - 1] == c' ') or (not is_alnum(next)))) {
             emit(mut out, s.slice(start, i), base, bold, italic)
             set italic = not italic
             set i += 1
@@ -366,7 +364,7 @@ fn emit(out: *mut Array(Span), s: Str, base: Style, bold: bool, italic: bool) {
 
 fn find_from(s: Str, from: int, needle: Str) -> ?int {
     if from >= s.len() then return none
-    if let k = strings::find(s.slice(from, s.len()), needle) { return some(from + k) }
+    if let k = (s.slice(from, s.len())).find(needle) { return some(from + k) }
     return none
 }
 
@@ -394,13 +392,13 @@ fn md_table(out: *mut Array(Line), rows: *[Str]) {
     let mut cells = Array(Array(Str)).with_cap(len(rows))
     let mut widths = Array(int).with_cap(16)
     for r in rows {
-        let t = strings::trim_suffix(strings::trim_prefix(strings::trim(r), "|"), "|")
-        let parts = strings::split(t, "|")
+        let t = (r.trim().trim_prefix("|")).trim_suffix("|")
+        let parts = t.split("|")
         // the |---|---| line under the header
-        if strings::trim_chars(t, "|-: ").len() == 0 then continue
+        if t.trim_chars("|-: ").len() == 0 then continue
         let mut row = Array(Str).with_cap(len(parts))
         for k, p in parts {
-            let c = strings::trim(p)
+            let c = p.trim()
             push(&mut row, c)
             if k >= len(widths) then theme::add(&mut widths, 0)
             set widths[k] = max(widths[k], str_width(c))
@@ -414,14 +412,14 @@ fn md_table(out: *mut Array(Line), rows: *[Str]) {
             if k > 0 then theme::add(&mut spans, Span(text = " │ ", st = sep))
             let st = if r == 0 then theme::fg(theme::pink()).bold() else body()
             theme::add(&mut spans, Span(text = c, st = st))
-            theme::add(&mut spans, Span(text = strings::repeat(" ", widths[k] - str_width(c)), st = st))
+            theme::add(&mut spans, Span(text = " ".repeat(widths[k] - str_width(c)), st = st))
         }
         theme::add(mut out, Line(spans = spans, fill = 0))
         if r == 0 {
             let mut under = Array(Span).with_cap(16)
             for k, cw in widths {
                 if k > 0 then theme::add(&mut under, Span(text = "─┼─", st = sep))
-                theme::add(&mut under, Span(text = strings::repeat("─", cw), st = sep))
+                theme::add(&mut under, Span(text = "─".repeat(cw), st = sep))
             }
             theme::add(mut out, Line(spans = under, fill = 0))
         }
@@ -463,12 +461,10 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             set start = i
             continue
         }
-        if strings::is_digit(c) and ((i == 0) or (not ident_byte(line.as_bytes()[i - 1]))) {
+        if is_digit(c) and ((i == 0) or (not ident_byte(line.as_bytes()[i - 1]))) {
             let mut j = i
             while (j < line.len()) and
-                (strings::is_alnum(line.as_bytes()[j]) or
-                    (line.as_bytes()[j] == c'.') or
-                    (line.as_bytes()[j] == c'_')) {
+                (is_alnum(line.as_bytes()[j]) or (line.as_bytes()[j] == c'.') or (line.as_bytes()[j] == c'_')) {
                 set j += 1
             }
             code_span(mut out, line.slice(start, i), plain)
@@ -477,7 +473,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             set start = i
             continue
         }
-        if strings::is_alpha(c) or (c == c'_') {
+        if is_alpha(c) or (c == c'_') {
             let mut j = i
             while (j < line.len()) and ident_byte(line.as_bytes()[j]) { set j += 1 }
             let word = line.slice(i, j)
@@ -486,7 +482,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
                 set st = theme::fg(tui::hex(0x00AAFF))
             } else if (j < line.len()) and ((line.as_bytes()[j] == c'(') or is_path(line, j)) {
                 set st = theme::fg(tui::hex(0x00D787))
-            } else if strings::is_upper(c) {
+            } else if is_upper(c) {
                 set st = theme::fg(tui::hex(0xFFAF5F))
             }
             code_span(mut out, line.slice(start, i), plain)
@@ -495,7 +491,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             set start = i
             continue
         }
-        if strings::contains_byte("=+-*/<>!&|%", c) {
+        if "=+-*/<>!&|%".contains_byte(c) {
             code_span(mut out, line.slice(start, i), plain)
             code_span(mut out, line.slice(i, i + 1), theme::fg(tui::hex(0xEF8080)))
             set i += 1
@@ -516,7 +512,7 @@ fn is_path(line: Str, j: int) -> bool {
     return ((j + 1) < line.len()) and (line.as_bytes()[j] == c':') and (line.as_bytes()[j + 1] == c':')
 }
 
-fn ident_byte(b: u8) -> bool { return strings::is_alnum(b) or (b == c'_') }
+fn ident_byte(b: u8) -> bool { return is_alnum(b) or (b == c'_') }
 
 fn is_keyword(w: Str) -> bool {
     for k in KEYWORDS { if k == w then return true }
