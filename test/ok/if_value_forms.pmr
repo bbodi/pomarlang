@@ -1,0 +1,30 @@
+// if let and if x as V are values with then and else, under the rules of the if expression.
+union Shape { Circle: f64, Rect { w: f64, h: f64 } }
+error Bad { why: Str }
+fn describe(s: Shape) -> Str { return if s as Shape.Circle then "circle" else "rect" }
+fn pick(o: ?int) -> int { return if let v = o then v else -1 }
+fn get(ok: bool) -> int or Bad { if ok then return 7 else return Bad(why = "no") }
+fn main() {
+    println(
+        describe(Shape.Circle(1.0)),
+        " ",
+        describe(Shape.Rect(w = 1.0, h = 2.0)),
+        " ",
+        pick(some(3)),
+        " ",
+        pick(none),
+    )
+    let s = Shape.Rect(w = 2.0, h = 3.0)
+    let area = if s as Shape.Rect then s.w * s.h else if s as Shape.Circle then s.value else 0.0
+    let n = if let v = get(true) then v * 2
+        else e {
+            println(e.why)
+            0
+        }
+    let m = if let v = get(false) then v * 2
+        else e {
+            println(e.why)
+            -1
+        }
+    println(area, " ", n, " ", m)
+}

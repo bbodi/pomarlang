@@ -1515,6 +1515,8 @@ static TypeId check_block_value(u32 n, TypeId exp);
 static TypeId check_if(u32 n, TypeId exp, int as_value);
 static TypeId check_match(u32 n, TypeId exp, int as_value);
 static void check_ifas(u32 n);
+static TypeId check_ifas_v(u32 n, TypeId exp, int as_value);
+static TypeId check_iflet_v(u32 n, TypeId exp, int as_value);
 static TypeId check_call(u32 n, TypeId exp);
 static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out);
 
@@ -1743,6 +1745,8 @@ static int stack_addr(u32 n) {
 		return r != NONE && (decls.v[r].flags & DF_STACKPTR);
 	}
 	case N_IF: return NB(n) != NONE && (stack_addr(extra.v[NB(n)]) || stack_addr(extra.v[NB(n) + 1]));
+	case N_IFAS: return stack_addr(extra.v[NB(n) + 1]) || (extra.v[NB(n) + 2] != NONE && stack_addr(extra.v[NB(n) + 2]));
+	case N_IFLET: return stack_addr(extra.v[NA(n) + 1]) || (extra.v[NA(n) + 2] != NONE && stack_addr(extra.v[NA(n) + 2]));
 	case N_CALL: case N_DOTCALL: {
 		TypeId t = node_type[n];
 		if (t == NONE || !type_has_ptr(t)) return 0;
@@ -1822,6 +1826,8 @@ static int stack_view(u32 n) {
 		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);
 	}
 	case N_IF: return NB(n) != NONE && (stack_view(extra.v[NB(n)]) || stack_view(extra.v[NB(n) + 1]));
+	case N_IFAS: return stack_view(extra.v[NB(n) + 1]) || (extra.v[NB(n) + 2] != NONE && stack_view(extra.v[NB(n) + 2]));
+	case N_IFLET: return stack_view(extra.v[NA(n) + 1]) || (extra.v[NA(n) + 2] != NONE && stack_view(extra.v[NA(n) + 2]));
 	case N_ARRAYLIT: case N_FIXEDLIT: {
 		if (NK(n) == N_ARRAYLIT) { for (u32 i = 0; i < NB(n); i++) if (stack_view(extra.v[NA(n) + i])) return 1; return 0; }
 		u32 rec = NB(n), cnt = extra.v[rec + 1];
@@ -4471,6 +4477,11 @@ static int is_untyped(u32 b) {
 		u32 t = extra.v[NB(b)], e = extra.v[NB(b) + 1];
 		return e != NONE && is_untyped(t) && is_untyped(e);
 	}
+	case N_IFAS: case N_IFLET: {
+		u32 rec = NK(b) == N_IFAS ? NB(b) : NA(b);
+		u32 t = extra.v[rec + 1], e = extra.v[rec + 2];
+		return e != NONE && is_untyped(t) && is_untyped(e);
+	}
 	case N_MATCH: {
 		u32 rec = NB(b), narms = extra.v[rec + 1];
 		if (!narms) return 0;
@@ -4649,7 +4660,9 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	return set_type(n, rt == NONE ? T_BAD_ID : rt);
 }
 
-static void check_ifas(u32 n) {
+static void check_ifas(u32 n) { check_ifas_v(n, NONE, 0); }
+/* as_value: if x as V then a else b used as a value; the rules of the if expression */
+static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 	u32 scrut = NA(n);
 	u32 rec = NB(n);
 	int own = (NF(n) & F_OWN) != 0;
@@ -4684,29 +4697,36 @@ static void check_ifas(u32 n) {
 			vpush(narrows, w);
 		}
 	}
-	node_type[n] = vt;
-	check_branch(then, NONE, 0);
+	node_type[n] = vt;   /* the variant, for the statement form; the value form stores its result below */
+	TypeId tt = check_branch(then, exp, as_value), te = T_NOTHING_ID;
 	narrows.n = nmark;
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the matching branch");
 	snap_restore(s0); reach = r0;
 	if (own && els == NONE) error_at(NT(n), "if own x as V needs an else that consumes the other variants");
+	else if (as_value && els == NONE) error_at(NT(n), "if used as a value needs an else");
 	if (els != NONE) {
 		if (own && NK(scrut) == N_IDENT) {
 			/* the rest is still the whole value */
 			scope_push();
 			u32 d = declare_local(D_LOCAL, NA(scrut), u, NT(els), DF_MUT);
 			node_aux[els] = d;
-			check_branch(els, NONE, 0);
+			te = check_branch(els, exp, as_value);
 			scope_pop(NT(els));
-		} else check_branch(els, NONE, 0);
+		} else te = check_branch(els, exp, as_value);
 	}
 	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), "the else-branch");
 	snap_free(&s0);
 	acc_finish(&acc);
+	if (!as_value) return reach ? T_NOTHING_ID : T_NEVER_ID;
+	TypeId r = exp != NONE ? exp : unify_branches(then, tt, els, te, NT(n));
+	if (types.v[tt].kind == TY_NEVER && types.v[te].kind == TY_NEVER) r = T_NEVER_ID;
+	return set_type(n, r);
 }
 
-static void check_iflet(u32 n) {
+static void check_iflet(u32 n) { check_iflet_v(n, NONE, 0); }
+/* as_value: if let x = v then a else b used as a value; the rules of the if expression */
+static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	u32 rec = NA(n);
 	u32 val = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2], ebind = extra.v[rec + 3];
 	int own = (NF(n) & F_OWN) != 0;
@@ -4734,10 +4754,11 @@ static void check_iflet(u32 n) {
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
-	check_branch(then, NONE, 0);
+	TypeId tt = check_branch(then, exp, as_value), te = T_NOTHING_ID;
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");
 	snap_restore(s0); reach = r0;
+	if (as_value && els == NONE) error_at(NT(n), "if used as a value needs an else");
 	node_aux[n] = NONE;
 	scope_push();
 	if (ebind != NONE) {
@@ -4745,11 +4766,15 @@ static void check_iflet(u32 n) {
 		else if (E == NONE) error_at(ebind, "none has nothing to bind");
 		else node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), E, ebind, consumed ? DF_MUT : (DF_RO | (type_is_own(E) ? DF_BORROW : 0)));
 	} else if (E != NONE && consumed && type_is_own(E)) error_at(NT(n), "the error is own and not consumed, bind it: else e { ... }");
-	if (els != NONE) check_branch(els, NONE, 0);
+	if (els != NONE) te = check_branch(els, exp, as_value);
 	scope_pop(els != NONE ? NT(els) : NT(n));
 	acc_add(&acc, limit, els != NONE ? NT(els) : NT(n), "the else-branch");
 	snap_free(&s0);
 	acc_finish(&acc);
+	if (!as_value) return reach ? T_NOTHING_ID : T_NEVER_ID;
+	TypeId r = exp != NONE ? exp : unify_branches(then, tt, els, te, NT(n));
+	if (types.v[tt].kind == TY_NEVER && types.v[te].kind == TY_NEVER) r = T_NEVER_ID;
+	return set_type(n, r);
 }
 
 static TypeId check_orelse(u32 n, TypeId exp) {
@@ -5141,6 +5166,8 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		break;
 	}
 	case N_IF: t = check_if(n, exp, 1); break;
+	case N_IFAS: t = check_ifas_v(n, exp, 1); break;
+	case N_IFLET: t = check_iflet_v(n, exp, 1); break;
 	case N_MATCH: t = check_match(n, exp, 1); break;
 	case N_ORELSE: t = check_orelse(n, exp); break;
 	case N_ARRAYLIT: t = check_arraylit(n, exp); break;

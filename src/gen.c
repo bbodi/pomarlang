@@ -761,6 +761,8 @@ static GV gen_block_value(u32 b);
 static GV gen_call(u32 n);
 static tyg_val hdr_field(tyg_val h, int off) { return tyg_load(P, TYG_I64, tyg_at_val(h, off), 0); }
 static GV gen_if(u32 n, int as_value);
+static GV gen_ifas(u32 n, int as_value);
+static GV gen_iflet(u32 n, int as_value);
 static GV gen_match(u32 n, int as_value);
 static GV gen_orelse(u32 n);
 
@@ -1015,6 +1017,8 @@ static GV gen_expr(u32 n) {
 	case N_CALL: case N_DOTCALL: return gen_call(n);
 	case N_TYPEREF: { tyg_addr a = temp(node_type[n]); return gv_mem(a); }
 	case N_IF: return gen_if(n, 1);
+	case N_IFAS: return gen_ifas(n, 1);
+	case N_IFLET: return gen_iflet(n, 1);
 	case N_MATCH: return gen_match(n, 1);
 	case N_ORELSE: return gen_orelse(n);
 	case N_FIXEDLIT: case N_ARRAYLIT: {
@@ -1572,7 +1576,10 @@ static GV gen_match(u32 n, int as_value) {
 	return gv_val(0);
 }
 
-static void gen_ifas(u32 n) {
+static GV gen_ifas(u32 n, int as_value) {
+	TypeId rt = node_type[n];
+	int val = as_value && has_value_type(rt);
+	tyg_addr res; if (val) res = temp(rt);
 	TypeId u;
 	tyg_addr ua = scrut_addr(NA(n), &u);
 	tyg_local ul = tyg_local_new(P, 8, 8);
@@ -1585,9 +1592,9 @@ static void gen_ifas(u32 n) {
 	tyg_block_set(P, tb);
 	if (node_ref[n] != NONE) {
 		tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
-		bind_copy(node_ref[n], tyg_at_val(base, types.v[u].payload_off), node_type[n]);
+		bind_copy(node_ref[n], tyg_at_val(base, types.v[u].payload_off), decls.v[node_ref[n]].type);
 	}
-	gen_branch(then, NULL, T_NOTHING_ID);
+	gen_branch(then, val ? &res : NULL, rt);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, eb);
 	if (els != NONE) {
@@ -1595,13 +1602,18 @@ static void gen_ifas(u32 n) {
 			tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
 			bind_copy(node_aux[els], tyg_at_val(base, 0), u);
 		}
-		gen_branch(els, NULL, T_NOTHING_ID);
+		gen_branch(els, val ? &res : NULL, rt);
 	}
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, jb);
+	if (val) return load(res, rt);
+	return gv_val(0);
 }
 
-static void gen_iflet(u32 n) {
+static GV gen_iflet(u32 n, int as_value) {
+	TypeId rt = node_type[n];
+	int isval = as_value && has_value_type(rt);
+	tyg_addr res; if (isval) res = temp(rt);
 	u32 rec = NA(n);
 	u32 val = extra.v[rec], then = extra.v[rec + 1], els = extra.v[rec + 2];
 	TypeId t = vtype(val);
@@ -1623,13 +1635,15 @@ static void gen_iflet(u32 n) {
 		tyg_store(P, TYG_I64, pt, tyg_addr_of(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off)), 0);
 		dstore[node_ref[n]].kind = ST_LOCAL; dstore[node_ref[n]].base = pt.base;
 	} else bind_copy(node_ref[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), T);
-	gen_branch(then, NULL, T_NOTHING_ID);
+	gen_branch(then, isval ? &res : NULL, rt);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, eb);
 	if (node_aux[n] != NONE) bind_copy(node_aux[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), types.v[t].b);
-	if (els != NONE) gen_branch(els, NULL, T_NOTHING_ID);
+	if (els != NONE) gen_branch(els, isval ? &res : NULL, rt);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, jb);
+	if (isval) return load(res, rt);
+	return gv_val(0);
 }
 
 static GV gen_orelse(u32 n) {
@@ -2023,8 +2037,8 @@ static void gen_stmt(u32 n) {
 	case N_SET: gen_set(n); break;
 	case N_IF: gen_if(n, 0); break;
 	case N_MATCH: gen_match(n, 0); break;
-	case N_IFAS: gen_ifas(n); break;
-	case N_IFLET: gen_iflet(n); break;
+	case N_IFAS: gen_ifas(n, 0); break;
+	case N_IFLET: gen_iflet(n, 0); break;
 	case N_BLOCK: gen_block(n); break;
 	case N_LOOP: {
 		tyg_block head = tyg_block_new(P), done = tyg_block_new(P);

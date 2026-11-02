@@ -176,6 +176,7 @@ if s as Shape.{                        // exhaustive; s is narrowed in each arm
 }
 if s as Shape.Rect { ... } else { ... }
 if s as Shape.Rect then return s.w     // then takes one statement, on every if: if c, if let, if x as V
+let name = if s as Shape.Circle then "circle" else "rect"   // and every if is a value with then and else
 if let v = o then set n += v else e { set n = -1 }   // else follows, with the error bound as ever
 
 error NotFound { path: Str }

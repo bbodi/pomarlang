@@ -161,6 +161,8 @@ primary     = literal | snake [ "::" snake ] | Camel { "." Camel } [ call_args ]
 fixed_lit   = fixed_type "(" "fill" "=" expr ")" | fixed_type "[" [ expr { "," expr } ] "]"
 block_expr  = "{" [ snake { "," snake } "=>" ] { stmt NL } "}"   // => only after parameters
 if_expr     = "if" expr "then" expr "else" expr
+            | "if" "let" snake "=" [ "own" ] expr "then" expr "else" [ snake ] ( expr | block )
+            | "if" [ "own" ] expr "as" named_type "then" expr "else" expr
 conversion  = numeric "(" expr ")"            // u8(x): checked
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
             | "#here" | "#unsafe" postfix | "#embed" "(" string ")"
