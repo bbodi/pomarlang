@@ -13,7 +13,7 @@
 //
 //     for b in s.as_bytes() { }      s.as_bytes()[i]      copy(s.as_bytes())   // an Array(u8) of its own
 //     for cp in s.chars() { }        for at, cp in s.chars_indexed() { }        // at: the byte offset
-//     s.trim()  s.find(sub)  s.starts_with(p)  s.split(",")  s.contains(sub)  s.parse_int()  s.to_upper()
+//     s.trim()  s.find(sub)  s.starts_with(p)  s.split(",")  s.contains(sub)  s.parse_int()  s.to_upper_ascii()
 
 // Read-only UTF-8 text: a pointer and a length, sharing bytes it does not own.
 pub #builtin struct Str
@@ -440,7 +440,7 @@ pub fn replace(s: Str, old: Str, new: Str) -> Str {
 // s with ASCII letters made upper case, as a new Str.
 // s itself when it has no lower case letter. Other bytes (UTF-8 included) are kept.
 // cost: one Str in the current arena; no allocation when s is returned
-pub fn to_upper(s: Str) -> Str {
+pub fn to_upper_ascii(s: Str) -> Str {
     let mut any = false
     for c in s.as_bytes() { if is_lower(c) then set any = true }
     if not any then return s
@@ -452,7 +452,7 @@ pub fn to_upper(s: Str) -> Str {
 // s with ASCII letters made lower case, as a new Str.
 // s itself when it has no upper case letter. Other bytes (UTF-8 included) are kept.
 // cost: one Str in the current arena; no allocation when s is returned
-pub fn to_lower(s: Str) -> Str {
+pub fn to_lower_ascii(s: Str) -> Str {
     let mut any = false
     for c in s.as_bytes() { if is_upper(c) then set any = true }
     if not any then return s
@@ -463,7 +463,7 @@ pub fn to_lower(s: Str) -> Str {
 
 // Whether a and b are equal when ASCII case is ignored.
 // cost: O(n), no allocation
-pub fn equal_fold(a: Str, b: Str) -> bool {
+pub fn equal_fold_ascii(a: Str, b: Str) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() {
         if lower_byte(a.as_bytes()[i]) != lower_byte(b.as_bytes()[i]) then return false

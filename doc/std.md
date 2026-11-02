@@ -44,7 +44,7 @@ s.trim_space_left()  s.trim_space_right()
 s.fields()  s.split(sep)  s.lines()  -> Array(Str) of slices (an empty sep panics)
 for part in split_byte(s, c',') { }   for part in split_each(s, ",") { }   // the pieces, no Array
 join(parts, sep)  s.repeat(n)  s.replace(old, new)  s.replace_n(old, new, n)   // new text
-s.to_upper()  s.to_lower()  a.equal_fold(b)                            // ASCII; std/unicode has the rest
+s.to_upper_ascii()  s.to_lower_ascii()  a.equal_fold_ascii(b)   // ASCII only; unicode::to_upper(s) is the real one
 is_space(b) is_digit(b) is_alpha(b) is_alnum(b) is_upper(b) is_lower(b)   // on a u8
 s.parse_int() -> ?int  s.parse_float() -> ?f64  s.parse_bool()  s.parse_int_base(base)  s.parse_uint_base(base)
 format_int(n, base)  format_uint(n, base)                             // base 0 reads 0x 0b 0o and a leading 0
@@ -74,7 +74,7 @@ utf8::is_boundary(s, i)  floor_boundary(s, i)  ceil_boundary(s, i)  truncate(s, 
 ```
 unicode::is_letter(cp)  is_upper is_lower is_digit is_mark is_punct is_space is_control   // L Lu Ll Nd M P White_Space Cc
 unicode::upper(cp)  lower(cp)  digit_value(cp) -> ?int
-unicode::to_upper(s)  to_lower(s)  equal_fold(a, b)     // s itself when nothing changes; folding as Unicode's simple folding
+unicode::to_upper(s)  to_lower(s)  equal_fold(a, b)                 // s itself when nothing changes; folding as Unicode's simple folding
 for g in unicode::graphemes(s) { }  next_grapheme(s, at) -> int  grapheme_count(s)   // what a reader calls a character
 ```
 
