@@ -118,7 +118,7 @@ pub own struct Stream {
 }
 
 // A Stream over the bytes of an .ogg file; close it on every path.
-pub fn open(bytes: *[u8]) -> Stream or DecodeFailed {
+pub fn open(bytes: *[u8]) -> own Stream or DecodeFailed {
     let mut e: i32 = 0
     if bytes.len() == 0 then return err(DecodeFailed(path = "(empty)"))
     let h = #unsafe open_memory(bytes.ptr(), #cast(i32, bytes.len()), &mut e, #cast(*u8, 0))
@@ -133,7 +133,7 @@ pub fn open(bytes: *[u8]) -> Stream or DecodeFailed {
 }
 
 // Fills buf with up to buf.len() interleaved samples; returns frames written, 0 at the end.
-pub fn read(s: *Stream, buf: *mut [i16]) -> int {
+pub fn read(s: *own Stream, buf: *mut [i16]) -> int {
     if buf.len() == 0 then return 0
     return #cast(int, #unsafe get_samples_short_interleaved(
         s.h,
@@ -144,10 +144,10 @@ pub fn read(s: *Stream, buf: *mut [i16]) -> int {
 }
 
 // Goes back to the first sample.
-pub fn rewind(s: *Stream) { #unsafe seek_start(s.h) }
+pub fn rewind(s: *own Stream) { #unsafe seek_start(s.h) }
 
 // Frees the decoder; the bytes stay yours.
-pub fn close(own s: Stream) {
+pub fn close(own s: own Stream) {
     #unsafe close_c(s.h)
     #unsafe forget(own s)
 }

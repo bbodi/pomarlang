@@ -264,7 +264,7 @@ void type_layout(TypeId id, u32 tok) {
 		TypeId et = t->a;
 		type_layout(et, tok);
 		Type *e = &types.v[et];
-		if (e->flags & TF_OWN) error_at(ftok, "%s can't hold own type %s", type_str(id), type_str(et));
+		if (e->flags & TF_OWN) error_at(ftok, "%s can't hold own type %s", type_str(id), type_str_bare(et));
 		e = &types.v[et];
 		if ((u64)e->size * n > ((u64)1 << 30)) error_at(ftok, "%s is too large", type_str(id));
 		size = (u32)((u64)e->size * n > ((u64)1 << 30) ? 0 : e->size * n); align = e->align ? e->align : 1;
@@ -347,10 +347,16 @@ void type_layout(TypeId id, u32 tok) {
 	t->flags = (uint16_t)((t->flags & ~TF_BUSY) | fl | TF_DONE);
 }
 
-const char *type_str(TypeId id) {
+/* a type as it is written: an own struct, union or error carries its own prefix. type_str_bare leaves the
+   prefix off the outermost name, for a message that says the type is own and then shows the fix */
+static const char *type_str_in(TypeId id, int prefix);
+const char *type_str(TypeId id) { return type_str_in(id, 1); }
+const char *type_str_bare(TypeId id) { return type_str_in(id, 0); }
+static const char *type_str_in(TypeId id, int prefix) {
 	static __thread char bufs[8][256]; static __thread int bi;
 	char *b = bufs[bi++ & 7];
 	Type *t = &types.v[id];
+	const char *own = prefix && ((t->flags & TF_DECLOWN) || t->kind == TY_THREAD) ? "own " : "";
 	switch (t->kind) {
 	case TY_PTR:
 		if (types.v[t->a].kind == TY_SLICE) { snprintf(b, 256, "*%s[%s]", t->b ? "mut " : "", type_str(types.v[t->a].a)); return b; }   /* the sugar: *[T] */
@@ -360,7 +366,7 @@ const char *type_str(TypeId id) {
 	case TY_FIXED: snprintf(b, 256, "[%u]%s", t->b, type_str(t->a)); return b;
 	case TY_POOL: snprintf(b, 256, "Pool(%s)", type_str(t->a)); return b;
 	case TY_HANDLE: snprintf(b, 256, "Handle(%s)", type_str(t->a)); return b;
-	case TY_THREAD: snprintf(b, 256, "Thread(%s)", type_str(t->a)); return b;
+	case TY_THREAD: snprintf(b, 256, "%sThread(%s)", own, type_str(t->a)); return b;
 	case TY_CHANNEL: snprintf(b, 256, "Channel(%s)", type_str(t->a)); return b;
 	case TY_MAP: snprintf(b, 256, "Map(%s, %s)", type_str(t->a), type_str(t->b)); return b;
 	case TY_OPT: snprintf(b, 256, "?%s", type_str(t->a)); return b;  /* Maybe(T) prints as ?T */
@@ -378,18 +384,18 @@ const char *type_str(TypeId id) {
 	}
 	case TY_TPARAM: snprintf(b, 256, "T%u", t->a); return b;
 	case TY_STRUCT:
-		if (t->flags & TF_VARIANT) { snprintf(b, 256, "%s.%s", type_str(t->a), str_of(t->name)); return b; }
+		if (t->flags & TF_VARIANT) { snprintf(b, 256, "%s.%s", type_str_bare(t->a), str_of(t->name)); return b; }
 		/* fallthrough */
 	default:
 		if (t->targs != NONE) {
 			/* an instance: its name and its type arguments */
-			int l = snprintf(b, 256, "%s(", str_of(t->name));
+			int l = snprintf(b, 256, "%s%s(", own, str_of(t->name));
 			u32 n = extra.v[t->targs];
 			for (u32 i = 0; i < n && l < 240; i++) l += snprintf(b + l, 256 - (size_t)l, "%s%s", i ? ", " : "", type_str(extra.v[t->targs + 1 + i]));
 			snprintf(b + l, 256 - (size_t)l, ")");
 			return b;
 		}
-		if (t->name != NONE) return str_of(t->name);
+		if (t->name != NONE) { if (!*own) return str_of(t->name); snprintf(b, 256, "own %s", str_of(t->name)); return b; }
 		return "struct {...}";
 	}
 }

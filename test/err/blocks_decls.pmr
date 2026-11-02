@@ -1,15 +1,15 @@
 // Errors from the blocks, ownership and containers chapters that no other test covers.
 own struct File { fd: int }
 error Bad { why: Str }
-own error Locked { f: File }
+own error Locked { f: own File }
 
-struct Plain { f: File }   // error: own field in plain struct
+struct Plain { f: own File }   // error: own field in plain struct
 union Mixed {
     Empty,
-    Held: File,   // error: own payload in plain union
+    Held: own File,   // error: own payload in plain union
 }
 
-fn close(own f: File) { #unsafe forget(own f) }
+fn close(own f: own File) { #unsafe forget(own f) }
 
 fn each_twice(n: int, body: #block(i: int)) {
     body(n)
@@ -26,7 +26,7 @@ fn stray_break(n: int) {
     }
 }
 
-fn own_elements(files: *mut Array(File)) {
+fn own_elements(files: *mut Array(own File)) {
     for f in files {}   // error: elements are own, use
 }
 
@@ -35,6 +35,6 @@ fn unbound() -> int {
     return r
 }
 
-fn fails() -> int or Locked { return ok(1) }
+fn fails() -> int or own Locked { return ok(1) }
 
 fn main() {}

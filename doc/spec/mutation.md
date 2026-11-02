@@ -123,7 +123,7 @@ A parameter of type `*mut T` is a writable root too: the
 caller wrote `&mut` or `mut`. Every other parameter is read-only.
 
 ```
-fn close_all(own arr: Array(File)) {
+fn close_all(own arr: Array(own File)) {
     for f in free(own arr) { close(own f) }
 }
 ```

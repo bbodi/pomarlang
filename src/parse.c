@@ -238,6 +238,13 @@ static u32 parse_fn_type(u32 t, int m) {
 
 static u32 parse_type_one(void) {
 	u32 t = P;
+	if (accept(T_OWN)) {
+		/* own File: the prefix of a type declared own struct, union or error; it sits on the name */
+		u32 in = parse_type_one();
+		if (NK(in) == N_TY_NAME || NK(in) == N_TY_NUM) nodes.v[in].flags |= F_OWN;   /* own int: the checker names it plain */
+		else error_at(t, "own goes before the type name: *own File, ?own File, Array(own File)");
+		return in;
+	}
 	if (at(T_DOTDOT) && K(P + 1) == T_DOT) {
 		adv(); adv();
 		if (!builtin_sig) error_at(t, "... is only for #builtin fn declarations in std");
@@ -359,7 +366,7 @@ static int type_args_then_call_at(u32 lp) {
 		int k = K(q);
 		if (start) {
 			start = 0;
-			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK ||
+			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK || k == T_OWN ||
 				(k == T_IDENT && K(q + 1) == T_COLONCOLON);
 			if (!tyk) return 0;
 		}
@@ -639,19 +646,16 @@ static u32 parse_orelse_rhs(u32 *kind, u32 *bind) {
 	return parse_unary();
 }
 
-/* The tiers every language agrees on, highest first: * / %, + -, .., comparisons, and, or. An operator
-   outside them (& | ^ << >>, orelse) mixes with no other operator without parentheses. */
-static int tier(int k) {
-	switch (k) {
-	case T_STAR: case T_SLASH: case T_PERCENT: return 6;
-	case T_PLUS: case T_MINUS: return 5;
-	case T_DOTDOT: return 4;
-	case T_EQEQ: case T_NE: case T_LT: case T_LE: case T_GT: case T_GE: return 3;
-	case T_AND: return 2;
-	case T_OR: return 1;
-	}
-	return 0;
-}
+/* What a token does after an operand: nothing (the expression ends there), a tier 1..6, highest first: * / %,
+   + -, .., comparisons, and, or, the tiers every language agrees on; or a bit operator or orelse, which mix
+   with no other operator without parentheses; or a ? or as to repair. One load per operand. */
+enum { OP_BIT = 7, OP_ORELSE, OP_QUESTION, OP_AS };
+static const u8 op_class[T_COUNT] = {
+	[T_STAR] = 6, [T_SLASH] = 6, [T_PERCENT] = 6, [T_PLUS] = 5, [T_MINUS] = 5, [T_DOTDOT] = 4,
+	[T_EQEQ] = 3, [T_NE] = 3, [T_LT] = 3, [T_LE] = 3, [T_GT] = 3, [T_GE] = 3, [T_AND] = 2, [T_OR] = 1,
+	[T_AMP] = OP_BIT, [T_PIPE] = OP_BIT, [T_CARET] = OP_BIT, [T_SHL] = OP_BIT, [T_SHR] = OP_BIT,
+	[T_ORELSE] = OP_ORELSE, [T_QUESTION] = OP_QUESTION, [T_AS] = OP_AS,
+};
 
 /* x?: not a form. Reported, and taken as x orelse e { return e }, so the checker runs in the same pass. */
 static COLD u32 repair_question(u32 lhs) {
@@ -697,28 +701,28 @@ static u32 parse_bin(int minp, int *mixed) {
 	int tiered = 0;    /* a tiered operator was applied at this level */
 	int last_cmp = 0;  /* the operator applied last here was a comparison */
 	for (;;) {
-		/* not a == b reads two ways; not a and b reads one way everywhere, so and/or are fine */
-		if (not_at != NONE && not_op == NONE && (at(T_ORELSE) || (binop_kind(cur()) && !at(T_AND) && !at(T_OR)))) not_op = P;
-		if (at(T_QUESTION)) { lhs = repair_question(lhs); continue; }
-		if (at(T_AS) && is_numeric_kw(K(P + 1))) { lhs = repair_as_num(lhs); continue; }
 		int k = cur();
-		if (k != T_ORELSE && !binop_kind(k)) break;
-		int p = tier(k);
-		if (p) {
-			if (p < minp) break;
+		int c = op_class[k];
+		if (!c) break;
+		if (c == OP_QUESTION) { lhs = repair_question(lhs); continue; }
+		if (c == OP_AS) { if (!is_numeric_kw(K(P + 1))) break; lhs = repair_as_num(lhs); continue; }
+		/* not a == b reads two ways; not a and b reads one way everywhere, so and/or are fine */
+		if (not_at != NONE && not_op == NONE && c > 2) not_op = P;
+		if (c <= 6) {
+			if (c < minp) break;
 			if (chain != -1 && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
 			u32 t = adv();
-			if (p == 3 && last_cmp) error_at(t, "comparison chains are not allowed, use parentheses");
-			u32 rhs = parse_bin(p + 1, mixed);
+			if (c == 3 && last_cmp) error_at(t, "comparison chains are not allowed, use parentheses");
+			u32 rhs = parse_bin(c + 1, mixed);
 			lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
-			tiered = 1; last_cmp = p == 3;
+			tiered = 1; last_cmp = c == 3;
 			continue;
 		}
 		if (minp > 0) break;   /* after a tiered operator: the outer level reports the mix */
 		if ((tiered || (chain != -1 && chain != k)) && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
 		chain = k;
 		u32 t = adv();
-		if (k == T_ORELSE) {
+		if (c == OP_ORELSE) {
 			u32 kind, bind;
 			u32 rhs = parse_orelse_rhs(&kind, &bind);
 			u32 rec = extra.n; xput(kind); xput(bind); xput(rhs);

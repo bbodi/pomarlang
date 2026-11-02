@@ -1,11 +1,11 @@
 // A Map of own values: set m[k] = own v fills a new key, replace swaps, for k, v in free(own m) empties it.
 own struct Conn { fd: int }
-fn close(own c: Conn) {
+fn close(own c: own Conn) {
     println("close ", c.fd)
     #unsafe forget(own c)
 }
 fn main() {
-    let own m = Map(Str, Conn).with_cap(4)
+    let own m = Map(Str, own Conn).with_cap(4)
     set m["a"] = own Conn(fd = 1)
     set m["b"] = own Conn(fd = 2)
     let own old = replace(&mut m["a"], own Conn(fd = 3))

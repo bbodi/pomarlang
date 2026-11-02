@@ -88,7 +88,7 @@ fn reason() -> Str {
     return copy(#unsafe Str.from_ptr(p, #unsafe c_strlen(p)))
 }
 
-fn wrap(px: *u8, x: i32, y: i32, comp: i32, want: int) -> Image or LoadFailed {
+fn wrap(px: *u8, x: i32, y: i32, comp: i32, want: int) -> own Image or LoadFailed {
     if mem::is_null(px) then return err(LoadFailed(reason = reason()))
     // with want = 0 the pixels have the file's channel count, else exactly want
     let ch = if want == 0 then #cast(int, comp) else want
@@ -96,7 +96,7 @@ fn wrap(px: *u8, x: i32, y: i32, comp: i32, want: int) -> Image or LoadFailed {
 }
 
 // Decodes an image file's bytes. want: 0 for the file's channels, or GREY..RGBA to convert.
-pub fn decode(bytes: *[u8], want: int) -> Image or LoadFailed {
+pub fn decode(bytes: *[u8], want: int) -> own Image or LoadFailed {
     let mut x: i32 = 0
     let mut y: i32 = 0
     let mut c: i32 = 0
@@ -113,7 +113,7 @@ pub fn decode(bytes: *[u8], want: int) -> Image or LoadFailed {
 }
 
 // Reads and decodes a file.
-pub fn load(path: Str, want: int) -> Image or LoadFailed {
+pub fn load(path: Str, want: int) -> own Image or LoadFailed {
     let mut x: i32 = 0
     let mut y: i32 = 0
     let mut c: i32 = 0
@@ -136,12 +136,12 @@ pub fn info(bytes: *[u8]) -> ?struct { w: int, h: int, channels: int } {
 
 // A view of the pixels, w * h * channels bytes. Unsafe: the view points into stb's memory and is
 // garbage once the Image is freed, which nothing checks. Written #unsafe image::pixels(&img).
-pub #unsafe fn pixels(img: *Image) -> Array(u8) {
+pub #unsafe fn pixels(img: *own Image) -> Array(u8) {
     return #unsafe Array(u8).from_ptr(img.px, img.w * img.h * img.channels)
 }
 
 // Gives the pixels back to stb.
-pub fn free(own img: Image) {
+pub fn free(own img: own Image) {
     #unsafe image_free(img.px)
     #unsafe forget(own img)
 }

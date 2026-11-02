@@ -56,7 +56,7 @@ pub struct Identity { h: int, shake: *fn(int, int) -> int }
 
 // A TLS connection over a net::Conn.
 // peer is the net::Conn's.
-pub own struct Conn { raw: net::Conn, h: int, pub peer: Str }
+pub own struct Conn { raw: own net::Conn, h: int, pub peer: Str }
 
 let TIMEOUT    = -2
 let NET_FAILED = -1
@@ -120,7 +120,7 @@ fn server_shake(fd: int, id: int) -> int { return #unsafe c_server(fd, id) }
 // The client side of TLS on c, to host, its certificate checked against roots.
 // c is the connection's from here on, closed on a failure too.
 // cost: the connection's state on the C heap, freed by close
-pub fn client(own c: net::Conn, host: Str, roots: Roots) -> Conn or TlsError {
+pub fn client(own c: own net::Conn, host: Str, roots: Roots) -> own Conn or TlsError {
     if not TLS {
         net::close(own c)
         return no_tls()
@@ -137,7 +137,7 @@ pub fn client(own c: net::Conn, host: Str, roots: Roots) -> Conn or TlsError {
 }
 
 // A connection to host at port, checked against the system's CAs.
-pub fn connect(host: Str, port: int) -> Conn or TlsError {
+pub fn connect(host: Str, port: int) -> own Conn or TlsError {
     let roots = system_roots() orelse e { return e }
     let own c = net::dial(host, port) orelse e { return e }
     return client(own c, host, roots)
@@ -147,7 +147,7 @@ pub fn connect(host: Str, port: int) -> Conn or TlsError {
 // c is the connection's from here on, closed on a failure too. Set a timeout on c first: the handshake waits
 // for the client.
 // cost: the connection's state on the C heap, freed by close
-pub fn server(own c: net::Conn, id: Identity) -> Conn or TlsError {
+pub fn server(own c: own net::Conn, id: Identity) -> own Conn or TlsError {
     if not TLS {
         net::close(own c)
         return no_tls()
@@ -163,7 +163,7 @@ pub fn server(own c: net::Conn, id: Identity) -> Conn or TlsError {
 }
 
 // Reads what has arrived into buf, waiting for at least one byte; 0 once the other side has closed.
-pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or TlsError {
+pub fn read(c: *mut own Conn, buf: *mut [u8]) -> int or TlsError {
     if buf.len() == 0 then return 0
     let n = #unsafe c_read(c.h, &mut buf[0], buf.len())
     if n < 0 then return error_of(n, "read")
@@ -172,7 +172,7 @@ pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or TlsError {
 
 // Everything up to the end of the stream, in a new Array.
 // cost: the Array in the current arena, starting at 4 KiB and doubled as it fills
-pub fn read_all(c: *mut Conn) -> Array(u8) or TlsError {
+pub fn read_all(c: *mut own Conn) -> Array(u8) or TlsError {
     let mut out = Array(u8).with_len(4096)
     let mut n = 0
     loop {
@@ -191,7 +191,7 @@ pub fn read_all(c: *mut Conn) -> Array(u8) or TlsError {
 }
 
 // Sends all of data.
-pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or TlsError {
+pub fn write(c: *mut own Conn, data: *[u8]) -> Nothing or TlsError {
     if data.len() == 0 then return ok()
     let r = #unsafe c_write(c.h, data.ptr(), data.len())
     if r < 0 then return error_of(r, "write")
@@ -199,10 +199,10 @@ pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or TlsError {
 }
 
 // As net::set_timeout, for the connection under c.
-pub fn set_timeout(c: *mut Conn, seconds: f64) { net::set_timeout(&mut c.raw, seconds) }
+pub fn set_timeout(c: *mut own Conn, seconds: f64) { net::set_timeout(&mut c.raw, seconds) }
 
 // Sends close_notify and closes the connection.
-pub fn close(own c: Conn) {
+pub fn close(own c: own Conn) {
     #unsafe c_close(c.h)
     net::close(own c.raw)
 }

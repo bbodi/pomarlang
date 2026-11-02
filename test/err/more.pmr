@@ -1,10 +1,10 @@
 import "lib/hidden"
 
 own struct File { fd: int }
-own union Msg { Data: File, Ping }
+own union Msg { Data: own File, Ping }
 error Bad
-fn open() -> File { return File(fd = 1) }
-fn close(own f: File) { #unsafe forget(own f) }
+fn open() -> own File { return File(fd = 1) }
+fn close(own f: own File) { #unsafe forget(own f) }
 fn may_fail() -> int or Bad { return ok(1) }
 
 fn escape() -> Array(int) {
@@ -36,14 +36,14 @@ fn ignored() {
     may_fail()   // error: result not consumed
 }
 
-fn arms(own m: Msg) {
+fn arms(own m: own Msg) {
     if own m as Msg.{
         Data { close(own m.value) }
         Ping {}
     }
 }
 
-fn arms_bad(own m: Msg) {
+fn arms_bad(own m: own Msg) {
     if own m as Msg.{
         Data {}   // error: m.value not consumed at end of scope
         Ping {}
@@ -60,7 +60,7 @@ fn while_body() {
     close(own f)
 }
 
-fn ret_strand(own fs: Array(File)) -> int {
+fn ret_strand(own fs: Array(own File)) -> int {
     for f in free(own fs) {
         return 1   // error: return would leave the remaining own values unconsumed
     }

@@ -5,7 +5,7 @@ struct Vec3 { x: f32, y: f32, z: f32 }
 
 #unsafe let mut closed = 0
 
-fn close(own c: Conn) {
+fn close(own c: own Conn) {
     #unsafe set closed += c.id
     #unsafe forget(own c)
 }
@@ -51,7 +51,7 @@ fn main() {
     println(*z, " ", *(#unsafe mem::at(z, 3)), " ", mem::is_null(z))
 
     // write of an own value, and move_out of it again
-    let mut slots = #unsafe mem::alloc[Conn](2)
+    let mut slots = #unsafe mem::alloc[own Conn](2)
     #unsafe mem::write(slots, Conn(id = 7, name = "seven"))
     #unsafe mem::write(#unsafe mem::at(slots, 1), Conn(id = 8, name = "eight"))
     let own a = #unsafe mem::move_out(#unsafe mem::at(slots, 1))

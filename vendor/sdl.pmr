@@ -145,7 +145,7 @@ fn sdl_error() -> Str {
 }
 
 // Opens a window of `scale` times the pixel size w x h, for RGB frames of w x h.
-pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
+pub fn open(title: Str, w: int, h: int, scale: int) -> own Window or OpenFailed {
     if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
     let win = #unsafe sdl_create_window(
         cstr(title),
@@ -181,7 +181,7 @@ pub fn open(title: Str, w: int, h: int, scale: int) -> Window or OpenFailed {
 
 // A window with an OpenGL 3.3 core context, w x h pixels. hidden: no window on screen,
 // for rendering offscreen into a gl::Target; it still needs a display.
-pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> Window or OpenFailed {
+pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> own Window or OpenFailed {
     if (#unsafe sdl_init(INIT_VIDEO)) != 0 then return err(OpenFailed(reason = sdl_error()))
     #unsafe sdl_gl_set_attribute(GL_CONTEXT_MAJOR_VERSION, 3)
     #unsafe sdl_gl_set_attribute(GL_CONTEXT_MINOR_VERSION, 3)
@@ -222,10 +222,10 @@ pub fn open_gl(title: Str, w: int, h: int, hidden: bool, vsync: bool) -> Window 
 }
 
 // Shows what was drawn with OpenGL this frame.
-pub fn swap(w: *Window) { #unsafe sdl_gl_swap_window(w.win) }
+pub fn swap(w: *own Window) { #unsafe sdl_gl_swap_window(w.win) }
 
 // The window's size in pixels now, for gl::viewport after a resize.
-pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
+pub fn drawable_size(w: *own Window) -> struct { w: int, h: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
     #unsafe sdl_gl_get_drawable_size(w.win, &mut x, &mut y)
@@ -233,7 +233,7 @@ pub fn drawable_size(w: *Window) -> struct { w: int, h: int } {
 }
 
 // Destroys the window and what it holds, and shuts SDL down.
-pub fn close(own w: Window) {
+pub fn close(own w: own Window) {
     if not mem::is_null(w.ctx) then #unsafe sdl_gl_delete_context(w.ctx)
     if not mem::is_null(w.tex) then #unsafe sdl_destroy_texture(w.tex)
     if not mem::is_null(w.ren) then #unsafe sdl_destroy_renderer(w.ren)
@@ -243,7 +243,7 @@ pub fn close(own w: Window) {
 }
 
 // Reads the pending events. False when the window was closed.
-pub fn poll(w: *mut Window) -> bool {
+pub fn poll(w: *mut own Window) -> bool {
     clear(&mut w.pressed)
     set w.clicked = 0
     set w.wheel = 0
@@ -277,21 +277,21 @@ pub fn poll(w: *mut Window) -> bool {
 }
 
 // Is the key held now.
-pub fn down(w: *Window, scancode: int) -> bool { return w.keys[scancode] != 0 }
+pub fn down(w: *own Window, scancode: int) -> bool { return w.keys[scancode] != 0 }
 
 // Was the key pressed since the last poll.
-pub fn pressed(w: *Window, scancode: int) -> bool {
+pub fn pressed(w: *own Window, scancode: int) -> bool {
     for k in w.pressed { if k == scancode then return true }
     return false
 }
 
 // Hides the cursor and reports relative motion, for mouse look.
-pub fn capture_mouse(w: *mut Window, on: bool) {
+pub fn capture_mouse(w: *mut own Window, on: bool) {
     #unsafe sdl_set_relative_mouse_mode(if on then 1 else 0)
 }
 
 // The cursor position in window coordinates.
-pub fn mouse_position(w: *Window) -> struct { x: int, y: int } {
+pub fn mouse_position(w: *own Window) -> struct { x: int, y: int } {
     let mut x: i32 = 0
     let mut y: i32 = 0
     #unsafe sdl_get_mouse_state(&mut x, &mut y)
@@ -299,16 +299,16 @@ pub fn mouse_position(w: *Window) -> struct { x: int, y: int } {
 }
 
 // Does the window have keyboard focus now.
-pub fn focused(w: *Window) -> bool {
+pub fn focused(w: *own Window) -> bool {
     return ((#unsafe sdl_get_window_flags(w.win)) & 0x200) != 0
 }
 
 // Sets the window title.
 // cost: a NUL-terminated copy of title, in the current arena
-pub fn set_title(w: *Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }
+pub fn set_title(w: *own Window, title: Str) { #unsafe sdl_set_window_title(w.win, cstr(title)) }
 
 // Shows a frame: w x h RGB pixels, rows top to bottom, stretched to the window.
-pub fn present(w: *mut Window, rgb: *[u8]) {
+pub fn present(w: *mut own Window, rgb: *[u8]) {
     let null: *u8 = #cast(*u8, 0)
     #unsafe sdl_update_texture(w.tex, null, rgb.ptr(), #cast(i32, w.w * 3))
     #unsafe sdl_render_clear(w.ren)

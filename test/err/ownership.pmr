@@ -1,9 +1,9 @@
 own struct File { fd: int }
-own struct Pool { conns: Array(File), hits: int }
+own struct Pool { conns: Array(own File), hits: int }
 
-fn open() -> File { return File(fd = 1) }
-fn close(own f: File) { #unsafe forget(own f) }
-fn read(f: *File) -> int { return f.fd }
+fn open() -> own File { return File(fd = 1) }
+fn close(own f: own File) { #unsafe forget(own f) }
+fn read(f: *own File) -> int { return f.fd }
 
 fn leak() {
     let own f = open()
@@ -42,19 +42,19 @@ fn overwrite() {
     close(own f)
 }
 
-fn partial(own p: Pool) {
+fn partial(own p: own Pool) {
     for c in free(own p.conns) { close(own c) }
     let n = read(&p)   // error: use of consumed path p
 }
 
-fn strand(own fs: Array(File)) {
+fn strand(own fs: Array(own File)) {
     for f in free(own fs) {
         close(own f)
         break   // error: break would leave the remaining own values unconsumed
     }
 }
 
-fn through_ptr(p: *mut Pool) {
+fn through_ptr(p: *mut own Pool) {
     let own c = pop(&mut p.conns) orelse { return }
     close(own c)
     let own x = own p.conns   // error: cannot consume through *mut

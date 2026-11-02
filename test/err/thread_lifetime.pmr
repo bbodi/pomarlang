@@ -9,23 +9,23 @@ fn forgotten() {
     let own t = thread::spawn(work, 1)   // error: t not consumed
 }
 
-fn escapes() -> thread::Thread(Nothing) {
+fn escapes() -> own thread::Thread(Nothing) {
     let mut n = 0
     let mut acc = Acc(total = &mut n)
     let own t = thread::spawn(add, &mut acc)
     return t   // error: this points into a local variable
 }
 
-fn stored(ts: *mut Array(thread::Thread(Nothing))) {
+fn stored(ts: *mut Array(own thread::Thread(Nothing))) {
     let mut n = 0
     let mut acc = Acc(total = &mut n)
     push(mut ts, own thread::spawn(add, &mut acc))   // error: this points into a local variable
 }
 
 fn main() {
-    let own outer = Array(thread::Thread(int)).with_cap(2)
+    let own outer = Array(own thread::Thread(int)).with_cap(2)
     arena {
-        let own inner = Array(thread::Thread(int)).with_cap(2)
+        let own inner = Array(own thread::Thread(int)).with_cap(2)
         push(&mut inner, own thread::spawn(work, 2))
         set outer = inner   // error: cannot leave it
     }

@@ -1,10 +1,10 @@
 // continue inside pool::free is fine: the loop still visits every element.
 import "std/pool"
 own struct Conn { id: int }
-fn close(own c: Conn) { #unsafe forget(own c) }
+fn close(own c: own Conn) { #unsafe forget(own c) }
 
 fn main() {
-    let own p = pool::make[Conn](4)
+    let own p = pool::make[own Conn](4)
     let a = (&mut p).insert(Conn(id = 1))
     let b = (&mut p).insert(Conn(id = 2))
     let c = (&mut p).insert(Conn(id = 3))

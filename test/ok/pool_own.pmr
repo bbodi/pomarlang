@@ -6,14 +6,14 @@ own struct Conn { id: int }
 #unsafe let mut closed     = 0
 #unsafe let mut closed_sum = 0
 
-fn close(own c: Conn) {
+fn close(own c: own Conn) {
     #unsafe set closed += 1
     #unsafe set closed_sum += c.id
     #unsafe forget(own c)
 }
 
 fn main() {
-    let own conns: pool::Pool(Conn) = pool::make(5)
+    let own conns: pool::Pool(own Conn) = pool::make(5)
     let a = pool::insert(&mut conns, Conn(id = 1))
     let b = pool::insert(&mut conns, Conn(id = 2))
     let c = pool::insert(&mut conns, Conn(id = 3))

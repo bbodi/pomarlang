@@ -1,0 +1,30 @@
+// An own struct, union or error is written `own T` wherever a type is written, and only such a type is.
+own struct File { fd: int }
+struct Box[T] { x: T }
+error Broken { code: int }
+
+own struct Pool { log: File, fs: Array(File) }              // error: File is own, write own File
+fn close(own f: File) { #unsafe forget(own f) }             // error: File is own, write own File
+fn open(n: int) -> File or Broken { return File(fd = n) }   // error: File is own, write own File
+fn count(fs: *Array(File)) -> int { return len(fs) }        // error: File is own, write own File
+fn peek(f: ?File) -> int { return 0 }                       // error: File is own, write own File
+
+fn plain(n: own int, s: own Str, b: own Box(int)) {}                // error: int is plain, write int
+// error: Str is plain, write Str
+// error: Box(int) is plain, write Box(int)
+fn holder(own a: own Array(own File), own b: own Box(own File)) {   // error: Array(own File) is own by what it holds: write Array(own File)
+    // error: Box(own File) is own by what it holds: write Box(own File)
+    for x in free(own a) { close(own x) }
+    close(own b.x)
+}
+fn generic[T](own t: own T) -> int { return 0 }   // error: T is a type parameter and may be plain: write T
+
+fn main() {
+    let own f: File = File(fd = 1)           // error: File is own, write own File
+    let own m = Map(Str, File).with_cap(4)   // error: File is own, write own File
+    let own b = Box(File)(x = own f)         // error: File is own, write own File
+    generic(1)
+    close(own b.x)
+    let k: own int = 1                       // error: int is plain, write int
+    for key, v in free(own m) { close(own v) }
+}

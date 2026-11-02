@@ -30,7 +30,7 @@ import "std/strings"
 struct Reader { buf: Array(u8), start: int, end: int }
 
 // Reads more into the buffer; false at the end of input.
-fn fill(f: *mut os::File, r: *mut Reader) -> bool {
+fn fill(f: *mut own os::File, r: *mut Reader) -> bool {
     if r.start > 0 {   // move what is left to the front
         for i in 0..(r.end - r.start) { set r.buf[i] = r.buf[r.start + i] }
         set r.end -= r.start
@@ -58,7 +58,7 @@ fn header_end(r: *Reader) -> int {
 }
 
 // The next message's body, in the current arena; none at the end of input.
-fn read_message(f: *mut os::File, r: *mut Reader) -> ?Str {
+fn read_message(f: *mut own os::File, r: *mut Reader) -> ?Str {
     let mut he = header_end(r)
     while he < 0 {
         if not fill(mut f, mut r) then return none
@@ -85,7 +85,7 @@ fn read_message(f: *mut os::File, r: *mut Reader) -> ?Str {
     return some(Str.from_bytes(body))
 }
 
-fn send(f: *mut os::File, msgs: *[Str]) {
+fn send(f: *mut own os::File, msgs: *[Str]) {
     for m in msgs {
         let head = fmt("Content-Length: ", m.len(), "\r\n\r\n")
         os::write(mut f, head) orelse { os::exit(1) }

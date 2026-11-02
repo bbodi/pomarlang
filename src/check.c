@@ -549,9 +549,31 @@ static TypeId fnptr_intern(u32 np, const TypeId *pt, const u8 *own, TypeId ret) 
 	return t;
 }
 
+/* A type declared own struct, union or error is written `own T` wherever a type is written, and only
+   such a type is: a container is own by what it holds, a type parameter may turn out plain. The
+   prefix is checked here, in type position only: a constructor File(fd = 1) is a value, own there
+   is the hand-over mark. */
+static void check_own_prefix(u32 n, TypeId t) {
+	int wrote = (NF(n) & F_OWN) != 0;
+	if (t == T_BAD_ID || t == NONE) return;
+	StrId first = extra.v[NB(n) + 1];
+	if (NA(n) == NONE) for (u32 k = 0; k < tenv.n; k++) if (tenv.names[k] == first) {
+		if (wrote) { error_at(NT(n), "%s is a type parameter and may be plain: write %s", str_of(first), str_of(first)); nodes.v[n].flags &= ~F_OWN; }
+		return;
+	}
+	Type *ty = &types.v[t];
+	if (ty->flags & TF_VARIANT) ty = &types.v[ty->a];
+	int need = (ty->flags & TF_DECLOWN) || ty->kind == TY_THREAD;
+	if (need == wrote) return;
+	nodes.v[n].flags ^= F_OWN;   /* reported once: a generic body is resolved per instance */
+	if (need) error_at(NT(n), "%s is own, write %s", type_str_bare(t), type_str(t));
+	else if (type_is_own(t)) error_at(NT(n), "%s is own by what it holds: write %s", type_str(t), type_str(t));
+	else error_at(NT(n), "%s is plain, write %s", type_str(t), type_str(t));
+}
+
 static TypeId resolve_type(u32 n) {
 	switch (NK(n)) {
-	case N_TY_NUM: return num_type_of_kw(NX(n));
+	case N_TY_NUM: if (NF(n) & F_OWN) error_at(NT(n), "%s is plain, write %s", type_str(num_type_of_kw(NX(n))), type_str(num_type_of_kw(NX(n)))); return num_type_of_kw(NX(n));
 	case N_TY_FIXED: {
 		i64 len = fixed_len(cur_mod, NB(n));
 		TypeId e = resolve_type(NA(n));
@@ -572,7 +594,7 @@ static TypeId resolve_type(u32 n) {
 		}
 		return type_result(ok, e);
 	}
-	case N_TY_NAME: return resolve_type_name(n, 1);
+	case N_TY_NAME: { TypeId t = resolve_type_name(n, 1); check_own_prefix(n, t); return t; }
 	case N_TY_ANY: return T_BAD_ID;   /* `...` and #any: the builtin checks that parameter itself */
 	case N_TY_ANON: {
 		TypeId t = type_new(TY_STRUCT, NONE);
@@ -904,7 +926,7 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 		if (sparams.v[s.pstart + i].own && (types.v[pt].kind == TY_PTR || types.v[pt].kind == TY_BLOCK))
 			error_at(sparams.v[s.pstart + i].tok, "%s cannot be own: a %s parameter only borrows", str_of(sparams.v[s.pstart + i].name), types.v[pt].kind == TY_PTR ? "pointer" : "#block");
 		if (type_is_own(pt) && !sparams.v[s.pstart + i].own && types.v[pt].kind != TY_PTR)
-			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
+			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str_bare(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
 	}
 	s.ret = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
 	vpush(sigs, s);
@@ -1208,7 +1230,7 @@ static void list_consumers(TypeId t, u32 tok) {
 	int hidden = 0;
 	if (!shown) shown = hidden = add_consumers(t, sees, 1, buf, &l, sizeof buf, &more);
 	free(sees);
-	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str(t)); return; }
+	if (!shown) { note_at(tok, "nothing takes %s as own: end it with #unsafe forget(own x) where it is released", type_str_bare(t)); return; }
 	if (more) l += (size_t)snprintf(buf + l, sizeof buf - l, ", and %d more", more);
 	note_at(tok, "%s is consumed by: %s%s", type_str(t), buf, hidden ? ", in a module not imported here" : "");
 }
@@ -4258,7 +4280,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			if (types.v[dt].kind != TY_PTR || !types.v[dt].b) { if (types.v[dt].kind != TY_BAD) error_at(NT(A[0]), "mem::copy writes to a *mut T, not %s", type_str(dt)); break; }
 			if (types.v[st].kind != TY_PTR) { if (types.v[st].kind != TY_BAD) error_at(NT(A[1]), "mem::copy reads from a *T, not %s", type_str(st)); break; }
 			if (types.v[dt].a != types.v[st].a) { error_at(NT(n), "mem::copy between %s and %s: both sides must point to the same type", type_str(dt), type_str(st)); break; }
-			if (type_is_own(types.v[dt].a)) error_at(NT(n), "mem::copy of own %s would duplicate them, move each with mem::move_out and mem::write", type_str(types.v[dt].a));
+			if (type_is_own(types.v[dt].a)) error_at(NT(n), "mem::copy of own %s would duplicate them, move each with mem::move_out and mem::write", type_str_bare(types.v[dt].a));
 			type_layout(types.v[dt].a, NT(n));
 		}
 		break;
@@ -5173,7 +5195,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		if (tt->kind == TY_STRUCT) type_layout(ty, NT(n));
 		if (tt->kind == TY_BAD) t = T_BAD_ID;
 		else if (tt->kind == TY_STRUCT && types.v[ty].count == 0) t = ty;
-		else { error_at(NT(n), "%s is a type; build a value with %s(...)", type_str(ty), type_str(ty)); t = T_BAD_ID; }
+		else { error_at(NT(n), "%s is a type; build a value with %s(...)", type_str(ty), type_str_bare(ty)); t = T_BAD_ID; }
 		t = set_type(n, t);
 		break;
 	}
@@ -5215,7 +5237,7 @@ static TypeId check_value(u32 n, TypeId exp, int mv) {
 		if (is_place(n)) {
 			if (mv == MV_MOVE) {
 				const char *nm = NK(n) == N_IDENT ? str_of(NA(n)) : "x";
-				error_at(NT(n), "%s is own, write own %s", type_str(t), nm);
+				error_at(NT(n), "%s is own, write own %s", type_str_bare(t), nm);
 			} else if (mv == MV_RET) {
 				int ex; u32 p = place_path(n, &ex);
 				if (p != NONE && ex) path_consume(p, NT(n));
@@ -5277,7 +5299,7 @@ static void check_let(u32 n) {
 	/* an own binding says so at the name, and is writable like an own parameter */
 	if (types.v[dt].kind != TY_BAD && types.v[dt].kind != TY_NEVER) {
 		const char *nm = str_of(TOKSTR(NT(n)));
-		if (type_is_own(dt) && !own) error_at(NT(n), "%s is own, write let own %s", type_str(dt), nm);
+		if (type_is_own(dt) && !own) error_at(NT(n), "%s is own, write let own %s", type_str_bare(dt), nm);
 		else if (own && !type_is_own(dt) && inst_ctx == NONE) error_at(NT(n), "%s is plain: write let %s or let mut %s", type_str(dt), nm, nm);
 	}
 	if (own) mut = 1;

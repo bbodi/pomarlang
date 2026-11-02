@@ -182,7 +182,7 @@ if let v = o then set n += v else e { set n = -1 }   // else follows, with the e
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
-fn open(p: Str) -> File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
+fn open(p: Str) -> own File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
 fn check(x: int) -> Nothing or IoError { ... return ok() }                   // ok() and err(e) spell it out
 
 let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
@@ -237,8 +237,11 @@ own `T`.
 `own struct`, `own union` and `own error` declare types that must be consumed
 exactly once on every path: passed with `own x`, returned, stored, or matched
 with `own`. `Result` is always own, so every result must be handled. A binding
-of an own value is written `let own f = open(p)`, and is writable.
-`Array(T)`, `Map(K, V)` and `Pool(T)` are own when their elements are. A leaf own value
+of an own value is written `let own f = open(p)`, and is writable. Wherever a type is
+written, an own one carries the word: `log: own File`, `fn close(own f: own File)`,
+`-> own File`, `*own File`; a container is own by what it holds, `Array(own File)`,
+`Map(Str, own File)`, `Pool(own Conn)`, and a bare type parameter `T` stays bare.
+`File` alone is the error `File is own, write own File`; `own int` is `int is plain, write int`. A leaf own value
 ends with `#unsafe forget(own x)` inside the function that releases it, right
 after the extern call that does the releasing.
 
@@ -304,7 +307,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 
 ## Threads and channels
 
-`std/thread` runs a named function of one parameter on a thread of its own. A `Thread(R)` is own:
+`std/thread` runs a named function of one parameter on a thread of its own. A `Thread(R)` is own, written `own Thread(R)`:
 it ends with `join`, which gives the function's result. Channels carry copies between threads. The
 full rules are in `doc/spec/threads.md`.
 
@@ -429,7 +432,7 @@ The builtins and `std/` follow one convention: a read-only parameter is never a 
 elements takes `*[T]`, one that writes elements takes `*mut [T]`, only `push pop clear resize insert_at remove_at` and
 the like take `*mut Array(T)`, and `cap` stays on `*Array(T)`. A `String` is passed by value where it is only read.
 `*Map(K, V)` stays, and so does `*Array(T)` in a generic function that must also work for own elements: a by-value
-`Array(File)` or `Map(Str, File)` would be consumed by the call, and a slice of own elements does not exist.
+`Array(own File)` or `Map(Str, own File)` would be consumed by the call, and a slice of own elements does not exist.
 
 ## Slices
 

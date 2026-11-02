@@ -222,23 +222,23 @@ fn append(dst: *mut Array(u8), src: *[u8]) {
 // ---- Streams
 
 // A connection, plain or TLS.
-own union Stream { Plain: net::Conn, Secure: tls::Conn }
+own union Stream { Plain: own net::Conn, Secure: own tls::Conn }
 
-fn s_read(c: *mut Stream, buf: *mut [u8]) -> int or HttpError {
+fn s_read(c: *mut own Stream, buf: *mut [u8]) -> int or HttpError {
     if mut c as Stream.{
         Plain  { return net::read(&mut c.value, mut buf) orelse e { return e } }
         Secure { return tls::read(&mut c.value, mut buf) orelse e { return e } }
     }
 }
 
-fn s_write(c: *mut Stream, data: *[u8]) -> Nothing or HttpError {
+fn s_write(c: *mut own Stream, data: *[u8]) -> Nothing or HttpError {
     if mut c as Stream.{
         Plain  { return net::write(&mut c.value, data) orelse e { return e } }
         Secure { return tls::write(&mut c.value, data) orelse e { return e } }
     }
 }
 
-fn s_close(own c: Stream) {
+fn s_close(own c: own Stream) {
     if own c as Stream.{
         Plain  { net::close(own c.value) }
         Secure { tls::close(own c.value) }
@@ -246,7 +246,7 @@ fn s_close(own c: Stream) {
 }
 
 // a stream on c: TLS when id is given, its handshake done here
-fn s_open(own c: net::Conn, id: ?tls::Identity) -> Stream or HttpError {
+fn s_open(own c: own net::Conn, id: ?tls::Identity) -> own Stream or HttpError {
     net::set_timeout(&mut c, IDLE_TIMEOUT)
     if let i = id {
         let own t = tls::server(own c, i) orelse e { return e }
@@ -263,7 +263,7 @@ struct Reader { data: Array(u8), at: int, end: int }
 fn reader() -> Reader { return Reader(data = Array(u8).with_len(HEAD_MAX), at = 0, end = 0) }
 
 // Reads more after what r holds, moving that to the front first; 0 at the end of the stream.
-fn fill(c: *mut Stream, r: *mut Reader) -> int or HttpError {
+fn fill(c: *mut own Stream, r: *mut Reader) -> int or HttpError {
     if r.at > 0 {
         let n = r.end - r.at
         if n > 0 then #unsafe mem::copy(&mut r.data[0], r.data.at(r.at), n)
@@ -290,7 +290,7 @@ fn head_end(r: *Reader, from: int) -> int {
 }
 
 // The next head, copied into the current arena; none when the stream ends before one starts.
-fn read_head(c: *mut Stream, r: *mut Reader) -> ?Str or HttpError {
+fn read_head(c: *mut own Stream, r: *mut Reader) -> ?Str or HttpError {
     let mut seen = 0   // bytes after r.at already searched
     loop {
         // the empty lines a client may send between requests
@@ -314,7 +314,7 @@ fn read_head(c: *mut Stream, r: *mut Reader) -> ?Str or HttpError {
 }
 
 // One line, without its line end, copied into the current arena.
-fn read_line(c: *mut Stream, r: *mut Reader) -> Str or HttpError {
+fn read_line(c: *mut own Stream, r: *mut Reader) -> Str or HttpError {
     let mut seen = 0
     loop {
         for i in (r.at + seen)..r.end {
@@ -331,7 +331,7 @@ fn read_line(c: *mut Stream, r: *mut Reader) -> Str or HttpError {
 }
 
 // Exactly n bytes: what r holds first, then straight from the connection.
-fn read_exact(c: *mut Stream, r: *mut Reader, n: int) -> Array(u8) or HttpError {
+fn read_exact(c: *mut own Stream, r: *mut Reader, n: int) -> Array(u8) or HttpError {
     let mut out = Array(u8).with_len(n)
     let have = min(n, r.end - r.at)
     if have > 0 then #unsafe mem::copy(&mut out[0], r.data.at(r.at), have)
@@ -347,7 +347,7 @@ fn read_exact(c: *mut Stream, r: *mut Reader, n: int) -> Array(u8) or HttpError 
 }
 
 // Everything until the other side closes.
-fn read_rest(c: *mut Stream, r: *mut Reader) -> Array(u8) or HttpError {
+fn read_rest(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
     let mut out = Array(u8).with_cap(max(4096, r.end - r.at))
     append(&mut out, r.data.slice(r.at, r.end))
     set r.at = r.end
@@ -361,7 +361,7 @@ fn read_rest(c: *mut Stream, r: *mut Reader) -> Array(u8) or HttpError {
     return out
 }
 
-fn read_chunked(c: *mut Stream, r: *mut Reader) -> Array(u8) or HttpError {
+fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
     let mut out = Array(u8).with_cap(4096)
     loop {
         let line = read_line(mut c, mut r) orelse e { return e }
@@ -385,7 +385,7 @@ fn read_chunked(c: *mut Stream, r: *mut Reader) -> Array(u8) or HttpError {
 }
 
 // The body the headers announce; with neither length nor chunks, to_end reads until the close.
-fn read_body(c: *mut Stream, r: *mut Reader, hs: *[Header], to_end: bool) -> Array(u8) or HttpError {
+fn read_body(c: *mut own Stream, r: *mut Reader, hs: *[Header], to_end: bool) -> Array(u8) or HttpError {
     if let te = header(hs, "transfer-encoding") {
         if strings::contains(strings::to_lower(te), "chunked") then return read_chunked(mut c, mut r)
         if not to_end then return BadMessage(why = "unsupported transfer-encoding")
@@ -422,7 +422,7 @@ fn parse_head(head: Str) -> Head or BadMessage {
     return Head(first = strings::trim_suffix(lines[0], "\r"), headers = hs)
 }
 
-fn read_request(c: *mut Stream, r: *mut Reader) -> ?Request or HttpError {
+fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
     let got = read_head(mut c, mut r) orelse e { return e }
     let mut text = ""
     if let t = got {
@@ -455,7 +455,7 @@ fn read_request(c: *mut Stream, r: *mut Reader) -> ?Request or HttpError {
 
 fn no_body_status(s: int) -> bool { return (s == 204) or (s == 304) or ((s >= 100) and (s < 200)) }
 
-fn read_response(c: *mut Stream, r: *mut Reader, head_only: bool) -> Response or HttpError {
+fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Response or HttpError {
     loop {
         let got = read_head(mut c, mut r) orelse e { return e }
         let mut text = ""
@@ -493,7 +493,7 @@ fn ours(name: Str) -> bool {
 fn breaks_line(s: Str) -> bool { return strings::contains_byte(s, 13) or strings::contains_byte(s, 10) }
 
 // first, the headers, the lines in auto (each ending in CRLF), a blank line and body, in one write
-fn write_message(c: *mut Stream, first: Str, hs: *[Header], auto: Str, body: *[u8]) -> Nothing or HttpError {
+fn write_message(c: *mut own Stream, first: Str, hs: *[Header], auto: Str, body: *[u8]) -> Nothing or HttpError {
     let mut n = first.len() + auto.len() + body.len() + 4
     for h in hs { set n += h.name.len() + h.value.len() + 4 }
     let mut s = String.with_cap(n)
@@ -513,7 +513,7 @@ fn write_message(c: *mut Stream, first: Str, hs: *[Header], auto: Str, body: *[u
 }
 
 // true when it went out
-fn write_response(c: *mut Stream, resp: *Response, keep: bool, head_only: bool) -> bool {
+fn write_response(c: *mut own Stream, resp: *Response, keep: bool, head_only: bool) -> bool {
     let first = fmt("HTTP/1.1 ", resp.status, " ", status_text(resp.status))
     let mut auto = String.with_cap(64)
     let none_sent = no_body_status(resp.status)
@@ -527,7 +527,7 @@ fn write_response(c: *mut Stream, resp: *Response, keep: bool, head_only: bool) 
     }
 }
 
-fn bad_request(c: *mut Stream, e: HttpError) {
+fn bad_request(c: *mut own Stream, e: HttpError) {
     if e as HttpError.{
         BadMessage {
             let r = text(400, fmt("bad request: ", e.why, "\n"))
@@ -704,7 +704,7 @@ fn send_once(method: Str, u: *Url, headers: *[Header], body: *[u8]) -> Response 
     return resp
 }
 
-fn dial(u: *Url) -> Stream or HttpError {
+fn dial(u: *Url) -> own Stream or HttpError {
     let own c = net::dial(u.host, u.port) orelse e { return e }
     net::set_timeout(&mut c, CLIENT_TIMEOUT)
     if not u.secure then return Stream.Plain(own c)
@@ -725,12 +725,12 @@ fn has_header(hs: *[Header], name: Str) -> bool {
 
 // A request read by next, with the connection to answer it on.
 // Own: respond ends it.
-pub own struct Exchange { conn: Stream, pub req: Request }
+pub own struct Exchange { conn: own Stream, pub req: Request }
 
 // Waits for the next connection to l and reads its request, over TLS with tls given.
 // A broken request gets a 400 here and comes back as the error, as does a failed handshake; keep calling next.
 // cost: the request in the current arena
-pub fn next(l: *net::Listener, tls: ?tls::Identity = none) -> Exchange or HttpError {
+pub fn next(l: *own net::Listener, tls: ?tls::Identity = none) -> own Exchange or HttpError {
     let own raw = net::accept(l) orelse e { return e }
     let own c = s_open(own raw, tls) orelse e { return e }
     let mut r = reader()
@@ -746,7 +746,7 @@ pub fn next(l: *net::Listener, tls: ?tls::Identity = none) -> Exchange or HttpEr
 
 // Sends resp for x's request and closes the connection.
 // A client that left is not an error here: there is nobody to tell.
-pub fn respond(own x: Exchange, resp: Response) {
+pub fn respond(own x: own Exchange, resp: Response) {
     write_response(&mut x.conn, &resp, false, x.req.method == "HEAD")
     s_close(own x.conn)
 }
@@ -767,21 +767,21 @@ pub fn serve(
 // Answers every request on a listener of your own, such as one on port 0, as serve does.
 // Never returns.
 pub fn serve_on(
-    l: *net::Listener,
+    l: *own net::Listener,
     handler: *fn(*Request) -> Response,
     workers: int = 8,
     tls: ?tls::Identity = none,
 ) -> Never {
     let w = Worker(l = l, handler = handler, tls = tls)
     let n = clamp(workers, 1, 32)
-    let own ts = Array(thread::Thread(int)).with_cap(n)
+    let own ts = Array(own thread::Thread(int)).with_cap(n)
     for i in 1..n { push(&mut ts, own thread::spawn(work, w)) }
     work(w)
     for t in free(own ts) { thread::join(own t) }
     panic("http::serve_on: the workers stopped")
 }
 
-struct Worker { l: *net::Listener, handler: *fn(*Request) -> Response, tls: ?tls::Identity }
+struct Worker { l: *own net::Listener, handler: *fn(*Request) -> Response, tls: ?tls::Identity }
 
 fn work(w: Worker) -> int {
     loop {
@@ -806,7 +806,7 @@ fn serve_one(w: Worker) {
 }
 
 // reads one request and answers it; false when the connection should close
-fn serve_request(c: *mut Stream, r: *mut Reader, handler: *fn(*Request) -> Response) -> bool {
+fn serve_request(c: *mut own Stream, r: *mut Reader, handler: *fn(*Request) -> Response) -> bool {
     let got = read_request(mut c, mut r) orelse e {
         bad_request(mut c, e)
         return false

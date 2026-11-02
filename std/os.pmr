@@ -312,7 +312,7 @@ pub fn setenv(name: Str, value: Str) -> Nothing or FsError {
 
 // Opens a file to read, from its start.
 // NotFound when it is not there.
-pub fn open(path: Str) -> File or FsError {
+pub fn open(path: Str) -> own File or FsError {
     let h = fh_open(path, 0)
     if h < 0 then return err(fail("open", path))
     return ok(File(h = h, path = path))
@@ -322,17 +322,17 @@ pub fn open(path: Str) -> File or FsError {
 // h is a descriptor (linux, macos, windows, where it is the C library's) or a handle of the wasm host. The File
 // owns it from now on and close closes it; name is what its errors say for a path. std/process makes its pipes
 // with it.
-pub #unsafe fn from_handle(h: int, name: Str) -> File { return File(h = h, path = name) }
+pub #unsafe fn from_handle(h: int, name: Str) -> own File { return File(h = h, path = name) }
 
 // Makes a file to write, or empties the one there.
-pub fn create(path: Str) -> File or FsError {
+pub fn create(path: Str) -> own File or FsError {
     let h = fh_open(path, 1)
     if h < 0 then return err(WriteFailed(path = path))
     return ok(File(h = h, path = path))
 }
 
 // Opens a file to write at its end, making it when missing.
-pub fn open_append(path: Str) -> File or FsError {
+pub fn open_append(path: Str) -> own File or FsError {
     let h = fh_open(path, 2)
     if h < 0 then return err(WriteFailed(path = path))
     return ok(File(h = h, path = path))
@@ -340,7 +340,7 @@ pub fn open_append(path: Str) -> File or FsError {
 
 // Makes a file to write only when nothing is at path, a dangling link included: Exists then.
 // The check and the making are one step, so two programs racing for the path never both get it.
-pub fn create_new(path: Str) -> File or CreateError {
+pub fn create_new(path: Str) -> own File or CreateError {
     let h = fh_create_new(path)
     if h == -2 then return err(Exists(path = path))
     if h < 0 then return err(WriteFailed(path = path))
@@ -349,11 +349,11 @@ pub fn create_new(path: Str) -> File or CreateError {
 
 // The OS handle under f, for calls std/os lacks; f still owns it, so do not close it.
 // A file descriptor on linux and macos, a C runtime descriptor on windows, a host handle on wasm.
-pub fn handle(f: *File) -> int { return f.h }
+pub fn handle(f: *own File) -> int { return f.h }
 
 // Waits until what was written to f is on the disk, like fsync(2).
 // On wasm the bytes reach the host at close.
-pub fn sync(f: *mut File) -> Nothing or FsError {
+pub fn sync(f: *mut own File) -> Nothing or FsError {
     if not fh_sync(f.h) then return err(OpFailed(op = "sync", path = f.path))
     return ok()
 }
@@ -362,7 +362,7 @@ pub fn sync(f: *mut File) -> Nothing or FsError {
 // An empty buf gives 0 too. The count may be below len(buf) before the end. Nothing grows: buf is an Array,
 // a [N]u8 or a slice, written through &mut buf, and its length does not change; use buf.slice(0, n).
 // cost: no allocation
-pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
+pub fn read(f: *mut own File, buf: *mut [u8]) -> int or FsError {
     if buf.len() == 0 then return ok(0)
     let n = fh_read(f.h, &mut buf[0], buf.len())
     if n < 0 then return err(OpFailed(op = "read", path = f.path))
@@ -371,7 +371,7 @@ pub fn read(f: *mut File, buf: *mut [u8]) -> int or FsError {
 
 // The rest of the file from the current position.
 // cost: one Array in the current arena
-pub fn read_all(f: *mut File) -> Array(u8) or FsError {
+pub fn read_all(f: *mut own File) -> Array(u8) or FsError {
     // one byte beyond the bytes left, so the read that finds the end does not need to grow
     let left = (size(f) orelse 0) - (tell(f) orelse 0)
     let mut buf = Array(u8).with_len(if left > 0 then left + 1 else 8192)
@@ -392,7 +392,7 @@ pub fn read_all(f: *mut File) -> Array(u8) or FsError {
 
 // Writes all of data at the current position (at the end for a file from open_append).
 // data is bytes: a Str, a String, an Array(u8), a [N]u8 or a slice of bytes.
-pub fn write(f: *mut File, data: *[u8]) -> Nothing or FsError {
+pub fn write(f: *mut own File, data: *[u8]) -> Nothing or FsError {
     let mut done = 0
     while done < data.len() {
         let w = fh_write(f.h, #unsafe mem::at(data.ptr(), done), data.len() - done)
@@ -405,7 +405,7 @@ pub fn write(f: *mut File, data: *[u8]) -> Nothing or FsError {
 // Moves the position by offset from the start, the current position or the end, and gives the new one.
 // The result counts from the start. A negative one gives OpFailed. Seeking past the end is fine: a write there
 // leaves a hole of zeros.
-pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
+pub fn seek(f: *mut own File, offset: int, from: Whence) -> int or FsError {
     let mut w = 0
     if from as Whence.{
         Start   { set w = 0 }
@@ -419,7 +419,7 @@ pub fn seek(f: *mut File, offset: int, from: Whence) -> int or FsError {
 
 // The position, in bytes from the start.
 // OpFailed when the file cannot tell (a pipe).
-pub fn tell(f: *File) -> int or FsError {
+pub fn tell(f: *own File) -> int or FsError {
     let at = fh_seek(f.h, 0, 1)
     if at < 0 then return OpFailed(op = "tell", path = f.path)
     return at
@@ -427,7 +427,7 @@ pub fn tell(f: *File) -> int or FsError {
 
 // The file's size in bytes; the position stays.
 // OpFailed when the file cannot tell (a pipe).
-pub fn size(f: *File) -> int or FsError {
+pub fn size(f: *own File) -> int or FsError {
     let at = fh_seek(f.h, 0, 1)
     if at < 0 then return OpFailed(op = "size", path = f.path)
     let end = fh_seek(f.h, 0, 2)
@@ -439,7 +439,7 @@ pub fn size(f: *File) -> int or FsError {
 // Closes the file and ends it; false when the OS reported a problem.
 // A problem is data not written, for a file made with create or open_append. The file is closed either way.
 // A bool, not a Result: every reader of a file closes it, and a failure there has nothing to tell them.
-pub fn close(own f: File) -> bool {
+pub fn close(own f: own File) -> bool {
     let closed = fh_close(f.h)
     #unsafe forget(own f)
     return closed
@@ -449,7 +449,7 @@ pub fn close(own f: File) -> bool {
 // A read error ends it like the end of the file. A line is valid inside the block only, copy it to keep it.
 //     for line in os::lines(&mut f) { println(line) }
 // cost: a 64 KiB buffer in the current arena, doubled for a longer line
-pub fn lines(f: *mut File, body: #block(line: Str)) {
+pub fn lines(f: *mut own File, body: #block(line: Str)) {
     let mut buf = Array(u8).with_len(65536)
     let mut start = 0   // the unread bytes are buf[start..end]
     let mut end = 0

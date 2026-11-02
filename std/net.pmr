@@ -71,7 +71,7 @@ fn addr_of(host: Str, port: int) -> Str {
 fn no_sockets(op: Str) -> NetFailed { return NetFailed(op = op, reason = "no sockets under wasm") }
 
 // A connection to host at port.
-pub fn dial(host: Str, port: int) -> Conn or NetError {
+pub fn dial(host: Str, port: int) -> own Conn or NetError {
     let addr = addr_of(host, port)
     if not SOCKETS then return ConnectFailed(addr = addr, reason = "no sockets under wasm")
     let h = cstr(host)
@@ -81,7 +81,7 @@ pub fn dial(host: Str, port: int) -> Conn or NetError {
 }
 
 // A socket listening on host at port; port 0 lets the OS pick a free one (see port).
-pub fn listen(host: Str, port: int) -> Listener or NetError {
+pub fn listen(host: Str, port: int) -> own Listener or NetError {
     let addr = addr_of(host, port)
     if not SOCKETS then return ListenFailed(addr = addr, reason = "no sockets under wasm")
     let h = cstr(host)
@@ -91,14 +91,14 @@ pub fn listen(host: Str, port: int) -> Listener or NetError {
 }
 
 // The port l listens on.
-pub fn port(l: *Listener) -> int {
+pub fn port(l: *own Listener) -> int {
     if not SOCKETS then return 0
     return #unsafe c_local_port(l.h)
 }
 
 // The next connection to l, waiting for one.
 // Threads may accept on the same l at once.
-pub fn accept(l: *Listener) -> Conn or NetError {
+pub fn accept(l: *own Listener) -> own Conn or NetError {
     if not SOCKETS then return no_sockets("accept")
     let mut peer = Array(u8).with_len(80)
     let s = #unsafe c_accept(l.h, &mut peer[0], peer.len())
@@ -109,7 +109,7 @@ pub fn accept(l: *Listener) -> Conn or NetError {
 // Reads what has arrived into buf, waiting for at least one byte, and gives the count.
 // 0 once the other side has closed or shut down its writing, or when buf is empty.
 // cost: no allocation
-pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or NetError {
+pub fn read(c: *mut own Conn, buf: *mut [u8]) -> int or NetError {
     if not SOCKETS then return no_sockets("read")
     if buf.len() == 0 then return 0
     let n = #unsafe c_read(c.h, &mut buf[0], buf.len())
@@ -120,7 +120,7 @@ pub fn read(c: *mut Conn, buf: *mut [u8]) -> int or NetError {
 
 // Everything up to the end of the stream, in a new Array.
 // cost: the Array in the current arena, starting at 4 KiB and doubled as it fills
-pub fn read_all(c: *mut Conn) -> Array(u8) or NetError {
+pub fn read_all(c: *mut own Conn) -> Array(u8) or NetError {
     let mut out = Array(u8).with_len(4096)
     let mut n = 0
     loop {
@@ -139,7 +139,7 @@ pub fn read_all(c: *mut Conn) -> Array(u8) or NetError {
 }
 
 // Sends all of data, waiting while the network is busy.
-pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or NetError {
+pub fn write(c: *mut own Conn, data: *[u8]) -> Nothing or NetError {
     if not SOCKETS then return no_sockets("write")
     if data.len() == 0 then return ok()
     let r = #unsafe c_write(c.h, data.ptr(), data.len())
@@ -149,7 +149,7 @@ pub fn write(c: *mut Conn, data: *[u8]) -> Nothing or NetError {
 }
 
 // A read or write that waits longer than seconds gives TimedOut; 0 waits forever, the default.
-pub fn set_timeout(c: *mut Conn, seconds: f64) {
+pub fn set_timeout(c: *mut own Conn, seconds: f64) {
     if not SOCKETS then return
     let ms = int(seconds * 1000.0)
     #unsafe c_timeout(c.h, if (ms == 0) and (seconds > 0.0) then 1 else ms)
@@ -157,21 +157,21 @@ pub fn set_timeout(c: *mut Conn, seconds: f64) {
 
 // The OS socket under c, for C that drives it itself (std/tls).
 // c still owns it: close c, not the socket.
-pub #unsafe fn handle(c: *Conn) -> int { return c.h }
+pub #unsafe fn handle(c: *own Conn) -> int { return c.h }
 
 // Done writing: the other side reads the end of the stream, and this side can still read.
-pub fn shutdown_write(c: *mut Conn) {
+pub fn shutdown_write(c: *mut own Conn) {
     if SOCKETS then #unsafe c_shutdown_write(c.h)
 }
 
 // Closes the connection and ends c.
-pub fn close(own c: Conn) {
+pub fn close(own c: own Conn) {
     if SOCKETS then #unsafe c_close(c.h)
     #unsafe forget(own c)
 }
 
 // Closes the listening socket and ends l.
-pub fn close_listener(own l: Listener) {
+pub fn close_listener(own l: own Listener) {
     if SOCKETS then #unsafe c_close(l.h)
     #unsafe forget(own l)
 }

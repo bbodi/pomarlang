@@ -24,7 +24,7 @@ fn main() {
     let rows = thread::Channel(Row).make(36, bytes = 36 * 96)
     for y in 0..36 { jobs.send(y) }
     jobs.close()
-    let own ts = Array(thread::Thread(int)).with_cap(8)
+    let own ts = Array(own thread::Thread(int)).with_cap(8)
     for i in 0..8 { push(&mut ts, own thread::spawn(worker, Work(jobs = jobs, rows = rows))) }
     for k in 0..36 { let r = rows.recv() orelse panic("short") ... }
     for t in free(own ts) { thread::join(own t) }
@@ -33,7 +33,7 @@ fn main() {
 
 ## 1. Spawn and join
 
-`thread::spawn(f, arg)` runs `f(arg)` on a new thread and gives a `Thread(R)`, where `R` is what
+`thread::spawn(f, arg)` runs `f(arg)` on a new thread and gives an `own Thread(R)`, where `R` is what
 `f` returns. `f` is a `*fn` with one parameter (functions chapter, section 9): a function's name,
 or any value of such a type, a local or a field. So it is a plain function: not an `extern`, not
 inline (no `#block` parameter), not generic, not `#unsafe`. `arg` is checked as the argument of a
@@ -60,7 +60,7 @@ caller through pointers in it. That memory outlives the thread by two rules that
   a pointer or pushed into a container: it is joined in the function that spawned it.
 
 To hand several threads pointers, put the shared state in arena memory (`Array(T).with_len(n)`,
-then `&mut a[i]`) rather than in locals, so the threads can sit in an `Array(Thread(R))`.
+then `&mut a[i]`) rather than in locals, so the threads can sit in an `Array(own Thread(R))`.
 
 A by-value parameter is read-only through every depth (mutation chapter, section 2), so a thread
 that writes through its argument declares it `own` and is spawned with `own`:
@@ -152,7 +152,7 @@ runs the same on both targets: `examples/23_mandelbrot_threads.pmr` is one.
 | `this points into a local variable, which ends with the function`       | 2 |
 | `the thread's result points into the thread's own arena, which ends at join` (runtime) | 3 |
 | `value from a thread's arena stored outside it: the arena ends with the thread` (debug) | 3 |
-| `Channel(File) cannot carry own values: a message is copied`            | 4 |
+| `Channel(own File) cannot carry own values: a message is copied`        | 4 |
 | `Channel(Msg) holds memory: give the channel room for what its messages hold, make(cap, bytes = n)` | 4 |
 | `the message needs 30 bytes, the channel has room for 16: make it with more bytes` (runtime) | 4 |
 | `the message points into the sender's arena, which can end before it is received` (runtime) | 4 |

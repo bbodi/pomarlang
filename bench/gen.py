@@ -23,7 +23,7 @@ error Negative
 pub error MathError = DivZero | Negative
 pub own struct Handle { pub id: int }
 
-pub fn close(own h: Handle) -> int {
+pub fn close(own h: own Handle) -> int {
     let id = h.id
     #unsafe forget(own h)
     return id

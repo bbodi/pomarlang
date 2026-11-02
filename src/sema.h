@@ -75,6 +75,7 @@ TypeId type_new(int kind, StrId name);
 void type_layout(TypeId t, u32 tok);
 extern int type_cycle;   /* a type contains itself by value: a walk over its fields would not end */
 const char *type_str(TypeId t);
+const char *type_str_bare(TypeId t);   /* no own prefix on the outermost name */
 int type_is_int(TypeId t);
 int type_is_float(TypeId t);
 int type_is_num(TypeId t);

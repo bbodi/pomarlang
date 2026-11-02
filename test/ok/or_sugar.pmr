@@ -4,12 +4,12 @@ error Denied
 error IoError = NotFound | Denied
 own struct File { fd: int }
 
-fn open(path: Str) -> File or IoError {
+fn open(path: Str) -> own File or IoError {
     if path.len() == 0 then return err(NotFound(path = path))
     if path.eq("root") then return err(Denied)
     return ok(File(fd = 3))
 }
-fn close(own f: File) { #unsafe forget(own f) }
+fn close(own f: own File) { #unsafe forget(own f) }
 fn same(own r: Result(int, Denied)) -> int or Denied { return r }
 fn check(x: int) -> Nothing or Denied {
     if x < 0 then return err(Denied)

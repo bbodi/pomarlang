@@ -4,9 +4,9 @@ error NotFound { path: Str }
 error Denied
 error IoError = NotFound | Denied
 own struct File { fd: int }
-fn close(own f: File) { #unsafe forget(own f) }
+fn close(own f: own File) { #unsafe forget(own f) }
 
-fn open(path: Str, fail: int) -> File or IoError {
+fn open(path: Str, fail: int) -> own File or IoError {
     if fail == 1 then return NotFound(path = path)   // an error widens into the set and becomes err
     if fail == 2 then return Denied
     return File(fd = 3)                              // the value becomes ok

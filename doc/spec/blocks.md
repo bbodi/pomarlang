@@ -7,7 +7,7 @@ iterator objects, no closures, no function pointers.
 ## 1. `#block` parameters
 
 ```
-fn each_line(f: *File, body: #block(line: Str)) {
+fn each_line(f: *own File, body: #block(line: Str)) {
     loop {
         let l = read_line(f) orelse break
         body(l)
@@ -69,7 +69,7 @@ is `for mut p in &mut a`: `for mut p in a` is the error `for mut needs &mut a`,
 `for p in &mut a` is `write for mut p in &mut a`, and `for mut p in &a` is
 `&a is read-only: write &mut a`.
 
-`for x in arr` on an `Array(File)` is the error `elements are own, use
+`for x in arr` on an `Array(own File)` is the error `elements are own, use
 &arr, &mut arr, or free`.
 
 ## 3. The block sees its surroundings

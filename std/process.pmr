@@ -71,9 +71,9 @@ pub own struct Child {
     handle: int,    // the process handle under windows, 0 elsewhere
     done:   bool,   // reaped already by poll; status holds the result
     status: Status,
-    stdin:  ?os::File,
-    stdout: ?os::File,
-    stderr: ?os::File,
+    stdin:  ?own os::File,
+    stdout: ?own os::File,
+    stderr: ?own os::File,
 }
 
 // What start gives: pid, handle and the parent's end of each pipe, -1 where there is none.
@@ -115,7 +115,7 @@ fn add(a: *mut Array(Str), s: Str) {
 
 // Starts the program.
 // The pipes it asked for are open in the Child: take them before wait.
-pub fn spawn(c: *Cmd) -> Child or SpawnError {
+pub fn spawn(c: *Cmd) -> own Child or SpawnError {
     let s = start(c) orelse e { return err(e) }
     return Child(
         pid    = s.pid,
@@ -128,7 +128,7 @@ pub fn spawn(c: *Cmd) -> Child or SpawnError {
     )
 }
 
-fn pipe_file(fd: int, which: Str, program: Str) -> ?os::File {
+fn pipe_file(fd: int, which: Str, program: Str) -> ?own os::File {
     if fd < 0 then return none
     return some(#unsafe os::from_handle(fd, fmt(which, " of ", program)))
 }
@@ -136,37 +136,37 @@ fn pipe_file(fd: int, which: Str, program: Str) -> ?os::File {
 // The pipe to the child's standard input.
 // Close it to end the child's input.
 // panics: stdin was not Stdio.Pipe, or was taken already
-pub fn take_stdin(c: *mut Child) -> os::File {
+pub fn take_stdin(c: *mut own Child) -> own os::File {
     let own f = take(&mut c.stdin) orelse { panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
 // The pipe from the child's standard output.
 // panics: stdout was not Stdio.Pipe, or was taken already
-pub fn take_stdout(c: *mut Child) -> os::File {
+pub fn take_stdout(c: *mut own Child) -> own os::File {
     let own f = take(&mut c.stdout) orelse { panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
 // The pipe from the child's standard error.
 // panics: stderr was not Stdio.Pipe, or was taken already
-pub fn take_stderr(c: *mut Child) -> os::File {
+pub fn take_stderr(c: *mut own Child) -> own os::File {
     let own f = take(&mut c.stderr) orelse { panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
 // The child's process id.
-pub fn pid(c: *Child) -> int { return c.pid }
+pub fn pid(c: *own Child) -> int { return c.pid }
 
 // Ends the child at once: SIGKILL, TerminateProcess.
 // Nothing happens when it has ended already. wait for it after.
-pub fn kill(c: *mut Child) {
+pub fn kill(c: *mut own Child) {
     if not c.done then terminate(c.pid, c.handle)
 }
 
 // The child's Status when it has ended, none while it runs.
 // Never waits.
-pub fn poll(c: *mut Child) -> ?Status {
+pub fn poll(c: *mut own Child) -> ?Status {
     if c.done then return some(c.status)
     if let s = reap(c.pid, c.handle, false) {
         set c.done = true
@@ -178,7 +178,7 @@ pub fn poll(c: *mut Child) -> ?Status {
 
 // Waits for the child to end, closes the pipes still in it, and gives its Status.
 // panics: the OS lost the child
-pub fn wait(own c: Child) -> Status {
+pub fn wait(own c: own Child) -> Status {
     // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
     if let f = take(&mut c.stdin) { os::close(own f) }
     if let f = take(&mut c.stdout) { os::close(own f) }
@@ -217,7 +217,7 @@ pub fn output(c: *Cmd) -> Output or SpawnError {
 }
 
 // everything in the pipe up to its end; a read error ends it as the end does
-fn drain(own f: os::File) -> Array(u8) {
+fn drain(own f: own os::File) -> Array(u8) {
     let r = os::read_all(&mut f) orelse Array(u8).with_len(0)
     os::close(own f)
     return r

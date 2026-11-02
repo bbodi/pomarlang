@@ -7,17 +7,17 @@ error AppError = IoError | BadLine
 
 own struct File { fd: int }
 
-fn open(path: Str) -> File or IoError {
+fn open(path: Str) -> own File or IoError {
     if path.eq("secret") then return err(Permission)
     if path.len() == 0 then return err(NotFound(path = path))
     return ok(File(fd = path.len()))
 }
 
-fn close(own f: File) {
+fn close(own f: own File) {
     #unsafe forget(own f)
 }
 
-fn parse(f: *File) -> int or BadLine {
+fn parse(f: *own File) -> int or BadLine {
     if f.fd > 5 then return err(BadLine(line = f.fd))
     return ok(f.fd * 10)
 }

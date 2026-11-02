@@ -344,7 +344,7 @@ static int type_args_then_call_at(u32 lp) {
 		int k = K(q);
 		if (start) {
 			start = 0;
-			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK ||
+			int tyk = is_numeric_kw(k) || k == T_TIDENT || k == T_STAR || k == T_QUESTION || k == T_LBRACK || k == T_OWN ||
 				(k == T_IDENT && K(q + 1) == T_COLONCOLON);
 			if (!tyk) return 0;
 		}
@@ -435,6 +435,7 @@ static u32 f_type(void) {
 static u32 f_fn_params(void);
 static u32 f_type_one(void) {
 	u32 m = beg();
+	if (at(T_OWN)) { put(eat()); put(sp()); }
 	if (at(T_DOTDOT) && K(P + 1) == T_DOT) { put(eat()); put(eat()); return endc(m); }
 	if (at(T_DIRECTIVE) && !strcmp(dname(), "#any")) { put(eat()); return endc(m); }
 	if (is_numeric_kw(K(P))) { put(eat()); return endc(m); }

@@ -40,12 +40,12 @@ an `AppError`. Narrowing never happens by itself: that is a match (section
 
 `Result(T, E)` is an intrinsic, always own. `T or E` is the short form: both
 spellings are the same type, the way `?T` is `Maybe(T)`. `or` binds looser
-than `*` and `?`, so `?File or IoError` is `Result(?File, IoError)`. The right
+than `*` and `?`, so `?own File or IoError` is `Result(?own File, IoError)`. The right
 side is one error or one error set; `A or B or C` is an error, because the
 set should be named: `error E = B | C`.
 
 ```
-fn open(path: Str) -> File or IoError
+fn open(path: Str) -> own File or IoError
 fn check(x: int) -> Nothing or Denied
 ```
 
@@ -54,7 +54,7 @@ so there is nothing to confuse: an error, or a set, that widens to `E`
 becomes the `err` case, and a value of `T` becomes `ok`.
 
 ```
-fn open(path: Str) -> File or IoError {
+fn open(path: Str) -> own File or IoError {
     let fd = sys_open(path)
     if fd < 0 then return NotFound(path = path)   // err, widened to IoError
     return File(fd = fd)                           // ok

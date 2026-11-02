@@ -25,12 +25,12 @@ fn fill(s: *mut Slot) {
     thread::atomic_add(mut s.counter, s.out.len())
 }
 
-fn stamp(own t: Ticket) -> Ticket {
+fn stamp(own t: own Ticket) -> own Ticket {
     let id = t.id
     #unsafe forget(own t)
     return Ticket(id = id + 1000)
 }
-fn close(own t: Ticket) -> int {
+fn close(own t: own Ticket) -> int {
     let id = t.id
     #unsafe forget(own t)
     return id
@@ -45,7 +45,7 @@ fn main() {
     let r = thread::join(own thread::spawn(report, 6))
     println(r.name, ": ", r.squares.len(), " squares, last ", r.squares[5], ", ", r.tag)
 
-    let own threads = Array(thread::Thread(Report)).with_cap(4)
+    let own threads = Array(own thread::Thread(Report)).with_cap(4)
     for i in 1..5 { push(&mut threads, own thread::spawn(report, i)) }
     for th in free(own threads) {
         let rep = thread::join(own th)
@@ -58,7 +58,7 @@ fn main() {
     let mut counter = Array(int).with_len(1)
     let mut slots = Array(Slot).with_cap(3)
     for i in 0..3 { push(&mut slots, Slot(out = &mut outs[i], counter = &mut counter[0])) }
-    let own fills = Array(thread::Thread(Nothing)).with_cap(3)
+    let own fills = Array(own thread::Thread(Nothing)).with_cap(3)
     for i in 0..3 { push(&mut fills, own thread::spawn(fill, &mut slots[i])) }
     for f in free(own fills) { thread::join(own f) }
     for o in outs { println("filled ", o.len(), ": ", o[o.len() - 1]) }

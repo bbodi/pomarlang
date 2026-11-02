@@ -3,14 +3,14 @@ import "std/strings"
 import "std/tui"
 import "std/utf8"
 
-fn screen(t: *tui::Terminal) {
+fn screen(t: *own tui::Terminal) {
     println("+------------+")
     println(tui::dump(t))
     println("+------------+")
 }
 
 // where the last show put the cursor: row;column, 1-based
-fn cursor_of(t: *tui::Terminal) -> Str {
+fn cursor_of(t: *own tui::Terminal) -> Str {
     let out = tui::output(t)
     let mut k = strings::find_last(out, "\x1b[") orelse -1
     if k >= 0 {
@@ -86,7 +86,7 @@ fn draw(f: *mut tui::Frame, a: *mut App) {
     tui::input(mut f, rows[1], &mut a.other, hint = "other")
 }
 
-fn run(t: *mut tui::Terminal, a: *mut App, keys: Str) {
+fn run(t: *mut own tui::Terminal, a: *mut App, keys: Str) {
     if keys.len() == 0 {
         let mut f = tui::frame(mut t)
         draw(&mut f, mut a)
@@ -285,7 +285,7 @@ fn add_line(a: *mut App, n: int) {
     }
 }
 
-fn log_run(t: *mut tui::Terminal, a: *mut App, keys: Str) {
+fn log_run(t: *mut own tui::Terminal, a: *mut App, keys: Str) {
     if keys.len() == 0 {
         let mut f = tui::frame(mut t)
         log_draw(&mut f, mut a)

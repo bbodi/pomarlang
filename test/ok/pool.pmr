@@ -3,7 +3,7 @@ import "std/pool"
 
 struct Ship { name: Str, hp: int }
 own struct Conn { id: int }
-fn close(own c: Conn) { #unsafe forget(own c) }
+fn close(own c: own Conn) { #unsafe forget(own c) }
 
 fn damage(fleet: *mut pool::Pool(Ship), h: pool::Handle(Ship), by: int) {
     set fleet[h].hp -= by
@@ -29,7 +29,7 @@ fn main() {
     pool::clear(&mut fleet)
     println("after clear ", fleet.len(), " has c ", fleet.has(c))
 
-    let own conns: pool::Pool(Conn) = pool::make(3)
+    let own conns: pool::Pool(own Conn) = pool::make(3)
     let x = pool::insert(&mut conns, Conn(id = 1))
     pool::insert(&mut conns, Conn(id = 2))
     let own first = pool::remove(&mut conns, x)

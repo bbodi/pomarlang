@@ -4,7 +4,7 @@ error Empty
 error LookupError = NotFound | Empty
 
 own struct File { fd: int }
-fn close(own f: File) { #unsafe forget(own f) }
+fn close(own f: own File) { #unsafe forget(own f) }
 
 struct Settings {
     width:  ?int,
@@ -17,7 +17,7 @@ struct Settings {
 own struct Lookup {
     key:   Str,
     found: Result(int, LookupError),
-    file:  Maybe(File),
+    file:  Maybe(own File),
 }
 
 fn same_type(a: ?int) -> Maybe(int) { return a }
@@ -49,7 +49,7 @@ fn find(key: Str) -> Result(int, LookupError) {
     return err(NotFound(key = key))
 }
 
-fn report(own l: Lookup) {
+fn report(own l: own Lookup) {
     if let v = own l.found {
         println(l.key, ": found ", v)
     } else e {

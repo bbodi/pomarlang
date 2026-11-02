@@ -6,14 +6,14 @@ struct Msg { text: Str }
 struct Ptr { p: *int }
 
 fn main() {
-    let a = thread::Channel(File).make(4)   // error: Channel(File) cannot carry own values
-    let b = thread::Channel(Msg).make(4)    // error: Channel(Msg) holds memory: give the channel room
+    let a = thread::Channel(own File).make(4)   // error: Channel(own File) cannot carry own values
+    let b = thread::Channel(Msg).make(4)        // error: Channel(Msg) holds memory: give the channel room
     let c = thread::Channel(Msg).make(4, bytes = 256)
     let d = thread::Channel(Ptr).make(4)
     let x = 5
-    d.send(Ptr(p = &x))                     // error: this points into a local variable
-    c.each({ m => println(m.text) })        // error: each hands out each element
+    d.send(Ptr(p = &x))                         // error: this points into a local variable
+    c.each({ m => println(m.text) })            // error: each hands out each element
     let e = thread::Channel(int).make(2)
-    for mut v in &mut e {}                  // error: for mut cannot write into Channel(int)
-    for i, v in e {}                        // error: for over a Channel gives one variable
+    for mut v in &mut e {}                      // error: for mut cannot write into Channel(int)
+    for i, v in e {}                            // error: for over a Channel gives one variable
 }

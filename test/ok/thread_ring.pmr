@@ -21,7 +21,7 @@ fn sit(s: Seat) -> int {
 fn main() {
     let mut boxes = Array(thread::Channel(int)).with_cap(3)
     for i in 0..3 { push(&mut boxes, thread::Channel(int).make(1)) }
-    let own seats = Array(thread::Thread(int)).with_cap(3)
+    let own seats = Array(own thread::Thread(int)).with_cap(3)
     for i in 0..3 {
         push(&mut seats, own thread::spawn(sit, Seat(id = i, inbox = boxes[i], next = boxes[(i + 1) % 3])))
     }

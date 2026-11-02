@@ -46,10 +46,10 @@ fn redirect(r: *http::Request) -> http::Response {
     return http::text(302, "no location")
 }
 
-fn run_server(l: *net::Listener) -> int { http::serve_on(l, handle, workers = 3) }
+fn run_server(l: *own net::Listener) -> int { http::serve_on(l, handle, workers = 3) }
 
 // answers count requests with next and respond
-fn run_pull(l: *net::Listener) -> int {
+fn run_pull(l: *own net::Listener) -> int {
     let mut done = 0
     while done < 2 {
         arena {
@@ -60,7 +60,7 @@ fn run_pull(l: *net::Listener) -> int {
     return done
 }
 
-fn pull_one(l: *net::Listener) {
+fn pull_one(l: *own net::Listener) {
     let own x = http::next(l) orelse e {
         println("next: an error")
         return
@@ -70,7 +70,7 @@ fn pull_one(l: *net::Listener) {
 }
 
 // accepts one connection, drops the request and writes canned back
-fn run_canned(l: *net::Listener) -> int {
+fn run_canned(l: *own net::Listener) -> int {
     let own c = net::accept(l) orelse e { panic("canned accept") }
     let mut buf = Array(u8).with_len(4096)
     let n = net::read(&mut c, &mut buf) orelse e { panic("canned read") }

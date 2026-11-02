@@ -31,6 +31,25 @@ Own-ness is decided by the type alone:
 Memory is not a resource here: containers are freed by their arena (memory
 chapter). A container is own only because of what it holds.
 
+A type declared `own struct`, `own union` or `own error` is written `own T`
+wherever a type is written: a field, a type argument, a parameter, a result, a
+pointee, a `let` annotation. Only such a type carries the prefix. A container
+is own by what it holds, so it is `Array(own File)` and `Map(Str, own File)`,
+not `own Array(...)`; a type parameter may turn out plain, so it is `T`;
+`Result` is always own and says nothing. The prefix is checked both ways:
+`File` alone is `File is own, write own File`, and `own int` is `int is
+plain, write int`. So the reason a value is own is on the line that names
+its type, and `own` on a binding, a parameter or a hand-over (section 2)
+marks what happens to it.
+
+```
+own struct Pool { conns: Array(own Conn), log: own File, hits: int }
+fn close(own f: own File)
+fn open(p: Str) -> own File or IoError
+fn count(fs: *Array(own File)) -> int
+let own m = Map(Str, own os::File).with_cap(4)
+```
+
 A binding of an own type says so at its name: `let own f = open(p)`. Plain
 `let f = open(p)` is the error `File is own, write let own f`, and `let own`
 of a plain type is the error `int is plain: write let n or let mut n`. An own
@@ -45,13 +64,13 @@ own type greppable by the word `own`.
 
 ```
 own struct File { fd: int }
-own struct Pool { conns: Array(Conn), log: File, hits: int }
+own struct Pool { conns: Array(own Conn), log: own File, hits: int }
 struct Point { x: int, y: int }
 ```
 
 An instance of a generic struct is the exception: it is own exactly when
 one of its fields is, so `struct Pool[T] { elems: Array(T), ... }` is plain
-for `Pool(int)` and own for `Pool(Conn)`, with no `own` on the declaration.
+for `Pool(int)` and own for `Pool(own Conn)`, with no `own` on the declaration.
 
 ## 2. Consuming
 
@@ -78,8 +97,8 @@ parameter `own x: T` of a function returning `T` needs no mark: it comes back
 as the result (mutation chapter, section 2). Builtins such as `push` take their
 element `own x: T` and need the marker only when `T` is own.
 
-Returned values of an own type belong to the caller. There is no `own` in
-return types.
+Returned values of an own type belong to the caller: a result type `own File`
+names the type, nothing more, since returning always transfers.
 
 ## 3. Paths
 
@@ -89,8 +108,8 @@ access only:
 
 ```
 p          Pool
-p.conns    Array(Conn)
-p.log      File
+p.conns    Array(own Conn)
+p.log      own File
 ```
 
 `p.hits` is plain, so it is not a path. The set of paths of a function is a
@@ -135,7 +154,7 @@ Each path is in state **live** or **consumed**.
    closes it:
 
    ```
-   fn close(own f: File) {
+   fn close(own f: own File) {
        #unsafe c_close(f.fd)
        #unsafe forget(own f)
    }
@@ -166,7 +185,7 @@ fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T   // empty it,
 
 Two declarations with mutually exclusive `where` clauses are one function
 with two cases, not an overload. When no case matches, the error says which
-operation to use instead: `no get for Array(File): elements are own, use at or
+operation to use instead: `no get for Array(own File): elements are own, use at or
 pop`. `free` on a plain container is the error `Array(int) is plain, nothing
 to free`: its memory belongs to the arena.
 
@@ -174,8 +193,8 @@ to free`: its memory belongs to the arena.
 
 Reading the elements of an `Array(T)`, a `[N]T` or a `Slice(T)` of plain elements is `*[T]` (memory chapter,
 section 4a), which a plain container converts to by itself. Own elements have no slices, so the functions
-that must see them, and every function of a `Map`, take `*Array(T)` or `*Map(K, V)`: passing an `Array(File)` or
-a `Map(Str, File)` by value would consume it, and there is no way to borrow it read-only except by pointer.
+that must see them, and every function of a `Map`, take `*Array(T)` or `*Map(K, V)`: passing an `Array(own File)` or
+a `Map(Str, own File)` by value would consume it, and there is no way to borrow it read-only except by pointer.
 
 ## 6. Unions and `?T`
 
@@ -215,7 +234,7 @@ for f in free(own files) {
   they leave with the remaining elements unconsumed, so they are the usual
   `files not consumed` error. No separate rule exists.
 
-Nesting works with no extra rule: an `Array(Array(File))` is consumed by a
+Nesting works with no extra rule: an `Array(Array(own File))` is consumed by a
 `for` inside a `for`.
 
 ## 8. Composites by example
@@ -235,7 +254,7 @@ fn bad(own p: Pool, cond: bool) {
 ```
 
 ```
-fn rotate(p: *mut Pool, own fresh: File) {
+fn rotate(p: *mut own Pool, own fresh: own File) {
     let old = replace(&mut p.log, own fresh)   // the only way out through *mut
     close(own old)
 }
@@ -256,7 +275,7 @@ fn rotate(p: *mut Pool, own fresh: File) {
 | `p.log consumed in then-branch but not in else` | 4.5 |
 | `loop body consumes outer path p.log`          | 4.6  |
 | `cannot consume through *mut, use replace`     | 4.7  |
-| `no get for Array(File), use at or pop`        | 5    |
+| `no get for Array(own File), use at or pop`    | 5    |
 | `break inside a draining loop`                 | 7    |
 
 ## 10. Implementation

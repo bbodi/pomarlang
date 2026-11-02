@@ -331,7 +331,7 @@ the global arena.
 |--------------------------------------------------|---------|
 | `this value holds memory of an inner arena block and cannot leave it, use copy` | 3 |
 | `cannot copy Viewer: it holds a *mut`            | 3       |
-| `cannot copy Array(File): it is own`             | 3       |
+| `cannot copy Array(own File): it is own`         | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
 | `read-only value cannot be stored as Slice(int): it holds a *mut` | 4a |
 | `no slice of own elements`                       | 4a      |

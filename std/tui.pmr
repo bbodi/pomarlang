@@ -494,7 +494,7 @@ let HIST_BYTES = 262144
 // One frame: draw into it with the widgets, then show it.
 // event is what woke it: none on the first frame and when frame's wait ran out.
 pub struct Frame {
-    t: *mut Terminal,
+    t: *mut own Terminal,
     // the whole screen
     pub area:  Rect,
     pub event: ?Event,
@@ -517,7 +517,7 @@ pub struct Frame {
 // Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
 // Fails when stdin or stdout is not a terminal, and always under wasm.
 // cost: the screen's cells twice and 128 KB of I/O buffers, outside the arenas (the C heap)
-pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
+pub fn open(mouse: bool = true) -> own Terminal or NoTerminal {
     if let why = sys_open(mouse) { return err(NoTerminal(why = why)) }
     let s = sys_size()
     let own t = make(s.w, s.h, true)
@@ -527,11 +527,11 @@ pub fn open(mouse: bool = true) -> Terminal or NoTerminal {
 
 // A terminal with no screen, w by h cells (at least 1 by 1): frames never wait, input comes from feed.
 // cost: the cells twice and 128 KB of I/O buffers, outside the arenas (the C heap; the current arena under wasm)
-pub fn headless(w: int, h: int) -> Terminal { return make(max(w, 1), max(h, 1), false) }
+pub fn headless(w: int, h: int) -> own Terminal { return make(max(w, 1), max(h, 1), false) }
 
 // Gives the terminal back: the screen as it was, the cursor, cooked input, what stderr held meanwhile.
 // It frees the terminal's memory too.
-pub fn close(own t: Terminal) {
+pub fn close(own t: own Terminal) {
     if t.real then sys_close()
     sys_free(#cast(*u8, t.front.ptr()))
     sys_free(#cast(*u8, t.back.ptr()))
@@ -542,7 +542,7 @@ pub fn close(own t: Terminal) {
     #unsafe forget(own t)
 }
 
-fn make(w: int, h: int, real: bool) -> Terminal {
+fn make(w: int, h: int, real: bool) -> own Terminal {
     return Terminal(
         real       = real,
         w          = w,
@@ -594,10 +594,10 @@ fn cells(n: int) -> Array(Cell) {
 fn bytes(n: int) -> Array(u8) { return #unsafe Array(u8).from_ptr(sys_alloc(n), n) }
 
 // Colors the terminal shows: open's guess, or what use_colors set.
-pub fn colors(t: *Terminal) -> Colors { return t.colors }
+pub fn colors(t: *own Terminal) -> Colors { return t.colors }
 
 // Shows colors as c can, from the next show on: for a program's --color flag, or tests.
-pub fn use_colors(t: *mut Terminal, c: Colors) {
+pub fn use_colors(t: *mut own Terminal, c: Colors) {
     set t.colors = c
     set t.redraw = true
 }
@@ -619,7 +619,7 @@ fn guess_colors() -> Colors {
     return Colors.Ansi16
 }
 
-fn resize(t: *mut Terminal, w: int, h: int) {
+fn resize(t: *mut own Terminal, w: int, h: int) {
     sys_free(#cast(*u8, t.front.ptr()))
     sys_free(#cast(*u8, t.back.ptr()))
     set t.w = max(w, 1)
@@ -632,7 +632,7 @@ fn resize(t: *mut Terminal, w: int, h: int) {
 // The next frame, blank, with the event that woke it.
 // The first one comes at once; the others wait for an event, for wait seconds at most when it is not negative
 // (0.05 for an animation, 0 never waits). Tab and shift+tab move the focus here.
-pub fn frame(t: *mut Terminal, wait: f64 = -1.0) -> Frame {
+pub fn frame(t: *mut own Terminal, wait: f64 = -1.0) -> Frame {
     let mut ev: ?Event = none
     if t.again {
         set t.again = false
@@ -728,13 +728,13 @@ pub fn again(f: *mut Frame) {
 }
 
 // Draws every cell again at the next show, for a screen something else wrote on.
-pub fn redraw(t: *mut Terminal) { set t.redraw = true }
+pub fn redraw(t: *mut own Terminal) { set t.redraw = true }
 
 fn same(a: Cell, b: Cell) -> bool {
     return (a.ch == b.ch) and (a.fg == b.fg) and (a.bg == b.bg) and (a.attrs == b.attrs)
 }
 
-fn move_to(t: *mut Terminal, x: int, y: int) {
+fn move_to(t: *mut own Terminal, x: int, y: int) {
     emit(mut t, "\x1b[")
     emit_int(mut t, y + 1)
     emit_byte(mut t, c';')
@@ -742,7 +742,7 @@ fn move_to(t: *mut Terminal, x: int, y: int) {
     emit_byte(mut t, c'H')
 }
 
-fn sgr(t: *mut Terminal, c: Cell) {
+fn sgr(t: *mut own Terminal, c: Cell) {
     emit(mut t, "\x1b[0")
     let names = [BOLD, DIM, ITALIC, UNDERLINE, REVERSE, STRIKE]
     let codes = [1, 2, 3, 4, 7, 9]
@@ -760,7 +760,7 @@ fn sgr(t: *mut Terminal, c: Cell) {
 }
 
 // base 30 for the foreground, 40 for the background
-fn sgr_color(t: *mut Terminal, c: u32, base: int) {
+fn sgr_color(t: *mut own Terminal, c: u32, base: int) {
     if (c == 0) or (c == RESET) then return
     emit_byte(mut t, c';')
     if t.colors != Colors.Rgb {
@@ -788,7 +788,7 @@ fn sgr_color(t: *mut Terminal, c: u32, base: int) {
     palette_sgr(mut t, int(c) - 1, base)
 }
 
-fn palette_sgr(t: *mut Terminal, n: int, base: int) {
+fn palette_sgr(t: *mut own Terminal, n: int, base: int) {
     if n < 8 {
         emit_int(mut t, base + n)
     } else if n < 16 {
@@ -856,26 +856,26 @@ fn distance(a: u32, b: u32) -> int {
     return ((((512 + mean) * dr) * dr) >> 8) + ((4 * dg) * dg) + ((((767 - mean) * db) * db) >> 8)
 }
 
-fn put_cp(t: *mut Terminal, cp: u32) {
+fn put_cp(t: *mut own Terminal, cp: u32) {
     if t.out_n > (OUT_CAP - 8) then flush(mut t)
     set t.out_n += utf8::encode_at(&mut t.out, t.out_n, cp)
 }
 
-fn emit(t: *mut Terminal, s: Str) { for b in s.as_bytes() { emit_byte(mut t, b) } }
+fn emit(t: *mut own Terminal, s: Str) { for b in s.as_bytes() { emit_byte(mut t, b) } }
 
-fn emit_byte(t: *mut Terminal, b: u8) {
+fn emit_byte(t: *mut own Terminal, b: u8) {
     if t.out_n == OUT_CAP then flush(mut t)
     set t.out[t.out_n] = b
     set t.out_n += 1
 }
 
-fn emit_int(t: *mut Terminal, n: int) {
+fn emit_int(t: *mut own Terminal, n: int) {
     if n >= 10 then emit_int(mut t, n / 10)
     emit_byte(mut t, u8(48 + (n % 10)))
 }
 
 // A real terminal gets the bytes; a headless one keeps them for output, until show starts again.
-fn flush(t: *mut Terminal) {
+fn flush(t: *mut own Terminal) {
     if not t.real {
         if t.out_n == OUT_CAP then set t.out_n = 0
         return
@@ -888,14 +888,14 @@ fn flush(t: *mut Terminal) {
 
 // Queues input on a headless terminal, as the terminal would send it: "q", "\x1b[A" for up, "\r" for enter.
 // What does not fit the 64 KB input buffer is dropped.
-pub fn feed(t: *mut Terminal, b: Str) {
+pub fn feed(t: *mut own Terminal, b: Str) {
     compact(mut t)
     let n = min(b.len(), IN_CAP - t.in_end)
     for i in 0..n { set t.input[t.in_end + i] = b.as_bytes()[i] }
     set t.in_end += n
 }
 
-fn compact(t: *mut Terminal) {
+fn compact(t: *mut own Terminal) {
     if t.in_at == 0 then return
     let n = t.in_end - t.in_at
     if n > 0 then #unsafe mem::copy(&mut t.input[0], &t.input[t.in_at], n)
@@ -904,7 +904,7 @@ fn compact(t: *mut Terminal) {
 }
 
 // more input bytes, waiting ms at most (-1 for ever): their count, 0 for none in time, -1 when input is gone
-fn read_more(t: *mut Terminal, ms: int) -> int {
+fn read_more(t: *mut own Terminal, ms: int) -> int {
     compact(mut t)
     if t.in_end == IN_CAP then return 0
     let n = sys_read(&mut t.input[t.in_end], IN_CAP - t.in_end, ms)
@@ -912,7 +912,7 @@ fn read_more(t: *mut Terminal, ms: int) -> int {
     return n
 }
 
-fn next_event(t: *mut Terminal, wait: f64) -> ?Event {
+fn next_event(t: *mut own Terminal, wait: f64) -> ?Event {
     let deadline = if wait < 0.0 then -1.0 else os::now() + wait
     loop {
         if t.real {
@@ -2899,7 +2899,7 @@ fn text_sum(s: Str) -> int {
 }
 
 // forgets every edit
-fn hist_clear(t: *mut Terminal) {
+fn hist_clear(t: *mut own Terminal) {
     for i in 0..t.hist_n { sys_free(t.hist[i].data.ptr()) }
     set t.hist_n = 0
     set t.hist_at = 0
@@ -2907,7 +2907,7 @@ fn hist_clear(t: *mut Terminal) {
 }
 
 // forgets the oldest edit
-fn hist_drop_oldest(t: *mut Terminal) {
+fn hist_drop_oldest(t: *mut own Terminal) {
     sys_free(t.hist[0].data.ptr())
     set t.hist_bytes -= t.hist[0].data.len()
     for i in 1..t.hist_n { set t.hist[i - 1] = t.hist[i] }
@@ -2917,7 +2917,7 @@ fn hist_drop_oldest(t: *mut Terminal) {
 
 // Notes that before became after, the cursor moving from at to to. The change is cut to what differs: the common
 // start and end of both texts stay out of it. A run of typing in one word joins the edit before it.
-fn hist_record(t: *mut Terminal, before: Str, after: Str, at: int, to: int) {
+fn hist_record(t: *mut own Terminal, before: Str, after: Str, at: int, to: int) {
     let m = min(before.len(), after.len())
     let mut p = 0
     while (p < m) and (before.as_bytes()[p] == after.as_bytes()[p]) { set p += 1 }
@@ -2987,7 +2987,7 @@ fn hist_record(t: *mut Terminal, before: Str, after: Str, at: int, to: int) {
 }
 
 // Takes back the last edit of s: where the cursor goes (at if there is none).
-fn hist_undo(t: *mut Terminal, s: *mut String, at: int) -> int {
+fn hist_undo(t: *mut own Terminal, s: *mut String, at: int) -> int {
     if t.hist_at == 0 then return at
     let e = t.hist[t.hist_at - 1]
     if (e.pos + e.put) > s.len() {
@@ -3000,7 +3000,7 @@ fn hist_undo(t: *mut Terminal, s: *mut String, at: int) -> int {
 }
 
 // Does the last edit taken back again: where the cursor goes.
-fn hist_redo(t: *mut Terminal, s: *mut String, at: int) -> int {
+fn hist_redo(t: *mut own Terminal, s: *mut String, at: int) -> int {
     if t.hist_at == t.hist_n then return at
     let e = t.hist[t.hist_at]
     if (e.pos + e.cut) > s.len() {
@@ -4893,7 +4893,7 @@ pub fn big_text(
 
 // The screen as text after the last show, a line per row, spaces at the ends dropped.
 // cost: one String in the current arena
-pub fn dump(t: *Terminal) -> Str {
+pub fn dump(t: *own Terminal) -> Str {
     let mut s = String.with_cap((t.w * t.h * 4) + t.h)
     for y in 0..t.h {
         let mut line_end = s.len()
@@ -4911,4 +4911,4 @@ pub fn dump(t: *Terminal) -> Str {
 
 // What the last show of a headless terminal would have written: escape sequences and text.
 // A view into the terminal's buffer, valid until the next show.
-pub fn output(t: *Terminal) -> Str { return Str.from_bytes(t.out.slice(0, t.out_n)) }
+pub fn output(t: *own Terminal) -> Str { return Str.from_bytes(t.out.slice(0, t.out_n)) }

@@ -4,7 +4,7 @@ import "std/pool"
 struct Ship { name: Str, hp: int }
 struct Fleet { ships: pool::Pool(Ship), lead: ?pool::Handle(Ship) }
 own struct Conn { id: int }
-fn close(own c: Conn) { #unsafe forget(own c) }
+fn close(own c: own Conn) { #unsafe forget(own c) }
 
 fn heal(p: *mut pool::Pool(Ship), h: pool::Handle(Ship)) { set p[h].hp += 10 }
 fn bump(p: *mut pool::Pool(Ship)) { for h, mut s in mut p { set s.hp += 100 } }
@@ -71,7 +71,7 @@ fn main() {
     if let h = f.lead { println("lead ", f.ships[h].name) }
 
     // own elements: remove hands one back, free drains the rest
-    let own conns: pool::Pool(Conn) = pool::make(3)
+    let own conns: pool::Pool(own Conn) = pool::make(3)
     let k1 = pool::insert(&mut conns, Conn(id = 1))
     pool::insert(&mut conns, Conn(id = 2))
     pool::insert(&mut conns, Conn(id = 3))

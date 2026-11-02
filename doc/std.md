@@ -221,7 +221,7 @@ fn hello(r: *http::Request) -> http::Response { // r.method r.path r.query r.ver
 http::serve("0.0.0.0", 8080, hello) orelse e { ... }   // workers = 8 threads, keep-alive; returns only if it cannot listen
 http::serve("0.0.0.0", 443, hello, tls = some(id))     // https, id a tls::Identity
 http::serve_on(&l, hello, workers = 2)         // on your own listener; never returns
-fn answer(l: *net::Listener) {                 // or one request at a time, in a loop that calls this in an arena { }
+fn answer(l: *own net::Listener) {                 // or one request at a time, in a loop that calls this in an arena { }
     let own x = http::next(l) orelse e { return }   // a bad request got a 400; next(l, tls = some(id)) for https
     http::respond(own x, http::text(200, "hi"))     // and the connection closes
 }

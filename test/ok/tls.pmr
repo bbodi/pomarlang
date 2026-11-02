@@ -15,7 +15,7 @@ let OTHER_CERT   = #embed("tls_data/other_cert.pem")
 let EXPIRED_CERT = #embed("tls_data/expired_cert.pem")
 let IP_CERT      = #embed("tls_data/ip_cert.pem")   // for 127.0.0.1 and ::1, no name
 
-struct Serve { l: *net::Listener, id: tls::Identity }
+struct Serve { l: *own net::Listener, id: tls::Identity }
 
 // one TLS connection: echoes what comes until the client is done; -1 when the handshake fails
 fn echo(s: Serve) -> int {
@@ -35,7 +35,7 @@ fn echo(s: Serve) -> int {
 }
 
 // a plain server that answers anything with text that is not TLS
-fn plain(l: *net::Listener) -> int {
+fn plain(l: *own net::Listener) -> int {
     let own c = net::accept(l) orelse e { panic("accept") }
     // the ClientHello first: closing with it unread would reset the connection on windows
     let mut buf = Array(u8).with_len(4096)
