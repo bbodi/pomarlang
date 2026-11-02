@@ -105,7 +105,64 @@ static __attribute__((cold, noinline)) u32 bad_char(u32 mi, const char *s, u32 n
 	return start + len;
 }
 
-int lex_module(u32 mi) {
+extern int parse_lazy_std;
+
+/* Lazy std: the bytes of a function body from the { at i, skipped without tokens: strings, ${ } in them, raw
+   strings, byte literals and comments are stepped over so a brace in them does not count. The index after the
+   matching }, or 0 when the body must be lexed now (it holds a use, or the bytes do not close). */
+static u32 skip_raw_body(const char *s, u32 i, u32 n) {
+	int depth = 0, istr[64], is = 0;   /* istr: the brace depth at each open ${, inside a string */
+	while (i < n) {
+		char c = s[i];
+		if (c == '/' && i + 1 < n && s[i + 1] == '/') { const char *e = memchr(s + i, '\n', n - i); if (!e) return 0; i = (u32)(e - s); continue; }
+		if (c == '"' && i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"') {
+			i += 3;
+			while (i + 2 < n && !(s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"')) i++;
+			if (i + 2 >= n) return 0;
+			i += 3; continue;
+		}
+		if (c == '"') {
+		string:
+			i++;
+			while (i < n && s[i] != '"' && s[i] != '\n') {
+				if (s[i] == '\\') { i += 2; continue; }
+				if (s[i] == '$' && i + 1 < n && s[i + 1] == '{') { if (is == 64) return 0; istr[is++] = depth; depth++; i += 2; goto code; }
+				i++;
+			}
+			if (i >= n || s[i] != '"') return 0;
+			i++; continue;
+		}
+		if (c == 'c' && i + 1 < n && s[i + 1] == '\'' && (i == 0 || !is_ident(s[i - 1]))) {
+			i += 2;
+			while (i < n && s[i] != '\'' && s[i] != '\n') i += s[i] == '\\' ? 2 : 1;
+			i++; continue;
+		}
+		if (c == 'u' && i + 3 < n && s[i + 1] == 's' && s[i + 2] == 'e' && s[i + 3] == ' ' && (i == 0 || !is_ident(s[i - 1]))) return 0;
+	code:
+		if (s[i] == '{') depth++;
+		else if (s[i] == '}') {
+			depth--;
+			if (is && depth == istr[is - 1]) { is--; goto string; }   /* the } of a ${: back into the string */
+			if (depth == 0) return i + 1;
+		}
+		i++;
+	}
+	return 0;
+}
+
+static int lex_span(u32 mi, u32 from, u32 to, int whole);
+int lex_module(u32 mi) { return lex_span(mi, 0, mods.v[mi].src_len, 1); }
+
+/* the body skipped at tok, lexed now: its tokens go at the end, then a newline and an end of file */
+u32 lex_lazy_body(u32 tok) {
+	u32 first = toks.n;
+	u32 mi = toks.v[tok].mod, off = toks.v[tok].off;
+	u32 end = skip_raw_body(mods.v[mi].src, off, mods.v[mi].src_len);
+	lex_span(mi, off, end, 0);
+	return first;
+}
+
+static int lex_span(u32 mi, u32 from, u32 to, int whole) {
 	if (!kw_ready) {
 		for (int k = T_KW_FIRST; k < T_COUNT; k++) {
 			StrId id = kw_ids[k - T_KW_FIRST] = intern_c(kw_names[k - T_KW_FIRST]);
@@ -116,10 +173,11 @@ int lex_module(u32 mi) {
 	}
 	Module *m = &mods.v[mi];
 	const char *s = m->src;
-	u32 n = m->src_len, i = 0;
+	u32 n = to, i = from;
 	char stack[256]; int sp = 0;  /* open brackets; '$' is an open ${ in a string */
 	u32 piece_from = 0; int piece_head = 0;   /* the string piece being scanned: where it starts, and whether it opened the literal */
-	m->tok_first = toks.n;
+	if (whole) m->tok_first = toks.n;
+	int lazy_on = whole && parse_lazy_std && m->is_std, fn_pending = 0;   /* lazy std: fn seen at the top, its { not yet */
 	int last = T_NL;
 	VEC(char) sb = {0};
 #define EMIT(k, o, v) do { Tok t_ = {(u8)(k), 0, (uint16_t)mi, (o)}; vpush(toks, t_); vpush(tok_val, (v)); last = (k); } while (0)
@@ -128,6 +186,7 @@ int lex_module(u32 mi) {
 		if (c == '\n') {
 			if (sp && stack[sp - 1] == '$') { Tok t_ = {T_STR, 0, (uint16_t)mi, i}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "a ${ in a string is not closed on its line"); toks.n--; tok_val.n--; sp--; }
 			if (!continues(last) && (sp == 0 || stack[sp - 1] == '{')) EMIT(T_NL, i, 0);
+			fn_pending = 0;
 			i++; continue;
 		}
 		if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
@@ -160,7 +219,7 @@ int lex_module(u32 mi) {
 				for (u32 k = start; k < i; k++) { if (s[k] >= 'a' && s[k] <= 'z') lower = 1; else if (s[k] >= 'A' && s[k] <= 'Z') caps++; }
 				kind = (lower || caps < 2) ? T_TIDENT : T_IDENT;
 			}
-			if (kind == T_IDENT && id < kw_kind_n && kw_kind[id]) kind = kw_kind[id];
+			if (kind == T_IDENT && id < kw_kind_n && kw_kind[id]) { kind = kw_kind[id]; if (kind == T_FN && lazy_on && sp == 0) fn_pending = 1; }
 			EMIT(kind, start, id);
 			continue;
 		}
@@ -261,6 +320,7 @@ int lex_module(u32 mi) {
 			i++;
 			while (i < n && is_ident(s[i])) i++;
 			EMIT(T_DIRECTIVE, start, intern(s + start, i - start));
+			if (fn_pending && i - start == 6 && !memcmp(s + start, "#block", 6)) fn_pending = 0;   /* a #block parameter keeps the body: the call needs it */
 			continue;
 		}
 		if (c == '/' && i + 1 < n && s[i + 1] == '*') {
@@ -276,7 +336,13 @@ int lex_module(u32 mi) {
 		switch (c) {
 		case '(': k = T_LPAREN; if (sp < 255) stack[sp++] = '('; break;
 		case '[': k = T_LBRACK; if (sp < 255) stack[sp++] = '['; break;
-		case '{': k = T_LBRACE; if (sp < 255) stack[sp++] = '{'; break;
+		case '{':
+			if (fn_pending && sp == 0) {   /* lazy std: { and } stand for the body, lexed at its first use */
+				u32 end = skip_raw_body(s, i, n);
+				fn_pending = 0;
+				if (end) { EMIT(T_LBRACE, start, 1); EMIT(T_RBRACE, end - 1, 0); i = end; goto next_token; }
+			}
+			k = T_LBRACE; if (sp < 255) stack[sp++] = '{'; break;
 		case ')': k = T_RPAREN; if (sp) sp--; break;
 		case ']': k = T_RBRACK; if (sp) sp--; break;
 		case '}':
@@ -316,7 +382,7 @@ int lex_module(u32 mi) {
 	}
 	if (last != T_NL) EMIT(T_NL, n, 0);
 	EMIT(T_EOF, n, 0);
-	m->tok_end = toks.n;
+	if (whole) m->tok_end = toks.n;
 	free(sb.v);
 	return 0;
 #undef EMIT

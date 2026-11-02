@@ -89,6 +89,7 @@ typedef VEC(Module) VecModule;
 extern VecModule mods;
 
 int lex_module(u32 mod);
+u32 lex_lazy_body(u32 tok);   /* lazy std: the tokens of a body the lexer skipped, at the end of toks */
 
 /* ---- diagnostics ---- */
 extern int n_errors;

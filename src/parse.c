@@ -1365,7 +1365,9 @@ static u32 skip_body(void) {
 /* the checker: the body skipped at tok, parsed now in its own module; the parser's place is kept */
 u32 parse_lazy_body(u32 tok) {
 	u32 save_p = P, save_mod = mod_id;
-	P = tok; mod_id = toks.v[tok].mod;
+	mod_id = toks.v[tok].mod;
+	if (K(tok) == T_LBRACE && tok_val.v[tok] == 1) tok = lex_lazy_body(tok);   /* the lexer skipped its bytes too */
+	P = tok;
 	u32 b = parse_block();
 	P = save_p; mod_id = save_mod;
 	return b;
