@@ -13,13 +13,16 @@ if ! ${CC:-cc} $flags -std=c99 -D_DEFAULT_SOURCE -w src/util.c src/lex.c src/par
 	echo "FAIL test/lib/fuzz.c does not compile"; head "$tmp/cc.err"; echo "0 passed, 1 failed"; rm -rf "$tmp"; exit 1
 fi
 ls test/ok/*.pmr test/err/*.pmr examples/*.pmr std/*.pmr vendor/*.pmr > "$tmp/files"
-jobs=$(nproc 2>/dev/null || echo 4)
+jobs=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+# timeout is GNU coreutils: macOS has it as gtimeout from Homebrew, or not at all
+to=""; for t in timeout gtimeout; do command -v $t > /dev/null && { to="$t 300"; break; }; done
 # a crash prints a line; the file's last progress line names the cut
-xargs -P "$jobs" -I{} sh -c 'f={}; e="'"$tmp"'/$(echo "$f" | tr / _).err"
-	ASAN_OPTIONS=detect_leaks=0 timeout 300 "'"$tmp"'/fuzz" std '"$CUTS"' "$f" > /dev/null 2> "$e" ||
-		echo "FAIL $f: $(grep -E "cut at|without" "$e" | tail -n 1)"' < "$tmp/files" > "$tmp/fails"
+# the file comes as $1, not through -I: BSD xargs caps an -I command at 255 bytes
+xargs -P "$jobs" -n 1 sh -c 'f=$1; e="'"$tmp"'/$(echo "$f" | tr / _).err"
+	ASAN_OPTIONS=detect_leaks=0 '"$to"' "'"$tmp"'/fuzz" std '"$CUTS"' "$f" > /dev/null 2> "$e" ||
+		echo "FAIL $f: $(grep -E "cut at|without" "$e" | tail -n 1)"' sh < "$tmp/files" > "$tmp/fails"
 cat "$tmp/fails"
-n=$(wc -l < "$tmp/files"); f=$(wc -l < "$tmp/fails")
+n=$(($(wc -l < "$tmp/files"))); f=$(($(wc -l < "$tmp/fails")))   # BSD wc pads the count
 rm -rf "$tmp"
 echo "$((n - f)) passed, $f failed"
 [ "$f" = 0 ]

@@ -114,6 +114,9 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #endif
 #ifdef __APPLE__
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <sys/ucontext.h>
 #endif
 
 #define MAX_DEPTH 32
@@ -738,17 +741,13 @@ static i64 ss_nfn;
 static __thread uintptr_t uw_main_fp; /* main's frame (a thread's entry): the walk stops below it, at pmr_entry (the thunk) */
 
 typedef struct {
-#if defined(__linux__) || defined(_WIN32)
 	const u8 *base; size_t size;
 	const u8 *line; size_t linesz;
 	uintptr_t bias;                   /* where the program is loaded, against the addresses in its file */
-#endif
 #ifdef __linux__
 	const Elf64_Sym *sym; size_t nsym; const char *str; size_t strsz;
 #elif defined(_WIN32)
 	const u8 *info, *abbrev, *dstr; size_t infosz, abbrevsz, dstrsz;   /* .debug_info names the functions */
-#else
-	int unused;
 #endif
 } UwImg;
 
@@ -770,9 +769,7 @@ static int uw_same_path(const char *a, const char *b) {
 	return na == nb || a[na - nb - 1] == '/' || a[na - nb - 1] == '\\';
 }
 
-#if defined(__linux__) || defined(_WIN32)
 static int uw_in(const UwImg *im, u64 off, u64 len) { return off <= im->size && len <= im->size - off; }
-#endif
 #ifdef __linux__
 /* maps the running executable and finds its symbols and line table */
 static int uw_img(UwImg *im) {
@@ -881,7 +878,6 @@ static int uw_img(UwImg *im) {
 }
 #endif
 
-#if defined(__linux__) || defined(_WIN32)
 /* ---- DWARF .debug_line, versions 2 to 4 (tinygen's, and the C compiler's with -gdwarf-4) ---- */
 typedef struct { const u8 *p, *e; } UwCur;
 static u64 uw_u(UwCur *c, int n) { u64 v = 0; for (int i = 0; i < n && c->p < c->e; i++) v |= (u64)*c->p++ << (8 * i); return v; }
@@ -1083,10 +1079,48 @@ static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *st
 	return 0;
 }
 #endif
-#else /* __APPLE__ */
-/* macOS: the linker leaves DWARF in the object files (a .dSYM holds it), so no lines; the
- * function names come from dladdr and the same table */
-static int uw_img(UwImg *im) { (void)im; return 1; }
+#ifdef __APPLE__
+/* macOS: the linker leaves DWARF in the object files, and the driver gathers it with dsymutil
+ * into <exe>.dSYM; the lines come from its __debug_line. Without the .dSYM a frame has no line.
+ * The function names come from dladdr and the same table. */
+static char uw_exe[2048], uw_dsym[4200];   /* static: the overflow handler runs on what is left of the stack */
+static int uw_img(UwImg *im) {
+	memset(im, 0, sizeof *im);
+	Dl_info di;
+	if (!dladdr((void *)(uintptr_t)&main, &di) || !di.dli_fbase) return 0;
+	uint32_t n = sizeof uw_exe;
+	if (_NSGetExecutablePath(uw_exe, &n) != 0) return 1;
+	const char *base = strrchr(uw_exe, '/'); base = base ? base + 1 : uw_exe;
+	snprintf(uw_dsym, sizeof uw_dsym, "%s.dSYM/Contents/Resources/DWARF/%s", uw_exe, base);
+	int fd = open(uw_dsym, O_RDONLY);
+	if (fd < 0) return 1;
+	struct stat st;
+	if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(struct mach_header_64)) { close(fd); return 1; }
+	void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	close(fd);
+	if (m == MAP_FAILED) return 1;
+	im->base = m; im->size = (size_t)st.st_size;
+	const struct mach_header_64 *mh = m;
+	if (mh->magic != MH_MAGIC_64 || !uw_in(im, sizeof *mh, mh->sizeofcmds)) return 1;
+	const u8 *lc = im->base + sizeof *mh, *lend = lc + mh->sizeofcmds;
+	int text = 0; const u8 *line = 0; size_t linesz = 0;
+	for (u32 i = 0; i < mh->ncmds && lend - lc >= (ptrdiff_t)sizeof(struct load_command); i++) {
+		const struct load_command *c = (const void *)lc;
+		if (c->cmdsize < sizeof *c || c->cmdsize > (size_t)(lend - lc)) break;
+		if (c->cmd == LC_SEGMENT_64 && c->cmdsize >= sizeof(struct segment_command_64)) {
+			const struct segment_command_64 *sg = (const void *)lc;
+			if (!strncmp(sg->segname, "__TEXT", 16)) { im->bias = (uintptr_t)di.dli_fbase - (uintptr_t)sg->vmaddr; text = 1; }
+			const struct section_64 *sc = (const void *)(sg + 1);
+			for (u32 k = 0; k < sg->nsects && (const u8 *)(sc + k + 1) <= lc + c->cmdsize; k++)
+				if (!strncmp(sc[k].segname, "__DWARF", 16) && !strncmp(sc[k].sectname, "__debug_line", 16) && uw_in(im, sc[k].offset, sc[k].size)) {
+					line = im->base + sc[k].offset; linesz = (size_t)sc[k].size;
+				}
+		}
+		lc += c->cmdsize;
+	}
+	if (text) { im->line = line; im->linesz = linesz; }
+	return 1;
+}
 static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *start) {
 	(void)im;
 	Dl_info di;
@@ -1096,9 +1130,6 @@ static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *st
 	size_t l = 0; while ((*nm)[l] && (*nm)[l] != '.') l++;
 	*len = l; *start = (u64)(uintptr_t)di.dli_saddr;
 	return 1;
-}
-static int uw_line(const UwImg *im, u64 la, const char *fnfile, const char **rowfile, i64 *line, i64 *own) {
-	(void)im; (void)la; (void)fnfile; (void)rowfile; (void)line; (void)own; return 0;
 }
 #endif
 
@@ -1189,8 +1220,8 @@ static void ss_print(const char *file, i64 line) {
 	uw_report(&im, file, line);
 }
 
-#if (defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))) || (defined(_WIN32) && defined(__x86_64__))
-/* ---- runaway recursion: the end of the stack, caught on a stack of its own (Linux) or in
+#if ((defined(__linux__) || defined(__APPLE__)) && (defined(__x86_64__) || defined(__aarch64__))) || (defined(_WIN32) && defined(__x86_64__))
+/* ---- runaway recursion: the end of the stack, caught on a stack of its own (Linux, macOS) or in
  * the reserve Windows keeps for it ---- */
 static void ss_header(const char *msg, i64 len, const char *file, i64 line);
 /* the registers where the stack ran out; ctx is Windows' context of the fault */
@@ -1248,7 +1279,11 @@ static u8 uw_alt[65536] __attribute__((aligned(16)));
 static void uw_segv(int sig, siginfo_t *si, void *ucv) {
 	ucontext_t *uc = ucv;
 	uintptr_t pc, sp, fp, lr = 0;
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__x86_64__)
+	pc = (uintptr_t)uc->uc_mcontext->__ss.__rip; sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp; fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+#elif defined(__APPLE__)
+	pc = (uintptr_t)uc->uc_mcontext->__ss.__pc; sp = (uintptr_t)uc->uc_mcontext->__ss.__sp; fp = (uintptr_t)uc->uc_mcontext->__ss.__fp; lr = (uintptr_t)uc->uc_mcontext->__ss.__lr;
+#elif defined(__x86_64__)
 	pc = (uintptr_t)uc->uc_mcontext.gregs[REG_RIP]; sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP]; fp = (uintptr_t)uc->uc_mcontext.gregs[REG_RBP];
 #else
 	pc = (uintptr_t)uc->uc_mcontext.pc; sp = (uintptr_t)uc->uc_mcontext.sp; fp = (uintptr_t)uc->uc_mcontext.regs[29]; lr = (uintptr_t)uc->uc_mcontext.regs[30];
@@ -1295,6 +1330,9 @@ void rt_trace_init(const u8 *table, i64 nfn) {
 	sa.sa_sigaction = uw_segv; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
 	sigemptyset(&sa.sa_mask);
 	sigaction(SIGSEGV, &sa, NULL);
+#ifdef __APPLE__
+	sigaction(SIGBUS, &sa, NULL);         /* the guard page below the stack is a protection fault there */
+#endif
 #endif
 }
 #endif

@@ -61,6 +61,18 @@ static void repeat_line_directives(const char *path) {
 	rename(tmp, path);
 }
 
+/* the OS the program is built for: picks #library names and only = platforms */
+static const char *target_os;
+
+/* a built program, and the .dSYM dsymutil wrote beside it */
+static void remove_exe(const char *exe, int dsym) {
+	remove(exe);
+	if (!dsym) return;
+	char cmd[PATH_MAX + 32];
+	snprintf(cmd, sizeof cmd, "rm -rf '%s.dSYM'", exe);
+	if (system(cmd) != 0) {}
+}
+
 /* The C compiler and linker, and how it spells things. */
 typedef struct { char cc[512]; int msvc; char ld[64]; } Toolchain;
 
@@ -69,8 +81,9 @@ static Toolchain toolchain(const char *name) {
 	snprintf(t.cc, sizeof t.cc, "%s", name && *name ? name : "cc");
 	const char *base = strrchr(t.cc, '/'); base = base ? base + 1 : t.cc;
 	t.msvc = !strcmp(base, "cl") || !strcmp(base, "cl.exe");
-	/* the fastest linker on PATH; mold, then lld, else the compiler's default */
-	if (!t.msvc && !getenv("POMAR_NO_FAST_LD")) {
+	/* the fastest linker on PATH; mold, then lld, else the compiler's default.
+	   Both link ELF only, so a macOS program keeps the system ld64. */
+	if (!t.msvc && strcmp(target_os, "macos") && !getenv("POMAR_NO_FAST_LD")) {
 		const char *path = getenv("PATH");
 		const char *cands[2] = {"mold", "ld.lld"};
 		const char *flags[2] = {" -fuse-ld=mold", " -fuse-ld=lld"};
@@ -86,9 +99,6 @@ static Toolchain toolchain(const char *name) {
 	}
 	return t;
 }
-
-/* the OS the program is built for: picks #library names and only = platforms */
-static const char *target_os;
 
 /* --target: what tinygen writes objects for. Not the host, so zig cc compiles the C and links. */
 typedef struct { const char *name, *os, *zig; tyg_arch arch; tyg_os tos; } Target;
@@ -1049,7 +1059,13 @@ int main(int argc, char **argv) {
 	if (!strcmp(target_os, "windows") && gen_trace && !wasm && !tc.msvc) strncat(tc.ld, " -Wl,--stack,268435456", sizeof tc.ld - strlen(tc.ld) - 1);
 	/* the panic-time walk needs frame pointers, no tail calls, and a DWARF 4 line table (the C
 	   compiler's, from tinygen's #line); inlining by -O2 still merges frames */
-	const char *tflags = gen_trace && !wasm && !tc.msvc ? " -g -gdwarf-4 -fno-omit-frame-pointer -fno-optimize-sibling-calls" : "";
+	char tflags[160] = "";
+	if (gen_trace && !wasm && !tc.msvc) {
+		snprintf(tflags, sizeof tflags, " -g -gdwarf-4 -fno-omit-frame-pointer -fno-optimize-sibling-calls");
+		/* Apple clang at -O2 inlines every function into pmr_entry, and -dead_strip then drops
+		   their symbols: no frame left to name. Inline only what is marked inline. */
+		if (release && !strcmp(target_os, "macos")) strncat(tflags, " -fno-inline-functions", sizeof tflags - strlen(tflags) - 1);
+	}
 	char libs[8192] = "";
 	if (collect_libraries(&tc, wasm, libs, sizeof libs)) return 1;
 	char cobjs[8192] = "";
@@ -1102,6 +1118,17 @@ int main(int argc, char **argv) {
 		else snprintf(cmdline, sizeof cmdline, "%s%s%s %s %s -lm -lpthread%s -o %s", tc.cc, tc.ld, gc, objs, rt_obj, libs, exe);
 		rc = system(cmdline);
 	}
+	/* macOS keeps the DWARF in the objects, removed below: dsymutil gathers it into <exe>.dSYM,
+	   where the panic-time walk reads the lines */
+	int dsym = 0;
+#ifdef __APPLE__
+	dsym = rc == 0 && gen_trace && !wasm && !cross && !strcmp(target_os, "macos");
+	if (dsym) {
+		char dcmd[PATH_MAX + 64];
+		snprintf(dcmd, sizeof dcmd, "dsymutil '%s' 2> /dev/null", exe);
+		if (system(dcmd) != 0) dsym = 0;   /* no dsymutil: the chain just has no lines */
+	}
+#endif
 	double t4 = now_ms();
 	if (timing && tc1 - tc0 > 0.5) fprintf(stderr, "pomar: C sources %.1f ms\n", tc1 - tc0);
 	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms (%d thread%s), %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
@@ -1119,7 +1146,7 @@ int main(int argc, char **argv) {
 	}
 	if (is_testcmd) {
 		int code = run_tests(exe, wasm, cross, test_ids, test_names, test_decls.n, run_filter, verbose, timeout_ms);
-		if (!out) remove(exe);
+		if (!out) remove_exe(exe, dsym);
 		return code;
 	}
 	if (is_run) {
@@ -1133,7 +1160,7 @@ int main(int argc, char **argv) {
 		if (pid == 0) exec_program(av, wasm, cross);
 		int status = 0;
 		waitpid(pid, &status, 0);
-		remove(exe);
+		remove_exe(exe, dsym);
 		if (WIFEXITED(status)) return WEXITSTATUS(status);
 		return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 	}
