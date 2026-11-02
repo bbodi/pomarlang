@@ -118,7 +118,7 @@ fn narrow(p: *u16, n: int) -> Str {
 // the name of a NAME=value entry; a leading '=' is part of it (=C:=C:\dir)
 fn env_name(e: Str) -> Str {
     for i in 1..e.len() {
-        if e[i] == 61 then return e.slice(0, i)
+        if e.as_bytes()[i] == 61 then return e.slice(0, i)
     }
     return e
 }
@@ -127,7 +127,7 @@ fn env_name(e: Str) -> Str {
 fn quote_arg(out: *mut String, a: Str) {
     let mut plain = a.len() > 0
     for i in 0..a.len() {
-        let b = a[i]
+        let b = a.as_bytes()[i]
         if (b == 32) or (b == 9) or (b == 10) or (b == 11) or (b == 34) then set plain = false
     }
     if plain {
@@ -137,7 +137,7 @@ fn quote_arg(out: *mut String, a: Str) {
     (mut out).push(34)
     let mut slashes = 0
     for i in 0..a.len() {
-        let b = a[i]
+        let b = a.as_bytes()[i]
         if b == 92 {
             set slashes += 1
             continue
@@ -154,8 +154,8 @@ fn quote_arg(out: *mut String, a: Str) {
 
 fn is_relative(p: Str) -> bool {
     if p.len() == 0 then return true
-    if (p[0] == 47) or (p[0] == 92) then return false
-    return not ((p.len() > 1) and (p[1] == 58))   // C:
+    if (p.as_bytes()[0] == 47) or (p.as_bytes()[0] == 92) then return false
+    return not ((p.len() > 1) and (p.as_bytes()[1] == 58))   // C:
 }
 
 // the environment block CreateProcessW takes: NAME=value entries with a nul after each, and one more
@@ -353,7 +353,7 @@ fn find_exe(dir: Str, name: Str) -> ?Str {
     let p = if dir.len() == 0 then name else fmt(dir, "/", name)
     let mut has_ext = false
     for i in 0..name.len() {
-        let b = name[i]
+        let b = name.as_bytes()[i]
         if (b == 47) or (b == 92) then set has_ext = false
         if b == 46 then set has_ext = true
     }
