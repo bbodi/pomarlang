@@ -222,7 +222,7 @@ void type_layout(TypeId id, u32 tok) {
 	Type *t = &types.v[id];
 	if (t->flags & TF_DONE) return;
 	if (t->flags & TF_BUSY) {
-		if (t->kind == TY_STRUCT || t->kind == TY_UNION) { error_at(tok, "%s contains itself by value", type_str(id)); type_cycle = 1; }
+		if (t->kind == TY_STRUCT || t->kind == TY_UNION) { error_at(tok, "%s contains itself by value: write ?*%s, or an index into an Array(%s)", type_str(id), type_str(id), type_str(id)); type_cycle = 1; }
 		return;
 	}
 	t->flags |= TF_BUSY;

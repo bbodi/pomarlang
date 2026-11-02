@@ -105,6 +105,14 @@ static __attribute__((cold, noinline)) u32 bad_char(u32 mi, const char *s, u32 n
 	return start + len;
 }
 
+/* 0xFFu8, 10i32: a literal has no type suffix. Reported, and the letters skipped. */
+__attribute__((cold, noinline)) static u32 number_suffix(const char *s, u32 start, u32 i, u32 n) {
+	u32 j = i;
+	while (j < n && is_ident(s[j])) j++;
+	error_at(toks.n - 1, "a literal has no type suffix: write %.*s(%.*s), or give the let its type", (int)(j - i), s + i, (int)(i - start), s + start);
+	return j;
+}
+
 int lex_module(u32 mi) {
 	if (!kw_ready) {
 		for (int k = T_KW_FIRST; k < T_COUNT; k++) {
@@ -204,6 +212,7 @@ int lex_module(u32 mi) {
 			vpush(nums, v);
 			EMIT(is_float ? T_FLOAT : T_INT, start, nums.n - 1);
 			if (too_big) error_at(toks.n - 1, "%.*s does not fit u64", (int)(i - start), s + start);
+			if (i < n && is_ident(s[i])) i = number_suffix(s, start, i, n);
 			continue;
 		}
 		if (c == '"' && i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"') {
@@ -295,7 +304,7 @@ int lex_module(u32 mi) {
 		case ':': if (d == ':') { k = T_COLONCOLON; i++; } else k = T_COLON; break;
 		case '=': if (d == '>') { k = T_FATARROW; i++; } else if (d == '=') { k = T_EQEQ; i++; } else k = T_EQ; break;
 		case '-': if (d == '>') { k = T_ARROW; i++; } else if (d == '=') { k = T_MINUSEQ; i++; } else k = T_MINUS; break;
-		case '+': if (d == '=') { k = T_PLUSEQ; i++; } else k = T_PLUS; break;
+		case '+': if (d == '=') { k = T_PLUSEQ; i++; } else if (d == '+') { EMIT(T_PLUS, start, 0); EMIT(T_PLUS, start + 1, 0); last = T_IDENT; i += 2; goto next_token; } else k = T_PLUS; break;   /* i++ ends its line: the parser reports it */
 		case '*': if (d == '=') { k = T_STAREQ; i++; } else k = T_STAR; break;
 		case '/': if (d == '=') { k = T_SLASHEQ; i++; } else k = T_SLASH; break;
 		case '%': k = T_PERCENT; break;

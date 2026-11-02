@@ -199,6 +199,7 @@ static u32 parse_type_name(u32 qual, int with_args) {
 
 static u32 parse_type_one(void);
 static u32 parse_primary(void);
+static void skip_stmt_rest(void);
 
 /* `T or E` is sugar for Result(T, E); it binds looser than * and ? */
 static u32 parse_type(void) {
@@ -450,9 +451,14 @@ static u32 parse_primary(void) {
 			if (K(p) == T_STR_TAIL) break;
 			if (at(T_STR_MID) || at(T_STR_TAIL)) { error_at(P, "empty ${} in a string"); continue; }
 			vpush(scratch, parse_expr());
-			if (!at(T_STR_MID) && !at(T_STR_TAIL)) { if (at(T_COLON)) error_at(P, "interpolation has no format suffix: write ${fixed(x, 2)} instead of ${x:.2}");
-				else error_at(P, "expected } to close the ${ in the string");
-				break; }
+			if (!at(T_STR_MID) && !at(T_STR_TAIL)) {
+				if (at(T_COLON)) {   /* the suffix is reported and skipped, the string goes on */
+					error_at(P, "interpolation has no format suffix: write ${fixed(x, 2)} instead of ${x:.2}");
+					while (!at(T_STR_MID) && !at(T_STR_TAIL) && !at(T_NL) && !at(T_EOF)) adv();
+					if (at(T_STR_MID) || at(T_STR_TAIL)) continue;
+				} else error_at(P, "expected } to close the ${ in the string");
+				break;
+			}
 		}
 		u32 c; u32 s = list_end(mark, &c);
 		u32 callee = mk(N_IDENT, t, intern_c("fmt"), 0);
@@ -573,6 +579,8 @@ static u32 parse_primary(void) {
 	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
 	else if ((at(T_INT_T) || at(T_I64_T)) && (K(P + 1) == T_DOT || K(P + 1) == T_COLONCOLON))
 		error_at(P, "integer limits live in math: import \"std/math\" and write math::MAX_INT");
+	else if (at(T_FN)) { error_at(P, "there are no nested functions: declare it at the top level, or pass a { x => ... } block"); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
+	else if (at(T_LOOP) || at(T_WHILE) || at(T_FOR)) { error_at(P, "%s is a statement, not a value: declare let mut v first and set it in the loop", tok_name(cur())); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
 	else error_at(P, "expected an expression, found %s", tok_name(cur()));
 	adv();
 	return mk(N_BOOL, t, 0, 0);
@@ -645,7 +653,7 @@ static u32 parse_unary(void) {
 	u32 t = P;
 	switch (cur()) {
 	case T_PLUS:
-		if (P > 0 && K(P - 1) == T_PLUS) error_at(t, "there is no ++: write set i += 1");
+		if (P > 0 && K(P - 1) == T_PLUS) { error_at(t, "there is no ++: write set i += 1"); adv(); return mk(N_BOOL, t, 0, 0); }
 		break;
 	case T_MINUS: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_MINUS);
 	case T_NOT: {
@@ -657,7 +665,9 @@ static u32 parse_unary(void) {
 		return e;
 	}
 	case T_TILDE: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_TILDE);
-	case T_STAR: adv(); return mk(N_DEREF, t, parse_unary(), 0);
+	case T_STAR:
+		if (P > 0 && K(P - 1) == T_STAR) error_at(t - 1, "there is no **: write pow(a, b)");
+		adv(); return mk(N_DEREF, t, parse_unary(), 0);
 	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
 	case T_OWN: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_OWN);
 	case T_MUT: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_MUT);
@@ -699,6 +709,11 @@ static COLD u32 repair_question(u32 lhs) {
 			return mk(N_IF, q, lhs, rec);
 		}
 		error_at(q, "there is no ternary ?: write if condition then value else other");
+		return lhs;
+	}
+	if (k == T_DOT && K(P + 1) == T_IDENT) {   /* a?.b */
+		error_at(q, "there is no ?.: write if let v = x { v.%s }, or (x orelse return).%s", str_of(TOKSTR(P + 1)), str_of(TOKSTR(P + 1)));
+		adv(); adv();
 		return lhs;
 	}
 	error_at(q, "there is no ?: write orelse e { return e }");
@@ -1024,7 +1039,10 @@ static u32 parse_loopish(StrId label) {
 	}
 	if (accept(T_FOR)) {
 		u32 vars[8]; u32 nv = 0;
+		int paren = at(T_LPAREN);
+		if (paren) { error_at(P, "a for takes its variables bare: write for i, x in xs"); adv(); }
 		do { accept(T_OWN); u32 m = accept(T_MUT) ? MUT_BIT : 0; u32 v = expect(T_IDENT, "loop variable"); if (nv < MAX_FOR_VARS) vars[nv++] = v | m; else error_at(v, "more than %u loop variables is not supported", MAX_FOR_VARS); } while (accept(T_COMMA));
+		if (paren) accept(T_RPAREN);
 		expect(T_IN, "in");
 		u32 it = parse_expr();
 		u32 b = parse_block();
@@ -1061,6 +1079,10 @@ static u32 parse_stmt(void) {
 		u32 name = expect_value_name();
 		u32 ty = NONE;
 		if (accept(T_COLON)) ty = parse_type();
+		if (ty != NONE && (at(T_NL) || at(T_SEMI))) {
+			error_at(P, "a let needs a value: let x: T = ..., there are no uninitialised variables");
+			return mkf(N_LET, name, mk(N_BOOL, P, 0, 0), ty, fl, 0);
+		}
 		expect(T_EQ, "=");
 		u32 init = parse_expr();
 		return mkf(N_LET, name, init, ty, fl, 0);
@@ -1296,6 +1318,8 @@ static u32 parse_decl(void) {
 		error_at(P, "there are no impl blocks: write the functions at the top level, x.f() finds them by the type of x");
 	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "union")) error_at(P, "there is no union: write enum Color { Red, Green }");
 	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "const")) error_at(P, "there is no const: write let MAX = 10");
+	else if (at(T_IDENT) && (!strcmp(str_of(TOKSTR(P)), "interface") || !strcmp(str_of(TOKSTR(P)), "trait")))
+		error_at(P, "there are no %ss: an enum with a variant per kind, or a struct with *fn fields", str_of(TOKSTR(P)));
 	else error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	skip_stmt_rest();
 	return NONE;

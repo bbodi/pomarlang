@@ -936,7 +936,11 @@ static void collect_module(u32 fi) {
 		}
 		StrId key = kind == D_FN && is_op_name(name) ? op_decl_key(n, name) : name;
 		int prev = module_lookup(mi, key);
-		if (prev >= 0) { error_at(NT(n), "%s already declared%s", str_of(name), other_file(prev, NT(n))); continue; }
+		if (prev >= 0) {
+			int both_fn = kind == D_FN && decls.v[prev].kind == D_FN;
+			error_at(NT(n), "%s already declared%s%s", str_of(name), other_file(prev, NT(n)), both_fn ? ": there is no overloading, give each its own name" : "");
+			continue;
+		}
 		int sk = std_kind(mi);
 		int is_bstruct = NK(n) == N_STRUCT && NX(n);
 		int is_bfn = NK(n) == N_FN && NX(n);
@@ -2467,6 +2471,7 @@ static TypeId check_field(u32 n) {
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
 		if (b->kind == TY_UNION) error_at(NT(n), "%s is an enum; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
+		else if (b->kind == TY_OPT) error_at(NT(n), "%s has no field %s: unwrap it first, if let v = x { v.%s }", type_str(bt), str_of(f), str_of(f));
 		else error_at(NT(n), "%s has no field %s%s", type_str(bt), str_of(f), near_field(bt, f));
 		return set_type(n, T_BAD_ID);
 	}
@@ -2784,7 +2789,9 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (types.v[pt].kind == TY_BLOCK && j == np - 1 && block_from_for) { res[j] = for_block_body; continue; }
 		if (res[j] == NONE) {
 			if (sp->def != NONE) { res[j] = sp->def; continue; }
-			if (!bad_name) error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);   /* a misnamed one is the one missing */
+			if (bad_name) {}   /* a misnamed one is the one missing */
+			else if (types.v[pt].kind == TY_BLOCK && j == np - 1) error_at(NT(n), "%s takes a block: for x in %s(...) { }, or %s(..., { x => ... })", fname, fname, fname);
+			else error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);
 			continue;
 		}
 		u32 a = res[j];
@@ -3573,6 +3580,14 @@ static COLD int dot_call_on_wrapped(u32 n, StrId name, TypeId rt) {
 static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
 	const char *nm = str_of(name);
+	if (types.v[t].kind == TY_BAD) return;   /* the receiver failed already */
+	int k = types.v[t].kind;
+	if (k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
+		static const char *sl[] = {"contains", "index", "reverse", "search"};
+		static const char *loop[] = {"map", "filter", "reduce", "fold", "sum", "first", "reversed", "find", "any", "all", "count", "for_each", "each", "min", "max"};
+		for (u32 i = 0; i < 4; i++) if (!strcmp(nm, sl[i])) { error_at(NT(n), "no %s on %s: import \"std/slices\" and write slices::%s(xs, ...)", nm, type_str(t), nm); return; }
+		for (u32 i = 0; i < 15; i++) if (!strcmp(nm, loop[i])) { error_at(NT(n), "there is no %s on %s: write a for loop", nm, type_str(t)); return; }
+	}
 	if (!strcmp(nm, "to_string") && type_is_num(t)) { error_at(NT(n), "number to text: write fmt(value)"); return; }
 	if (!strcmp(nm, "unwrap") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no unwrap: write value orelse panic(\"...\")"); return; }
 	if (!strcmp(nm, "value_or") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no value_or: write value orelse default_value"); return; }
@@ -5467,6 +5482,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		else if (eq && none_cmp) {}
 		else if (ty->kind == TY_STR) {}
 		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || ty->kind == TY_FNPTR || type_payloadless(t))) {}
+		else if (eq && ty->kind == TY_UNION) error_at(NT(n), "%s has payloads, so no %s: test the variant with if x as %s.Name, or write op_eq", type_str(t), tok_name(op), type_str(t));
 		else if (op_overloadable(t)) error_at(NT(n), "%s has no %s, write %s", type_str(t), tok_name(op), op_fn_name(op));
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
 		return set_type(n, T_BOOL_ID);
@@ -6159,7 +6175,13 @@ static void check_for(u32 n) {
 		}
 		/* a rejected source: the variables stay T_BAD_ID, c has no element types to read */
 		int rejected = kind < 0;
-		if (rejected) { if (types.v[c].kind != TY_BAD) error_at(NT(iter), "cannot iterate over %s", type_str(c)); kind = FK_RANGE; }
+		if (rejected) {
+			if (types.v[c].kind == TY_BAD) {}
+			else if (NK(iter) == N_ADDR && types.v[c].kind == TY_PTR && NK(NA(iter)) == N_IDENT && types.v[node_type[NA(iter)]].kind == TY_PTR)
+				error_at(NT(iter), "%s is a pointer already: for x in %s copies the elements, for p in &*%s gives pointers", arg_text(NA(iter)), arg_text(NA(iter)), arg_text(NA(iter)));
+			else error_at(NT(iter), "cannot iterate over %s", type_str(c));
+			kind = FK_RANGE;
+		}
 		Type *ct = &types.v[c];
 		if (rejected) {
 		} else if (kind == FK_CHAN) {

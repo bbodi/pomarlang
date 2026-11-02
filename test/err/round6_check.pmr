@@ -1,0 +1,20 @@
+enum State { Idle, Running { since: int } }
+struct A { b: ?B }
+struct B { n: int }
+struct P { x: int }
+fn area(a: A) -> int { return 1 }
+fn area(b: B) -> int { return 2 }   // error: there is no overloading, give each its own name
+fn total(xs: *[P]) -> int {
+    let mut t = 0
+    for p in &xs { set t += p.x }   // error: xs is a pointer already
+    return t
+}
+fn main() {
+    let s = State.Idle
+    println(s == State.Idle)   // error: State has payloads, so no ==
+    let a = A(b = some(B(n = 1)))
+    println(a.b.n)             // error: ?B has no field n: unwrap it first
+    let xs = [1, 2]
+    println(xs.contains(2))    // error: import "std/slices" and write slices::contains(xs, ...)
+    println(xs.sum())          // error: there is no sum on Array(int): write a for loop
+}
