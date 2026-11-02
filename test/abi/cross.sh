@@ -13,7 +13,7 @@ TINYGEN="${TINYGEN:-$HOME/dev/misc/tinygen}"
 # the compiler copy: arch and os come from the environment
 mkdir -p "$tmp/pomar/build"; cp -r src "$tmp/pomar/src"
 if ! grep -q 'tyg_target tg = tyg_host_target();' src/gen.c; then echo "FAIL test/abi/cross.sh: gen.c no longer has the host target line to patch"; echo "0 passed, 1 failed"; exit 1; fi
-sed -i 's|tyg_target tg = tyg_host_target();|tyg_target tg = tyg_host_target(); if (getenv("X_ARCH")) tg.arch = TYG_ARCH_ARM64;|' "$tmp/pomar/src/gen.c"
+sed 's|tyg_target tg = tyg_host_target();|tyg_target tg = tyg_host_target(); if (getenv("X_ARCH")) tg.arch = TYG_ARCH_ARM64;|' src/gen.c > "$tmp/pomar/src/gen.c"
 if ! cc -std=c99 -O1 -w -D_DEFAULT_SOURCE -I"$TINYGEN/include" "$tmp/pomar/src"/*.c build/tinygen.o -lpthread -o "$tmp/pomar/build/pomar" 2> "$tmp/cc.err"; then
 	echo "FAIL test/abi/cross.sh: cannot build the cross compiler copy"; head -5 "$tmp/cc.err"; echo "0 passed, 1 failed"; rm -rf "$tmp"; exit 1
 fi
