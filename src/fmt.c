@@ -821,7 +821,7 @@ static u32 f_expr(void) {
 			else put(f_unary());
 			continue;
 		}
-		if (!binop(K(P))) break;
+		if (!binop(K(P)) || (at(T_EQEQ) && K(P + 1) == T_LBRACE)) break;   /* if x == { cases }: f_if takes the == */
 		if (at(T_DOTDOT) || at(T_DOTDOTEQ)) { put(eat()); put(f_unary()); continue; }
 		bin = 1;
 		put(sp()); put(eat()); put(line()); put(f_unary());
@@ -910,8 +910,9 @@ static int else_ahead(void) {
 }
 
 /* if x as T.{ arms }: one arm a line with their `{` lined up. Arms written on one line stay
-   there, with the separators they had, since no separator is needed between arms. */
-static u32 f_arms(void) {
+   there, with the separators they had, since no separator is needed between arms.
+   values: the cases of if x == { 1, 2 { } c'a'..=c'z' { } else { } } */
+static u32 f_arms(int values) {
 	u32 ob = P;
 	u32 open = eatk(T_LBRACE);
 	skipnl();
@@ -923,8 +924,18 @@ static u32 f_arms(void) {
 		u32 k = beg();
 		if (!first && TI(P).gap_blank) put(hard());
 		int is_else = at(T_ELSE);
-		if (!is_else && !at(T_TIDENT)) fail();
-		put(eat());
+		if (is_else) put(eat());
+		else if (values) {
+			for (;;) {
+				put(f_unary());
+				if (at(T_DOTDOT) || at(T_DOTDOTEQ)) { put(eat()); put(f_unary()); }
+				if (!at(T_COMMA)) break;
+				put(eat()); put(sp());
+			}
+		} else {
+			if (!at(T_TIDENT)) fail();
+			put(eat());
+		}
 		if (!at(T_LBRACE)) fail();
 		if (!is_else) put(mark());
 		put(sp()); put(f_block());
@@ -1008,11 +1019,12 @@ static u32 f_if(int chain) {
 	if (at(T_OWN) && K(P + 1) != T_LPAREN) { put(eat()); put(sp()); }
 	else if (at(T_MUT) && K(P + 1) == T_IDENT) { put(eat()); put(sp()); }
 	put(f_expr());
+	if (at(T_EQEQ) && K(P + 1) == T_LBRACE) { put(sp()); put(eat()); put(sp()); put(f_arms(1)); return endc(m); }
 	if (at(T_AS)) {
 		put(sp()); put(eat()); put(sp());
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { put(eat()); put(eat()); }
 		put(f_type_name(0));
-		if (at(T_DOT) && K(P + 1) == T_LBRACE) { put(eat()); put(f_arms()); return endc(m); }
+		if (at(T_DOT) && K(P + 1) == T_LBRACE) { put(eat()); put(f_arms(0)); return endc(m); }
 		if (at(T_AND)) { put(sp()); put(eat()); put(sp()); put(f_expr()); }   /* the guard */
 		if (at(T_THEN)) return f_then_tail(m, chain);
 		put(sp());

@@ -96,11 +96,12 @@ static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
 
 /* [pub] name: type pairs inside { }, separated by , or newlines. Only a struct declaration's
    fields can be pub (the rest are always public). */
-static void parse_fields(u32 *start, u32 *count, int allow_pub) {
-	expect(T_LBRACE, "{");
+/* the fields in { }, or in ( ) for an enum variant written Rust's way, reported and taken as { } */
+static void parse_fields_in(u32 *start, u32 *count, int allow_pub, int open, int close) {
+	expect(open, open == T_LBRACE ? "{" : "(");
 	u32 mark = list_begin();
 	skip_nl();
-	while (!at(T_RBRACE) && !at(T_EOF)) {
+	while (!at(close) && !at(T_EOF)) {
 		int pub = 0;
 		if (at(T_PUB)) {
 			if (!allow_pub) error_at(P, "pub on a field is only for struct declarations, the fields of enums, errors and anonymous structs are always public");
@@ -111,12 +112,13 @@ static void parse_fields(u32 *start, u32 *count, int allow_pub) {
 		u32 ty = parse_type();
 		if (accept(T_EQ)) { error_at(P - 1, "fields have no defaults: write a fn that returns the struct"); parse_expr(); }
 		vpush(scratch, mkf(N_FIELD, name, ty, NONE, pub ? F_PUB : 0, 0));
-		if (!accept(T_COMMA)) { if (!at(T_NL) && !at(T_RBRACE)) { error_at(P, "expected , or newline after field"); break; } }
+		if (!accept(T_COMMA)) { if (!at(T_NL) && !at(close)) { error_at(P, "expected , or newline after field"); break; } }
 		skip_nl();
 	}
-	expect(T_RBRACE, "}");
+	expect(close, close == T_RBRACE ? "}" : ")");
 	*start = list_end(mark, count);
 }
+static void parse_fields(u32 *start, u32 *count, int allow_pub) { parse_fields_in(start, count, allow_pub, T_LBRACE, T_RBRACE); }
 
 /* fixed limits the compiler keeps small buffers for; past them is an error, never a silent cut */
 #define MAX_PARAMS 64
@@ -337,7 +339,16 @@ static u32 args_record(u32 start, u32 count) {
 static u32 parse_then_body(void);
 static u32 parse_if(int as_expr);
 
+/* { a, b -> ... }, the arrow of Kotlin and Java: reported, and read as => */
+static COLD void arrow_block(u32 r) {
+	error_at(r, "a block's parameters end with =>: { a, b => ... }");
+	toks.v[r].kind = T_FATARROW;
+}
+
+static u32 parse_value_cases(void);
+static int value_cases_seen;   /* parse_value_cases ran: the if whose condition it ends lowers it */
 static u32 parse_block_expr(void) {
+	if (K(P - 1) == T_EQEQ) return parse_value_cases();   /* if x == { 1 { ... } else { ... } } */
 	u32 t = adv(); /* { */
 	/* parameters: name {, name} => */
 	u32 q = P; int has_params = 0;
@@ -346,6 +357,7 @@ static u32 parse_block_expr(void) {
 		u32 r = q;
 		while (K(r) == T_IDENT || K(r) == T_OWN || K(r) == T_MUT) { if (K(r) == T_OWN || K(r) == T_MUT) r++; r++; if (K(r) == T_COMMA) r++; else break; }
 		if (K(r) == T_FATARROW && r != q) has_params = 1;
+		else if (K(r) == T_ARROW && r != q) { arrow_block(r); has_params = 1; }
 	}
 	u32 ptoks[16]; u32 np = 0;
 	if (K(q) == T_FATARROW) { error_at(q, "unexpected =>"); P = q + 1; has_params = 0; }
@@ -859,6 +871,21 @@ static COLD void skip_stmt_rest(void) {
 	}
 }
 
+/* a statement ended early on a habit from another language: say what to write. 1 when it said so */
+static COLD int stmt_end_hint(u32 last) {
+	u32 e = (NK(last) == N_EXPRSTMT || NK(last) == N_RETURN) ? NA(last) : NONE;
+	const char *w = e != NONE && NK(e) == N_IDENT ? str_of(NA(e)) : "";
+	if (!strcmp(w, "match") || !strcmp(w, "switch") || !strcmp(w, "when")) {
+		error_at(NT(e), "there is no %s: write if x == { 1 { ... } 2, 3 { ... } else { ... } } for values, if x as Enum.{ A { ... } B { ... } } for an enum", w);
+		return 1;
+	}
+	if (e != NONE && at(T_LBRACE) && (NK(e) == N_CALL || NK(e) == N_DOTCALL || NK(e) == N_FIELDX)) {
+		error_at(P, "a block is an argument inside the parentheses: f(x, { a, b => ... })");
+		return 1;
+	}
+	return 0;
+}
+
 static u32 parse_block(void) {
 	u32 t = expect(T_LBRACE, "{");
 	u32 mark = list_begin();
@@ -868,10 +895,7 @@ static u32 parse_block(void) {
 		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI) && !redo_as_use()) {
 			u32 last = scratch.v[scratch.n - 1];
 			if ((unsigned)(cur() - T_EQ) <= T_SLASHEQ - T_EQ && NK(last) == N_EXPRSTMT) { scratch.v[scratch.n - 1] = repair_set(last); skip_nl(); continue; }
-			if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "match"))
-				error_at(NT(last), "there is no match: write if x as Enum.{ A { ... } B { ... } } for an enum, if/else for values");
-			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "switch"))
-				error_at(NT(last), "there is no switch: write if x == 1 { ... } else if x == 2 { ... }; for variants use if x as Type.{ ... }");
+			if (stmt_end_hint(last)) { }
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "defer"))
 				error_at(NT(last), "there is no defer: consume own values on every return; the compiler checks each path");
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "const"))
@@ -942,6 +966,116 @@ static inline __attribute__((always_inline)) u32 parse_else_body(u32 head, int t
 	return parse_block();
 }
 
+/* the cases of if x == { ... }: each a list of literals, constants or ranges and a block, then else { } */
+static COLD u32 parse_value_cases(void) {
+	u32 open = expect(T_LBRACE, "{");
+	u32 mark = list_begin(), ncase = 0, els = NONE;
+	skip_nl();
+	while (!at(T_RBRACE) && !at(T_EOF)) {
+		if (at(T_ELSE)) {
+			u32 et = adv();
+			if (els != NONE) error_at(et, "a second else");
+			els = parse_block();
+			skip_nl(); accept(T_COMMA); skip_nl();
+			continue;
+		}
+		if (els != NONE) error_at(P, "the else case goes last");
+		u32 at_n = scratch.n, npat = 0;
+		vpush(scratch, 0);
+		do {
+			skip_nl();
+			u32 p = parse_unary();
+			if (at(T_DOTDOT) || at(T_DOTDOTEQ)) { u32 rt = adv(); u32 hi = parse_unary(); p = mkf(N_BIN, rt, p, hi, 0, K(rt)); }
+			vpush(scratch, p); npat++;
+		} while (accept(T_COMMA));
+		scratch.v[at_n] = npat;
+		if (!at(T_LBRACE)) { error_at(P, "expected { after the case: 1, 2 { ... }"); while (!at(T_LBRACE) && !at(T_RBRACE) && !at(T_EOF)) adv(); }
+		vpush(scratch, at(T_LBRACE) ? parse_block() : mk(N_BLOCK, P, extra.n, 0));
+		ncase++;
+		skip_nl(); accept(T_COMMA); skip_nl();
+	}
+	expect(T_RBRACE, "}");
+	u32 c; u32 st = list_end(mark, &c);
+	if (!ncase) error_at(open, "if x == { } needs a case: 1 { ... }");
+	value_cases_seen = 1;
+	return mkf(N_VSWITCH, open, st, els, 0, (int)ncase);
+}
+
+/* a name or a path of fields: read again for each case, which costs nothing and changes nothing */
+static int plain_place(u32 n) {
+	while (NK(n) == N_FIELDX) n = NA(n);
+	return NK(n) == N_IDENT;
+}
+static u32 clone_place(u32 n) {
+	if (NK(n) == N_FIELDX) return mk(N_FIELDX, NT(n), clone_place(NA(n)), NB(n));
+	return mk(N_IDENT, NT(n), NA(n), NB(n));
+}
+
+/* the text of a case as written, to find one written twice */
+static int same_case(u32 a, u32 b) {
+	if (NK(a) != NK(b) || NK(a) == N_BIN) return 0;
+	if (NK(a) == N_UN) return same_case(NA(a), NA(b));
+	if (NK(a) != N_INT && NK(a) != N_CHAR && NK(a) != N_STR && NK(a) != N_BOOL && NK(a) != N_IDENT) return 0;
+	Module *m = &mods.v[toks.v[NT(a)].mod];
+	u32 la = tok_len(NT(a)), lb = tok_len(NT(b));
+	return la == lb && toks.v[NT(a)].mod == toks.v[NT(b)].mod && !memcmp(m->src + toks.v[NT(a)].off, m->src + toks.v[NT(b)].off, la);
+}
+
+/* if x == { A, B { ... } C..=D { ... } else { ... } } becomes if x == A or x == B { } else if x >= C and x <= D { } else { }.
+   x is read once: a value that is not a name or a field path goes into a hidden let first */
+static COLD u32 lower_value_cases(u32 t, u32 scrut, u32 sw, int as_expr) {
+	u32 rec = NA(sw), ncase = NX(sw), els = NB(sw);
+	if (els == NONE) error_at(NT(sw), "if x == { } needs an else case, last: else { }");
+	u32 let = NONE, name = NONE, ntok = NONE;
+	if (!plain_place(scrut)) {
+		if (as_expr) error_at(NT(scrut), "the value is compared once per case: bind it first, let v = ...; then if v == { ... }");
+		Tok t_ = {T_IDENT, 0, toks.v[NT(scrut)].mod, toks.v[NT(scrut)].off};
+		vpush(toks, t_); vpush(tok_val, intern_c("#value"));
+		ntok = toks.n - 1; name = TOKSTR(ntok);
+		let = mk(N_LET, ntok, scrut, NONE);
+	}
+	#define SREF() (let != NONE ? mk(N_IDENT, ntok, name, 0) : clone_place(scrut))
+	/* the conditions, and the bodies, front to back */
+	u32 conds[512], bodies[512], n = 0;
+	VecU32 seen = {0};
+	for (u32 i = 0, at = rec; i < ncase && n < 512; i++) {
+		u32 np = extra.v[at++], cond = NONE;
+		for (u32 k = 0; k < np; k++) {
+			u32 p = extra.v[at++], c;
+			int kind = NK(p);
+			if (kind == N_BIN && (NX(p) == T_DOTDOT || NX(p) == T_DOTDOTEQ)) {
+				u32 lo = mkf(N_BIN, NT(p), SREF(), NA(p), 0, T_GE);
+				u32 hi = mkf(N_BIN, NT(p), SREF(), NB(p), 0, NX(p) == T_DOTDOT ? T_LT : T_LE);
+				c = mkf(N_BIN, NT(p), lo, hi, 0, T_AND);
+			} else {
+				int ok = kind == N_INT || kind == N_FLOAT || kind == N_CHAR || kind == N_STR || kind == N_BOOL || kind == N_QUAL || kind == N_TYPEREF || kind == N_FIELDX
+					|| (kind == N_UN && (NK(NA(p)) == N_INT || NK(NA(p)) == N_FLOAT))
+					|| (kind == N_IDENT && toks.v[NT(p)].kind == T_IDENT && !(str_of(NA(p))[0] >= 'a' && str_of(NA(p))[0] <= 'z'));
+				if (!ok) error_at(NT(p), "a case is a literal, a constant or a range: compare with a variable in an if");
+				for (u32 j = 0; j < seen.n; j++) if (same_case(seen.v[j], p)) { error_at(NT(p), "this case is written twice"); break; }
+				vpush(seen, p);
+				c = mkf(N_BIN, NT(p), SREF(), p, 0, T_EQEQ);
+			}
+			cond = cond == NONE ? c : mkf(N_BIN, NT(p), cond, c, 0, T_OR);
+		}
+		conds[n] = cond; bodies[n] = extra.v[at++]; n++;
+	}
+	#undef SREF
+	free(seen.v);
+	u32 chain = els;
+	for (u32 i = n; i-- > 0;) {
+		if (conds[i] == NONE) continue;
+		u32 r = extra.n; xput(bodies[i]); xput(chain);
+		chain = mk(N_IF, i ? NT(conds[i]) : t, conds[i], r);
+	}
+	if (chain == NONE) chain = mk(N_BLOCK, t, extra.n, 0);
+	if (let == NONE) return chain;
+	u32 mark = list_begin();
+	vpush(scratch, let); vpush(scratch, chain);
+	u32 c; u32 st = list_end(mark, &c);
+	return mk(N_BLOCK, t, st, c);
+}
+
 static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
 	expect(T_LBRACE, "{");
 	u32 mark = list_begin();
@@ -973,7 +1107,6 @@ static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
 
 static u32 parse_if(int as_expr) {
 	u32 t = expect(T_IF, "if");
-	(void)as_expr;
 	if (accept(T_LET)) {
 		int letmut = accept(T_MUT);
 		u32 name = expect(T_IDENT, "name");
@@ -1006,6 +1139,7 @@ static u32 parse_if(int as_expr) {
 	if (at(T_OWN) && K(P + 1) != T_LPAREN) { adv(); fl = F_OWN; }            /* if own x as */
 	else if (at(T_MUT) && K(P + 1) == T_IDENT) { adv(); fl = F_MUT; }        /* if mut p as */
 	u32 cond = parse_expr();
+	if (__builtin_expect(value_cases_seen, 0)) { value_cases_seen = 0; if (NK(cond) == N_BIN && NK(NB(cond)) == N_VSWITCH) return lower_value_cases(t, NA(cond), NB(cond), as_expr); }
 	if (at(T_IN)) { error_at(P, "there is no membership in: write xs.contains(value)"); adv(); parse_expr(); }
 	if (accept(T_AS)) {
 		u32 ty;
@@ -1174,6 +1308,27 @@ static u32 parse_tparams(void) {
 	return rec;
 }
 
+/* Bad(line: int) and Bad(int), from Rust and Swift: reported with the form to write, and taken as it */
+static COLD u32 paren_variant(u32 vn) {
+	const char *nm = str_of(TOKSTR(vn));
+	u32 close = P; int depth = 0;   /* the ) of this list, for the text inside */
+	for (; K(close) != T_EOF && K(close) != T_NL; close++) { if (K(close) == T_LPAREN) depth++; else if (K(close) == T_RPAREN && --depth == 0) break; }
+	Module *m = &mods.v[toks.v[P].mod];
+	u32 from = toks.v[P].off + 1, to = K(close) == T_RPAREN ? toks.v[close].off : from;
+	int len = (int)(to - from); const char *in = m->src + from;
+	if (K(P + 1) == T_IDENT && K(P + 2) == T_COLON) {
+		error_at(P, "a variant's fields go in braces: write %s { %.*s }", nm, len, in);
+		u32 s, c; parse_fields_in(&s, &c, 0, T_LPAREN, T_RPAREN);
+		return mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c);
+	}
+	error_at(P, "a variant with one value is written %s: %.*s, and read as .value; several values are named fields, %s { a: A, b: B }", nm, len, in, nm);
+	adv();
+	u32 ty = parse_type();
+	while (!at(T_RPAREN) && !at(T_NL) && !at(T_EOF)) adv();
+	accept(T_RPAREN);
+	return mk(N_VARIANT, vn, ty, NONE);
+}
+
 static u32 parse_decl(void) {
 	u32 decl_first = P;
 	int fl = 0;
@@ -1270,6 +1425,7 @@ static u32 parse_decl(void) {
 			if (at(T_EQ)) { error_at(P, "a variant carries no value: write %s; int(x) gives the tag", str_of(TOKSTR(vn))); adv(); parse_expr(); }
 			if (accept(T_COLON)) v = mk(N_VARIANT, vn, parse_type(), NONE);
 			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c, 0); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
+			else if (at(T_LPAREN)) v = paren_variant(vn);
 			else v = mk(N_VARIANT, vn, NONE, NONE);
 			vpush(scratch, v);
 			accept(T_COMMA);

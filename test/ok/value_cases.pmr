@@ -1,0 +1,47 @@
+// if x == { cases }: literals, constants, ranges and payload-free variants; a call is read once
+let MAX = 9
+enum Color { Red, Green, Blue }
+struct Lx { src: Str, at: int }
+
+fn kind(ch: u8) -> Str {
+    let k = if ch == {
+        c'+', c'-'                     { "op" }
+        c'0'..=c'9'                    { "digit" }
+        c'a'..=c'z', c'A'..=c'Z', c'_' { "name" }
+        else { "other" }
+    }
+    return k
+}
+
+fn next(lx: *Lx) -> Str {
+    if lx.src.byte(lx.at) == {
+        c'(' { return "open" }
+        c')' { return "close" }
+        else { return "?" }
+    }
+}
+
+fn main() {
+    for b in "a+7_?".as_bytes() { println(kind(b)) }
+    let n = 9
+    if n == {
+        1, 2 { println("small") }
+        MAX  { println("max") }
+        -1   { println("neg") }
+        else { println("other") }
+    }
+    let c = Color.Green
+    if c == {
+        Color.Red   { println("red") }
+        Color.Green { println("green") }
+        else { println("blue") }
+    }
+    let s = "go"
+    if s == {
+        "stop" { println("stopping") }
+        "go"   { println("going") }
+        else {}
+    }
+    let lx = Lx(src = "(x)", at = 2)
+    println(next(&lx))
+}

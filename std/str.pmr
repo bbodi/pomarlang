@@ -65,6 +65,11 @@ pub fn op_eq(a: Str, b: Str) -> bool { return a.eq(b) }
 // cost: O(1), no allocation
 pub #builtin fn as_bytes(s: Str) -> Slice(u8)
 
+// The byte at i, as s.as_bytes()[i]: a Str is UTF-8, so a byte is not a character.
+// panics: i out of range
+// cost: O(1)
+pub fn byte(s: Str, i: int) -> u8 { return s.as_bytes()[i] }
+
 // The code point that starts at byte at of b, packed as (bytes taken << 21) | code point. Strict, as Go's decoder: an
 // overlong form, a surrogate, a value past U+10FFFF or a cut sequence gives U+FFFD with 1 byte
 // taken. Takes bytes, not a Str, so that a Str can be checked before it is one. std/utf8 unpacks it.

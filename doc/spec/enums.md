@@ -98,6 +98,25 @@ fn rename(p: *mut Packet, nick: Str) {
 A writable narrowing is marked: `if mut p as …`. Without `mut`, the narrowed
 pointer is read-only.
 
+On plain values, `if x == { … }` picks the first case whose value equals `x`:
+
+```
+fn kind(ch: u8) -> Str {
+    if ch == {
+        c'+', c'-'                     { "op" }
+        c'0'..=c'9'                    { "digit" }
+        c'a'..=c'z', c'A'..=c'Z', c'_' { "name" }
+        else                           { "other" }
+    }
+}
+```
+
+A case is a literal, an `ALL_CAPS` constant, a payload-free variant or a range of them (`a..b` leaves `b`
+out, `a..=b` takes it); a variable is an error, since an `if` says that better. The cases compare with `==` (a
+range with `>=` and `<` or `<=`), top to bottom; the same literal twice is an error, and `else` is required and
+last, as nothing proves the cases cover every value. `x` is read once: a call is evaluated before the first case. In
+a value position (`let k = if x == { … }`) `x` must be a name or a field path.
+
 ## 4. Consuming an own enum
 
 `own` on the matched value means the match consumes it. Every branch then

@@ -722,6 +722,36 @@ static void check_own_prefix(u32 n, TypeId t) {
 	else error_at(NT(n), "%s is plain, write %s", type_str(t), type_str(t));
 }
 
+/* T or SomeEnum: the error declarations to write, one per variant with its fields, and the set over them */
+static COLD void enum_as_error(u32 tok, TypeId e) {
+	u32 un = decls.v[types.v[e].decl].node;
+	char b[1024]; size_t l = 0;
+	const char *en = str_of(types.v[e].name);
+	l += snprintf(b + l, sizeof b - l, "%s is an enum; after or comes an error: write", en);
+	u32 nv = NB(un) < 6 ? NB(un) : 6;
+	for (u32 i = 0; i < nv && l < 800; i++) {
+		u32 v = extra.v[NA(un) + i], t = NT(v);
+		Module *m = &mods.v[toks.v[t].mod];
+		const char *vn = str_of(TOKSTR(t));
+		l += snprintf(b + l, sizeof b - l, "%s error %s", i ? "," : "", vn);
+		if (NF(v) & F_HASFIELDS) {   /* the { ... } as written */
+			u32 a = t + 1, z = a; int depth = 0;
+			for (; z < m->tok_end; z++) { int k = toks.v[z].kind; if (k == T_LBRACE) depth++; else if (k == T_RBRACE && --depth == 0) break; }
+			u32 from = toks.v[a].off, to = toks.v[z].off + 1;
+			if (to > from && to - from < 200) l += snprintf(b + l, sizeof b - l, " %.*s", (int)(to - from), m->src + from);
+		} else if (NA(v) != NONE) {   /* Circle: f64 */
+			u32 a = t + 2, z = a;
+			while (z + 1 < m->tok_end && toks.v[z + 1].kind != T_COMMA && toks.v[z + 1].kind != T_NL && toks.v[z + 1].kind != T_RBRACE) z++;
+			u32 from = toks.v[a].off, to = toks.v[z].off + tok_len(z);
+			if (to > from && to - from < 200) l += snprintf(b + l, sizeof b - l, " { value: %.*s }", (int)(to - from), m->src + from);
+		}
+	}
+	if (nv < NB(un)) l += snprintf(b + l, sizeof b - l, ", ...");
+	if (l < 900) l += snprintf(b + l, sizeof b - l, " and error %s = ", en);
+	for (u32 i = 0; i < nv && l < 1000; i++) l += snprintf(b + l, sizeof b - l, "%s%s", i ? " | " : "", str_of(TOKSTR(NT(extra.v[NA(un) + i]))));
+	error_at(tok, "%s", b);
+}
+
 static TypeId resolve_type(u32 n) {
 	switch (NK(n)) {
 	case N_TY_RESOLVED: return NA(n);
@@ -740,7 +770,8 @@ static TypeId resolve_type(u32 n) {
 		if (types.v[e].kind != TY_ERRSET && !(types.v[e].flags & TF_ERROR) && types.v[e].kind != TY_BAD) {
 			/* the declaration to write, its field typed after what was given */
 			const char *fld = types.v[e].kind == TY_STR || types.v[e].kind == TY_STRING ? "why" : type_is_num(e) ? "code" : "value";
-			if (types.v[e].kind == TY_NOTHING) error_at(NT(NB(n)), "the right side of or must be an error, not Nothing: declare error Failed and return Failed");
+			if (types.v[e].kind == TY_UNION && types.v[e].decl != NONE) enum_as_error(NT(NB(n)), e);
+			else if (types.v[e].kind == TY_NOTHING) error_at(NT(NB(n)), "the right side of or must be an error, not Nothing: declare error Failed and return Failed");
 			else error_at(NT(NB(n)), "the right side of or must be an error, not %s: declare error Failed { %s: %s } and return Failed(%s = ...)", type_str(e), fld, type_str(e), fld);
 			return type_result(ok, T_BAD_ID);   /* the returns in the body stay quiet */
 		}
@@ -2588,7 +2619,7 @@ static TypeId check_index(u32 n) {
 		break;
 	case TY_STR: case TY_STRING:
 		/* a Str is UTF-8, so a byte is asked for by name */
-		error_at(NT(n), "a Str is not indexed: s.as_bytes()[i] for a byte");
+		error_at(NT(n), "a Str is not indexed: s.byte(i) for a byte, for c in s.chars() for the code points");
 		et = T_U8_ID; break;
 	case TY_BAD: return set_type(n, T_BAD_ID);
 	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
@@ -2889,6 +2920,10 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 		u32 m = decls.v[types.v[t].decl].mod;
 		int d = module_lookup(m, name);
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
+	}
+	if (local < 0 && !op && types.v[t].kind == TY_STRING && types.v[T_STR_ID].decl != NONE) {   /* a String passes as a Str: t.trim(), t.byte(i) */
+		int d = module_lookup(decls.v[types.v[T_STR_ID].decl].mod, name);
+		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
 	if (local < 0 && op) local = op_fallback(cur_mod, plain, recv_t);
 	return local >= 0 ? (u32)local : NONE;
@@ -3574,6 +3609,15 @@ static COLD int dot_call_on_wrapped(u32 n, StrId name, TypeId rt) {
 	return 1;
 }
 
+/* text to a number, as other languages spell it: the parse_ function to write instead */
+static COLD const char *parse_habit(const char *nm) {
+	static const char *ints[] = {"to_int", "to_i", "to_integer", "as_int", "parse", "atoi", "parseInt", "toInt", "stoi", "int_parse", "to_i64"};
+	static const char *floats[] = {"to_float", "to_f", "to_double", "to_f64", "atof", "parseFloat", "toFloat", "toDouble", "stof", "stod"};
+	for (u32 i = 0; i < sizeof ints / sizeof *ints; i++) if (!strcmp(nm, ints[i])) return "parse_int";
+	for (u32 i = 0; i < sizeof floats / sizeof *floats; i++) if (!strcmp(nm, floats[i])) return "parse_float";
+	return NULL;
+}
+
 /* x.f(...) found nothing: the nearest name, or for an op_ function the signature the caller needs */
 static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
@@ -3587,6 +3631,10 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 		for (u32 i = 0; i < 9; i++) if (!strcmp(nm, loop[i])) { error_at(NT(n), "there is no %s on %s: write a for loop", nm, type_str(t)); return; }
 	}
 	if (!strcmp(nm, "to_string") && type_is_num(t)) { error_at(NT(n), "number to text: write fmt(value)"); return; }
+	if (k == TY_STR || k == TY_STRING) {
+		const char *to = parse_habit(nm);
+		if (to) { error_at(NT(n), "no %s on %s: write s.%s(), which gives %s", nm, type_str(t), to, to[6] == 'i' ? "?int" : "?f64"); return; }
+	}
 	if (!strcmp(nm, "unwrap") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no unwrap: write value orelse panic(\"...\")"); return; }
 	if (!strcmp(nm, "value_or") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no value_or: write value orelse default_value"); return; }
 	if (!strncmp(nm, "op_", 3) && types.v[t].kind == TY_STRUCT && inst_ctx != NONE) {
@@ -3926,6 +3974,7 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
 			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
 		else if (!strcmp(str_of(name), "str")) error_at(NT(callee), "number to text: write fmt(value)");
+		else if (parse_habit(str_of(name))) error_at(NT(callee), "unknown function %s: write s.%s(), which gives %s", str_of(name), parse_habit(str_of(name)), parse_habit(str_of(name))[6] == 'i' ? "?int" : "?f64");
 		else { const char *hint = module_function_hint(name, NONE); error_at(NT(callee), "unknown function %s%s", str_of(name), *hint ? hint : did_you_mean(name, NEAR_FN, cur_mod)); }
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
@@ -5676,6 +5725,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 	}
 	case N_BLOCKEXPR: error_at(NT(n), "a block is only an argument to a #block parameter"); t = set_type(n, T_BAD_ID); break;
 	case N_NAMED: error_at(NT(n), "a named argument outside a call"); t = check_expr(NA(n), exp); break;
+	case N_VSWITCH: error_at(NT(n), "x == { cases } goes after if: if x == { 1 { ... } else { ... } }"); t = set_type(n, T_BAD_ID); break;
 	default: error_at(NT(n), "expected an expression"); t = set_type(n, T_BAD_ID); break;
 	}
 	suppress_use = sup;

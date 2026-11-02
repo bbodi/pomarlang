@@ -79,6 +79,7 @@ enum {
 	N_SIZEOF,    /* a=type */
 	N_FIXEDLIT,  /* [N]T(fill = x) or [N]T[a, b, c]: a=N_TY_FIXED node, b=extra[kind 0 fill/1 list, n, items...] */
 	N_USE,       /* use a, b: tok=use; a=extra start of the module name tokens, b=count. A declaration or a statement */
+	N_VSWITCH,   /* the { cases } of if x == { ... }, only until parse_if lowers it: a=extra[npat, pats..., body]*, b=else, aux=ncases */
 	N_COUNT
 };
 

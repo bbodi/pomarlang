@@ -67,7 +67,8 @@ module name itself; two swapped letters are one edit. The first error of a line 
 whose type failed reports nothing further, and an error shows the fix on the code as written, `write
 add(&mut inv)`. A habit from another language is reported with the form to write and taken as that form, so
 the type errors come in the same run: a write without `set`, `x?`, `x as f64`, `&&`, `||`, `!`, and a C-style
-`if (c) return` or `else return`. `match`, `while let`, `impl`, tuples and `Point{x: 1}` are named with
+`if (c) return` or `else return`, a variant written `Bad(line: int)` and a block written `{ a, b -> ... }`. `match`,
+`switch`, `while let`, `impl`, tuples, `Point{x: 1}`, a block after the call's parentheses and `s.to_int()` are named with
 what to write instead.
 
 ## Operators
@@ -194,6 +195,11 @@ if let v = o then set n += v else e { set n = -1 }   // else follows, with the e
 
 if s as Shape.Circle and s.value > 1.0 { ... }      // a guard after and sees the narrowed s; false runs the else
 if let v = o and v > 0 then use(v)                   // the same for if let; no guard on an own value
+if ch == {                                           // on values: literals, constants, ranges, payload-free variants
+    c'+', c'-' { op(ch) }                            // compared with ==, top to bottom; a case written twice is an error
+    c'0'..=c'9' { digit(ch) }                        // a..b leaves b out, a..=b takes it
+    else { other(ch) }                               // else is required, and last
+}
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
@@ -313,7 +319,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
 |---|---|
 | Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
-| Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
+| Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
@@ -491,7 +497,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in split_byte(s, c',')
+for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name, s.byte(i) for one; for c in s.chars() gives code points; for w in split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }

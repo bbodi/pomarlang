@@ -114,9 +114,11 @@ if_stmt     = "if" cond body [ "else" ( if_stmt | tail ) ]
             | "if" "let" snake "=" [ "own" ] expr body [ "else" [ snake ] tail ]
             | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
             | "if" [ "own" ] expr "as" named_type body [ "else" ( if_stmt | tail ) ]
+            | "if" expr "==" "{" NL { case NL } "else" block NL "}"
 body        = block | "then" stmt                // the then form takes one statement
 tail        = block | stmt                       // a bare statement only after then
 arm         = ( Camel | "else" ) block
+case        = pattern { "," pattern } block     // pattern: a literal, a constant, a payload-free variant, or a .. / ..= range of them
 cond        = expr
 loop_stmt   = "loop" block
 while_stmt  = "while" expr block
@@ -215,7 +217,7 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
 | `there is no &&: write and` (also `||`, `!`)     |
 | `else needs a block: write else { ... }`         |
 | `if needs then or a block: write if c then ...`  |
-| `there is no match: write if x as Enum.{ ... }` |
+| `there is no match: write if x == { ... } for values` |
 | `there is no while let: write loop { ... }`      |
 | `there are no impl blocks`                       |
 | `there are no tuples: write a struct`            |
