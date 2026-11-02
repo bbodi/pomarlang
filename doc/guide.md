@@ -71,13 +71,14 @@ what to write instead.
 
 ## Operators
 
-- The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..`, then comparisons, then
+- The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..` / `..=`, then comparisons, then
   `and`, then `or`; left to right within a tier. `a + b * c`, `x % 2 == 0` and `a < b and b < c` read as in
   C. The bit operators `& | ^ << >>` and `orelse` mix with no other operator without parentheses
   (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error. `not` takes
   one operand: `not done`, `not (a == b)`, `not a and b`; `not a == b` is an error, since C and Python read it differently.
 - `and or not` for booleans. `& | ^ << >> ~` for bits. Enum-like unions (no payloads), `Str`
-  and pool handles compare with `==`. On a struct or union an operator calls the type's function:
+  and pool handles compare with `==`. `Str` also supports `< <= > >=`, comparing bytes lexicographically.
+  Optionals compare with `none` using `==` or `!=` to test presence; their payloads are not compared. On a struct or union an operator calls the type's function:
   `a + b` is `op_add(a, b)`, `-a` is `op_neg(a)`, `a == b` is `op_eq(a, b)`, `a < b` compares
   `op_cmp(a, b)` with 0 (also `op_sub op_mul op_div op_rem`). The left operand's type decides, and
   a module may declare one `op_add` per type:
@@ -468,7 +469,8 @@ s.push(9)                           // error: Slice has no push
 ## Loops and blocks
 
 ```
-for i in 0..n { }            // range
+for i in 0..n { }            // excludes n
+for i in 0..=n { }           // includes n
 for x in arr { }             // copies; for i, x in arr gives the index too; also over a [N]T and a Slice
 for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p in mut a` when a is a *mut Array
 for p in &arr { }            // p: *T, read-only pointers
@@ -487,6 +489,10 @@ sort_by(&mut xs, { a, b => a > b })               // a block argument to a built
 find_first(&xs, { x => x > 8 })                // or to your own #block function
 twice({ set n += 1 })                          // no parameters, no =>
 ```
+
+Ranges count upward. Descending literal bounds are an error; dynamic bounds with start greater than
+end produce no iterations. For counting down, use `let mut i = 3; while i > 0 { set i -= 1 }`.
+Both bounds are evaluated once. Inclusive ranges safely include the largest integer of their type.
 
 `return` inside a block returns from the function the block is written in.
 
@@ -765,7 +771,7 @@ comments, so a formatting bug can only refuse a file, never change a program.
 
 - 4 spaces, no tabs, no trailing spaces, one newline at the end. At most one blank line in a row, none after `{` or before `}`.
 - One space around binary operators, `=`, `->`, `=>`, after `,` and `:`, inside `{ }`. None inside `( )` and `[ ]`,
-  around `.`, `::` and `..`, or after a unary operator: `*mut T`, `&mut x`, `?int`, `-x`, `0..n`. `not x`.
+  around `.`, `::`, `..` and `..=`, or after a unary operator: `*mut T`, `&mut x`, `?int`, `-x`, `0..n`. `not x`.
 - Lines are 120 columns. A list (arguments, parameters, fields, array elements) goes on one line when it fits,
   else one item a line with a comma after every item. A chain of one operator breaks after the operator.
   A last argument that is a struct literal, array or block hugs the call: `push(&mut xs, Ship(` and its fields below.
@@ -775,7 +781,7 @@ comments, so a formatting bug can only refuse a file, never change a program.
 - Arrays written as rows keep their rows, and columns of numbers line up to the right.
 - Lined up: trailing comments in a run of lines at one indentation (3 spaces after the longest code), the types of
   fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive globals, and
-  the `then` of match arms.
+  the opening braces of match arms. Match arms require braces; `then` is not allowed.
 - `//` is followed by a space.
 
 ## Doc comments and pomar api

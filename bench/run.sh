@@ -9,19 +9,20 @@
 mode=${1:-check}
 cd "$(dirname "$0")/.."
 RUNS=${RUNS:-9}
+POMAR=${POMAR:-./build/pomar}
 LIMIT=${LIMIT:-10}   # percent slower than the baseline that still passes
 make -s >/dev/null 2>&1 || { echo "build failed"; exit 1; }
 out=build/bench
 rm -rf "$out"; python3 bench/gen.py "$out/src" 50000
-./build/pomar build "$out/src/main.pmr" -o "$out/prog" --quiet || { echo "benchmark program does not compile"; exit 1; }
+"$POMAR" build "$out/src/main.pmr" -o "$out/prog" --quiet || { echo "benchmark program does not compile"; exit 1; }
 
 # one line of medians: front total parse check codegen
 measure() {
 	i=0
 	while [ $i -lt "$RUNS" ]; do
-		./build/pomar build "$out/src/main.pmr" -o "$out/prog" "$@" 2>&1 >/dev/null | grep '^pomar:'
+		"$POMAR" build "$out/src/main.pmr" -o "$out/prog" --time "$@" 2>&1 >/dev/null | grep '^pomar:'
 		i=$((i+1))
-	done | awk '
+	done | awk -v runs="$RUNS" '
 		{ for (k = 1; k <= NF; k++) {
 			if ($k == "parse") p[NR] = $(k+1); if ($k == "check") c[NR] = $(k+1)
 			if ($k == "codegen") g[NR] = $(k+1); if ($k == "total") t[NR] = $(k+1) }
@@ -29,10 +30,11 @@ measure() {
 		function med(a, n,   i, j, x, s) { for (i = 1; i <= n; i++) s[i] = a[i]
 			for (i = 2; i <= n; i++) { x = s[i]; for (j = i - 1; j >= 1 && s[j] > x; j--) s[j+1] = s[j]; s[j+1] = x }
 			return s[int((n + 1) / 2)] }
-		END { printf "%.1f %.1f %.1f %.1f %.1f\n", med(f, NR), med(t, NR), med(p, NR), med(c, NR), med(g, NR) }'
+		END { if (NR != runs || NR == 0) { print "missing compiler timings" > "/dev/stderr"; exit 1 }
+		      printf "%.1f %.1f %.1f %.1f %.1f\n", med(f, NR), med(t, NR), med(p, NR), med(c, NR), med(g, NR) }'
 }
-one=$(measure -j 1)
-all=$(measure)
+one=$(measure -j 1) || exit 1
+all=$(measure) || exit 1
 printf '%-22s %8s %8s %8s %8s %8s\n' "ms, median of $RUNS" front total parse check codegen
 printf '%-22s %8s %8s %8s %8s %8s\n' "1 thread" $one
 printf '%-22s %8s %8s %8s %8s %8s\n' "all threads" $all

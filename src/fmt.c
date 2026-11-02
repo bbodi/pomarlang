@@ -517,7 +517,7 @@ static int binop(int k) {
 	switch (k) {
 	case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_EQEQ: case T_NE:
 	case T_LT: case T_LE: case T_GT: case T_GE: case T_AND: case T_OR: case T_AMP: case T_PIPE:
-	case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT:
+	case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT: case T_DOTDOTEQ:
 		return 1;
 	}
 	return 0;
@@ -818,7 +818,7 @@ static u32 f_expr(void) {
 			continue;
 		}
 		if (!binop(K(P))) break;
-		if (at(T_DOTDOT)) { put(eat()); put(f_unary()); continue; }
+		if (at(T_DOTDOT) || at(T_DOTDOTEQ)) { put(eat()); put(f_unary()); continue; }
 		bin = 1;
 		put(sp()); put(eat()); put(line()); put(f_unary());
 	}

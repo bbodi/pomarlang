@@ -146,7 +146,7 @@ expr        = or_expr | unary { bitop unary } | unary { "orelse" orelse_rhs }
 or_expr     = and_expr { "or" and_expr }
 and_expr    = cmp_expr { "and" cmp_expr }
 cmp_expr    = range_expr [ cmp_op range_expr ]
-range_expr  = add_expr [ ".." add_expr ]
+range_expr  = add_expr [ ( ".." | "..=" ) add_expr ]
 add_expr    = mul_expr { ( "+" | "-" ) mul_expr }
 mul_expr    = unary { ( "*" | "/" | "%" ) unary }
 cmp_op      = "==" | "!=" | "<" | "<=" | ">" | ">="
@@ -167,7 +167,7 @@ conversion  = numeric "(" expr ")"            // u8(x): checked
 directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
             | "#here" | "#unsafe" postfix | "#embed" "(" string ")"
 binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
-            | "and" | "or" | "&" | "|" | "^" | "<<" | ">>" | ".." | "orelse"
+            | "and" | "or" | "&" | "|" | "^" | "<<" | ">>" | ".." | "..=" | "orelse"
 ```
 
 - `expr orelse expr` and `expr orelse snake block` are the two `orelse`

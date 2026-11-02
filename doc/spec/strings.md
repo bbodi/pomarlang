@@ -90,8 +90,9 @@ string::concat(a, b)          // a new String in the current arena
 ```
 
 `s == t` is `eq`: the prelude declares `op_eq` for `Str` (functions chapter,
-3c), and a `String` passes as a `Str`. `s < t` is `Str has no <, write
-op_cmp`: there is no ordering until a module gives one.
+3c), and a `String` passes as a `Str`. `Str` ordering (`<`, `<=`, `>`, `>=`) compares
+bytes lexicographically, as sorting does. A shorter equal prefix sorts first;
+embedded zero bytes are ordinary bytes. A module may override ordering with `op_cmp`.
 
 ## 3a. Constructors
 
@@ -154,7 +155,6 @@ Python prints. `fixed(x, 3)` gives fixed digits after the point instead.
 |----------------------------------------|---------|
 | `write c'a' for a byte or "a" for a Str` | 2     |
 | `not a single byte`                    | 2       |
-| `Str has no <, write op_cmp`           | 3       |
 | `a Str is read-only: write into a copy made with bytes()` | 3 |
 | `from_ptr is unsafe, write #unsafe from_ptr(...)` | 3a |
 | `from_cstr is unsafe, write #unsafe from_cstr(...)` | 3a |

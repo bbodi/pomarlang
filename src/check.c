@@ -1,6 +1,8 @@
 /* The checker: declarations, types, the single walk over each function body with
  * the ownership state, and the side tables the code generator reads. */
 #include "sema.h"
+#include "load.h"
+#include <dirent.h>
 
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
@@ -173,7 +175,12 @@ static u32 qual_module(u32 mod, StrId name) {
 
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
 	u32 m = qual_module(mod, name);
-	if (m == NONE) error_at(tok, "%s is not an imported module%s", str_of(name), did_you_mean(name, NEAR_MODULE, mod));
+	if (m == NONE) {
+		char path[8192]; snprintf(path, sizeof path, "%s/%s.pmr", std_dir, str_of(name));
+		u32 len; char *src = read_file(path, &len);
+		if (src) { free(src); error_at(tok, "%s is not imported: write import \"std/%s\"", str_of(name), str_of(name)); }
+		else error_at(tok, "%s is not an imported module%s", str_of(name), did_you_mean(name, NEAR_MODULE, mod));
+	}
 	return m;
 }
 
@@ -188,6 +195,113 @@ static const char *mod_shown(u32 m) {
 	if (m == prelude_string_mod) return "string";
 	if (m == prelude_core_mod) return "core";
 	return str_of(mods.v[m].name);
+}
+
+/* Suggestions never load/parse another module into the live compilation. This tiny
+   scanner only recognizes public function declarations, skipping comments and strings. */
+static COLD int source_has_public_fn(const char *s, const char *name, TypeId receiver) {
+	int pub = 0, fn = 0, depth = 0;
+	while (*s) {
+		if (s[0] == '/' && s[1] == '/') { while (*s && *s != '\n') s++; continue; }
+		if (*s == '"' || *s == '\'') {
+			char q = *s++;
+			if (q == '"' && s[0] == '"' && s[1] == '"') {
+				s += 2; while (*s && !(s[0] == '"' && s[1] == '"' && s[2] == '"')) s++;
+				if (*s) s += 3;
+			} else { while (*s && *s != q) { if (*s == '\\' && s[1]) s++; s++; } if (*s) s++; }
+			continue;
+		}
+		if (*s == '{') depth++;
+		if (*s == '}' && depth) depth--;
+		if ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '_') {
+			const char *a = s++;
+			while ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '_') s++;
+			size_t n = (size_t)(s - a);
+			if (!depth) {
+				if (fn) {
+					if (pub && strlen(name) == n && !memcmp(a, name, n)) {
+						if (receiver == NONE) return 1;
+						/* A std dot suggestion must at least name the receiver's type.
+						   Do not recommend http::bytes(Response) for a String.bytes(). */
+						const char *p = s;
+						while (*p && *p != '(') p++;
+						while (*p && *p != ':' && *p != ',' && *p != ')') p++;
+						if (*p == ':') {
+							p++; while (*p == ' ' || *p == '\t' || *p == '*') p++;
+							if (!strncmp(p, "mut ", 4)) p += 4;
+							if (!strncmp(p, "own ", 4)) p += 4;
+							const char *want = type_str(receiver); size_t wl = strcspn(want, "(");
+							if (!strncmp(p, want, wl) && !(p[wl] == '_' || (p[wl] >= 'a' && p[wl] <= 'z') || (p[wl] >= 'A' && p[wl] <= 'Z'))) return 1;
+							if (types.v[receiver].kind == TY_STRING && !strncmp(p, "Str", 3) && (p[3] == ')' || p[3] == ',' || p[3] == ' ')) return 1;
+						}
+					}
+					fn = pub = 0;
+				}
+				else if (n == 3 && !memcmp(a, "pub", 3)) pub = 1;
+				else if (n == 2 && !memcmp(a, "fn", 2)) fn = 1;
+				else if (!(n == 6 && !memcmp(a, "unsafe", 6)) && !(n == 7 && !memcmp(a, "builtin", 7))) pub = 0;
+			}
+			continue;
+		}
+		s++;
+	}
+	return 0;
+}
+
+/* Cold path, imported names first, then at most three std alternatives in stable
+   alphabetical order. No persistent cache: library clients can change std/overlays. */
+static COLD const char *module_function_hint(StrId name, TypeId receiver) {
+	static char out[2048]; out[0] = 0;
+	const char *nm = str_of(name);
+	int dot = receiver != NONE;
+	for (u32 d = 0; d < decls.n; d++) if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod) {
+		int f = module_lookup(decls.v[d].aux, name);
+		if (f >= 0 && (decls.v[f].kind == D_FN || decls.v[f].kind == D_EXTERN) && (decls.v[f].flags & DF_PUB)) {
+			if (dot) {
+				if (decls.v[f].flags & DF_GENERIC) continue;
+				Sig *sig = &sigs.v[decls.v[f].aux];
+				if (!sig->np) continue;
+				TypeId pt = sparams.v[sig->pstart].type;
+				if (types.v[pt].kind == TY_PTR) pt = types.v[pt].a;
+				if (pt != receiver && !(pt == T_STR_ID && types.v[receiver].kind == TY_STRING)) continue;
+			}
+			snprintf(out, sizeof out, "; write %s::%s(%s)", str_of(decls.v[d].name), nm, dot ? "receiver, ..." : "..."); return out;
+		}
+	}
+	DIR *dir = opendir(std_dir); if (!dir) return out;
+	char found[3][256]; int nf = 0;
+	struct dirent *e;
+	while ((e = readdir(dir))) {
+		size_t len = strlen(e->d_name);
+		if (len < 5 || len >= 256 || strcmp(e->d_name + len - 4, ".pmr")) continue;
+		/* Platform files belong to their base module; inspect only the selected platform. */
+		size_t base; const char *os = os_suffix(e->d_name, len - 4, &base);
+		if (os && !os_matches(os)) continue;
+		char module[256]; size_t ml = os ? base : len - 4;
+		memcpy(module, e->d_name, ml); module[ml] = 0;
+		char path[8192]; snprintf(path, sizeof path, "%s/%s", std_dir, e->d_name);
+		u32 sl; char *src = read_file(path, &sl); if (!src) continue;
+		int has = source_has_public_fn(src, nm, receiver); free(src); if (!has) continue;
+		int pos = 0; while (pos < nf && strcmp(found[pos], module) < 0) pos++;
+		if (pos < nf && !strcmp(found[pos], module)) continue;
+		if (pos >= 3) continue;
+		if (nf < 3) nf++;
+		for (int i = nf - 1; i > pos; i--) strcpy(found[i], found[i - 1]);
+		strcpy(found[pos], module);
+	}
+	closedir(dir);
+	size_t at = 0;
+	for (int i = 0; i < nf; i++) {
+		/* A colliding local module name needs an explicit fresh alias. */
+		char alias[280]; snprintf(alias, sizeof alias, "%s", found[i]);
+		int d = module_lookup(cur_mod, intern_c(alias));
+		if (d >= 0) snprintf(alias, sizeof alias, "%s_std", found[i]);
+		int written = snprintf(out + at, sizeof out - at, "%simport \"std/%s\"%s%s and write %s::%s(%s)",
+			i ? "; or " : "; ", found[i], d >= 0 ? " as " : "", d >= 0 ? alias : "", alias, nm, dot ? "receiver, ..." : "...");
+		if (written < 0 || (size_t)written >= sizeof out - at) break;
+		at += (size_t)written;
+	}
+	return out;
 }
 
 /* A name from another module must be pub. */
@@ -301,7 +415,13 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 			return T_BAD_ID;
 		}
 	}
-	error_at(tok, "unknown type %s%s", str_of(first), did_you_mean(first, NEAR_TYPE, mod));
+	const char *nm = str_of(first);
+	if (NA(n) == NONE && (!strcmp(nm, "Vec") || !strcmp(nm, "List"))) error_at(tok, "unknown type %s: write Array(T)", nm);
+	else if (NA(n) == NONE && !strcmp(nm, "HashMap")) error_at(tok, "unknown type HashMap: write Map(K, V)");
+	else if (NA(n) == NONE && !strcmp(nm, "Option")) error_at(tok, "unknown type Option: write ?T or Maybe(T)");
+	else if (NA(n) == NONE && !strcmp(nm, "Some")) error_at(tok, "there is no Some constructor: write some(value)");
+	else if (NA(n) == NONE && !strcmp(nm, "None")) error_at(tok, "there is no None value: write none");
+	else error_at(tok, "unknown type %s%s", nm, did_you_mean(first, NEAR_TYPE, mod));
 	return T_BAD_ID;
 }
 /* While the type declarations are filled no layout is final: laying out a struct now would freeze it
@@ -397,6 +517,8 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 			TypeId v = tfield_type(t, vn, NULL, NULL);
 			if (v == NONE) { error_at(tok, "%s has no variant %s", type_str(t), str_of(vn)); return T_BAD_ID; }
 			t = v;
+		} else if (ty->kind == TY_ERRSET && allow_variant && tfield_type(t, vn, NULL, NULL) != NONE) {
+			error_at(tok, "%s is a member of the set %s: write if e as %s", str_of(vn), type_str(t), str_of(vn)); return T_BAD_ID;
 		} else { error_at(tok, "%s has no nested type %s", type_str(t), str_of(vn)); return T_BAD_ID; }
 	}
 	return t;
@@ -1977,7 +2099,7 @@ static int coerce(u32 n, TypeId from, TypeId to, u32 tok) {
 	}
 	Type *f = &types.v[from], *t = &types.v[to];
 	if (type_is_num(from) && type_is_num(to))
-		error_at(tok, "%s to %s %s, use #cast", type_str(from), type_str(to), type_is_float(from) && type_is_int(to) ? "loses precision" : "may lose information");
+		error_at(tok, "%s to %s %s: write %s(%s), which checks the conversion and panics when it does not fit; #cast(%s, value) converts without the check, #bitcast reinterprets bits", type_str(from), type_str(to), type_is_float(from) && type_is_int(to) ? "loses precision" : "may lose information", type_str(to), arg_text(n), type_str(to));
 	else if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && !f->b && t->b) error_at(tok, "*T does not convert to *mut T");
 	else if (type_is_int(from) && t->kind == TY_UNION) error_at(tok, "%s does not convert to %s", type_str(from), type_str(to));
 	else if (t->kind == TY_ERRSET && (f->flags & TF_ERROR)) error_at(tok, "%s is not in %s", type_str(from), type_str(to));
@@ -2235,6 +2357,7 @@ static COLD TypeId ident_missing(u32 n, TypeId exp) {
 		if (exp != NONE && types.v[exp].kind == TY_OPT) return set_type(n, exp);
 		return set_type(n, T_NONELIT_ID);
 	}
+	if (!strcmp(str_of(name), "null")) { error_at(NT(n), "there is no null: write none for an optional"); return set_type(n, T_BAD_ID); }
 	for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) { error_at(NT(n), "%s is a builtin function, call it", str_of(name)); return set_type(n, T_BAD_ID); }
 	int d = parsed_use ? use_lookup(cur_mod, name, NT(n)) : -1;
 	if (d < 0) { error_at(NT(n), "unknown name %s%s", str_of(name), did_you_mean(name, NEAR_VALUE, cur_mod)); return set_type(n, T_BAD_ID); }
@@ -2414,6 +2537,9 @@ static TypeId check_index(u32 n) {
 		else coerce(NB(n), it, T_INT_ID, NT(NB(n)));
 		if (type_is_int(it) && !widen_ok(it, T_INT_ID)) node_conv[NB(n)] = NONE; /* u64 indexes are fine */
 	}
+	if ((types.v[ub].kind == TY_ARRAY || types.v[ub].kind == TY_SLICE || types.v[ub].kind == TY_FIXED) &&
+		NK(NB(n)) == N_UN && NX(NB(n)) == T_MINUS && NK(NA(NB(n))) == N_INT && nums.v[NA(NA(NB(n)))] != 0)
+		error_at(NT(NB(n)), "negative indexes do not count from the end: write xs[len(xs) - 1] for the last element");
 	int ro = (node_cfl[NA(n)] & C_RO) != 0;
 	if (types.v[bt].kind == TY_PTR) { if (!types.v[bt].b) ro = 1; bt = types.v[bt].a; node_cfl[n] |= C_AUTODEREF; }
 	TypeId et;
@@ -2999,7 +3125,7 @@ static u32 generic_type_decl(u32 tyname) {
 	return d < 0 && parsed_use ? generic_type_used(tyname) : NONE;
 }
 
-static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+static TypeId finish_user_call_in(u32 n, u32 d, TypeId exp) {
 	int marked = in_unsafe;   /* the #unsafe mark, taken before inference peeks at nested calls */
 	in_unsafe = 0;
 	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
@@ -3034,6 +3160,24 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 	TypeId rt = sigs.v[decls.v[d].aux].ret;
 	if (types.v[rt].kind == TY_NEVER) reach = 0;
 	return set_type(n, rt);
+}
+
+static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
+	int before = n_errors;
+	StrId name = decls.v[d].name;
+	int local = decls.v[d].mod == cur_mod && NK(n) == N_CALL && NK(NA(n)) == N_IDENT;
+	TypeId t = finish_user_call_in(n, d, exp);
+	if (local && n_errors > before) {
+		u32 prelude[] = {prelude_array_mod, prelude_map_mod, prelude_mod, prelude_string_mod, prelude_core_mod};
+		for (u32 i = 0; i < 5; i++) {
+			int p = module_lookup(prelude[i], name);
+			if (p >= 0 && decls.v[p].kind == D_FN) {
+				note_at(NT(n), "%s here is this module's function; to call the prelude function, write %s::%s(...)", str_of(name), mod_shown(prelude[i]), str_of(name));
+				break;
+			}
+		}
+	}
+	return t;
 }
 
 /* the builtins whose declaration carries a real signature, and whose calls are checked against it */
@@ -3392,6 +3536,9 @@ static COLD int dot_call_on_wrapped(u32 n, StrId name, TypeId rt) {
 static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
 	const char *nm = str_of(name);
+	if (!strcmp(nm, "to_string") && type_is_num(t)) { error_at(NT(n), "number to text: write fmt(value)"); return; }
+	if (!strcmp(nm, "unwrap") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no unwrap: write value orelse panic(\"...\")"); return; }
+	if (!strcmp(nm, "value_or") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no value_or: write value orelse default_value"); return; }
 	if (!strncmp(nm, "op_", 3) && types.v[t].kind == TY_STRUCT && inst_ctx != NONE) {
 		/* the caller is a generic function of another module: say what the type lacks */
 		char sig[512]; size_t l = 0;
@@ -3417,7 +3564,8 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 		error_at(NT(n), "%s has no %s: write fn %s(%s: %s%s%s) in %s's module", type_str(t), nm, nm, pm ? "out" : "x", pm ? "*mut " : pr ? "*" : "", type_str(t), sig, type_str(t));
 		return;
 	}
-	error_at(NT(n), "no %s for %s in this module or %s's module%s", nm, type_str(rt), type_str(rt), near_dot(name, rt));
+	const char *hint = module_function_hint(name, t);
+	error_at(NT(n), "no %s for %s in this module or %s's module%s", nm, type_str(rt), type_str(rt), *hint ? hint : near_dot(name, rt));
 }
 
 static TypeId check_call_in(u32 n, TypeId exp);
@@ -3446,7 +3594,8 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			return finish_user_call(n, d, exp);
 		}
 		if (dot_call_on_wrapped(n, name, rt)) return set_type(n, T_BAD_ID);
-		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
+		if (!strcmp(str_of(name), "null")) { error_at(NT(n), "there is no null: write none for an optional"); return set_type(n, T_BAD_ID); }
+	for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
 			if (b == BI_SLICE && !fixed_slice_recv(rt)) break;   /* slice belongs to Array, Str and String, and a fixed array */
 			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp);
 		}
@@ -3517,7 +3666,8 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
 		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
 			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
-		else error_at(NT(callee), "unknown function %s%s", str_of(name), did_you_mean(name, NEAR_FN, cur_mod));
+		else if (!strcmp(str_of(name), "str")) error_at(NT(callee), "number to text: write fmt(value)");
+		else { const char *hint = module_function_hint(name, NONE); error_at(NT(callee), "unknown function %s%s", str_of(name), *hint ? hint : did_you_mean(name, NEAR_FN, cur_mod)); }
 		check_args_loose(0, 0);
 		return set_type(n, T_BAD_ID);
 	}
@@ -3572,7 +3722,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 	if (ty->kind == TY_STRING) {
-		error_at(NT(n), "a String is made with String.with_cap(n)");
+		error_at(NT(n), "to format a value as text, write fmt(value); an empty String buffer is made with String.with_cap(n)");
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
 	if (ty->kind != TY_STRUCT && ty->kind != TY_STR && ty->kind != TY_ARRAY && ty->kind != TY_MAP) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
@@ -5027,7 +5177,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		check_value(a, T_BOOL_ID, MV_BORROW);
 		check_value(b, T_BOOL_ID, MV_BORROW);
 		return set_type(n, T_BOOL_ID);
-	case T_DOTDOT:
+	case T_DOTDOT: case T_DOTDOTEQ:
 		error_at(NT(n), "a range is only valid in for: for i in a..b");
 		check_expr(a, NONE); check_expr(b, NONE);
 		return set_type(n, T_BAD_ID);
@@ -5042,6 +5192,8 @@ static TypeId check_bin(u32 n, TypeId exp) {
 			}
 			tb = check_operand(b, type_is_num(ta) ? ta : NONE);
 		}
+		int none_cmp = (types.v[ta].kind == TY_NONE_LIT && types.v[tb].kind == TY_OPT) ||
+			(types.v[tb].kind == TY_NONE_LIT && types.v[ta].kind == TY_OPT);
 		TypeId t;
 		if (type_is_num(ta) && type_is_num(tb)) t = arith_unify(a, ta, b, tb, NT(n));
 		else { unify_compare = 1; t = unify_branches(a, ta, b, tb, NT(n)); unify_compare = 0; }
@@ -5049,6 +5201,8 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		int eq = op == T_EQEQ || op == T_NE;
 		if (ty->kind == TY_BAD) {}
 		else if (type_is_num(t)) {}
+		else if (eq && none_cmp) {}
+		else if (ty->kind == TY_STR) {}
 		else if (eq && (ty->kind == TY_BOOL || ty->kind == TY_PTR || ty->kind == TY_FNPTR || type_payloadless(t))) {}
 		else if (op_overloadable(t)) error_at(NT(n), "%s has no %s, write %s", type_str(t), tok_name(op), op_fn_name(op));
 		else error_at(NT(n), "%s cannot be compared with %s", type_str(t), tok_name(op));
@@ -5376,6 +5530,7 @@ static void check_set(u32 n) {
 		TypeId vt = check_value(val, type_is_num(pt) ? pt : NONE, MV_BORROW);
 		if (!type_is_num(pt) && types.v[pt].kind != TY_BAD) {
 			if (op == T_PLUSEQ && types.v[pt].kind == TY_STRING) error_at(NT(n), "a String has no +=: write push_str(&mut %s, %s)", arg_text(place), arg_text(val));
+			else if (types.v[pt].kind == TY_PTR && types.v[pt].b && type_is_num(types.v[pt].a)) error_at(NT(n), "%s is a %s: write set *%s %s %s", arg_text(place), type_str(pt), arg_text(place), tok_name(op), arg_text(val));
 			else error_at(NT(n), "%s needs a number", tok_name(op));
 		}
 		else if (type_is_num(vt) && !widen_ok(vt, pt) && vt != pt) {}
@@ -5551,15 +5706,20 @@ static void check_for(u32 n) {
 	int mutp = 0;
 	StrId bname; int is_dot;
 	int no_iter = 0;   /* the iterator was an error already: only the body is checked */
-	if (!(NK(iter) == N_BIN && NX(iter) == T_DOTDOT) && NK(iter) != N_CALL && NK(iter) != N_DOTCALL) {
+	if (!(NK(iter) == N_BIN && (NX(iter) == T_DOTDOT || NX(iter) == T_DOTDOTEQ)) && NK(iter) != N_CALL && NK(iter) != N_DOTCALL) {
 		u32 over = overload_iter(iter, rec + 1 + nv, nv >= 1 && (vtoks[nv - 1] & MUT_BIT));
 		if (over == NONE) { no_iter = 1; kind = FK_RANGE; } else iter = over;
 	}
 	if (no_iter) {
-	} else if (NK(iter) == N_BIN && NX(iter) == T_DOTDOT) {
+	} else if (NK(iter) == N_BIN && (NX(iter) == T_DOTDOT || NX(iter) == T_DOTDOTEQ)) {
 		kind = FK_RANGE;
 		TypeId t = check_pair(NA(iter), NONE, NB(iter), NONE, NT(iter));
 		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(iter), "a range needs integers");
+		if (type_is_int(t) && is_lit(NA(iter)) && is_lit(NB(iter))) {
+			CVal lo, hi;
+			if (!const_eval(NA(iter), 0, t, &lo) && !const_eval(NB(iter), 0, t, &hi) && lo.i > hi.i)
+				error_at(NT(iter), "a range counts upward; descending literal bounds are empty: use let mut i = start; while i > end { set i -= 1; ... }");
+		}
 		set_type(iter, t);
 		vtypes[0] = t;
 		if (nv != 1) error_at(NT(n), "a range gives one variable");
@@ -5807,7 +5967,11 @@ static void check_stmt(u32 n) {
 	case N_RETURN: {
 		for (u32 i = loops.n; i-- > 0;) if (loops.v[i].kind == LK_BLOCK && loops.v[i].own_block) { error_at(NT(n), "return would leave the remaining own values unconsumed"); break; }
 		if (NA(n) != NONE) {
-			if (fret == T_NOTHING_ID) error_at(NT(n), "%s returns nothing", fsig ? str_of(decls.v[sigs.v[fsig_id].decl].name) : "this");
+			if (fret == T_NOTHING_ID) {
+				int in_block = 0;
+				for (u32 i = 0; i < loops.n; i++) if (loops.v[i].kind == LK_BLOCK) in_block = 1;
+				error_at(NT(n), "%s returns nothing%s", fsig ? str_of(decls.v[sigs.v[fsig_id].decl].name) : "this", in_block ? "; return in an inline block leaves the enclosing function; a block's value is its last expression" : "");
+			}
 			TypeId t = check_value(NA(n), fret == T_NOTHING_ID ? NONE : fret, MV_RET);
 			if (types.v[t].kind == TY_SLICE) check_launder(NA(n), t, NT(NA(n)));   /* a view of read-only data would come back writable */
 			check_escape(NA(n), t, 0, NT(n));

@@ -17,7 +17,7 @@ static const char *kw_names[] = {
 static const char *punct_names[] = {
 	"end of file", "newline", "name", "type name", "integer", "float", "string", "byte", "directive", "string", "string", "string",
 	"(", ")", "[", "]", "{", "}", ",", ".", ":", "::", ";", "=>", "->", "+", "-", "*", "/", "%",
-	"==", "!=", "<", "<=", ">", ">=", "=", "+=", "-=", "*=", "/=", "&", "|", "^", "<<", ">>", "..", "?", "~",
+	"==", "!=", "<", "<=", ">", ">=", "=", "+=", "-=", "*=", "/=", "&", "|", "^", "<<", ">>", "..", "..=", "?", "~",
 };
 const char *tok_name(int k) {
 	if (k >= T_KW_FIRST && k < T_COUNT) return kw_names[k - T_KW_FIRST];
@@ -37,7 +37,7 @@ static int continues(int k) {
 	case T_DOT: case T_COLONCOLON: case T_THEN: case T_ELSE: case T_IN: case T_AS: case T_ORELSE:
 	case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_EQEQ: case T_NE:
 	case T_LT: case T_LE: case T_GT: case T_GE: case T_PLUSEQ: case T_MINUSEQ: case T_STAREQ:
-	case T_SLASHEQ: case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT:
+	case T_SLASHEQ: case T_AMP: case T_PIPE: case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT: case T_DOTDOTEQ:
 	case T_AND: case T_OR: case T_ARROW: case T_SEMI: case T_COLON:
 		return 1;
 	}
@@ -258,6 +258,14 @@ int lex_module(u32 mi) {
 			EMIT(T_DIRECTIVE, start, intern(s + start, i - start));
 			continue;
 		}
+		if (c == '/' && i + 1 < n && s[i + 1] == '*') {
+			EMIT(T_NL, start, 0);
+			error_at(toks.n - 1, "only // comments are supported; replace /* ... */ with // comments");
+			i += 2;
+			while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) i++;
+			i = i + 1 < n ? i + 2 : n;
+			continue;
+		}
 		int k = -1;
 		char d = i + 1 < n ? s[i + 1] : 0;
 		switch (c) {
@@ -275,7 +283,7 @@ int lex_module(u32 mi) {
 		case ';': k = T_SEMI; break;
 		case '?': k = T_QUESTION; break;
 		case '~': k = T_TILDE; break;
-		case '.': if (d == '.') { k = T_DOTDOT; i++; } else k = T_DOT; break;
+		case '.': if (d == '.') { k = T_DOTDOT; i++; if (i + 1 < n && s[i + 1] == '=') { k = T_DOTDOTEQ; i++; } } else k = T_DOT; break;
 		case ':': if (d == ':') { k = T_COLONCOLON; i++; } else k = T_COLON; break;
 		case '=': if (d == '>') { k = T_FATARROW; i++; } else if (d == '=') { k = T_EQEQ; i++; } else k = T_EQ; break;
 		case '-': if (d == '>') { k = T_ARROW; i++; } else if (d == '=') { k = T_MINUSEQ; i++; } else k = T_MINUS; break;

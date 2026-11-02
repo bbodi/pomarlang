@@ -869,8 +869,12 @@ static GV gen_bin(u32 n) {
 	if (op == T_SHL || op == T_SHR) return gv_val(arith(op, a.v, num_convert(b.v, vtype(NB(n)), node_type[n]), node_type[n]));
 	if (op == T_EQEQ || op == T_NE || op == T_LT || op == T_LE || op == T_GT || op == T_GE) {
 		TypeId t = vtype(NA(n));
+		if (types.v[t].kind == TY_STR) {
+			tyg_val c = rtcall("rt_str_cmp", 'l', "pp", tyg_addr_of(P, a.a), tyg_addr_of(P, b.a));
+			return gv_val(tyg_cmp(P, cmp_cond(op, T_INT_ID), c, ic(0)));
+		}
 		if (!is_scalar(t)) {
-			/* enum-like unions compare their tags */
+			/* optionals compared with none, and enum-like unions compare their tags */
 			tyg_val ta = tyg_load(P, TYG_I32, a.a, 0), tb = tyg_load(P, TYG_I32, b.a, 0);
 			return gv_val(tyg_cmp(P, op == T_EQEQ ? TYG_EQ : TYG_NE, ta, tb));
 		}
@@ -1818,7 +1822,7 @@ static void gen_for(u32 n) {
 		tyg_jump(P, head);
 		tyg_block_set(P, head);
 		tyg_val iv = tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0);
-		tyg_branch(P, tyg_cmp(P, type_is_signed(t) ? TYG_SLT : TYG_ULT, iv, tyg_load(P, TYG_I64, tyg_at_local(lim, 0), 0)), bodyb, done);
+		tyg_branch(P, tyg_cmp(P, NX(iter) == T_DOTDOTEQ ? (type_is_signed(t) ? TYG_SLE : TYG_ULE) : (type_is_signed(t) ? TYG_SLT : TYG_ULT), iv, tyg_load(P, TYG_I64, tyg_at_local(lim, 0), 0)), bodyb, done);
 		tyg_block_set(P, bodyb);
 		tyg_store(P, sc(t), store_addr(dstore[vd[0]]), num_convert(tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), T_INT_ID, t), 0);
 		break;
@@ -1992,6 +1996,13 @@ static void gen_for(u32 n) {
 	gloops.n--;
 	if (!terminated()) tyg_jump(P, step);
 	tyg_block_set(P, step);
+	/* Stop before incrementing the inclusive endpoint, including MAX_INT/MAX_UINT.
+	   continue targets this check too. Bounds have already been evaluated once. */
+	if (kind == FK_RANGE && NX(iter) == T_DOTDOTEQ) {
+		tyg_block increment = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), tyg_load(P, TYG_I64, tyg_at_local(lim, 0), 0)), done, increment);
+		tyg_block_set(P, increment);
+	}
 	if (kind == FK_SPLIT) tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(aux, 0), 0), ic(1)), 0);
 	else tyg_store(P, TYG_I64, tyg_at_local(i, 0), tyg_bin(P, TYG_ADD, tyg_load(P, TYG_I64, tyg_at_local(i, 0), 0), ic(1)), 0);
 	tyg_jump(P, head);

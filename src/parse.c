@@ -82,7 +82,7 @@ static u32 parse_unary(void);
    with no other operator without parentheses; or a ? or as to repair. One load per operand. */
 enum { OP_BIT = 7, OP_ORELSE, OP_QUESTION, OP_AS };
 static const u8 op_class[T_COUNT] = {
-	[T_STAR] = 6, [T_SLASH] = 6, [T_PERCENT] = 6, [T_PLUS] = 5, [T_MINUS] = 5, [T_DOTDOT] = 4,
+	[T_STAR] = 6, [T_SLASH] = 6, [T_PERCENT] = 6, [T_PLUS] = 5, [T_MINUS] = 5, [T_DOTDOT] = 4, [T_DOTDOTEQ] = 4,
 	[T_EQEQ] = 3, [T_NE] = 3, [T_LT] = 3, [T_LE] = 3, [T_GT] = 3, [T_GE] = 3, [T_AND] = 2, [T_OR] = 1,
 	[T_AMP] = OP_BIT, [T_PIPE] = OP_BIT, [T_CARET] = OP_BIT, [T_SHL] = OP_BIT, [T_SHR] = OP_BIT,
 	[T_ORELSE] = OP_ORELSE, [T_QUESTION] = OP_QUESTION, [T_AS] = OP_AS,
@@ -105,6 +105,7 @@ static void parse_fields(u32 *start, u32 *count, int allow_pub) {
 		u32 name = expect(T_IDENT, "field name");
 		expect(T_COLON, ":");
 		u32 ty = parse_type();
+		if (accept(T_EQ)) { error_at(P - 1, "fields have no defaults: write a fn that returns the struct"); parse_expr(); }
 		vpush(scratch, mkf(N_FIELD, name, ty, NONE, pub ? F_PUB : 0, 0));
 		if (!accept(T_COMMA)) { if (!at(T_NL) && !at(T_RBRACE)) { error_at(P, "expected , or newline after field"); break; } }
 		skip_nl();
@@ -293,7 +294,14 @@ static u32 parse_type_one(void) {
 		return parse_type_name(q, 1);
 	}
 	if (at(T_TIDENT)) return parse_type_name(NONE, 1);
-	error_at(P, "expected a type, found %s", at(T_IDENT) ? "snake_case name" : tok_name(cur()));
+	const char *foreign = at(T_IDENT) ? str_of(TOKSTR(P)) : "";
+	const char *replacement = !strcmp(foreign, "string") || !strcmp(foreign, "str") ? "Str" :
+		!strcmp(foreign, "float") || !strcmp(foreign, "double") ? "f64" :
+		!strcmp(foreign, "byte") ? "u8" : !strcmp(foreign, "boolean") ? "bool" : NULL;
+	if (replacement) error_at(P, "there is no %s type: write %s", foreign, replacement);
+	else if (!strcmp(foreign, "char")) error_at(P, "there is no char type: use u8 for a byte or Str for text");
+	else if (!strcmp(foreign, "void")) error_at(P, "a function with no result has no ->; omit -> void");
+	else error_at(P, "expected a type, found %s", at(T_IDENT) ? "snake_case name" : tok_name(cur()));
 	adv();
 	return mkf(N_TY_NUM, t, 0, 0, 0, 0);
 }
@@ -438,7 +446,9 @@ static u32 parse_primary(void) {
 			if (K(p) == T_STR_TAIL) break;
 			if (at(T_STR_MID) || at(T_STR_TAIL)) { error_at(P, "empty ${} in a string"); continue; }
 			vpush(scratch, parse_expr());
-			if (!at(T_STR_MID) && !at(T_STR_TAIL)) { error_at(P, "expected } to close the ${ in the string"); break; }
+			if (!at(T_STR_MID) && !at(T_STR_TAIL)) { if (at(T_COLON)) error_at(P, "interpolation has no format suffix: write ${fixed(x, 2)} instead of ${x:.2}");
+				else error_at(P, "expected } to close the ${ in the string");
+				break; }
 		}
 		u32 c; u32 s = list_end(mark, &c);
 		u32 callee = mk(N_IDENT, t, intern_c("fmt"), 0);
@@ -555,7 +565,11 @@ static u32 parse_primary(void) {
 		return mk(N_BOOL, t, 0, 0);
 	}
 	}
-	error_at(P, "expected an expression, found %s", tok_name(cur()));
+	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
+	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
+	else if ((at(T_INT_T) || at(T_I64_T)) && (K(P + 1) == T_DOT || K(P + 1) == T_COLONCOLON))
+		error_at(P, "integer limits live in math: import \"std/math\" and write math::MAX_INT");
+	else error_at(P, "expected an expression, found %s", tok_name(cur()));
 	adv();
 	return mk(N_BOOL, t, 0, 0);
 }
@@ -626,6 +640,9 @@ static u32 parse_postfix(void) {
 static u32 parse_unary(void) {
 	u32 t = P;
 	switch (cur()) {
+	case T_PLUS:
+		if (P > 0 && K(P - 1) == T_PLUS) error_at(t, "there is no ++: write set i += 1");
+		break;
 	case T_MINUS: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_MINUS);
 	case T_NOT: {
 		adv();
@@ -658,6 +675,28 @@ static u32 parse_orelse_rhs(u32 *kind, u32 *bind) {
 /* x?: not a form. Reported, and taken as x orelse e { return e }, so the checker runs in the same pass. */
 static COLD u32 repair_question(u32 lhs) {
 	u32 q = adv();
+	int k = cur();
+	if (k == T_IDENT || k == T_TIDENT || k == T_INT || k == T_FLOAT || k == T_STR || k == T_LPAREN || k == T_MINUS || k == T_TRUE || k == T_FALSE) {
+		u32 start = P;
+		u32 yes = parse_expr();
+		if (accept(T_COLON)) {
+			u32 no_start = P, no = parse_expr();
+			Module *m = &mods.v[toks.v[q].mod];
+			u32 first = lhs;
+			while (NK(first) == N_BIN || NK(first) == N_CALL || NK(first) == N_DOTCALL || NK(first) == N_FIELDX || NK(first) == N_INDEX) first = NA(first);
+			u32 a = toks.v[NT(first)].off, b = toks.v[q].off;
+			u32 c = toks.v[start].off, d = toks.v[no_start - 1].off;
+			u32 e = toks.v[no_start].off, f = toks.v[P - 1].off + tok_len(P - 1);
+			while (b > a && m->src[b - 1] == ' ') b--;
+			while (d > c && m->src[d - 1] == ' ') d--;
+			error_at(q, "there is no ternary ?: write if %.*s then %.*s else %.*s", (int)(b-a), m->src+a, (int)(d-c), m->src+c, (int)(f-e), m->src+e);
+			u32 rec = extra.n; xput(yes); xput(no);
+			n_repaired++;
+			return mk(N_IF, q, lhs, rec);
+		}
+		error_at(q, "there is no ternary ?: write if condition then value else other");
+		return lhs;
+	}
 	error_at(q, "there is no ?: write orelse e { return e }");
 	n_repaired++;
 	Tok t_ = {T_IDENT, 0, toks.v[q].mod, toks.v[q].off};
@@ -806,6 +845,12 @@ static u32 parse_block(void) {
 			if ((unsigned)(cur() - T_EQ) <= T_SLASHEQ - T_EQ && NK(last) == N_EXPRSTMT) { scratch.v[scratch.n - 1] = repair_set(last); skip_nl(); continue; }
 			if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "match"))
 				error_at(NT(last), "there is no match: write if x as Union.{ A { ... } B { ... } } for a union, if/else for values");
+			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "switch"))
+				error_at(NT(last), "there is no switch: write if x == 1 { ... } else if x == 2 { ... }; for variants use if x as Type.{ ... }");
+			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "defer"))
+				error_at(NT(last), "there is no defer: consume own values on every return; the compiler checks each path");
+			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "const"))
+				error_at(NT(last), "there is no const: write let MAX = 10");
 			else error_at(P, "expected newline after statement, found %s", tok_name(cur()));
 			skip_stmt_rest();
 		}
@@ -878,7 +923,12 @@ static u32 parse_match_arms(u32 scrut, u32 ty, int fl, u32 t) {
 		else expect_type_name("variant name");
 		u32 body;
 		if (at(T_LBRACE)) body = parse_block();
-		else { error_at(P, is_else ? "expected { after else" : "expected { after variant"); body = mk(N_BLOCK, P, 0, 0); }
+		else {
+			if (at(T_THEN)) error_at(P, "match arms require braces; then is not allowed");
+			else error_at(P, is_else ? "expected { after else" : "expected { after variant");
+			body = mk(N_BLOCK, P, 0, 0);
+			skip_stmt_rest();
+		}
 		vpush(scratch, mkf(N_ARM, at_tok, body, 0, 0, is_else));
 		accept(T_COMMA);
 		skip_nl();
@@ -916,6 +966,7 @@ static u32 parse_if(int as_expr) {
 	if (at(T_OWN) && K(P + 1) != T_LPAREN) { adv(); fl = F_OWN; }            /* if own x as */
 	else if (at(T_MUT) && K(P + 1) == T_IDENT) { adv(); fl = F_MUT; }        /* if mut p as */
 	u32 cond = parse_expr();
+	if (at(T_IN)) { error_at(P, "there is no membership in: import \"std/slices\" and write slices::contains(xs, value)"); adv(); parse_expr(); }
 	if (accept(T_AS)) {
 		u32 ty;
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); ty = parse_type_name(q, 0); }
@@ -1107,6 +1158,10 @@ static u32 parse_decl(void) {
 	switch (cur()) {
 	case T_FN: {
 		adv();
+		if (at(T_LPAREN) || (at(T_TIDENT) && K(P + 1) == T_DOT)) {
+			error_at(P, "there are no method declarations: write fn sum(p: Point) and call p.sum()");
+			skip_stmt_rest(); return NONE;
+		}
 		u32 name = expect(T_IDENT, "function name");
 		u32 tp = parse_tparams();
 		builtin_sig = builtinfn;
@@ -1210,6 +1265,8 @@ static u32 parse_decl(void) {
 		error_at(P, "static is gone: a global is let x = v, or #unsafe let mut x = v when it changes");
 	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "impl") && K(P + 1) == T_TIDENT)
 		error_at(P, "there are no impl blocks: write the functions at the top level, x.f() finds them by the type of x");
+	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "enum")) error_at(P, "there is no enum: write union Color { Red, Green }");
+	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "const")) error_at(P, "there is no const: write let MAX = 10");
 	else error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	skip_stmt_rest();
 	return NONE;

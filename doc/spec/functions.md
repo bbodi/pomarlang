@@ -306,7 +306,7 @@ is a statement. There is no other expression form of `if`, and no ternary.
 | `Ver has no <, write op_cmp`                | 3c      |
 | `op_add already declared`                   | 3c      |
 | `300 does not fit u8`                       | 5       |
-| `f64 to int loses precision, use #cast`     | 5       |
+| `f64 to int loses precision: write int(value)`     | 5       |
 | `mixed operators need parentheses`          | 6       |
 | `each_line is an inline function and has no address` | 9 |
 | `gen is generic: write a function that calls one instance` | 9 |

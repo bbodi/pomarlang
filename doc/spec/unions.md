@@ -25,7 +25,9 @@ A union is own if any payload is own, and must then be declared
 
 The intrinsic `Maybe(T)` is the union `{ some: T, none }`. `?T` is sugar for
 it: both spellings are the same type. Its
-its values `some(x)` and `none` need no prefix.
+its values `some(x)` and `none` need no prefix. `x == none` and `x != none` test
+presence (also with `none` on the left), without comparing payloads. Two optional
+values cannot be compared directly.
 
 ## 2. The root type is always written
 
@@ -71,7 +73,7 @@ fn describe(p: Packet) -> Str {
 ```
 
 The match is exhaustive: a missing tag is the error `Packet.Data not
-handled`. `else` covers every tag not listed. A branch is a block; the
+handled`. `else` covers every tag not listed. A branch requires a brace-delimited block; `then` is not allowed in match arms. The
 match is an expression when every block ends in a value.
 
 Testing one tag:

@@ -1,0 +1,53 @@
+import "std/math"
+
+struct Point { x: int }
+union Shape { Empty, Circle: int }
+union Option[T] { None, Some: T }
+
+fn maybe(n: int) -> ?Point {
+    println("once ", n)
+    return if n == 0 then none else some(Point(x = n))
+}
+
+fn bound(n: int) -> int {
+    println("bound ", n)
+    return n
+}
+
+fn main() {
+    let empty: ?int = none
+    let full = some(0)
+    println(empty == none, " ", none == empty, " ", empty != none, " ", none != empty)
+    println(full == none, " ", none == full, " ", full != none, " ", none != full)
+    println(maybe(0) == none, " ", none != maybe(2))
+    let nested: ??int = some(none)
+    println(nested != none)
+    println("a" < "b", " ", "ab" > "a", " ", "a" <= "a", " ", "b" >= "a")
+    println("a\0b" < "a\0c", " ", "" < "a", " ", "é" > "z")
+    for i in 0..=3 { println(i) }
+    for i in -2..=0 { println(i) }
+    for i in bound(2)..=bound(3) { println(i) }
+    let lo = 3
+    let hi = 2
+    for i in lo..=hi { panic("empty range entered") }
+    for i in math::MAX_INT..=math::MAX_INT {
+        println(i)
+        continue
+    }
+    let max: u64 = 18446744073709551615
+    for i in max..=max {
+        println(i)
+        continue
+    }
+    let tiny: u8 = 255
+    for i in tiny..=tiny { println(i) }
+    for i in 0..=3 {
+        if i == 1 then break
+        println(i)
+    }
+    let s = Shape.Circle(4)
+    let n = if s as Shape.{ Empty { 0 } Circle { s.value } }
+    println(n)
+    let option: Option(int) = Option.Some(42)
+    if option as Option.Some { println(option.value) }
+}
