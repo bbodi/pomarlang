@@ -2418,6 +2418,7 @@ static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, in
 	return buf;
 }
 static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
+	int more = cont_more;   /* before the argument is checked: a call inside it sets its own */
 	if (want_mut) {
 		if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { TypeId t = check_expr(a, NONE); return types.v[t].kind == TY_PTR ? types.v[t].a : T_BAD_ID; }
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
@@ -2427,8 +2428,8 @@ static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 			return types.v[t].a;
 		}
 		TypeId t = check_expr(a, NONE);
-		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", cont_more));
-		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(t), mark_hint(a, fname, "&mut", cont_more));
+		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", more));
+		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(t), mark_hint(a, fname, "&mut", more));
 		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
 	}
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
@@ -3641,6 +3642,7 @@ static int op_fmt_shape_ok(u32 d) {
 
 /* ---- the default printing: a value with no op_fmt prints as source would write it ---- */
 VecU32 deffmt_types, deffmt_first, deffmt_ops;
+VecU32 sort_cmps;   /* pairs: a sort call node, the element type's op_cmp it orders by */
 u8 *deffmt_live;
 static u32 deffmt_of(TypeId t);
 
@@ -4357,7 +4359,17 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId et = types.v[c].a;
 		if (type_is_own(et)) error_at(NT(n), "%s of own elements is not supported", nm);
 		if (!by) {
-			if (!type_is_num(et) && types.v[et].kind != TY_STR) error_at(NT(n), "sort orders numbers and Str, not %s: sort_by(&mut arr, { a, b => ... }) says how", type_str(et));
+			/* a struct or union sorts by its op_cmp, as a < b compares by it; gen finds the decl in sort_cmps */
+			if (!type_is_num(et) && types.v[et].kind != TY_STR && types.v[et].kind != TY_BAD) {
+				u32 d = op_overloadable(et) ? lookup_op("op_cmp", et) : NONE;
+				int ok = 0;
+				if (d != NONE) {
+					Sig *s = &sigs.v[decls.v[d].aux];
+					ok = s->np == 2 && s->ret == T_INT_ID && sparams.v[s->pstart].type == et && sparams.v[s->pstart + 1].type == et && !(decls.v[d].flags & (DF_INLINE | DF_GENERIC));
+				}
+				if (ok) { vpush(sort_cmps, n); vpush(sort_cmps, d); }
+				else error_at(NT(n), "sort orders numbers, Str and types with an op_cmp, not %s: declare fn op_cmp(a: %s, b: %s) -> int, or sort_by(&mut arr, { a, b => ... })", type_str(et), type_str(et), type_str(et));
+			}
 			break;
 		}
 		u32 blk = A[1];
@@ -6135,6 +6147,8 @@ void prune_fns(void) {
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
+	/* an op_cmp a sort orders by is called by the sort's code, which no node refers to */
+	for (u32 i = 0; i + 1 < sort_cmps.n; i += 2) { u32 d = sort_cmps.v[i + 1]; if (!live[d]) { live[d] = 1; vpush(work, d); } }
 	while (work.n) {
 		u32 d = work.v[--work.n];
 		for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
@@ -6249,7 +6263,7 @@ void check_reset(void) {
 	cur_mod = 0; next_error_tag = 1;
 	mod_uses.n = 0; free(mod_has_use); mod_has_use = NULL; block_uses = 0; use_floor = 0;
 	tenv.n = 0; generic_hint = NONE;
-	type_insts.n = 0; fn_insts.n = 0; pending_insts.n = 0; inst_ctx = NONE;
+	type_insts.n = 0; fn_insts.n = 0; pending_insts.n = 0; inst_ctx = NONE; sort_cmps.n = 0;
 	filling_types = 0; own_checks.n = 0; build_flags_asked.n = 0;
 	dead_nodes.n = 0; have_build = 0; fnptr_types.n = 0; pending_uses.n = 0;
 	locals.n = 0; scope_marks.n = 0; paths.n = 0; st.n = 0; loops.n = 0; narrows.n = 0;

@@ -2299,8 +2299,16 @@ static const char *math_fn(int bi, int f32) {
 }
 
 /* a < b for sort: the block, or the natural order of numbers and Str */
-static tyg_val sort_less(u32 blk, TypeId et, tyg_val pa, tyg_val pb) {
+static tyg_val sort_less(u32 blk, u32 cmp, TypeId et, tyg_val pa, tyg_val pb) {
 	if (blk == NONE) {
+		if (cmp != NONE) {
+			/* the element type's op_cmp(a, b) < 0, each element copied in as a < b would */
+			tyg_arg args[4]; int na = 0;
+			push_arg(args, &na, hold(gv_mem(tyg_at_val(pa, 0)), et), et);
+			push_arg(args, &na, hold(gv_mem(tyg_at_val(pb, 0)), et), et);
+			tyg_val c = tyg_call(P, sig_of(decls.v[cmp].aux), tyg_direct(dsym[cmp]), args, na, NULL, NULL);
+			return tyg_cmp(P, TYG_SLT, c, ic(0));
+		}
 		if (types.v[et].kind == TY_STR) {
 			tyg_val c = rtcall("rt_str_cmp", 'l', "pp", pa, pb);
 			return tyg_cmp(P, TYG_SLT, c, ic(0));
@@ -2321,12 +2329,14 @@ static tyg_val sort_less(u32 blk, TypeId et, tyg_val pa, tyg_val pb) {
 }
 
 /* heapsort in place: the build and extract phases share one sift loop */
-static GV gen_sort(u32 *A, u32 na, u32 tok) {
+static GV gen_sort(u32 call, u32 *A, u32 na, u32 tok) {
 	(void)tok;
 	TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 	TypeId et = types.v[ct].a;
 	u32 es = tsize(et);
 	u32 blk = na == 2 ? A[1] : NONE;
+	u32 cmp = NONE;   /* the element type's op_cmp, found by the checker */
+	if (blk == NONE) for (u32 i = 0; i + 1 < sort_cmps.n; i += 2) if (sort_cmps.v[i] == call) { cmp = sort_cmps.v[i + 1]; break; }
 	tyg_local hl = tyg_local_new(P, 8, 8);
 	tyg_store(P, TYG_I64, tyg_at_local(hl, 0), container_ptr(A[0]), 0);
 	tyg_local startl = tyg_local_new(P, 8, 8), endl = tyg_local_new(P, 8, 8), rootl = tyg_local_new(P, 8, 8), childl = tyg_local_new(P, 8, 8);
@@ -2365,14 +2375,14 @@ static GV gen_sort(u32 *A, u32 na, u32 tok) {
 	tyg_block_set(P, s1);
 	tyg_branch(P, tyg_cmp(P, TYG_SLT, tyg_bin(P, TYG_ADD, LD(childl), ic(1)), LD(endl)), s2, s3);
 	tyg_block_set(P, s2);
-	tyg_val lt = sort_less(blk, et, ELEM(LD(childl)), ELEM(tyg_bin(P, TYG_ADD, LD(childl), ic(1))));
+	tyg_val lt = sort_less(blk, cmp, et, ELEM(LD(childl)), ELEM(tyg_bin(P, TYG_ADD, LD(childl), ic(1))));
 	tyg_block s2b = tyg_block_new(P);
 	tyg_branch(P, lt, s2b, s3);
 	tyg_block_set(P, s2b);
 	ST(childl, tyg_bin(P, TYG_ADD, LD(childl), ic(1)));
 	tyg_jump(P, s3);
 	tyg_block_set(P, s3);
-	tyg_val lt2 = sort_less(blk, et, ELEM(LD(rootl)), ELEM(LD(childl)));
+	tyg_val lt2 = sort_less(blk, cmp, et, ELEM(LD(rootl)), ELEM(LD(childl)));
 	tyg_branch(P, lt2, s4, s5);
 	tyg_block_set(P, s4);
 	if (es) {
@@ -3046,7 +3056,7 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val c2 = tyg_cmp(P, cmp_cond(T_GT, rt), y, hi);
 		return gv_val(tyg_select(P, c2, hi, y));
 	}
-	case BI_SORT: case BI_SORT_BY: return gen_sort(A, na, tok);
+	case BI_SORT: case BI_SORT_BY: return gen_sort(n, A, na, tok);
 	default:
 		if (bi >= BI_SQRT && bi <= BI_FMOD) {
 			int f32 = sc(rt) == TYG_F32;

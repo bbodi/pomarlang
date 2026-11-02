@@ -210,6 +210,7 @@ enum { PR_STR = 1, PR_BOOL, PR_INT, PR_U64, PR_F64, PR_F32, PR_HEX, PR_QSTR, PR_
 /* PR_DEF | k: the k-th type of deffmt_types, printed by a function gen writes for it (pf<type>): a struct,
    a union with payloads, ?T, T or E, an Array, a Slice, a [N]T or a Map without an op_fmt of its own */
 #define PR_DEF 0x20000000u
+extern VecU32 sort_cmps;   /* pairs: a sort call node, the element type's op_cmp it orders by */
 extern VecU32 deffmt_types, deffmt_first, deffmt_ops;   /* per k: the type, and where its parts' ops start in deffmt_ops */
 extern u8 *deffmt_live;   /* per k, after prune_fns: a reached print uses it, so gen writes it */
 /* how many parts a default-printed type has: fields, variants, ok and err, key and value, or the one inside */

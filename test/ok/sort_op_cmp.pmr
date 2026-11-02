@@ -1,0 +1,21 @@
+// sort(&mut a) orders a struct or union by its op_cmp, as a < b compares by it; a slice sorts the same way.
+struct Count { bytes: int, name: Str }
+fn op_cmp(a: Count, b: Count) -> int { return a.bytes - b.bytes }
+union Rank { Low, Mid, High }
+fn weight(r: Rank) -> int { if r as Rank.{ Low { return 0 } Mid { return 1 } High { return 2 } } }
+fn op_cmp(a: Rank, b: Rank) -> int { return weight(a) - weight(b) }
+fn main() {
+    let mut counts = [Count(bytes = 30, name = "c"), Count(bytes = 10, name = "a"), Count(bytes = 20, name = "b")]
+    sort(&mut counts)
+    for c in counts { print(c.name, " ") }
+    println()
+    let mut ranks = [Rank.High, Rank.Low, Rank.Mid, Rank.Low]
+    sort(&mut ranks)
+    for r in ranks { print(weight(r), " ") }
+    println()
+    let mut xs = [Count(bytes = 5, name = "e"), Count(bytes = 4, name = "d"), Count(bytes = 9, name = "z")]
+    let mut w = (&mut xs).slice(0, 2)
+    sort(&mut w)
+    for c in xs { print(c.name, " ") }
+    println()
+}
