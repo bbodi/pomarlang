@@ -1013,6 +1013,7 @@ static u32 f_if(int chain) {
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { put(eat()); put(eat()); }
 		put(f_type_name(0));
 		if (at(T_DOT) && K(P + 1) == T_LBRACE) { put(eat()); put(f_arms()); return endc(m); }
+		if (at(T_AND)) { put(sp()); put(eat()); put(sp()); put(f_expr()); }   /* the guard */
 		if (at(T_THEN)) return f_then_tail(m, chain);
 		put(sp());
 		put(f_block_x(after_else || else_after_block()));

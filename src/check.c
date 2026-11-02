@@ -5145,6 +5145,7 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 		}
 	}
 	node_type[n] = vt;   /* the variant, for the statement form; the value form stores its result below */
+	if (extra.v[rec + 3] != NONE) check_value(extra.v[rec + 3], T_BOOL_ID, MV_BORROW);   /* the guard, with s narrowed */
 	TypeId tt = check_branch(then, exp, as_value), te = T_NOTHING_ID;
 	narrows.n = nmark;
 	scope_pop(NT(then));
@@ -5201,6 +5202,11 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
+	u32 guard = extra.v[rec + 4];
+	if (guard != NONE) {   /* if let v = o and v > 1: a false guard must not drop an own value */
+		if (consumed && (type_is_own(T) || (E != NONE && type_is_own(E)))) error_at(NT(guard), "an own value cannot be guarded: a false guard would drop it; nest the if");
+		check_value(guard, T_BOOL_ID, MV_BORROW);
+	}
 	TypeId tt = check_branch(then, exp, as_value), te = T_NOTHING_ID;
 	scope_pop(NT(then));
 	acc_add(&acc, limit, NT(n), "the then-branch");

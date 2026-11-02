@@ -955,6 +955,15 @@ static u32 parse_if(int as_expr) {
 		int fl = 0;
 		if (accept(T_OWN)) fl = F_OWN;
 		u32 val = parse_expr();
+		u32 guard = NONE;
+		/* if let v = o and v > 1: the value is the leftmost operand of the and chain, the rest a guard that sees v */
+		if (NK(val) == N_BIN && NX(val) == T_AND) {
+			u32 parent = NONE, x = val;
+			while (NK(NA(x)) == N_BIN && NX(NA(x)) == T_AND) { parent = x; x = NA(x); }
+			u32 left = NA(x);
+			if (parent == NONE) guard = NB(x); else { nodes.v[parent].a = NB(x); guard = val; }
+			val = left;
+		}
 		int tf = 0;
 		u32 then = parse_if_body(t, &tf);
 		u32 els = NONE, ebind = NONE;
@@ -963,7 +972,8 @@ static u32 parse_if(int as_expr) {
 			if (at(T_IDENT) && K(P + 1) == T_LBRACE) ebind = adv();
 			els = parse_else_body(et, tf);
 		}
-		u32 rec = extra.n; xput(val); xput(then); xput(els); xput(ebind);
+		if (guard != NONE && ebind != NONE) error_at(ebind, "a guard after and has no error to bind: nest the if, if let x = v { if cond { ... } } else e { ... }");
+		u32 rec = extra.n; xput(val); xput(then); xput(els); xput(ebind); xput(guard);
 		return mkf(N_IFLET, name, rec, 0, fl | (letmut ? F_MUT : 0), 0);
 	}
 	int fl = 0;
@@ -976,11 +986,16 @@ static u32 parse_if(int as_expr) {
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); ty = parse_type_name(q, 0); }
 		else ty = parse_type_name(NONE, 0);
 		if (at(T_DOT) && K(P + 1) == T_LBRACE) { adv(); return parse_match_arms(cond, ty, fl, t); }
+		u32 guard = NONE;   /* if s as Shape.Circle and s.value > 1.0: the guard sees s narrowed */
+		if (accept(T_AND)) {
+			guard = parse_expr();
+			if (fl == F_OWN) error_at(t, "if own x as V takes no guard: nest the if inside the arm");
+		}
 		int tf = 0;
 		u32 then = parse_if_body(t, &tf);
 		u32 els = NONE;
 		if (peek_past_nl(T_ELSE)) { u32 et = adv(); els = parse_else_body(et, tf); }
-		u32 rec = extra.n; xput(ty); xput(then); xput(els);
+		u32 rec = extra.n; xput(ty); xput(then); xput(els); xput(guard);
 		return mkf(N_IFAS, t, cond, rec, fl, 0);
 	}
 	if (fl) error_at(t, "%s here needs `as`", fl == F_OWN ? "own" : "mut");

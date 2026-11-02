@@ -181,6 +181,8 @@ if s as Shape.Rect then return s.w     // then takes one statement, on every if:
 let name = if s as Shape.Circle then "circle" else "rect"   // and every if is a value with then and else
 if let v = o then set n += v else e { set n = -1 }   // else follows, with the error bound as ever
 
+if s as Shape.Circle and s.value > 1.0 { ... }      // a guard after and sees the narrowed s; false runs the else
+if let v = o and v > 0 then use(v)                   // the same for if let; no guard on an own value
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves

@@ -1607,6 +1607,11 @@ static GV gen_ifas(u32 n, int as_value) {
 		tyg_val base = tyg_load(P, TYG_I64, tyg_at_local(ul, 0), 0);
 		bind_copy(node_ref[n], tyg_at_val(base, types.v[u].payload_off), decls.v[node_ref[n]].type);
 	}
+	if (extra.v[rec + 3] != NONE) {   /* the guard: false goes to the else, as if the variant had not matched */
+		tyg_block gb = tyg_block_new(P);
+		tyg_branch(P, gen_value(extra.v[rec + 3]).v, gb, eb);
+		tyg_block_set(P, gb);
+	}
 	gen_branch(then, val ? &res : NULL, rt);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, eb);
@@ -1648,6 +1653,11 @@ static GV gen_iflet(u32 n, int as_value) {
 		tyg_store(P, TYG_I64, pt, tyg_addr_of(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off)), 0);
 		dstore[node_ref[n]].kind = ST_LOCAL; dstore[node_ref[n]].base = pt.base;
 	} else bind_copy(node_ref[n], tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), types.v[t].payload_off), T);
+	if (extra.v[rec + 4] != NONE) {   /* the guard: false goes to the else; no error is bound there (the parser refuses else e) */
+		tyg_block gb = tyg_block_new(P);
+		tyg_branch(P, gen_value(extra.v[rec + 4]).v, gb, eb);
+		tyg_block_set(P, gb);
+	}
 	gen_branch(then, isval ? &res : NULL, rt);
 	if (!terminated()) tyg_jump(P, jb);
 	tyg_block_set(P, eb);
