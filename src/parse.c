@@ -1194,8 +1194,14 @@ static u32 parse_decl(void) {
 		u32 mark = list_begin();
 		skip_nl();
 		while (!at(T_RBRACE) && !at(T_EOF)) {
+			u32 before = P;
 			u32 vn = expect_type_name("variant name");
+			if (P == before) {   /* not a name: skip the item, or the loop never ends */
+				while (!at(T_COMMA) && !at(T_NL) && !at(T_RBRACE) && !at(T_EOF)) adv();
+				accept(T_COMMA); skip_nl(); continue;
+			}
 			u32 v;
+			if (at(T_EQ)) { error_at(P, "a variant carries no value: write %s; int(x) gives the tag", str_of(TOKSTR(vn))); adv(); parse_expr(); }
 			if (accept(T_COLON)) v = mk(N_VARIANT, vn, parse_type(), NONE);
 			else if (at(T_LBRACE)) { u32 s, c; parse_fields(&s, &c, 0); v = mkf(N_VARIANT, vn, NONE, s, F_HASFIELDS, c); }
 			else v = mk(N_VARIANT, vn, NONE, NONE);
