@@ -185,7 +185,8 @@ for a value `x` and `f(mut p, a)` for a `*mut` pointer `p`; `(mut x).f(a)` is th
 an element path, `mut b.items[i].push(v)`. In a chain the `mut` marks the receiver of the last call it covers, and
 parentheses pick another: `mut a.get().put(v)` says put writes what get gives, `(mut a.get().fix()).show()` says
 fix does, and `(mut a.get()).fix()` that get writes `a` and hands fix the `*mut` it gives, which needs no second
-mark (the same for `bump(mut ps.at_mut(0))`). Each call that writes is marked once. `mut x.len()`, where the
+mark (the same for `bump(mut ps.at_mut(0))`, and `(mut xs.slice(0, 2)).fill(0)`, whose writable view fill writes). Each
+call that writes is marked once. `mut x.len()`, where the
 function only reads, is the error `len only reads x: drop the mut`. Without a call, `mut p` stays the mark of a
 pointer argument. `(&mut x).f()` is reported with `mut x.f()`.
 

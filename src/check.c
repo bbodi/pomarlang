@@ -2647,7 +2647,8 @@ static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, in
 				else if ((k == T_RPAREN || k == T_RBRACK) && --depth == 0) { chained = t + 1 < toks.n && toks.v[t + 1].kind == T_DOT; break; }
 			}
 		}
-		if (chained) snprintf(buf, sizeof buf, "write (mut %s.%s(%s))", arg_text(a), fname, more ? "..." : "");
+		if (NK(a) == N_DOTCALL) snprintf(buf, sizeof buf, "write (mut %s).%s(%s)", arg_text(a), fname, more ? "..." : "");   /* the mark goes on the call that gives the receiver */
+		else if (chained) snprintf(buf, sizeof buf, "write (mut %s.%s(%s))", arg_text(a), fname, more ? "..." : "");
 		else snprintf(buf, sizeof buf, "write mut %s.%s(%s)", arg_text(a), fname, more ? "..." : "");
 	}
 	else snprintf(buf, sizeof buf, "write %s(%s %s%s)", fname, mark, arg_text(a), more ? ", ..." : "");
@@ -2771,7 +2772,11 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		TypeId t = check_expr(NA(a), NONE);
 		set_type(a, t);
 		if (types.v[t].kind != TY_PTR) {
-			if (NF(a) & F_RECVMUT) { if (!m) { mut_unneeded(a, fname); return; } recv_mut_addr(a); check_ptr_arg(a, pt, fname); return; }
+			if (NF(a) & F_RECVMUT) {
+				if (!m) { mut_unneeded(a, fname); return; }
+				if (NK(NA(a)) == N_DOTCALL) { error_at(NT(a), "%s writes what %s gives, a temporary: mark that call, write (mut %s).%s(...)", fname, str_of(TOKSTR(NT(NA(a)))), arg_text(NA(a)), fname); return; }
+				recv_mut_addr(a); check_ptr_arg(a, pt, fname); return;
+			}
 			const char *nm = NK(NA(a)) == N_IDENT ? str_of(NA(NA(a))) : "x";
 			if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a pointer, write &mut %s", nm, nm);
 			return;
@@ -2810,6 +2815,8 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		return;
 	}
 	if (m) {
+		/* (mut xs.slice(0, 2)).fill(0): a writable view is a pointer and a length, its temporary is passed like a place */
+		if (t == P && types.v[t].kind == TY_SLICE && chain_marked(a) && !(node_cfl[a] & C_RO)) { node_cfl[a] |= C_ADDR | C_TEMP; return; }
 		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "%s writes what this call gives, a temporary: bind it, let mut v = ..., then mut v.%s(...)", fname, fname);
 		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "&mut", a == dot_recv));
 		return;
@@ -2833,6 +2840,24 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 }
 
 /* match call_args to sig params; returns the extra index of the resolved list */
+static int args_no_block;   /* check_args found a #block function called without its block: the call has no value */
+/* f() without the block it takes; s.chars().len() is counting code points, which chars_count does */
+static COLD void missing_block(u32 n, const char *fname) {
+	u32 lo = NONE, hi = NONE;
+	span_of(n, &lo, &hi);
+	if (hi != NONE && hi + 1 < toks.n && toks.v[hi + 1].kind == T_LPAREN) {   /* f() has no token inside its parentheses */
+		int depth = 0;
+		for (u32 t = hi + 1; t < toks.n && toks.v[t].kind != T_EOF; t++) {
+			if (toks.v[t].kind == T_LPAREN) depth++;
+			else if (toks.v[t].kind == T_RPAREN && --depth == 0) { hi = t; break; }
+		}
+	}
+	int then_len = hi != NONE && hi + 2 < toks.n && toks.v[hi + 1].kind == T_DOT && !strcmp(str_of(TOKSTR(hi + 2)), "len");
+	if (then_len && !strcmp(fname, "chars")) error_at(NT(n), "chars is a loop, not an Array: s.chars_count() counts the code points");
+	else if (then_len) error_at(NT(n), "%s is a loop, not an Array: count in for x in %s(...) { }", fname, fname);
+	else error_at(NT(n), "%s takes a block: for x in %s(...) { }, or %s(..., { x => ... })", fname, fname, fname);
+}
+
 static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) {
 	Sig s = sigs.v[sig_id];
 	u32 res[64]; u32 np = s.np > 64 ? 64 : s.np;
@@ -2864,7 +2889,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (res[j] == NONE) {
 			if (sp->def != NONE) { res[j] = sp->def; continue; }
 			if (bad_name) {}   /* a misnamed one is the one missing */
-			else if (types.v[pt].kind == TY_BLOCK && j == np - 1) error_at(NT(n), "%s takes a block: for x in %s(...) { }, or %s(..., { x => ... })", fname, fname, fname);
+			else if (types.v[pt].kind == TY_BLOCK && j == np - 1) { missing_block(n, fname); args_no_block = 1; }
 			else error_at(NT(n), "missing argument %s to %s", str_of(sp->name), fname);
 			continue;
 		}
@@ -3276,10 +3301,12 @@ static TypeId finish_user_call_in(u32 n, u32 d, TypeId exp) {
 	u32 fb = for_block_body; u32 fnode = for_node_cur;
 	for_node_cur = NONE;
 	/* not node_aux[n] = check_args(...): checking a block can add nodes and move node_aux */
+	args_no_block = 0;
 	u32 args_rec = check_args(n, decls.v[d].aux, fname, from_for && s->is_inline);
 	node_aux[n] = args_rec;
 	for_block_body = fb; (void)fnode;
 	TypeId rt = sigs.v[decls.v[d].aux].ret;
+	if (args_no_block) { args_no_block = 0; return set_type(n, T_BAD_ID); }   /* nothing further about its value */
 	if (types.v[rt].kind == TY_NEVER) reach = 0;
 	return set_type(n, rt);
 }
