@@ -13,3 +13,15 @@ fn addr() {
     heal(&mut pl)
 }   // error: cannot take &mut of pl: it is not let mut; declare it let mut
 fn main() {}
+import "std/os"
+struct Inv { items: Array(Str) }
+fn add(inv: *mut Inv, s: Str) { push(&mut inv.items, s) }
+fn dots(p: *mut Inv) {
+    let mut inv = Inv(items = Array(Str).with_cap(4))
+    inv.add("sword")              // error: add takes *mut Inv, write (&mut inv).add(...)
+    inv.items.push("shield")      // error: push takes *mut Array(Str), write (&mut inv.items).push(...)
+    p.add("axe")                  // error: add takes *mut Inv, write (mut p).add(...)
+    let own f = os::create("x") orelse return
+    f.write("done") orelse e {}   // error: write takes *mut File, write (&mut f).write(...)
+    os::close(own f)
+}

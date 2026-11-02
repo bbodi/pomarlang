@@ -2398,6 +2398,14 @@ static TypeId check_index(u32 n) {
 
 /* a builtin container argument; want_mut: needs &mut c or mut p. Returns the container type. */
 static int cont_more;   /* the call being checked has arguments after the container: the hint shows ", ..." */
+static u32 dot_recv = NONE;   /* the receiver of the dot-call being checked: a hint on it keeps the dot form */
+/* "write f(&mut x, ...)" or, for a dot-call's receiver, "write (&mut x).f(...)"; mark: "&mut" or "mut" */
+static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, int more) {
+	static char buf[400];
+	if (a == dot_recv) snprintf(buf, sizeof buf, "write (%s %s).%s(%s)", mark, arg_text(a), fname, more ? "..." : "");
+	else snprintf(buf, sizeof buf, "write %s(%s %s%s)", fname, mark, arg_text(a), more ? ", ..." : "");
+	return buf;
+}
 static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 	if (want_mut) {
 		if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { TypeId t = check_expr(a, NONE); return types.v[t].kind == TY_PTR ? types.v[t].a : T_BAD_ID; }
@@ -2408,9 +2416,8 @@ static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 			return types.v[t].a;
 		}
 		TypeId t = check_expr(a, NONE);
-		const char *rest = cont_more ? ", ...)" : ")";
-		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, write %s(mut %s%s", fname, type_str(types.v[t].a), fname, arg_text(a), rest);
-		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut %s%s", fname, type_str(t), fname, arg_text(a), rest);
+		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", cont_more));
+		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(t), mark_hint(a, fname, "&mut", cont_more));
 		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
 	}
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
@@ -2516,7 +2523,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	}
 	if (types.v[t].kind == TY_PTR) {
 		if (m) {
-			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, write %s(mut p)", fname, ptee(P), fname);
+			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "mut", a == dot_recv));
 			else if (node_cfl[a] & C_RO) {
 				u32 r = place_root(a);
 				if (r != NONE) error_at(NT(a), "%s is read-only; declare it let mut to write through it", str_of(decls.v[r].name));
@@ -2528,7 +2535,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		coerce(a, t, pt, NT(a));
 		return;
 	}
-	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, write %s(&mut %s)", fname, ptee(P), fname, arg_text(a)); return; }
+	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "&mut", a == dot_recv)); return; }
 	if (slice_conv(a, t, pt, fname)) {
 		node_cfl[a] |= C_ADDR;
 		if (!is_place(a)) node_cfl[a] |= C_TEMP;
@@ -3362,7 +3369,15 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	error_at(NT(n), "no %s for %s in this module or %s's module%s", nm, type_str(rt), type_str(rt), near_dot(name, rt));
 }
 
+static TypeId check_call_in(u32 n, TypeId exp);
 static TypeId check_call(u32 n, TypeId exp) {
+	u32 save = dot_recv;
+	if (NK(n) == N_DOTCALL) dot_recv = NA(n);
+	TypeId r = check_call_in(n, exp);
+	dot_recv = save;
+	return r;
+}
+static TypeId check_call_in(u32 n, TypeId exp) {
 	int mark = in_unsafe;   /* handed on to the callee at the end, nested calls must not see it */
 	in_unsafe = 0;
 	/* Type.f(args) is a constructor call; a call the checker made itself (x.op_fmt() on a variant value) is not */

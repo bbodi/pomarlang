@@ -1735,10 +1735,19 @@ fn paren_fixes(w: *mut json::Writer, h: *Here, di: int) {
 fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
     let d = pomarc::diag(di)
     let text = pomarc::file_text(h.f)
-    // the message shows the fix on the argument as written: "write &mut inv", "write add(&mut inv)"
+    // the message shows the fix on the argument as written: "write &mut inv", "write add(&mut inv)", and on a
+    // dot-call's receiver "write (&mut inv).add(...)": the receiver's text ends where ")." begins
     if strings::contains(m, ", write &mut ") and (text.as_bytes()[d.off] == c'&') {
         let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
+    } else if let k = find(m, "write (&mut ") {
+        let close = find(m.slice(k + 12, m.len()), ").") orelse return
+        let edits = [Edit(off = d.off, len = 0, text = "(&mut "), Edit(off = d.off + close, len = 0, text = ")")]
+        put_action(mut w, h, "Write (&mut x).f()", &edits, true, di)
+    } else if let k = find(m, "write (mut ") {
+        let close = find(m.slice(k + 11, m.len()), ").") orelse return
+        let edits = [Edit(off = d.off, len = 0, text = "(mut "), Edit(off = d.off + close, len = 0, text = ")")]
+        put_action(mut w, h, "Pass it on with (mut p).f()", &edits, true, di)
     } else if strings::contains(m, "(&mut ") {
         let edits = [Edit(off = d.off, len = 0, text = "&mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
