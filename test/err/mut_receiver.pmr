@@ -4,9 +4,9 @@ fn f(b: *Bag) { mut b.items.push(1) }      // error: cannot take &mut of a read-
 fn g(xs: *Array(int)) { mut xs.push(1) }   // error: xs is *Array(int), read-only: take *mut to write through it
 fn main() {
     let xs = [1, 2]
-    mut xs.push(3)                         // error: cannot take &mut of xs: it is not let mut
+    mut xs.push(3)                 // error: cannot take &mut of xs: it is not let mut
     let mut ys = [1]
-    println(mut ys.len())                  // error: len only reads ys: drop the mut
-    println(mut ys.contains(1))            // error: contains only reads ys: drop the mut
-    mut ys.slice(0, 1).fill(0)             // error: the mut marks the first call's receiver only: bind this one, let mut v = ..., then mut v.fill(...)
+    println(mut ys.len())          // error: len only reads ys: drop the mut
+    println(mut ys.contains(1))    // error: contains only reads ys: drop the mut
+    (mut ys.slice(0, 1)).fill(0)   // error: fill writes what this call gives, a temporary: bind it
 }

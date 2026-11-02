@@ -1510,6 +1510,7 @@ static COLD const char *param_mut_hint(u32 d) {
 }
 
 static StrId node_text(u32 n, int whole);
+static void span_of(u32 n, u32 *lo, u32 *hi);
 static COLD const char *arg_text(u32 n);
 /* the source text of an argument, for a hint that shows the fix: "write add(&mut inv)"; x when there is none */
 static COLD const char *arg_text(u32 n) {
@@ -2634,7 +2635,21 @@ static u32 dot_recv = NONE;   /* the receiver of the dot-call being checked: a h
 /* "write f(&mut x, ...)" or, for a dot-call's receiver, "write mut x.f(...)", which serves a value and a pointer; mark: "&mut" or "mut" */
 static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, int more) {
 	static char buf[400];
-	if (a == dot_recv) snprintf(buf, sizeof buf, "write mut %s.%s(%s)", arg_text(a), fname, more ? "..." : "");
+	if (a == dot_recv) {
+		/* a call that a further call goes on from: the parentheses keep the mut on this one, (mut x.f()).g() */
+		u32 lo = NONE, hi = NONE; int chained = 0;
+		span_of(a, &lo, &hi);
+		if (hi != NONE && hi + 3 < toks.n && toks.v[hi + 1].kind == T_DOT && toks.v[hi + 3].kind == T_LPAREN) {
+			int depth = 0;
+			for (u32 t = hi + 3; t < toks.n && toks.v[t].kind != T_EOF; t++) {
+				int k = toks.v[t].kind;
+				if (k == T_LPAREN || k == T_LBRACK) depth++;
+				else if ((k == T_RPAREN || k == T_RBRACK) && --depth == 0) { chained = t + 1 < toks.n && toks.v[t + 1].kind == T_DOT; break; }
+			}
+		}
+		if (chained) snprintf(buf, sizeof buf, "write (mut %s.%s(%s))", arg_text(a), fname, more ? "..." : "");
+		else snprintf(buf, sizeof buf, "write mut %s.%s(%s)", arg_text(a), fname, more ? "..." : "");
+	}
 	else snprintf(buf, sizeof buf, "write %s(%s %s%s)", fname, mark, arg_text(a), more ? ", ..." : "");
 	return buf;
 }
@@ -2642,13 +2657,13 @@ static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, in
 static COLD void recv_mut_addr(u32 a) {
 	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT | (NF(a) & F_UNSAFEFN); nodes.v[a].aux = 0;   /* #unsafe mut g.f() keeps its mark */
 }
-/* was the chain a written as mut x.f()...: its first call's receiver carries the moved mark */
+/* was a written mut x.f(): its call's receiver carries the moved mark, so the *mut it gives may be passed on */
 static COLD int chain_marked(u32 a) {
-	for (u32 x = a;;) {
-		if (NK(x) == N_DOTCALL) { u32 r = NA(x); if ((NK(r) == N_MARK || NK(r) == N_ADDR) && (NF(r) & F_RECVMUT)) return 1; x = r; }
-		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
-		else return 0;
-	}
+	u32 x = a;
+	while (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+	if (NK(x) != N_DOTCALL) return 0;
+	u32 r = NA(x);
+	return (NK(r) == N_MARK || NK(r) == N_ADDR) && (NF(r) & F_RECVMUT);
 }
 /* a mut mark where the function only reads */
 static COLD void mut_unneeded(u32 a, const char *fname) {
@@ -2671,7 +2686,7 @@ static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 		}
 		TypeId t = check_expr(a, NONE);
 		if (types.v[t].kind == TY_PTR && types.v[t].b && chain_marked(a)) return types.v[t].a;   /* mut g.row_mut(1).push(5) */
-		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "the mut marks the first call's receiver only: bind this one, let mut v = ..., then mut v.%s(...)", fname);
+		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "%s writes what this call gives, a temporary: bind it, let mut v = ..., then mut v.%s(...)", fname, fname);
 		else if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", more));
 		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(t), mark_hint(a, fname, "&mut", more));
 		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
@@ -2795,7 +2810,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		return;
 	}
 	if (m) {
-		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "the mut marks the first call's receiver only: bind this one, let mut v = ..., then mut v.%s(...)", fname);
+		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "%s writes what this call gives, a temporary: bind it, let mut v = ..., then mut v.%s(...)", fname, fname);
 		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "&mut", a == dot_recv));
 		return;
 	}

@@ -1759,6 +1759,32 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
                 return
             }
         }
+    } else if let k = m.find(", write (mut ") {
+        // a call in a chain: (mut x.f()).g(), the parentheses around the receiver and its call
+        let rest = m.slice(k + 13, m.len())
+        let open = rest.find("(") orelse return
+        let dot = (rest.slice(0, open)).find_last(".") orelse return
+        let recv = rest.slice(0, dot)
+        let name = rest.slice(dot, open + 1)   // ".f("
+        let from = max(0, d.off - recv.len())
+        for s in from..(d.off + 1) {
+            let e = s + recv.len()
+            if ((e + name.len()) > text.len()) or
+                (text.slice(s, e) != recv) or
+                (text.slice(e, e + name.len()) != name) then continue
+            let mut j = e + name.len()
+            let mut depth = 1
+            while (j < text.len()) and (depth > 0) {
+                let b = text.byte(j)
+                if (b == c'(') or (b == c'[') then set depth += 1
+                if (b == c')') or (b == c']') then set depth -= 1
+                set j += 1
+            }
+            if depth != 0 then return
+            let edits = [Edit(off = s, len = 0, text = "(mut "), Edit(off = j, len = 0, text = ")")]
+            put_action(mut w, h, fmt("Write (mut ", recv, name, "...))"), &edits, true, di)
+            return
+        }
     } else if m.contains("(&mut ") {
         let edits = [Edit(off = d.off, len = 0, text = "&mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)

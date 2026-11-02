@@ -449,30 +449,27 @@ static u32 parse_build(u32 t) {
 }
 
 /* no expression starts here: the error, with a hint for the habits that reach this point */
-/* mut x.f(...) marks x, the receiver of the chain's first call, as written: the call is (&mut x).f(...), or
-   (mut p).f(...) for a pointer, which the checker tells apart. Anything else is the mark of a pointer argument, f(mut p) */
+/* mut x.f(...) marks x, the receiver of the call it covers: the call is (&mut x).f(...), or (mut p).f(...) for a
+   pointer, which the checker tells apart. In a chain that is the last call, mut a.get().put(v) marks a.get();
+   parentheses pick another, (mut a.get().fix()).show(). Without a call it is the mark of a pointer argument, f(mut p) */
 static u32 mut_mark(u32 t, u32 e) {
-	u32 x = e, c = NONE;
-	for (;;) {
-		if (NK(x) == N_DOTCALL) { c = x; x = NA(x); }
-		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
-		else break;
-	}
-	if (c == NONE || NK(x) != N_IDENT) return mkf(N_MARK, t, e, 0, 0, MARK_MUT);
-	nodes.v[c].a = mkf(N_MARK, t, NA(c), 0, F_RECVMUT, MARK_MUT);
+	u32 x = e;
+	while (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+	if (NK(x) != N_DOTCALL) return mkf(N_MARK, t, e, 0, 0, MARK_MUT);
+	nodes.v[x].a = mkf(N_MARK, t, NA(x), 0, F_RECVMUT, MARK_MUT);
 	return e;
 }
 
 /* the receiver mark mut_mark moved into the chain e, or NONE */
 static u32 recv_mark_of(u32 e) {
-	for (u32 x = e;;) {
-		if (NK(x) == N_DOTCALL) { u32 r = NA(x); if (NK(r) == N_MARK && (NF(r) & F_RECVMUT)) return r; x = r; }
-		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
-		else return NONE;
-	}
+	u32 x = e;
+	while (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+	if (NK(x) != N_DOTCALL) return NONE;
+	u32 r = NA(x);
+	return NK(r) == N_MARK && (NF(r) & F_RECVMUT) ? r : NONE;
 }
 
-/* (&mut x).f() and (mut p).f(): reported with the one form, and taken as it; (#unsafe &mut g).f() with #unsafe mut g.f() */
+/* (&mut x).f(): reported with mut x.f(), and taken as it; (#unsafe &mut g).f() with #unsafe mut g.f() */
 static COLD u32 paren_mut_recv(u32 e) {
 	u32 in = NA(e);
 	Module *m = &mods.v[toks.v[NT(in)].mod];
@@ -562,7 +559,8 @@ static u32 parse_primary(void) {
 			while (!at(T_EOF) && depth) { if (at(T_LPAREN)) depth++; else if (at(T_RPAREN)) depth--; if (depth) adv(); }
 		}
 		expect(T_RPAREN, ")");
-		if (at(T_DOT) && ((NK(e) == N_ADDR && (NF(e) & F_MUT)) || (NK(e) == N_MARK && NX(e) == MARK_MUT))) e = paren_mut_recv(e);
+		if (at(T_DOT) && NK(e) == N_ADDR && (NF(e) & F_MUT)) e = paren_mut_recv(e);
+		else if (at(T_DOT) && NK(e) == N_MARK && NX(e) == MARK_MUT) nodes.v[e].flags |= F_RECVMUT;   /* (mut a).grow(n): a, value or pointer */
 		return e;
 	}
 	case T_LBRACK: {
