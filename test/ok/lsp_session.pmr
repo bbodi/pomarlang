@@ -129,6 +129,20 @@ fn main() {
         ),
     )
 
+    // the marks: mut x.f() on a receiver, (&mut x).f() rewritten, #unsafe before a global's mut, a mut dropped
+    println("--- codeAction on marks")
+    let marks = "test/lib/marks.pmr"
+    open_doc(&mut s, root, marks)
+    send(
+        &mut s,
+        root,
+        ("""{"jsonrpc":"2.0","id":40,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            "URI",
+            fmt("file://", root, "/", marks),
+        ),
+    )
+    ask_at(&mut s, root, 41, "textDocument/completion", marks, "t.trim", 2, "")
+
     println("--- didChange with errors")
     send(
         &mut s,

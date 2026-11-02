@@ -503,6 +503,7 @@ static int takes_first(u32 d, TypeId t) {
 		TypeId p = sparams.v[s->pstart].type;
 		while (p < types.n && types.v[p].kind == TY_PTR) p = types.v[p].a;
 		if (p == t) return 1;
+		if (p == T_STR_ID && types.v[t].kind == TY_STRING) return 1;   /* a String passes as a Str: t.trim() */
 		if (p < types.n && types.v[p].decl != NONE && types.v[p].decl == types.v[t].decl && types.v[t].kind != TY_PTR) return 1;
 		return 0;
 	}
@@ -517,7 +518,7 @@ static int takes_first(u32 d, TypeId t) {
 	case TY_SLICE: have = "Slice"; break;
 	case TY_MAP: have = "Map"; break;
 	case TY_STR: have = "Str"; break;
-	case TY_STRING: have = "String"; break;
+	case TY_STRING: return !strcmp(want, "String") || !strcmp(want, "Str");
 	case TY_POOL: have = "Pool"; break;
 	case TY_HANDLE: have = "Handle"; break;
 	case TY_THREAD: have = "Thread"; break;
