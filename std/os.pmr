@@ -67,6 +67,13 @@ pub fn file_mtime(path: Str) -> f64 or IoError {
     return err(NotFound(path = path))
 }
 
+// The whole file as text, sharing the bytes read_file gives; the bytes are not checked to be UTF-8.
+// cost: one Array in the current arena
+pub fn read_text(path: Str) -> Str or IoError {
+    let b = read_file(path) orelse e { return err(e) }
+    return Str.from_bytes(b)
+}
+
 // Up to n bytes of the file from byte offset, fewer at its end.
 // panics: offset or n is negative
 // cost: one Array in the current arena

@@ -43,7 +43,7 @@ s.trim()  s.trim_prefix(p)  s.trim_suffix(p)  s.trim_left(cutset)  s.trim_right(
 s.trim_space_left()  s.trim_space_right()
 s.fields()  s.split(sep)  s.lines()  -> Array(Str) of slices (an empty sep panics)
 for part in split_byte(s, c',') { }   for part in split_each(s, ",") { }   // the pieces, no Array
-join(parts, sep)  s.repeat(n)  s.replace(old, new)  s.replace_n(old, new, n)   // new text
+join(parts, sep)  s.repeat(n)  s.pad_left(w)  s.pad_right(w, fill = c'.')  s.chars_count()  s.replace(old, new)  s.replace_n(old, new, n)   // new text
 s.to_upper_ascii()  s.to_lower_ascii()  a.equal_fold_ascii(b)   // ASCII only; unicode::to_upper(s) is the real one
 is_space(b) is_digit(b) is_alpha(b) is_alnum(b) is_upper(b) is_lower(b)   // on a u8
 s.parse_int() -> ?int  s.parse_float() -> ?f64  s.parse_bool()  s.parse_int_base(base)  s.parse_uint_base(base)
@@ -175,7 +175,7 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `str::len(s)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
 `m[k]` on a Map reads a value that must be there and panics otherwise; `set m[k] = v` puts it, new or not; `set m[k] += 1`,
 `&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. A Map of own values is filled with
-`set m[k] = own v` (a new key, else a panic), swapped with `mem::replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`set m[k] = own v` (a new key, else a panic), swapped with `mem::replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`, `read_text(path) -> Str or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,

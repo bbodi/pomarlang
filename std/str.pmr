@@ -395,6 +395,38 @@ pub fn join(parts: *[Str], sep: Str) -> Str {
     return out.as_str()
 }
 
+// s with fill bytes before it, to width code points: for right-aligned columns.
+// s itself when it is that wide already. pad_left("7", 3, fill = c'0') is "007".
+// cost: one Str in the current arena; no allocation when s is returned
+pub fn pad_left(s: Str, width: int, fill: u8 = 32) -> Str {
+    let n = width - s.chars_count()
+    if n <= 0 then return s
+    let mut out = String.with_cap(s.len() + n)
+    for _ in 0..n { push(&mut out, fill) }
+    push_str(&mut out, s)
+    return out.as_str()
+}
+
+// s with fill bytes after it, to width code points: for left-aligned columns.
+// s itself when it is that wide already.
+// cost: one Str in the current arena; no allocation when s is returned
+pub fn pad_right(s: Str, width: int, fill: u8 = 32) -> Str {
+    let n = width - s.chars_count()
+    if n <= 0 then return s
+    let mut out = String.with_cap(s.len() + n)
+    push_str(&mut out, s)
+    for _ in 0..n { push(&mut out, fill) }
+    return out.as_str()
+}
+
+// The number of code points in s: its bytes less the UTF-8 continuation bytes.
+// cost: O(n), no allocation
+pub fn chars_count(s: Str) -> int {
+    let mut n = 0
+    for b in s.as_bytes() { if (b & 0xC0) != 0x80 then set n += 1 }
+    return n
+}
+
 // s written n times, as a new Str.
 // "" when n is 0 or s is empty.
 // panics: n is negative; len(s) * n overflows
