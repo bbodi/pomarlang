@@ -128,7 +128,7 @@ int lex_module(u32 mi) {
 		if (c == '\n') {
 			if (sp && stack[sp - 1] == '$') { Tok t_ = {T_STR, 0, (uint16_t)mi, i}; vpush(toks, t_); vpush(tok_val, 0); error_at(toks.n - 1, "a ${ in a string is not closed on its line"); toks.n--; tok_val.n--; sp--; }
 			/* i++ ends its line too, so the parser reports it alone */
-			if ((!continues(last) || (last == T_PLUS && i >= 2 && s[i - 2] == '+' && s[i - 1] == '+')) && (sp == 0 || stack[sp - 1] == '{')) EMIT(T_NL, i, 0);
+			if ((!continues(last) || (last == T_PLUS && toks.n >= 2 && toks.v[toks.n - 2].kind == T_PLUS && toks.v[toks.n - 2].off + 1 == toks.v[toks.n - 1].off)) && (sp == 0 || stack[sp - 1] == '{')) EMIT(T_NL, i, 0);
 			i++; continue;
 		}
 		if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
