@@ -27,6 +27,7 @@ const char *tok_name(int k) {
 
 static StrId kw_ids[T_COUNT - T_KW_FIRST];
 static int kw_ready;
+static u8 *kw_kind; static u32 kw_kind_n;   /* by StrId: the keyword's token kind, 0 for a name; one load per identifier */
 
 void lex_reset(void) { toks.n = 0; tok_val.n = 0; nums.n = 0; }
 
@@ -106,7 +107,11 @@ static __attribute__((cold, noinline)) u32 bad_char(u32 mi, const char *s, u32 n
 
 int lex_module(u32 mi) {
 	if (!kw_ready) {
-		for (int k = T_KW_FIRST; k < T_COUNT; k++) kw_ids[k - T_KW_FIRST] = intern_c(kw_names[k - T_KW_FIRST]);
+		for (int k = T_KW_FIRST; k < T_COUNT; k++) {
+			StrId id = kw_ids[k - T_KW_FIRST] = intern_c(kw_names[k - T_KW_FIRST]);
+			if (id >= kw_kind_n) { u32 n2 = id + 64; kw_kind = xrealloc(kw_kind, n2); memset(kw_kind + kw_kind_n, 0, n2 - kw_kind_n); kw_kind_n = n2; }
+			kw_kind[id] = (u8)k;
+		}
 		kw_ready = 1;
 	}
 	Module *m = &mods.v[mi];
@@ -126,7 +131,7 @@ int lex_module(u32 mi) {
 			i++; continue;
 		}
 		if (c == ' ' || c == '\t' || c == '\r') { i++; continue; }
-		if (c == '/' && i + 1 < n && s[i + 1] == '/') { while (i < n && s[i] != '\n') i++; continue; }
+		if (c == '/' && i + 1 < n && s[i + 1] == '/') { const char *e = memchr(s + i, '\n', n - i); i = e ? (u32)(e - s) : n; continue; }
 		u32 start = i;
 		if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
 			if (c == 'c' && i + 1 < n && s[i + 1] == '\'') {
@@ -155,7 +160,7 @@ int lex_module(u32 mi) {
 				for (u32 k = start; k < i; k++) { if (s[k] >= 'a' && s[k] <= 'z') lower = 1; else if (s[k] >= 'A' && s[k] <= 'Z') caps++; }
 				kind = (lower || caps < 2) ? T_TIDENT : T_IDENT;
 			}
-			if (kind == T_IDENT) for (int k = 0; k < T_COUNT - T_KW_FIRST; k++) if (kw_ids[k] == id) { kind = T_KW_FIRST + k; break; }
+			if (kind == T_IDENT && id < kw_kind_n && kw_kind[id]) kind = kw_kind[id];
 			EMIT(kind, start, id);
 			continue;
 		}
