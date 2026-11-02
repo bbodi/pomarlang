@@ -34,7 +34,7 @@ fn arg_count() -> int { return #unsafe host_argc() }
 
 fn arg(i: int) -> Str {
     let mut b = Array(u8).with_len(#unsafe host_arg_len(i))
-    let mut p = (&mut b).as_bytes_mut()
+    let mut p = mut b.as_bytes_mut()
     #unsafe host_arg_copy(i, mut p)
     return Str.from_bytes(b)
 }
@@ -43,7 +43,7 @@ fn file_bytes(path: Str) -> ?Array(u8) {
     let n = #unsafe host_file_size(path.ptr(), path.len())
     if n < 0 then return none
     let mut buf = Array(u8).with_len(n)
-    let mut p = (&mut buf).as_bytes_mut()
+    let mut p = mut buf.as_bytes_mut()
     if (#unsafe host_file_read(path.ptr(), path.len(), mut p)) != n then return none
     return some(buf)
 }
@@ -58,7 +58,7 @@ fn file_time(path: Str) -> ?f64 {
 
 fn bytes_at(path: Str, offset: int, n: int) -> ?Array(u8) {
     let mut buf = Array(u8).with_len(n)
-    let mut p = (&mut buf).as_bytes_mut()
+    let mut p = mut buf.as_bytes_mut()
     let got = #unsafe host_file_read_at(path.ptr(), path.len(), offset, n, mut p)
     if got < 0 then return none
     resize(&mut buf, got)
@@ -76,7 +76,7 @@ fn delete_file(path: Str) -> bool { return (#unsafe host_file_remove(path.ptr(),
 fn stdin_bytes() -> Str {
     let n = #unsafe host_stdin_size()
     let mut buf = Array(u8).with_len(n)
-    let mut p = (&mut buf).as_bytes_mut()
+    let mut p = mut buf.as_bytes_mut()
     #unsafe host_stdin_read(mut p)
     return Str.from_bytes(buf)
 }

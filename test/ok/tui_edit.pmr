@@ -103,9 +103,9 @@ fn shown(s: Str) -> Str {
     let mut out = String.with_cap(s.len() * 6)
     for b in s.as_bytes() {
         if (b < 32) or (b == 127) {
-            (&mut out).push_str(fmt("<", b, ">"))
+            mut out.push_str(fmt("<", b, ">"))
         } else {
-            (&mut out).push(b)
+            mut out.push(b)
         }
     }
     return out.as_str()
@@ -115,7 +115,7 @@ fn wrapping() {
     let own t = tui::headless(12, 7)
     let mut a = app(200)
     let text = "the quick brown fox jumps over the lazy dog"
-    (&mut a.text).push_str(text)
+    mut a.text.push_str(text)
     println(">>> wrapped anywhere")
     run(&mut t, &mut a, "")
     screen(&t)
@@ -147,7 +147,7 @@ fn full_rows() {
             // a new terminal each time puts the cursor at the end of the text
             let own t = tui::headless(12, 5)
             let mut s = String.with_cap(40)
-            (&mut s).push_str(text)
+            mut s.push_str(text)
             // a narrow area: 4 cells
             let mut f = tui::frame(&mut t)
             tui::textarea(&mut f, tui::Rect(x = 0, y = 0, w = 4, h = 4), &mut s, words = words)
@@ -171,17 +171,17 @@ fn gutter() {
     println(">>> a wrapped line has its number once; the cursor is at the end")
     let own t2 = tui::headless(12, 6)
     for line in ["one", "two two two two two", "three", "", "five"] {
-        (&mut a.text).push_str(line)
-        (&mut a.text).push(c'\n')
+        mut a.text.push_str(line)
+        mut a.text.push(c'\n')
     }
-    (&mut a.text).push_str("six")
+    mut a.text.push_str("six")
     run(&mut t2, &mut a, "")
     screen(&t2)
     println("cursor ", cursor_of(&t2))
     tui::close(own t2)
     println(">>> more lines: the numbers get wider and the text scrolls")
     let own t3 = tui::headless(12, 6)
-    for i in 7..13 { (&mut a.text).push_str(fmt("\nl", i)) }
+    for i in 7..13 { mut a.text.push_str(fmt("\nl", i)) }
     run(&mut t3, &mut a, "")
     screen(&t3)
     println("cursor ", cursor_of(&t3))
@@ -246,14 +246,14 @@ fn undo_reset() {
     println("[", a.text.as_str(), "] other [", a.other.as_str(), "]")
     run(&mut t, &mut a, "d")
     println(">>> the program changes the text itself: the history no longer fits")
-    (&mut a.text).clear()
-    (&mut a.text).push_str("something new")
+    mut a.text.clear()
+    mut a.text.push_str("something new")
     run(&mut t, &mut a, "\x1a")
     println("[", a.text.as_str(), "]")
     run(&mut t, &mut a, "!\x1a")
     println("[", a.text.as_str(), "]")
     println(">>> the history is bounded: 128 edits")
-    (&mut a.text).clear()
+    mut a.text.clear()
     run(&mut t, &mut a, "\x15")
     for i in 0..150 { run(&mut t, &mut a, "\r") }
     let mut lines = 0

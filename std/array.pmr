@@ -107,7 +107,7 @@ pub #builtin fn resize[T](a: *mut Array(T), n: int)
 pub fn grow[T](a: *mut Array(T), cap: int) {
     if cap <= a.cap() then return
     let mut b = Array(T).with_cap(cap)
-    for i in 0..a.len() { (&mut b).push(a[i]) }
+    for i in 0..a.len() { mut b.push(a[i]) }
     set *a = b
 }
 
@@ -127,7 +127,7 @@ pub #builtin fn as_str(a: *[u8]) -> Str
 
 // The elements from..to as a Slice sharing a's buffer, no copy.
 // Works on an Array, a [N]T and a Slice, plain elements only. The view is read-only unless the source is
-// marked: a.slice(i, j) cannot be written through, (&mut a).slice(i, j) and (mut p).slice(i, j) can.
+// marked: a.slice(i, j) cannot be written through, mut a.slice(i, j) and mut p.slice(i, j) can.
 // Use copy(s) for an Array.
 // panics: from > to, or from or to is outside 0..len
 // cost: O(1), no allocation

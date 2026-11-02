@@ -36,7 +36,7 @@ fn fill(f: *mut own os::File, r: *mut Reader) -> bool {
         set r.start = 0
     }
     if r.end == r.buf.len() then return false   // a header this long is no header
-    let mut room = (&mut r.buf).slice(r.end, r.buf.len())
+    let mut room = mut r.buf.slice(r.end, r.buf.len())
     let n = os::read(mut f, &mut room) orelse 0
     if n <= 0 then return false
     set r.end += n
@@ -76,7 +76,7 @@ fn read_message(f: *mut own os::File, r: *mut Reader) -> ?Str {
     set r.start += have
     let mut got = have
     while got < n {
-        let mut rest = (&mut body).slice(got, n)
+        let mut rest = mut body.slice(got, n)
         let k = os::read(mut f, &mut rest) orelse 0
         if k <= 0 then return none
         set got += k

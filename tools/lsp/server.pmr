@@ -71,8 +71,8 @@ pub fn idle(s: *mut Server) -> Array(Str) {
 }
 
 fn out(o: *mut Array(Str), text: Str) {
-    if o.len() == o.cap() then (mut o).grow(max(8, o.cap() * 2))
-    (mut o).push(text)
+    if o.len() == o.cap() then mut o.grow(max(8, o.cap() * 2))
+    mut o.push(text)
 }
 
 fn reply(o: *mut Array(Str), id: json::Value, body: #block(w: *mut json::Writer)) {
@@ -169,9 +169,9 @@ fn notification(s: *mut Server, o: *mut Array(Str), method: Str, msg: *json::Val
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
         let i = find_open(s, p)
         if i < 0 then return
-        (&mut s.open).swap_remove(i)
-        (&mut s.roots).swap_remove(i)
-        (&mut s.dirs).swap_remove(i)
+        mut s.open.swap_remove(i)
+        mut s.roots.swap_remove(i)
+        mut s.dirs.swap_remove(i)
         pomarc::overlay_drop(p)
         notify(mut o, "textDocument/publishDiagnostics", { mut w =>
             json::object(mut w, {
@@ -991,8 +991,8 @@ fn plain(w: *mut json::Writer, f: int, off: int) {
 }
 
 fn out_int(a: *mut Array(int), x: int) {
-    if a.len() == a.cap() then (mut a).grow(max(8, a.cap() * 2))
-    (mut a).push(x)
+    if a.len() == a.cap() then mut a.grow(max(8, a.cap() * 2))
+    mut a.push(x)
 }
 
 // ---- the file as a whole ----
@@ -1101,8 +1101,8 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
             out_int(&mut opens, i)
             out_int(&mut commas, 0)
         } else if ((c == c')') or (c == c']') or (c == c'}')) and (opens.len() > 0) {
-            (&mut opens).pop()
-            (&mut commas).pop()
+            mut opens.pop()
+            mut commas.pop()
         } else if (c == c',') and (commas.len() > 0) {
             set commas[commas.len() - 1] += 1
         }
@@ -1248,7 +1248,7 @@ fn workspace_symbols(w: *mut json::Writer, s: *Server, q: Str) {
     let mut dirs = Array(Str).with_cap(64)
     for f in s.folders { out(&mut dirs, f) }
     while dirs.len() > 0 {
-        let d = (&mut dirs).pop() orelse ""
+        let d = mut dirs.pop() orelse ""
         let es = os::read_dir(d) orelse { continue }
         for e in es {
             if e.name.starts_with(".") then continue
@@ -1275,7 +1275,7 @@ fn workspace_symbols(w: *mut json::Writer, s: *Server, q: Str) {
         for x in pomarc::outline(text) {
             let sc = score(text.slice(x.off, x.off + x.len), q)
             if sc == 0 then continue
-            if found.len() == found.cap() then (&mut found).grow(2 * found.cap())
+            if found.len() == found.cap() then mut found.grow(2 * found.cap())
             push(&mut found, Found(file = fi, off = x.off, len = x.len, kind = x.kind, score = sc))
         }
     }
@@ -1398,7 +1398,7 @@ fn inlay_hints(w: *mut json::Writer, h: *Here, a: int, b: int) {
         let mut i = sp.off + sp.len
         while (i < text.len()) and (text.as_bytes()[i] == c' ') { set i += 1 }
         if (i < text.len()) and (text.as_bytes()[i] == c':') then continue   // written
-        if hs.len() == hs.cap() then (&mut hs).grow(2 * hs.cap())
+        if hs.len() == hs.cap() then mut hs.grow(2 * hs.cap())
         push(&mut hs, Hint(off = sp.off + sp.len, t = t))
     }
     sort_by(&mut hs, { x, y => (x.off < y.off) or ((x.off == y.off) and (x.t < y.t)) })
@@ -1735,18 +1735,18 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
     let d = pomarc::diag(di)
     let text = pomarc::file_text(h.f)
     // the message shows the fix on the argument as written: "write &mut inv", "write add(&mut inv)", and on a
-    // dot-call's receiver "write (&mut inv).add(...)": the receiver's text ends where ")." begins
+    // dot-call's receiver "write mut inv.add(...)": the receiver's text ends where ")." begins
     if m.contains(", write &mut ") and (text.as_bytes()[d.off] == c'&') {
         let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
     } else if let k = m.find("write (&mut ") {
         let close = (m.slice(k + 12, m.len())).find(").") orelse return
         let edits = [Edit(off = d.off, len = 0, text = "(&mut "), Edit(off = d.off + close, len = 0, text = ")")]
-        put_action(mut w, h, "Write (&mut x).f()", &edits, true, di)
+        put_action(mut w, h, "Write mut x.f()", &edits, true, di)
     } else if let k = m.find("write (mut ") {
         let close = (m.slice(k + 11, m.len())).find(").") orelse return
         let edits = [Edit(off = d.off, len = 0, text = "(mut "), Edit(off = d.off + close, len = 0, text = ")")]
-        put_action(mut w, h, "Pass it on with (mut p).f()", &edits, true, di)
+        put_action(mut w, h, "Pass it on with mut p.f()", &edits, true, di)
     } else if m.contains("(&mut ") {
         let edits = [Edit(off = d.off, len = 0, text = "&mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
@@ -1811,7 +1811,7 @@ fn name_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str) {
         let mut seen = false
         for y in near { if y.name == n then set seen = true }
         if seen then continue
-        if near.len() == near.cap() then (&mut near).grow(2 * near.cap())
+        if near.len() == near.cap() then mut near.grow(2 * near.cap())
         push(&mut near, Near(name = n, dist = k))
     }
     sort_by(&mut near, { a, b => (a.dist < b.dist) or ((a.dist == b.dist) and before(a.name, b.name)) })
@@ -1898,7 +1898,7 @@ fn folding(w: *mut json::Writer, h: *Here) {
             if is_open(x) {
                 out_int(&mut opens, line)
             } else if is_close(x) and (opens.len() > 0) {
-                let from = (&mut opens).pop() orelse 0
+                let from = mut opens.pop() orelse 0
                 if (line - 1) > from then put_fold(mut w, from, line - 1, "")
             } else if (t.sem == pomarc::SEM_STRING) and x.contains_byte(c'\n') {
                 put_fold(mut w, line, h.lines.pos(t.off + t.len).line, "")

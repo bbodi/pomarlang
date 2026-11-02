@@ -59,12 +59,12 @@ qualified form `math::lerp` always works and always means the module's.
 ## 3. Dot-call is sugar
 
 `x.f(y)` is `f(x, y)`, for any function `f` whose first parameter accepts
-`x`. There are no methods, receivers, or `self`. The mark stays on the
-operand:
+`x`. There are no methods, receivers, or `self`. A written receiver is marked
+with `mut`, for a value and a pointer alike (mutation.md section 4):
 
 ```
-(&mut arr).push(x)        // push(&mut arr, x)
-(mut p).rename("a")       // rename(mut p, "a")
+mut arr.push(x)           // push(&mut arr, x)
+mut p.rename("a")         // rename(mut p, "a"), p a *mut pointer
 (own f).close()           // close(own f)
 arr.len()                 // len(arr)
 ```

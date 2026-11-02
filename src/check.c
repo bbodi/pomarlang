@@ -2631,29 +2631,52 @@ static TypeId check_index(u32 n) {
 /* a builtin container argument; want_mut: needs &mut c or mut p. Returns the container type. */
 static int cont_more;   /* the call being checked has arguments after the container: the hint shows ", ..." */
 static u32 dot_recv = NONE;   /* the receiver of the dot-call being checked: a hint on it keeps the dot form */
-/* "write f(&mut x, ...)" or, for a dot-call's receiver, "write (&mut x).f(...)"; mark: "&mut" or "mut" */
+/* "write f(&mut x, ...)" or, for a dot-call's receiver, "write mut x.f(...)", which serves a value and a pointer; mark: "&mut" or "mut" */
 static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, int more) {
 	static char buf[400];
-	if (a == dot_recv) snprintf(buf, sizeof buf, "write (%s %s).%s(%s)", mark, arg_text(a), fname, more ? "..." : "");
+	if (a == dot_recv) snprintf(buf, sizeof buf, "write mut %s.%s(%s)", arg_text(a), fname, more ? "..." : "");
 	else snprintf(buf, sizeof buf, "write %s(%s %s%s)", fname, mark, arg_text(a), more ? ", ..." : "");
 	return buf;
 }
+/* mut x.f() on a value x: the receiver is &mut x. The node becomes that address; x is checked again under it */
+static COLD void recv_mut_addr(u32 a) {
+	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT; nodes.v[a].aux = 0;
+}
+/* was the chain a written as mut x.f()...: its first call's receiver carries the moved mark */
+static COLD int chain_marked(u32 a) {
+	for (u32 x = a;;) {
+		if (NK(x) == N_DOTCALL) { u32 r = NA(x); if ((NK(r) == N_MARK || NK(r) == N_ADDR) && (NF(r) & F_RECVMUT)) return 1; x = r; }
+		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+		else return 0;
+	}
+}
+/* a mut mark where the function only reads */
+static COLD void mut_unneeded(u32 a, const char *fname) {
+	if (NF(a) & F_RECVMUT) error_at(NT(a), "%s only reads %s: drop the mut", fname, arg_text(NA(a)));
+	else error_at(NT(a), "nothing to mutate");
+}
+
 static TypeId check_container_arg(u32 a, int want_mut, const char *fname) {
 	int more = cont_more;   /* before the argument is checked: a call inside it sets its own */
 	if (want_mut) {
 		if (NK(a) == N_ADDR && (NF(a) & F_MUT)) { TypeId t = check_expr(a, NONE); return types.v[t].kind == TY_PTR ? types.v[t].a : T_BAD_ID; }
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
+			if (NF(a) & F_RECVMUT) write_ctx = 1;   /* mut g[i].f(): a user type's g[i] is index_mut */
 			TypeId t = check_expr(NA(a), NONE);
 			set_type(a, t);
+			if (types.v[t].kind != TY_PTR && (NF(a) & F_RECVMUT)) { recv_mut_addr(a); return check_container_arg(a, want_mut, fname); }
+			if ((NF(a) & F_RECVMUT) && types.v[t].kind == TY_PTR && !types.v[t].b) { error_at(NT(a), "%s is %s, read-only: take *mut to write through it", arg_text(NA(a)), type_str(t)); return T_BAD_ID; }
 			if (types.v[t].kind != TY_PTR || !types.v[t].b) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a *mut pointer, write &mut %s", type_str(t), arg_text(a)); return T_BAD_ID; }
 			return types.v[t].a;
 		}
 		TypeId t = check_expr(a, NONE);
-		if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", more));
+		if (types.v[t].kind == TY_PTR && types.v[t].b && chain_marked(a)) return types.v[t].a;   /* mut g.row_mut(1).push(5) */
+		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "the mut marks the first call's receiver only: bind this one, let mut v = ..., then mut v.%s(...)", fname);
+		else if (types.v[t].kind == TY_PTR) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(types.v[t].a), mark_hint(a, fname, "mut", more));
 		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, type_str(t), mark_hint(a, fname, "&mut", more));
 		return types.v[t].kind == TY_PTR ? types.v[t].a : t;
 	}
-	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
+	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { mut_unneeded(a, fname); TypeId t = check_expr(NA(a), NONE); set_type(a, t); return types.v[t].kind == TY_PTR ? types.v[t].a : t; }
 	if (NK(a) == N_ADDR && (NF(a) & F_MUT)) {   /* the place without the &mut, which would fail again on a let */
 		error_at(NT(a), "nothing to mutate: a value is passed, write %s", arg_text(a));
 		TypeId t = check_expr(NA(a), NONE); set_type(a, T_BAD_ID); return t;
@@ -2729,14 +2752,16 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	TypeId P = types.v[pt].a; int m = types.v[pt].b != 0;
 	if (NK(a) == N_MARK && NX(a) == MARK_OWN) { error_at(NT(a), "%s only borrows this argument, drop the own", fname); }
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) {
+		if (NF(a) & F_RECVMUT) write_ctx = 1;   /* mut g[i].f(): a user type's g[i] is index_mut */
 		TypeId t = check_expr(NA(a), NONE);
 		set_type(a, t);
 		if (types.v[t].kind != TY_PTR) {
+			if (NF(a) & F_RECVMUT) { if (!m) { mut_unneeded(a, fname); return; } recv_mut_addr(a); check_ptr_arg(a, pt, fname); return; }
 			const char *nm = NK(NA(a)) == N_IDENT ? str_of(NA(NA(a))) : "x";
 			if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s is not a pointer, write &mut %s", nm, nm);
 			return;
 		}
-		if (!m) { error_at(NT(a), "nothing to mutate"); return; }
+		if (!m) { mut_unneeded(a, fname); return; }
 		if (!types.v[t].b) { error_at(NT(a), "%s is read-only; declare it let mut, or take *mut", type_str(t)); return; }
 		if (slice_conv(a, types.v[t].a, pt, fname)) return;
 		coerce(a, t, pt, NT(a));
@@ -2756,7 +2781,8 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	}
 	if (types.v[t].kind == TY_PTR) {
 		if (m) {
-			if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "mut", a == dot_recv));
+			if (types.v[t].b && chain_marked(a)) coerce(a, t, pt, NT(a));   /* bump(mut a.at_mut(0)): the mut covers the pointer the chain gives */
+			else if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "mut", a == dot_recv));
 			else if (node_cfl[a] & C_RO) {
 				u32 r = place_root(a);
 				if (r != NONE) error_at(NT(a), "%s is read-only; declare it let mut to write through it", str_of(decls.v[r].name));
@@ -2768,7 +2794,11 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		coerce(a, t, pt, NT(a));
 		return;
 	}
-	if (m) { if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "&mut", a == dot_recv)); return; }
+	if (m) {
+		if (types.v[t].kind != TY_BAD && chain_marked(a)) error_at(NT(a), "the mut marks the first call's receiver only: bind this one, let mut v = ..., then mut v.%s(...)", fname);
+		else if (types.v[t].kind != TY_BAD) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "&mut", a == dot_recv));
+		return;
+	}
 	if (slice_conv(a, t, pt, fname)) {
 		node_cfl[a] |= C_ADDR;
 		if (!is_place(a)) node_cfl[a] |= C_TEMP;
@@ -2974,7 +3004,7 @@ static u32 lookup_for_call(u32 call, StrId name, TypeId recv_t) {
    an index node on a user type is rewritten by the first check, to index or to index_mut */
 static TypeId recv_type_peek_w(u32 r, int w) {
 	/* the receiver's type without checking twice: check it once, args are checked later */
-	if (NK(r) == N_MARK) r = NA(r);
+	if (NK(r) == N_MARK) { w |= (NF(r) & F_RECVMUT) != 0; r = NA(r); }   /* mut g[i].f(): written */
 	if (NK(r) == N_ADDR) { w |= (NF(r) & F_MUT) != 0; r = NA(r); }
 	int sup = suppress_use; suppress_use = 1;
 	write_ctx = w;
@@ -4859,7 +4889,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		/* sort(&mut a) orders numbers and Str; sort_by(&mut a, { a, b => a < b }) orders by the block */
 		int by = bi == BI_SORT_BY;
 		if (!by && cn == 2 && NK(A[1]) == N_BLOCKEXPR) {
-			error_at(NT(n), "sort takes one argument: a comparator goes to sort_by(&mut arr, { a, b => ... })");
+			error_at(NT(n), "sort takes one argument: a comparator goes to mut arr.sort_by({ a, b => ... })");
 			check_expr(A[0], NONE); return set_type(n, T_BAD_ID);
 		}
 		if (!argc_is(n, by ? 2 : 1, nm)) return set_type(n, T_BAD_ID);
@@ -4877,7 +4907,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 					ok = s->np == 2 && s->ret == T_INT_ID && sparams.v[s->pstart].type == et && sparams.v[s->pstart + 1].type == et && !(decls.v[d].flags & (DF_INLINE | DF_GENERIC));
 				}
 				if (ok) { vpush(sort_cmps, n); vpush(sort_cmps, d); mark_fn_used(d); }
-				else error_at(NT(n), "sort orders numbers, Str and types with an op_cmp, not %s: declare fn op_cmp(a: %s, b: %s) -> int, or sort_by(&mut arr, { a, b => ... })", type_str(et), type_str(et), type_str(et));
+				else error_at(NT(n), "sort orders numbers, Str and types with an op_cmp, not %s: declare fn op_cmp(a: %s, b: %s) -> int, or mut arr.sort_by({ a, b => ... })", type_str(et), type_str(et), type_str(et));
 			}
 			break;
 		}
@@ -5551,7 +5581,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 			if (op_overloadable(ta)) {
 				const char *fn = op_fn_name(op);
 				if (fn && lookup_op(fn, ta) != NONE) return bin_by_call(n, fn, exp);
-				if (fn && op == T_PLUS && (types.v[ta].kind == TY_STR || types.v[ta].kind == TY_STRING)) error_at(NT(n), "%s has no +: fmt(a, b) joins into a String, push_str(&mut s, b) appends", type_str(ta));
+				if (fn && op == T_PLUS && (types.v[ta].kind == TY_STR || types.v[ta].kind == TY_STRING)) error_at(NT(n), "%s has no +: fmt(a, b) joins into a String, mut s.push_str(b) appends", type_str(ta));
 				else if (fn) error_at(NT(n), "%s has no %s, write %s", type_str(ta), tok_name(op), fn);
 				if (fn) { check_expr(b, NONE); return set_type(n, T_BAD_ID); }
 			}
@@ -5857,7 +5887,7 @@ static void check_set(u32 n) {
 	if (op != T_EQ) {
 		TypeId vt = check_value(val, type_is_num(pt) ? pt : NONE, MV_BORROW);
 		if (!type_is_num(pt) && types.v[pt].kind != TY_BAD) {
-			if (op == T_PLUSEQ && types.v[pt].kind == TY_STRING) error_at(NT(n), "a String has no +=: write push_str(&mut %s, %s)", arg_text(place), arg_text(val));
+			if (op == T_PLUSEQ && types.v[pt].kind == TY_STRING) error_at(NT(n), "a String has no +=: write mut %s.push_str(%s)", arg_text(place), arg_text(val));
 			else if (types.v[pt].kind == TY_PTR && types.v[pt].b && type_is_num(types.v[pt].a)) error_at(NT(n), "%s is a %s: write set *%s %s %s", arg_text(place), type_str(pt), arg_text(place), tok_name(op), arg_text(val));
 			else error_at(NT(n), "%s needs a number", tok_name(op));
 		}

@@ -157,7 +157,7 @@ show(pt)             // *T parameters take the address implicitly, no mark
 let mut q = &mut pt
 bump(mut q)          // passing an existing *mut pointer on needs mut
 close(own f)         // handing over an own value needs own
-(&mut arr).push(4)   // dot-call: x.f(a) is f(x, a); the mark stays on x
+mut arr.push(4)      // dot-call: x.f(a) is f(x, a); mut marks x: &mut arr, or mut p for a *mut pointer p
 Pool(Ship).make(8)   // constructor call: fn make in the type's module, result T, ?T or T or E;
                      // pool::Pool(Ship).make(8) binds T = Ship. Camel after the dot is a variant
 ```
@@ -280,7 +280,7 @@ Everything allocates from the current arena; nothing is freed one by one.
 
 ```
 let a = Array(int).with_cap(100)    // fixed capacity, push past it panics
-(&mut a).grow(200)                  // the one way to more room: a new buffer, the elements copied over
+mut a.grow(200)                  // the one way to more room: a new buffer, the elements copied over
 let g = Array(u8).with_len(1000)    // len = n: n zeroed elements
 let m = Map(Str, int).with_cap(64)
 let s = String.with_cap(256)
@@ -316,7 +316,7 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `mut a.grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
 |---|---|
 | Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
 | Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
@@ -441,7 +441,7 @@ f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not
 len(a)  a.len()  cap(a)      // a.ptr, a.len, a.cap as fields are private
 a.size()                     // len times the element's size, in bytes
 a.as_bytes()                 // *u8 for C that takes any data (GL buffers, textures)
-(&mut a).as_bytes_mut()      // *mut u8 for C to fill, as glReadPixels into an Array(f32)
+mut a.as_bytes_mut()      // *mut u8 for C to fill, as glReadPixels into an Array(f32)
 let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = cap = 3, nothing copied
 ```
 
@@ -466,7 +466,7 @@ the like take `*mut Array(T)`, and `cap` stays on `*Array(T)`. A `String` is pas
 let mut a = [1, 2, 3, 4, 5]
 let s = a.slice(1, 3)               // Slice(int) [2, 3], shares a's buffer, bounds-checked
 println(sum(s))               // fn sum(xs: *[int]) -> int
-let mut w = (&mut a).slice(1, 3)    // marked: a writable view
+let mut w = mut a.slice(1, 3)    // marked: a writable view
 set w[0] = 7                        // a is now [1, 7, 3, 4, 5]
 s.len  s.ptr  len(s)  s[i]  for x in s  for i, x in s  for p in &s  for mut p in &mut w
 copy(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.size()
@@ -474,7 +474,7 @@ s.push(9)                           // error: Slice has no push
 ```
 
 - **Mutability** is the usual one. `*[T]` and a `let` slice are read-only, `*mut [T]` and `let mut` are writable, and `ptr`
-  is a `*T` through a read-only path. `a.slice(i, j)` is read-only; `(&mut a).slice(i, j)` or `(mut p).slice(i, j)` writes.
+  is a `*T` through a read-only path. `a.slice(i, j)` is read-only; `mut a.slice(i, j)` or `mut p.slice(i, j)` writes.
   A read-only view cannot be put in a `let mut`, a `set`, a container or a `return`.
 - **`ptr` and `len` are public fields**: read and `set` them like a struct's. Writing `len` can break the bounds checks
   of that slice, which is the only thing it can break. No `#unsafe`.

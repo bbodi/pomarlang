@@ -207,8 +207,8 @@ at the start of a declaration or statement, followed by a module name. After
 the module that declares the type of `x`. Nowhere else.
 
 ```
-(&mut a).push(1)           // array::push, through Array's module
-(mut p).rename("a")        // pool::rename, through Pool's module
+mut a.push(1)           // array::push, through Array's module
+mut p.rename("a")        // pool::rename, through Pool's module
 fmt::dump(p)               // fmt is neither, stays qualified
 ```
 

@@ -83,8 +83,8 @@ for cp in s.chars() { }       // u32 code points; for at, cp in s.chars_indexed(
 s.eq(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy
 s.starts_with(t)              // and find, trim, split, parse_int, ...: every text function is on Str, see doc/std.md
-(&mut buf).push_str(s)        // String
-(&mut buf).push(c'x')
+mut buf.push_str(s)        // String
+mut buf.push(c'x')
 string::concat(a, b)          // a new String in the current arena
 ```
 

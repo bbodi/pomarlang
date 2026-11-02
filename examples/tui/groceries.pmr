@@ -120,13 +120,13 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
         if input(mut f, Rect(x = x, y = r.y, w = min(r.w - 8, 30), h = 1), &mut app.filter) then set app.typing = false
         if pressed(mut f, Key.Esc) {
             set app.typing = false
-            (&mut app.filter).clear()
+            mut app.filter.clear()
         }
         // the header above was drawn for typing
         if not app.typing then again(mut f)
         set app.sel = 0
     } else {
-        if pressed(mut f, Key.Esc) then (&mut app.filter).clear()
+        if pressed(mut f, Key.Esc) then mut app.filter.clear()
         let x = theme::badge(mut f, area.x, area.y, "Groceries", theme::cream(), theme::mint())
         if app.filter.len() > 0 then tui::put(
             mut f,
@@ -148,7 +148,7 @@ fn draw(f: *mut Frame, app: *mut App) -> bool {
             let it = POOL[rand::intn(&mut app.rng, len(POOL))]
             insert_at(&mut app.items, 0, it)
             set app.sel = 0
-            (&mut app.filter).clear()
+            mut app.filter.clear()
             say(mut app, fmt("Added ", it.title), theme::green())
         }
         if (n > 0) and (pressed(mut f, Key.X) or pressed(mut f, Key.Delete)) {

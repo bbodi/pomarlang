@@ -241,15 +241,15 @@ fn parse_object(p: *mut Parser) -> Value or BadJson {
 
 // push, doubling the capacity when full
 fn push_grow[T](a: *mut Array(T), x: T) {
-    if a.len() == a.cap() then (mut a).grow(max(8, a.cap() * 2))
-    (mut a).push(x)
+    if a.len() == a.cap() then mut a.grow(max(8, a.cap() * 2))
+    mut a.push(x)
 }
 
 // The elements from base on, moved to an Array of their own that is exactly their size.
 fn take_from[T](a: *mut Array(T), base: int) -> Array(T) {
     let mut out = Array(T).with_cap(a.len() - base)
-    for i in base..a.len() { (&mut out).push(a[i]) }
-    (mut a).resize(base)
+    for i in base..a.len() { mut out.push(a[i]) }
+    mut a.resize(base)
     return out
 }
 
@@ -749,7 +749,7 @@ fn open(w: *mut Writer, c: u8) {
 
 fn close(w: *mut Writer, c: u8, end: u8) {
     if w.after_key then panic("json: a key with no value")
-    let top = (&mut w.open).pop() orelse { panic("json: close with nothing open") }
+    let top = mut w.open.pop() orelse { panic("json: close with nothing open") }
     if top != c then panic("json: closing the wrong container")
     if (not w.first) and (w.indent > 0) then newline(mut w)
     emit(mut w, if end == c'}' then "}" else "]")
@@ -1054,7 +1054,7 @@ pub fn op_from_json(v: *Value) -> Str or Mismatch {
 pub fn op_from_json(v: *Value) -> String or Mismatch {
     if v as Value.Text {
         let mut s = String.with_cap(v.value.len())
-        (&mut s).push_str(v.value)
+        mut s.push_str(v.value)
         return s
     }
     return err(wrong("a string", v))
@@ -1084,7 +1084,7 @@ pub fn op_from_json[T](v: *Value) -> Array(T) or Mismatch {
             let x = from_value[T](v.value.at(i)) orelse e {
                 return err(Mismatch(path = join_path(fmt("[", i, "]"), e.path), why = e.why))
             }
-            (&mut a).push(x)
+            mut a.push(x)
         }
         return a
     }
@@ -1100,7 +1100,7 @@ pub fn op_from_json[V](v: *Value) -> Map(Str, V) or Mismatch {
             let x = from_value[V](v.vals.at(i)) orelse e {
                 return err(Mismatch(path = join_path(v.keys[i], e.path), why = e.why))
             }
-            (&mut m).put(v.keys[i], x)
+            mut m.put(v.keys[i], x)
         }
         return m
     }

@@ -104,7 +104,7 @@ does. `len` and `cap` are both available; `clear` keeps the capacity.
 The same holds for `Map` and `String`. When the capacity is not known, the
 idiom is to count first, or to pick a bound and let the panic say when it
 was wrong. An `Array` that must get bigger says so where it happens:
-`(&mut a).grow(2 * a.cap())` makes a new buffer in the current arena and
+`mut a.grow(2 * a.cap())` makes a new buffer in the current arena and
 copies the elements over; the old buffer stays where it was, like any arena
 memory, and pointers into it keep pointing at the old elements.
 
@@ -121,7 +121,7 @@ holds memory like an `Array` does, so the arena rules of sections 3 and 6 apply 
 ```
 let mut a = [1, 2, 3, 4, 5]
 let s = a.slice(1, 3)                // Slice(int): [2, 3], the buffer is a's
-let mut w = (&mut a).slice(1, 3)     // a writable view
+let mut w = mut a.slice(1, 3)     // a writable view
 set w[0] = 7                         // a is [1, 7, 3, 4, 5]
 fn sum(xs: *[int]) -> int            // *[int] is *Slice(int): reads an Array, a [N]int or a slice
 fn fill(xs: *mut [int], v: int)      // *mut [int]: writes elements, cannot change the length
@@ -135,7 +135,7 @@ nothing else. `s[i]` is checked against `s.len`, whatever the buffer holds. A `S
 
 **Mutability** is the language's own, there is no second slice type. `*[T]` is a read-only view and
 `*mut [T]` lets elements and the header's fields be written, with the marks a `*mut Array(T)` takes (`&mut a`,
-`mut p`). `a.slice(i, j)` gives a read-only view, `(&mut a).slice(i, j)` and `(mut p).slice(i, j)` a writable one,
+`mut p`). `a.slice(i, j)` gives a read-only view, `mut a.slice(i, j)` and `mut p.slice(i, j)` a writable one,
 so a view of read-only data never comes back writable: `let mut w = a.slice(1, 3)` with the mark missing, and
 returning or storing such a view, is the error `read-only value cannot be stored as Slice(int): it holds a *mut`.
 

@@ -11,7 +11,7 @@ fn main() {
     let own f = os::open(path) orelse e { panic("open failed") }
     let mut buf = Array(u8).with_len(8)
     // read into the middle of the buffer: bytes 2..6 only
-    let mut part = (&mut buf).slice(2, 6)
+    let mut part = mut buf.slice(2, 6)
     let n = os::read(&mut f, &mut part) orelse e { panic("read failed") }
     println(n, " ", buf[0], " ", buf[1], " ", buf[2], " ", buf[5])
     println(Str.from_bytes(part))
@@ -24,7 +24,7 @@ fn main() {
     println(k)
 
     // an empty slice reads nothing
-    let mut none = (&mut buf).slice(3, 3)
+    let mut none = mut buf.slice(3, 3)
     let z = os::read(&mut f, &mut none) orelse e { panic("read failed") }
     println(z)
     os::close(own f)

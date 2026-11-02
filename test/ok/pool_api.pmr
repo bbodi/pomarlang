@@ -20,7 +20,7 @@ fn main() {
     println(pool::cap(&a), " ", pool::cap(&b), " ", c.cap())
 
     let h1 = pool::insert(&mut a, Ship(name = "ann", hp = 10))
-    let h2 = (&mut a).insert(Ship(name = "bob", hp = 20))
+    let h2 = mut a.insert(Ship(name = "bob", hp = 20))
     let h3 = pool::insert(&mut a, Ship(name = "cid", hp = 30))
     println("len ", pool::len(&a), " ", a.len(), " slots ", pool::slot(h1), " ", h2.slot(), " ", h3.slot())
     println("has ", pool::has(&a, h2), " ", a.has(h3))
@@ -36,7 +36,7 @@ fn main() {
     // removal, reuse, stale handles
     let gone = pool::remove(&mut a, h2)
     println("removed ", gone.name, " ", a.has(h2), " ", a.len())
-    let h4 = (&mut a).insert(Ship(name = "dan", hp = 40))
+    let h4 = mut a.insert(Ship(name = "dan", hp = 40))
     println("reused slot ", h4.slot(), " (was ", h2.slot(), "), old handle live ", a.has(h2), ", same ", h4.eq(h2))
 
     // loops: read-only pointers, writable pointers, in slot order, with mutation by the body

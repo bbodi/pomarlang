@@ -180,6 +180,14 @@ on a value that is not a pointer is an error: `x is not a pointer, write
 &mut x`. `&mut p` on a pointer gives a `*mut *mut T`, which the normal type
 check rejects.
 
+A dot-call marks its receiver with one word, `mut`, whatever the receiver is: `mut x.f(a)` is `f(&mut x, a)`
+for a value `x` and `f(mut p, a)` for a `*mut` pointer `p`. The `mut` belongs to the receiver of the chain's
+first call, `x` in `mut x.f().g()`, and a place may be a field or an element path, `mut b.items[i].push(v)`.
+When the chain gives a `*mut` that is passed on, the one `mut` covers that too: `bump(mut ps.at_mut(0))`. A later
+call that writes needs its own receiver: `let mut v = mut xs.slice(0, 2)`, then `mut v.fill(0)`. `mut x.len()`,
+where the function only reads, is the error `len only reads x: drop the mut`. Without a call, `mut p` stays the
+mark of a pointer argument.
+
 A plain struct that holds a `*mut` field is passed by value without a mark.
 The callee may write through that field; the field's type already says so.
 

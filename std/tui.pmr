@@ -1620,7 +1620,7 @@ pub fn wrap_spans(items: *[Span], w: int) -> Array(Array(Span)) {
             let mut j = i + 1
             while (j < ln.to) and (lay.glyphs[j].from == g.from) { set j += 1 }
             let last = lay.glyphs[j - 1]
-            if len(parts) == cap(parts) then (&mut parts).grow(cap(parts) * 2)
+            if len(parts) == cap(parts) then mut parts.grow(cap(parts) * 2)
             push(&mut parts, Span(text = items[g.from].text.slice(g.at, last.at + last.n), st = items[g.from].st))
             set i = j
         }
@@ -2401,9 +2401,9 @@ fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
     let room = s.cap() - (old.len() - (to - from))
     let put = utf8::truncate(b, max(room, 0))
     let tail = copy(old.slice(to, old.len()))
-    (mut s).resize(from)
-    (mut s).push_str(put)
-    (mut s).push_str(tail)
+    mut s.resize(from)
+    mut s.push_str(put)
+    mut s.push_str(tail)
     return from + put.len()
 }
 
@@ -3678,7 +3678,7 @@ pub fn file_go(state: *mut FileState, dir: Str) {
 pub fn file_refresh(state: *mut FileState) {
     let dir = state.dir
     let mut out = String.with_cap(256)
-    if path::clean(dir) != "/" then (&mut out).push_str("../\n")
+    if path::clean(dir) != "/" then mut out.push_str("../\n")
     // a folder that cannot be read still lets the picker go up
     let list = os::read_dir(dir) orelse e {
         file_store(mut state, "../\n")
@@ -3691,8 +3691,8 @@ pub fn file_refresh(state: *mut FileState) {
             if (not d.is_dir) and (len(state.ext) > 0) and (path::ext(d.name) != state.ext) then continue
             // a name with a line break would split in two
             if has_newline(d.name) then continue
-            (&mut out).push_str(d.name)
-            (&mut out).push_str(if d.is_dir then "/\n" else "\n")
+            mut out.push_str(d.name)
+            mut out.push_str(if d.is_dir then "/\n" else "\n")
         }
     }
     file_store(mut state, out.as_str())
@@ -4901,8 +4901,8 @@ pub fn dump(t: *own Terminal) -> Str {
             utf8::encode(&mut s, cp)
             if cp != 32 then set line_end = s.len()
         }
-        (&mut s).resize(line_end)
-        if y < (t.h - 1) then (&mut s).push(c'\n')
+        mut s.resize(line_end)
+        if y < (t.h - 1) then mut s.push(c'\n')
     }
     return s.as_str()
 }

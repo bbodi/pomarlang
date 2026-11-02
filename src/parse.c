@@ -449,6 +449,20 @@ static u32 parse_build(u32 t) {
 }
 
 /* no expression starts here: the error, with a hint for the habits that reach this point */
+/* mut x.f(...) marks x, the receiver of the chain's first call, as written: the call is (&mut x).f(...), or
+   (mut p).f(...) for a pointer, which the checker tells apart. Anything else is the mark of a pointer argument, f(mut p) */
+static u32 mut_mark(u32 t, u32 e) {
+	u32 x = e, c = NONE;
+	for (;;) {
+		if (NK(x) == N_DOTCALL) { c = x; x = NA(x); }
+		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+		else break;
+	}
+	if (c == NONE || NK(x) != N_IDENT) return mkf(N_MARK, t, e, 0, 0, MARK_MUT);
+	nodes.v[c].a = mkf(N_MARK, t, NA(c), 0, F_RECVMUT, MARK_MUT);
+	return e;
+}
+
 __attribute__((cold, noinline)) static u32 primary_error(u32 t) {
 	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
 	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
@@ -688,7 +702,7 @@ static u32 parse_unary(void) {
 		adv(); return mk(N_DEREF, t, parse_unary(), 0);
 	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
 	case T_OWN: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_OWN);
-	case T_MUT: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_MUT);
+	case T_MUT: adv(); return mut_mark(t, parse_unary());
 	}
 	return parse_postfix();
 }

@@ -85,6 +85,7 @@ enum {
 
 enum { F_OWN = 1, F_MUT = 2, F_PACKED = 4, F_PUB = 8, F_HASFIELDS = 16, F_INLINE = 32, F_TARGS = 64, F_UNSAFEFN = 128 /* N_FN: declared #unsafe fn; N_STATIC, N_SET, N_UNSAFE: the #unsafe mark of a global let mut */ };
 enum { MARK_OWN = 1, MARK_MUT = 2 };
+#define F_RECVMUT F_HASFIELDS   /* N_MARK: the mut of `mut x.f()`, moved onto the receiver x: &mut x for a value, mut p for a pointer */
 #define CALL_ISTR 1   /* aux of an N_CALL the parser made from "a ${x}": the fmt builtin, whatever fmt names here */
 /* a binding token written as `mut name` in a for, a block, or if let */
 #define MUT_BIT 0x80000000u

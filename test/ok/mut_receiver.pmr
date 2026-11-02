@@ -1,0 +1,42 @@
+// mut x.f() marks x, the receiver of the chain's first call: &mut x for a value, mut p for a *mut pointer
+struct P { x: int }
+struct Bag { items: Array(int) }
+struct Grid { rows: Array(Array(int)) }
+
+fn bump(p: *mut P) { set p.x += 1 }
+fn add(xs: *mut Array(int), v: int) { mut xs.push(v) }
+fn fill_bag(b: *mut Bag) { mut b.items.push(7) }
+fn row_mut(g: *mut Grid, i: int) -> *mut Array(int) { return mut g.rows.at_mut(i) }
+
+fn main() {
+    let mut xs = Array(int).with_cap(8)
+    mut xs.push(1)
+    add(&mut xs, 2)
+    mut xs.push(3)
+    mut xs.sort_by({ a, b => a > b })
+    println(xs)
+
+    let mut b = Bag(items = Array(int).with_cap(4))
+    fill_bag(&mut b)
+    mut b.items.push(8)
+    println(b.items)
+
+    let mut ps = [P(x = 1), P(x = 2)]
+    bump(mut ps.at_mut(0))   // the mut also hands on the *mut the chain gives
+    println(ps[0].x, " ", ps[1].x)
+
+    let mut g = Grid(rows = [Array(int).with_cap(2), Array(int).with_cap(2)])
+    mut g.row_mut(1).push(5)
+    mut g.rows[0].push(4)
+    println(g.rows)
+
+    let mut m = Map(Str, int).with_cap(4)
+    let old = mut m.put("a", 1)
+    mut m.put("a", 2)
+    println(old == none, " ", m["a"])
+
+    let mut w = mut xs.slice(0, 2)   // a writable view
+    set w[0] = 9
+    let n = mut xs.pop() orelse -1
+    println(xs, " ", n)
+}
