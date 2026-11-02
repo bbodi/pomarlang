@@ -200,6 +200,7 @@ void sema_tables_grow(void);
 
 /* the program */
 extern u32 main_decl;
+extern u32 main_err_op;   /* fn main() -> Nothing or E: how the entry prints E (a fmt_decl_for op), else NONE */
 extern int check_need_main;   /* the main module must have fn main: not for the library */
 extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every program */
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */

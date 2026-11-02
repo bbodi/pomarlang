@@ -191,6 +191,7 @@ error IoError = NotFound | Permission  // sets flatten and widen by themselves
 fn open(p: Str) -> own File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
 fn check(x: int) -> Nothing or IoError { ... return ok() }                   // ok() and err(e) spell it out
 
+fn main() -> Nothing or IoError { ... }        // main may too: an err prints error: and the value on stderr, exit 1
 let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
 let n = read(&mut f) orelse e { close(own f); return e }   // with an own value in hand, every early return consumes it first
 let n = parse_int(s) orelse 0                // or a fallback value

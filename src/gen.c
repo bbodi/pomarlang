@@ -3471,6 +3471,26 @@ static void gen_entry(void) {
 		return;
 	}
 	Sig *ms = &sigs.v[decls.v[main_decl].aux];
+	if (main_err_op != NONE) {   /* fn main() -> Nothing or E: an err prints "error: " and E on stderr, and exits 1 */
+		TypeId R = ms->ret, E = types.v[R].b;
+		tyg_addr res = temp(R);
+		tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, &res);
+		tyg_block failed = tyg_block_new(P), done = tyg_block_new(P);
+		tyg_branch(P, tyg_cmp(P, TYG_NE, tyg_load(P, TYG_I32, res, 0), tyg_iconst(P, TYG_I32, 0)), failed, done);
+		tyg_block_set(P, failed);
+		tyg_addr w = temp(pr_writer_type);
+		tyg_store(P, TYG_I32, w, tyg_iconst(P, TYG_I32, 2), 0);   /* Writer.Stderr */
+		put_lit(intern_c("error: "), w);
+		put_value(load(addr_off(res, types.v[R].payload_off), E), E, main_err_op, w);
+		put_lit(intern_c("\n"), w);
+		rtcall("rt_out_end", 'v', "");
+		rtcall("rt_exit", 'v', "l", ic(1));
+		tyg_jump(P, done);
+		tyg_block_set(P, done);
+		tyg_ret(P, 0);
+		if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in entry)\n", tyg_error(M)); exit(1); }
+		return;
+	}
 	tyg_val r = tyg_call(P, sig_of(decls.v[main_decl].aux), tyg_direct(dsym[main_decl]), NULL, 0, NULL, NULL);
 	if (ms->ret == T_INT_ID) rtcall("rt_exit", 'v', "l", r);
 	tyg_ret(P, 0);

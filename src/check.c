@@ -7,6 +7,7 @@
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
 u32 main_decl = NONE;
+u32 main_err_op = NONE;
 int check_need_main = 1;
 int test_build;
 VecU32 test_decls;   /* the test_ fns of the _test files, in source order */
@@ -6649,6 +6650,7 @@ void prune_fns(void) {
 	/* then the rest: nodes outside any function or initializer, main and the tests */
 	for (u32 k = 0; k < nn; k++) if (!owned[k]) REACH(k);
 	if (main_decl != NONE && !live[main_decl]) { live[main_decl] = 1; vpush(work, main_decl); }
+	if (main_err_op != NONE) reach_op(main_err_op, live, &work);   /* the entry prints main's error */
 	for (u32 i = 0; i < test_decls.n; i++) if (!live[test_decls.v[i]]) { live[test_decls.v[i]] = 1; vpush(work, test_decls.v[i]); }
 	/* an op_cmp a sort orders by is called by the sort's code, which no node refers to */
 	for (u32 i = 0; i + 1 < sort_cmps.n; i += 2) { u32 d = sort_cmps.v[i + 1]; if (!live[d]) { live[d] = 1; vpush(work, d); } }
@@ -6804,13 +6806,15 @@ void check_program(void) {
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");
 	else {
 		Sig *s = &sigs.v[decls.v[main_decl].aux];
-		if (s->np || (s->ret != T_NOTHING_ID && s->ret != T_INT_ID)) error_at(decls.v[main_decl].tok, "main takes no parameters and returns nothing or int");
+		int res = types.v[s->ret].kind == TY_RESULT && types.v[s->ret].a == T_NOTHING_ID;   /* Nothing or E: an err prints and exits 1 */
+		if (s->np || (s->ret != T_NOTHING_ID && s->ret != T_INT_ID && !res)) error_at(decls.v[main_decl].tok, "main takes no parameters and returns nothing, int or Nothing or E");
+		else if (res) { print_init(); main_err_op = fmt_decl_for(types.v[s->ret].b, decls.v[main_decl].tok); }
 	}
 }
 
 void check_reset(void) {
 	tables_n = 0;   /* sema_tables_grow fills the side tables again, in the memory they have */
-	main_decl = NONE; test_decls.n = 0;
+	main_decl = NONE; main_err_op = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
 	pr_writer_type = NONE;
 	json_mod = NONE; json_defaults.n = 0;
