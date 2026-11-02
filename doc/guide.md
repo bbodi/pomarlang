@@ -171,6 +171,8 @@ enum Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
 let s = Shape.Rect(w = 2.0, h = 3.0)  // the enum name is always written
 let c = Shape.Circle(1.5)             // a single payload is positional, read as .value
 
+enum Color { Red, Green, Blue }       // without payloads: int(c) is the tag, 0 for Red; Color(n) the variant
+                                      // with tag n, which panics past Blue
 if s as Shape.{                        // exhaustive; s is narrowed in each arm
     Empty { println("empty") }
     Circle { println("r = ", s.value) }

@@ -1100,6 +1100,14 @@ static GV gen_expr(u32 n) {
 			return v;
 		}
 		if (type_payloadless(from)) return gv_val(num_convert(tyg_load(P, TYG_I32, v.a, 0), T_I32_ID, to));
+		if ((types.v[from].flags & TF_VARIANT) && type_is_int(to)) return gv_val(num_convert(tyg_iconst(P, TYG_I32, types.v[from].b), T_I32_ID, to));   /* int(Color.Green): the tag is known */
+		if (NX(n) == 3) {   /* Color(n): checked, in every build, as a variant past the end has no meaning */
+			tyg_val x = num_convert(v.v, from, T_INT_ID);
+			check_or_panic(tyg_cmp(P, TYG_ULT, x, ic((i64)types.v[to].count)), NT(n), "no variant has this tag number");
+			tyg_addr r = temp(to);
+			tyg_store(P, TYG_I32, r, tyg_convert(P, TYG_TRUNC, TYG_I32, x), 0);
+			return gv_mem(r);
+		}
 		/* u8(x) checks unless --unchecked; #cast never does: it keeps the low bits on purpose */
 		if (NX(n) == 2 && !gen_unchecked && type_is_num(from) && type_is_int(to)) cast_check(v.v, from, to, NT(n));
 		if (NX(n) == 2 && !gen_unchecked && types.v[from].kind == TY_F64 && types.v[to].kind == TY_F32) {

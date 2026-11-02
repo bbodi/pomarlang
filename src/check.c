@@ -3969,6 +3969,16 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 		error_at(NT(n), "to format a value as text, write fmt(value); an empty String buffer is made with String.with_cap(n)");
 		check_args_loose(0, 0); return set_type(n, T_BAD_ID);
 	}
+	if (type_payloadless(t) && call_nargs == 1 && NK(call_args[0]) != N_NAMED) {
+		/* Color(n): the variant whose tag is n, checked like u8(x); the call becomes that conversion */
+		u32 a = call_args[0];
+		TypeId at = check_value(a, T_INT_ID, MV_BORROW);
+		if (!type_is_int(at) && types.v[at].kind != TY_BAD) error_at(NT(a), "%s(n) takes the tag number, an integer, not %s", type_str(t), type_str(at));
+		type_layout(t, NT(n));
+		u32 tn = mk_node(N_TY_RESOLVED, 0, 0, NT(n), t, 0);
+		NK(n) = N_CAST; NX(n) = 3; nodes.v[n].a = tn; nodes.v[n].b = a;
+		return set_type(n, t);
+	}
 	if (ty->kind != TY_STRUCT && ty->kind != TY_STR && ty->kind != TY_ARRAY && ty->kind != TY_MAP) { error_at(NT(n), "%s cannot be constructed this way", type_str(t)); return set_type(n, T_BAD_ID); }
 	type_layout(t, NT(n));
 	u32 nf = types.v[t].count;
@@ -5358,6 +5368,7 @@ static TypeId check_cast(u32 n) {
 	Type *f = &types.v[from], *t = &types.v[to];
 	if (f->kind == TY_BAD || t->kind == TY_BAD) return set_type(n, to);
 	if (NX(n) == 2) { /* u8(x): numbers only, checked when it narrows */
+		if (type_is_int(to) && (type_payloadless(from) || ((f->flags & TF_VARIANT) && f->kind == TY_STRUCT && f->count == 0 && type_payloadless(f->a)))) return set_type(n, to);   /* int(c): the tag, 0 for the first variant */
 		if (!type_is_num(from) && f->kind != TY_BOOL) error_at(NT(n), "%s(x) converts numbers, not %s; use #cast for other conversions", type_str(to), type_str(from));
 		return set_type(n, to);
 	}
