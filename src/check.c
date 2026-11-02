@@ -264,6 +264,7 @@ static COLD int source_has_public_fn(const char *s, const char *name, TypeId rec
 
 static int prelude_fn(StrId name);
 static int prelude_by_arg(StrId name, int d);
+static COLD int prelude_or_use(StrId name, int d);
 
 /* Cold path, imported names first, then at most three std alternatives in stable
    alphabetical order. No persistent cache: library clients can change std/overlays. */
@@ -4043,7 +4044,11 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
-		if ((d = prelude_fn(name)) >= 0) { if (call_nargs) d = prelude_by_arg(name, d); node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
+		if ((d = prelude_fn(name)) >= 0) {
+			if (call_nargs) d = prelude_by_arg(name, d);
+			if (parsed_use && call_nargs) d = prelude_or_use(name, d);
+			node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp);
+		}
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
 		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
 			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
@@ -6047,16 +6052,28 @@ static int prelude_fn(StrId name) {
 	return -1;
 }
 
-/* a bare name two prelude modules declare, contains(s, "x") and contains(xs, 2): the first argument's type picks */
-static COLD int prelude_by_arg_slow(StrId name, int d) {
+/* the first argument's type, checked once: a call inside it gathers its own arguments into argbuf, so ours are kept */
+static COLD TypeId peek_first_arg(void) {
 	u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
 	memcpy(keep, call_args, cn0 * sizeof *keep);
 	TypeId rt0 = recv_type_peek(keep[0]);
 	argbuf.n = 0; for (u32 i = 0; i < cn0; i++) vpush(argbuf, keep[i]);
 	call_args = argbuf.v; call_nargs = cn0;
 	free(keep);
-	u32 f = lookup_fn_for_dot(name, rt0);
+	return rt0;
+}
+/* a bare name two prelude modules declare, contains(s, "x") and contains(xs, 2): the first argument's type picks */
+static COLD int prelude_by_arg_slow(StrId name, int d) {
+	u32 f = lookup_fn_for_dot(name, peek_first_arg());
 	return f != NONE ? (int)f : d;
+}
+/* a bare name both the prelude and a used module declare, fill(mut frame, ...) with use tui and the prelude's
+   fill(&mut xs, 0): the first argument's type picks, as x.fill() would; when it decides nothing, the use wins */
+static COLD int prelude_or_use(StrId name, int d) {
+	int u = use_lookup(cur_mod, name, NONE);
+	if (u < 0 || u == d || decls.v[u].kind != D_FN) return d;
+	u32 f = lookup_fn_for_dot(name, peek_first_arg());
+	return f == (u32)d ? d : u;
 }
 static int prelude_by_arg(StrId name, int d) {
 	u32 pre[] = {prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod};
