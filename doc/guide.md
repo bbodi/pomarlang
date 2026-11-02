@@ -244,6 +244,7 @@ after the extern call that does the releasing.
 
 ```
 for f in free(own files) { close(own f) }   // consume an Array of own values
+for k, c in free(own conns) { close(own c) } // a Map of own values the same way
 for f in drain(&mut files) { close(own f) } // empty it, keep the array
 let old = replace(&mut p.name, own new)     // take an own field out through a pointer
 ```
@@ -292,7 +293,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
 |---|---|
-| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove` |
+| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
 | Strings | `eq starts_with ends_with find trim parse_int parse_float as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |

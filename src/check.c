@@ -5347,7 +5347,10 @@ static void check_set(u32 n) {
 	check_stack_escape(val, pt, place, NT(val));
 	if (type_is_own(pt) && reach) {
 		int ex; u32 p = place_path(place, &ex);
+		TypeId mt = NK(place) == N_INDEX ? node_type[NA(place)] : NONE;
+		if (mt != NONE && types.v[mt].kind == TY_PTR) mt = types.v[mt].a;
 		if (p != NONE && ex) path_assign(p, NT(n));
+		else if (mt != NONE && types.v[mt].kind == TY_MAP) {}   /* set m[k] = own v: a new entry; the key there already is a panic, no value is lost */
 		else error_at(NT(n), "cannot overwrite an own value through a pointer or an index, use replace");
 	}
 }
@@ -5429,6 +5432,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT };
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: read-only slots, writable slots, a consumed pool */
 enum { FK_CHAN = 105 };   /* for over a Channel: every message until it is closed and empty */
+enum { FK_MAP_FREE = 106 };   /* for k, v in free(own m): the map consumed, each own value handed over */
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
@@ -5569,9 +5573,15 @@ static void check_for(u32 n) {
 				if (types.v[c].kind == TY_ARRAY) {
 					if (!type_is_own(types.v[c].a)) error_at(NT(iter), "%s is plain, nothing to %s: its memory belongs to the arena", type_str(c), nm);
 					vtypes[0] = types.v[c].a; vflags[0] = DF_MUT;
-				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array, not %s", nm, type_str(c));
+					if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
+				} else if (is_free && types.v[c].kind == TY_MAP) {
+					/* for k, v in free(own m): the key, and the own value handed over */
+					kind = FK_MAP_FREE;
+					if (!type_is_own(types.v[c].b)) error_at(NT(iter), "%s is plain, nothing to free: its memory belongs to the arena", type_str(c));
+					vtypes[0] = types.v[c].a; vtypes[1] = types.v[c].b; vflags[1] = DF_MUT;
+					if (nv != 2) error_at(NT(n), "free of a Map gives two variables: for k, v in free(own m)");
+				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array%s, not %s", nm, is_free ? " or a Map" : "", type_str(c));
 				cont = args[0];
-				if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
 			} else if (is_split) {
 				kind = FK_SPLIT;
 				node_ref[iter] = BI_SPLIT;

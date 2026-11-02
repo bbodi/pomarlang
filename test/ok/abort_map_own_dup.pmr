@@ -1,0 +1,10 @@
+// set m[k] = own v for a key that is there would lose the old value: a panic.
+own struct Conn { fd: int }
+fn close(own c: Conn) { #unsafe forget(own c) }
+fn main() {
+    let own m = Map(Str, Conn).with_cap(4)
+    set m["a"] = own Conn(fd = 1)
+    println("one")
+    set m["a"] = own Conn(fd = 2)
+    for k, c in free(own m) { close(own c) }
+}

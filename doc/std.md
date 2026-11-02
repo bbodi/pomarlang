@@ -138,7 +138,8 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (guide: Builtins, Str, Array and Map): in every program, never imported, and
 `str::find(s, x)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
 `m[k]` on a Map reads a value that must be there and panics otherwise; `set m[k] = v` puts it, new or not; `set m[k] += 1`,
-`&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
+`&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. A Map of own values is filled with
+`set m[k] = own v` (a new key, else a panic), swapped with `replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,

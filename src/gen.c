@@ -647,6 +647,15 @@ static tyg_addr gen_place(u32 n) {
 				tyg_val slot = rtcall("rt_map_insert", 'l', "ppppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
 					tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
 				tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
+				if (type_is_own(vt)) {
+					/* an own value goes into a new entry only: the one there would be lost */
+					tyg_block fine = tyg_block_new(P), dup = tyg_block_new(P);
+					tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(fresh, 0), 0), ic(1)), fine, dup);
+					tyg_block_set(P, dup);
+					rtcall("rt_panic_key_dup", 'n', "pl", str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+					tyg_unreachable(P);
+					tyg_block_set(P, fine);
+				}
 			} else {
 				tyg_val slot = rtcall("rt_map_find", 'l', "pp", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k));
 				tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
@@ -1753,6 +1762,7 @@ enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointers to the live slots; the last consumes it */
 enum { FK_CHAN = 105 };   /* for over a Channel: received into the variable until closed and empty */
+enum { FK_MAP_FREE = 106 };   /* for k, v in free(own m): the map consumed, each own value handed over */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
 static tyg_val container_ptr(u32 a);
@@ -1863,10 +1873,10 @@ static void gen_for(u32 n) {
 		else store(store_addr(dstore[ev]), load(tyg_at_val(ep, 0), et), et);
 		break;
 	}
-	case FK_MAP: case FK_MAP_PTR: {
+	case FK_MAP: case FK_MAP_PTR: case FK_MAP_FREE: {
 		tyg_val mp;
 		mp = tyg_load(P, TYG_I64, tyg_at_val(container_ptr(cont_node), 0), 0);
-		ct = node_type[cont_node]; if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
+		ct = node_type[NK(cont_node) == N_MARK ? NA(cont_node) : cont_node]; if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 		tyg_store(P, TYG_I64, tyg_at_local(hp, 0), mp, 0);
 		tyg_store(P, TYG_I64, tyg_at_local(i, 0), ic(0), 0);
 		tyg_jump(P, head);
