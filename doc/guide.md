@@ -137,6 +137,15 @@ and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 `if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
 ## Pointers and call-site marks
+## Calls
+
+```
+fn area(w: int, h: int) -> int { return w * h }
+area(2, 3)  area(w = 2, h = 3)  area(2, h = 3)   // positional first, then named, on any function
+fn greet(name: Str, greeting: Str = "hi") -> String { return fmt(greeting, " ", name) }
+greet("bob")  greet("bob", greeting = "hello")   // a parameter with a default is passed by name only
+```
+
 
 ```
 fn bump(p: *mut Point) { set p.x += 1 }
@@ -469,7 +478,7 @@ s.push(9)                           // error: Slice has no push
   By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
 - **A slice is a pointer.** One cut from a local `[N]T` cannot be returned or stored longer than the function, a slice of
   inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a global or
-  an outer place like any pointer. `Slice(T)` does not print, like `Array`.
+  an outer place like any pointer. `Slice(T)` prints like `Array`: `[1, 2]`.
 - Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `copy` gives an `Array`.
 
 ## Loops and blocks
