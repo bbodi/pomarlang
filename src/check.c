@@ -563,8 +563,13 @@ static TypeId resolve_type(u32 n) {
 	case N_TY_OPT: return type_opt(resolve_type(NA(n)));
 	case N_TY_RESULT: {
 		TypeId ok = resolve_type(NA(n)), e = resolve_type(NB(n));
-		if (types.v[e].kind != TY_ERRSET && !(types.v[e].flags & TF_ERROR) && types.v[e].kind != TY_BAD)
-			error_at(NT(NB(n)), "the right side of or must be an error or an error set, not %s", type_str(e));
+		if (types.v[e].kind != TY_ERRSET && !(types.v[e].flags & TF_ERROR) && types.v[e].kind != TY_BAD) {
+			/* the declaration to write, its field typed after what was given */
+			const char *fld = types.v[e].kind == TY_STR || types.v[e].kind == TY_STRING ? "why" : type_is_num(e) ? "code" : "value";
+			if (types.v[e].kind == TY_NOTHING) error_at(NT(NB(n)), "the right side of or must be an error, not Nothing: declare error Failed and return Failed");
+			else error_at(NT(NB(n)), "the right side of or must be an error, not %s: declare error Failed { %s: %s } and return Failed(%s = ...)", type_str(e), fld, type_str(e), fld);
+			return type_result(ok, T_BAD_ID);   /* the returns in the body stay quiet */
+		}
 		return type_result(ok, e);
 	}
 	case N_TY_NAME: return resolve_type_name(n, 1);
@@ -1922,7 +1927,7 @@ static int convertible(TypeId from, TypeId to) {
 	if ((f->flags & TF_VARIANT) && f->a == to) return 1;
 	if (t->kind == TY_ERRSET && ((f->flags & TF_ERROR) || f->kind == TY_ERRSET)) return errset_contains(to, from);
 	if (t->kind == TY_OPT) { if (f->kind == TY_NONE_LIT) return 1; return convertible(from, t->a); }
-	if (t->kind == TY_RESULT) return result_wrap(from, to) != 0;
+	if (t->kind == TY_RESULT) return result_wrap(from, to) != 0 || type_has_bad(to);   /* a result whose error side failed: reported at the signature */
 	if (f->kind == TY_STRING && t->kind == TY_STR) return 1;
 	if (f->kind == TY_ARRAY && t->kind == TY_SLICE && f->a == t->a) return 1;   /* a fresh header over the same buffer */
 	if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && f->b && !t->b) return 1;
