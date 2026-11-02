@@ -77,6 +77,17 @@ static int redo_as_use(void);
 static u32 parse_unary(void);
 
 #define COLD __attribute__((cold, noinline))
+/* What a token does after an operand: nothing (the expression ends there), a tier 1..6, highest first: * / %,
+   + -, .., comparisons, and, or, the tiers every language agrees on; or a bit operator or orelse, which mix
+   with no other operator without parentheses; or a ? or as to repair. One load per operand. */
+enum { OP_BIT = 7, OP_ORELSE, OP_QUESTION, OP_AS };
+static const u8 op_class[T_COUNT] = {
+	[T_STAR] = 6, [T_SLASH] = 6, [T_PERCENT] = 6, [T_PLUS] = 5, [T_MINUS] = 5, [T_DOTDOT] = 4,
+	[T_EQEQ] = 3, [T_NE] = 3, [T_LT] = 3, [T_LE] = 3, [T_GT] = 3, [T_GE] = 3, [T_AND] = 2, [T_OR] = 1,
+	[T_AMP] = OP_BIT, [T_PIPE] = OP_BIT, [T_CARET] = OP_BIT, [T_SHL] = OP_BIT, [T_SHR] = OP_BIT,
+	[T_ORELSE] = OP_ORELSE, [T_QUESTION] = OP_QUESTION, [T_AS] = OP_AS,
+};
+static u32 not_chain(u32 t, u32 e);
 static int is_numeric_kw(int k) { return k >= T_INT_T && k <= T_BOOL_T; }
 
 /* [pub] name: type pairs inside { }, separated by , or newlines. Only a struct declaration's
@@ -288,16 +299,6 @@ static u32 parse_type_one(void) {
 }
 
 /* ---- expressions ---- */
-
-static int binop_kind(int k) {
-	switch (k) {
-	case T_PLUS: case T_MINUS: case T_STAR: case T_SLASH: case T_PERCENT: case T_EQEQ: case T_NE:
-	case T_LT: case T_LE: case T_GT: case T_GE: case T_AND: case T_OR: case T_AMP: case T_PIPE:
-	case T_CARET: case T_SHL: case T_SHR: case T_DOTDOT:
-		return 1;
-	}
-	return 0;
-}
 
 static u32 parse_args(u32 *count) {
 	expect(T_LPAREN, "(");
@@ -626,7 +627,14 @@ static u32 parse_unary(void) {
 	u32 t = P;
 	switch (cur()) {
 	case T_MINUS: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_MINUS);
-	case T_NOT: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_NOT);
+	case T_NOT: {
+		adv();
+		u32 e = mkf(N_UN, t, parse_unary(), 0, 0, T_NOT);
+		/* not a == b reads two ways; not a and b reads one way everywhere, so and/or are fine */
+		int c = op_class[cur()];
+		if (c > 2 && c <= OP_ORELSE) return not_chain(t, e);
+		return e;
+	}
 	case T_TILDE: adv(); return mkf(N_UN, t, parse_unary(), 0, 0, T_TILDE);
 	case T_STAR: adv(); return mk(N_DEREF, t, parse_unary(), 0);
 	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
@@ -646,16 +654,6 @@ static u32 parse_orelse_rhs(u32 *kind, u32 *bind) {
 	return parse_unary();
 }
 
-/* What a token does after an operand: nothing (the expression ends there), a tier 1..6, highest first: * / %,
-   + -, .., comparisons, and, or, the tiers every language agrees on; or a bit operator or orelse, which mix
-   with no other operator without parentheses; or a ? or as to repair. One load per operand. */
-enum { OP_BIT = 7, OP_ORELSE, OP_QUESTION, OP_AS };
-static const u8 op_class[T_COUNT] = {
-	[T_STAR] = 6, [T_SLASH] = 6, [T_PERCENT] = 6, [T_PLUS] = 5, [T_MINUS] = 5, [T_DOTDOT] = 4,
-	[T_EQEQ] = 3, [T_NE] = 3, [T_LT] = 3, [T_LE] = 3, [T_GT] = 3, [T_GE] = 3, [T_AND] = 2, [T_OR] = 1,
-	[T_AMP] = OP_BIT, [T_PIPE] = OP_BIT, [T_CARET] = OP_BIT, [T_SHL] = OP_BIT, [T_SHR] = OP_BIT,
-	[T_ORELSE] = OP_ORELSE, [T_QUESTION] = OP_QUESTION, [T_AS] = OP_AS,
-};
 
 /* x?: not a form. Reported, and taken as x orelse e { return e }, so the checker runs in the same pass. */
 static COLD u32 repair_question(u32 lhs) {
@@ -694,54 +692,97 @@ static COLD void not_needs_parens(u32 from, u32 op) {
 		(int)(c - toks.v[op].off), m->src + toks.v[op].off);
 }
 
-static u32 parse_bin(int minp, int *mixed) {
-	u32 not_at = at(T_NOT) ? P : NONE, not_op = NONE;   /* an operand that is a not, and the operator after it */
-	u32 lhs = parse_unary();
-	int chain = -1;    /* the untiered operator of this chain */
-	int tiered = 0;    /* a tiered operator was applied at this level */
-	int last_cmp = 0;  /* the operator applied last here was a comparison */
+/* A chain that mixes tiers, a bit operator, orelse, a repair, or a not before an operator: the operators waiting
+   for their right operand sit on a small stack, at most one per tier. Entered from parse_expr with lhs parsed and,
+   when pt is a token, the operator pt (kind pk, tier pc) and its right operand rhs parsed too, the next token
+   being an operator of another tier. not_at: an operand that is a not, to report when an operator follows it. */
+static u32 parse_expr_mixed(u32 lhs, u32 pt, int pk, int pc, u32 rhs) {
+	int lhs_tier = 0;      /* the tier of the operator that made lhs here, 0 for an operand */
+	u32 sv[8], st[8]; int sop[8], stier[8]; int sp = 0;   /* waiting: left operand, token, operator, tier */
+	int chain = -1;        /* the untiered operator of this chain */
+	int tiered = 0, mixed = 0;
+	if (pt != NONE) { sv[0] = lhs; st[0] = pt; sop[0] = pk; stier[0] = pc; sp = 1; lhs = rhs; tiered = 1; }
+#define REDUCE_TO(c) while (sp && stier[sp - 1] >= (c)) { sp--; lhs = mkf(N_BIN, st[sp], sv[sp], lhs, 0, sop[sp]); lhs_tier = stier[sp]; }
 	for (;;) {
 		int k = cur();
 		int c = op_class[k];
 		if (!c) break;
-		if (c == OP_QUESTION) { lhs = repair_question(lhs); continue; }
-		if (c == OP_AS) { if (!is_numeric_kw(K(P + 1))) break; lhs = repair_as_num(lhs); continue; }
-		/* not a == b reads two ways; not a and b reads one way everywhere, so and/or are fine */
-		if (not_at != NONE && not_op == NONE && c > 2) not_op = P;
+		if (c == OP_QUESTION) { REDUCE_TO(1); lhs = repair_question(lhs); lhs_tier = 0; continue; }
+		if (c == OP_AS) { if (!is_numeric_kw(K(P + 1))) break; REDUCE_TO(1); lhs = repair_as_num(lhs); lhs_tier = 0; continue; }
 		if (c <= 6) {
-			if (c < minp) break;
-			if (chain != -1 && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
+			if (chain != -1 && !mixed) { mixed = 1; error_at(P, "mixed operators need parentheses"); }
+			REDUCE_TO(c);
 			u32 t = adv();
-			if (c == 3 && last_cmp) error_at(t, "comparison chains are not allowed, use parentheses");
-			u32 rhs = parse_bin(c + 1, mixed);
-			lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
-			tiered = 1; last_cmp = c == 3;
+			if (c == 3 && lhs_tier == 3) error_at(t, "comparison chains are not allowed, use parentheses");
+			sv[sp] = lhs; st[sp] = t; sop[sp] = k; stier[sp] = c; sp++;
+			lhs = parse_unary(); lhs_tier = 0;
+			tiered = 1;
 			continue;
 		}
-		if (minp > 0) break;   /* after a tiered operator: the outer level reports the mix */
-		if ((tiered || (chain != -1 && chain != k)) && !*mixed) { *mixed = 1; error_at(P, "mixed operators need parentheses"); }
+		if ((tiered || (chain != -1 && chain != k)) && !mixed) { mixed = 1; error_at(P, "mixed operators need parentheses"); }
+		REDUCE_TO(1);
 		chain = k;
 		u32 t = adv();
 		if (c == OP_ORELSE) {
 			u32 kind, bind;
-			u32 rhs = parse_orelse_rhs(&kind, &bind);
-			u32 rec = extra.n; xput(kind); xput(bind); xput(rhs);
+			u32 rhs2 = parse_orelse_rhs(&kind, &bind);
+			u32 rec = extra.n; xput(kind); xput(bind); xput(rhs2);
 			lhs = mk(N_ORELSE, t, lhs, rec);
 			continue;
 		}
-		u32 rhs = parse_unary();
-		lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
+		u32 rhs2 = parse_unary();
+		lhs = mkf(N_BIN, t, lhs, rhs2, 0, k);
 	}
-	if (not_op != NONE) not_needs_parens(not_at, not_op);
+	REDUCE_TO(1);
+#undef REDUCE_TO
 	return lhs;
 }
 
-static u32 parse_expr(void) {
-	int mixed = 0;
-	return parse_bin(0, &mixed);
+/* an operand, or a chain of operators of one tier, flat and left to right: the common case. Anything else
+   goes to parse_expr_mixed the moment it shows. */
+static inline __attribute__((always_inline)) u32 parse_expr_in(void) {
+	u32 lhs = parse_unary();
+	int k = cur();
+	int c = op_class[k];
+	if (!c) return lhs;
+	if (c > 6) return parse_expr_mixed(lhs, NONE, 0, 0, NONE);
+	int n_ops = 0;
+	for (;;) {
+		u32 t = adv();
+		if (c == 3 && n_ops) error_at(t, "comparison chains are not allowed, use parentheses");
+		u32 rhs = parse_unary();
+		int k2 = cur();
+		int c2 = op_class[k2];
+		if (c2 == c) { lhs = mkf(N_BIN, t, lhs, rhs, 0, k); n_ops++; k = k2; continue; }
+		if (!c2) return mkf(N_BIN, t, lhs, rhs, 0, k);
+		return parse_expr_mixed(lhs, t, k, c, rhs);
+	}
+}
+static u32 parse_expr(void) { return parse_expr_in(); }
+
+/* not a == b: the rest of the chain is parsed, then reported with both readings; the chain comes back as the
+   operand, which is fine for a program that has an error */
+static COLD u32 not_chain(u32 t, u32 e) {
+	u32 op = P;
+	u32 r = parse_expr_mixed(e, NONE, 0, 0, NONE);
+	not_needs_parens(t, op);
+	return r;
 }
 
 /* ---- statements ---- */
+
+/* a write without set, x = v or x += v: reported, taken as set, and the checker runs in the same pass */
+static COLD u32 repair_set(u32 stmt) {
+	u32 t = NT(stmt), e = NA(stmt);
+	int op = cur();
+	u32 opt = adv();
+	u32 val = parse_expr();
+	Module *m = &mods.v[toks.v[t].mod];
+	u32 a = toks.v[t].off, b = toks.v[P - 1].off + tok_len(P - 1);
+	error_at(opt, "assignment needs set: write set %.*s", (int)(b - a), m->src + a);
+	n_repaired++;
+	return mkf(N_SET, t, e, val, 0, op);
+}
 
 /* after an error: to the end of the line, a block on it skipped whole */
 static COLD void skip_stmt_rest(void) {
@@ -762,6 +803,7 @@ static u32 parse_block(void) {
 		vpush(scratch, parse_stmt());
 		if (!at(T_RBRACE) && !at(T_NL) && !at(T_SEMI) && !redo_as_use()) {
 			u32 last = scratch.v[scratch.n - 1];
+			if ((unsigned)(cur() - T_EQ) <= T_SLASHEQ - T_EQ && NK(last) == N_EXPRSTMT) { scratch.v[scratch.n - 1] = repair_set(last); skip_nl(); continue; }
 			if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "match"))
 				error_at(NT(last), "there is no match: write if x as Union.{ A { ... } B { ... } } for a union, if/else for values");
 			else error_at(P, "expected newline after statement, found %s", tok_name(cur()));
@@ -812,13 +854,13 @@ static COLD u32 repair_body(u32 head) {
 static int body_ahead(void) { return !at(T_LBRACE) && !at(T_NL) && !at(T_RBRACE) && !at(T_EOF) && !at(T_SEMI); }
 
 /* the body of an if: a block, or then and one statement */
-static u32 parse_if_body(u32 head, int *then_form) {
+static inline __attribute__((always_inline)) u32 parse_if_body(u32 head, int *then_form) {
 	if (accept(T_THEN)) { *then_form = 1; return parse_then_body(); }
 	if (body_ahead()) return repair_body(head);
 	return parse_block();
 }
 /* after else: another if, a block, or in the then form one statement */
-static u32 parse_else_body(u32 head, int then_form) {
+static inline __attribute__((always_inline)) u32 parse_else_body(u32 head, int then_form) {
 	if (at(T_IF)) return parse_if(0);
 	if (then_form) return parse_then_body();
 	if (body_ahead()) return repair_body(head);
@@ -989,18 +1031,6 @@ static u32 parse_stmt(void) {
 		break;
 	}
 	u32 e = parse_expr();
-	int op = cur();
-	if (op == T_EQ || op == T_PLUSEQ || op == T_MINUSEQ || op == T_STAREQ || op == T_SLASHEQ) {
-		/* a write without set: reported, taken as set, and the checker runs in the same pass */
-		u32 opt = P;
-		adv();
-		u32 val = parse_expr();
-		Module *m = &mods.v[toks.v[t].mod];
-		u32 a = toks.v[t].off, b = toks.v[P - 1].off + tok_len(P - 1);
-		error_at(opt, "assignment needs set: write set %.*s", (int)(b - a), m->src + a);
-		n_repaired++;
-		return mkf(N_SET, t, e, val, 0, op);
-	}
 	return mk(N_EXPRSTMT, t, e, 0);
 }
 

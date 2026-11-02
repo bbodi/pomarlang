@@ -3645,8 +3645,10 @@ int gen_program(const char *base, int emit_c, int threads, char *objs, size_t ca
 	if (count == 1) gen_worker(&ws[0]);
 	else {
 		pthread_t th[16];
+		intern_threads = 1;   /* the workers intern names: the string table takes its lock */
 		for (int k = 0; k < count; k++) pthread_create(&th[k], NULL, gen_worker, &ws[k]);
 		for (int k = 0; k < count; k++) pthread_join(th[k], NULL);
+		intern_threads = 0;
 	}
 	int failed = 0;
 	objs[0] = 0;

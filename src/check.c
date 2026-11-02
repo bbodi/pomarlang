@@ -1962,7 +1962,7 @@ static int convertible(TypeId from, TypeId to) {
 	if ((f->flags & TF_VARIANT) && f->a == to) return 1;
 	if (t->kind == TY_ERRSET && ((f->flags & TF_ERROR) || f->kind == TY_ERRSET)) return errset_contains(to, from);
 	if (t->kind == TY_OPT) { if (f->kind == TY_NONE_LIT) return 1; return convertible(from, t->a); }
-	if (t->kind == TY_RESULT) return result_wrap(from, to) != 0 || type_has_bad(to);   /* a result whose error side failed: reported at the signature */
+	if (t->kind == TY_RESULT) return result_wrap(from, to) != 0 || types.v[t->b].kind == TY_BAD;   /* an error side that failed: reported at the signature */
 	if (f->kind == TY_STRING && t->kind == TY_STR) return 1;
 	if (f->kind == TY_ARRAY && t->kind == TY_SLICE && f->a == t->a) return 1;   /* a fresh header over the same buffer */
 	if (f->kind == TY_PTR && t->kind == TY_PTR && f->a == t->a && f->b && !t->b) return 1;
@@ -2245,7 +2245,7 @@ static COLD TypeId ident_missing(u32 n, TypeId exp) {
 	return set_type(n, T_BAD_ID);
 }
 
-static TypeId check_ident(u32 n, TypeId exp) {
+static inline __attribute__((always_inline)) TypeId check_ident(u32 n, TypeId exp) {
 	StrId name = NA(n);
 	int d = lookup_local(name);
 	if (d < 0) d = module_lookup(cur_mod, name);
@@ -3422,8 +3422,9 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 
 static TypeId check_call_in(u32 n, TypeId exp);
 static TypeId check_call(u32 n, TypeId exp) {
+	if (NK(n) != N_DOTCALL) return check_call_in(n, exp);
 	u32 save = dot_recv;
-	if (NK(n) == N_DOTCALL) dot_recv = NA(n);
+	dot_recv = NA(n);
 	TypeId r = check_call_in(n, exp);
 	dot_recv = save;
 	return r;
@@ -4828,6 +4829,18 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	return set_type(n, r);
 }
 
+/* x orelse ... where x is neither an optional nor a Result; m[k] on a Map is named the read that may miss */
+static COLD void orelse_misuse(u32 n, TypeId lt, u32 kind, u32 rhs) {
+	u32 l = NA(n);
+	TypeId bt = NK(l) == N_INDEX ? node_type[NA(l)] : NONE;
+	if (bt != NONE && types.v[bt].kind == TY_PTR) bt = types.v[bt].a;
+	if (bt != NONE && types.v[bt].kind == TY_MAP) {
+		const char *fb = kind == ORELSE_EXPR && !is_stmt_kind(rhs) ? str_of(node_text(rhs, 1)) : "...";
+		error_at(NT(l), "%s panics when the key is missing, so it takes no orelse: get(%s, %s) orelse %s is the read that may miss",
+			str_of(node_text(l, 0)), arg_text(NA(l)), str_of(node_text(NB(l), 0)), fb);
+	} else error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
+}
+
 static TypeId check_orelse(u32 n, TypeId exp) {
 	u32 rec = NB(n);
 	u32 kind = extra.v[rec], bind = extra.v[rec + 1], rhs = extra.v[rec + 2];
@@ -4835,17 +4848,7 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 	TypeId T = T_BAD_ID, E = NONE;
 	if (types.v[lt].kind == TY_OPT) T = types.v[lt].a;
 	else if (types.v[lt].kind == TY_RESULT) { T = types.v[lt].a; E = types.v[lt].b; }
-	else if (types.v[lt].kind != TY_BAD) {
-		u32 l = NA(n);
-		TypeId bt = NK(l) == N_INDEX ? node_type[NA(l)] : NONE;
-		if (bt != NONE && types.v[bt].kind == TY_PTR) bt = types.v[bt].a;
-		if (bt != NONE && types.v[bt].kind == TY_MAP) {
-			/* m[k] as if it were the read that may miss */
-			const char *fb = kind == ORELSE_EXPR && !is_stmt_kind(rhs) ? str_of(node_text(rhs, 1)) : "...";
-			error_at(NT(l), "%s panics when the key is missing, so it takes no orelse: get(%s, %s) orelse %s is the read that may miss",
-				str_of(node_text(l, 0)), arg_text(NA(l)), str_of(node_text(NB(l), 0)), fb);
-		} else error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
-	}
+	else if (types.v[lt].kind != TY_BAD) orelse_misuse(n, lt, kind, rhs);
 	(void)exp;
 	u32 limit = paths.n;
 	Acc acc = {0};

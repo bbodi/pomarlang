@@ -29,8 +29,9 @@ static const char **sptr_chunks[SCHUNKS];
 static u32 *slen_chunks[SCHUNKS];
 static u32 nstr;
 static char *blk; static size_t blk_left;
-static u32 *stab; static u32 stab_cap;
+static u32 *stab, *shash; static u32 stab_cap;   /* open addressing: the id, and its full hash to skip the compare */
 static pthread_mutex_t intern_lock = PTHREAD_MUTEX_INITIALIZER;
+int intern_threads;   /* set while codegen workers run, the only time intern is entered from more than one thread */
 
 static u32 hash_bytes(const char *s, u32 n) {
 	u32 h = 2166136261u;
@@ -41,22 +42,24 @@ const char *str_of(StrId id) { return sptr_chunks[id / SCHUNK][id % SCHUNK]; }
 u32 str_len(StrId id) { return slen_chunks[id / SCHUNK][id % SCHUNK]; }
 static void stab_grow(void) {
 	u32 ncap = stab_cap ? stab_cap * 2 : 4096;
-	u32 *nt = xrealloc(NULL, ncap * sizeof *nt);
+	u32 *nt = xrealloc(NULL, ncap * sizeof *nt), *nh = xrealloc(NULL, ncap * sizeof *nh);
 	memset(nt, 0xff, ncap * sizeof *nt);
 	for (u32 i = 0; i < nstr; i++) {
-		u32 h = hash_bytes(str_of(i), str_len(i)) & (ncap - 1);
+		u32 fh = hash_bytes(str_of(i), str_len(i)), h = fh & (ncap - 1);
 		while (nt[h] != NONE) h = (h + 1) & (ncap - 1);
-		nt[h] = i;
+		nt[h] = i; nh[h] = fh;
 	}
-	free(stab); stab = nt; stab_cap = ncap;
+	free(stab); free(shash); stab = nt; shash = nh; stab_cap = ncap;
 }
 StrId intern(const char *s, u32 len) {
-	pthread_mutex_lock(&intern_lock);
+	if (intern_threads) pthread_mutex_lock(&intern_lock);
 	if ((nstr + 1) * 2 >= stab_cap) stab_grow();
-	u32 h = hash_bytes(s, len) & (stab_cap - 1);
+	u32 fh = hash_bytes(s, len), h = fh & (stab_cap - 1);
 	while (stab[h] != NONE) {
-		u32 id = stab[h];
-		if (str_len(id) == len && memcmp(str_of(id), s, len) == 0) { pthread_mutex_unlock(&intern_lock); return id; }
+		if (shash[h] == fh) {
+			u32 id = stab[h];
+			if (str_len(id) == len && memcmp(str_of(id), s, len) == 0) { if (intern_threads) pthread_mutex_unlock(&intern_lock); return id; }
+		}
 		h = (h + 1) & (stab_cap - 1);
 	}
 	if (blk_left < (size_t)len + 1) {
@@ -75,8 +78,8 @@ StrId intern(const char *s, u32 len) {
 	slen_chunks[id / SCHUNK][id % SCHUNK] = len;
 	nstr++;
 	blk += len + 1; blk_left -= len + 1;
-	stab[h] = id;
-	pthread_mutex_unlock(&intern_lock);
+	stab[h] = id; shash[h] = fh;
+	if (intern_threads) pthread_mutex_unlock(&intern_lock);
 	return id;
 }
 StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
