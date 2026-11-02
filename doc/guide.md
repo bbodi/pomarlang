@@ -815,7 +815,8 @@ pomar api std/strings --all      # private declarations too
 ```
 
 A `#builtin` constructor is shown as it is called, `Array(T).with_cap(cap: int) -> Array(T)`, since
-`with_cap[int](8)` is not a form. A pub name with no doc shows `(no doc)`; an `extern` with none shows the C
+`with_cap[int](8)` is not a form. Overloads of one name with the same doc line print once, their types
+joined: `op_to_json(x: f64 | f32, w: *mut Writer)`. A pub name with no doc shows `(no doc)`; an `extern` with none shows the C
 function it binds, `(C: glViewport)`, whose own reference is its doc. A function whose body calls `panic` or
 `assert` with no `panics:` line shows `panics: undocumented` (one returning `Never` is exempt). The full suite
 fails when std or vendor shows either; user code is never asked. `--os` picks another OS's files, as for

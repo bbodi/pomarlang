@@ -300,6 +300,29 @@ static void module_label(const char *key, Buf *out) {
 	else bstr(out, !strncmp(key, "./", 2) ? key + 2 : key);
 }
 
+/* two signatures that differ in one parameter's type only: the text before it (ending in ": "), after it
+   (from the , or ) that follows), and the two types. The caller frees the four strings. */
+static int one_type_apart(const char *a, const char *b, char **pre, char **suf, char **ta, char **tb) {
+	size_t la = strlen(a), lb = strlen(b), p = 0, s = 0;
+	while (p < la && p < lb && a[p] == b[p]) p++;
+	while (s < la - p && s < lb - p && a[la - 1 - s] == b[lb - 1 - s]) s++;
+	/* back to the start of the type, on to its end */
+	while (p > 0 && !(p >= 2 && a[p - 1] == ' ' && a[p - 2] == ':')) p--;
+	if (p == 0) return 0;
+	size_t ea = la - s, eb = lb - s;
+	while (ea < la && a[ea] != ',' && a[ea] != ')') ea++;
+	while (eb < lb && b[eb] != ',' && b[eb] != ')') eb++;
+	if (ea == la || eb == lb || ea <= p || eb <= p) return 0;
+	if (strcmp(a + ea, b + eb)) return 0;
+	for (size_t k = p; k < ea; k++) if (a[k] == ',' || a[k] == ':' || a[k] == '(') return 0;
+	for (size_t k = p; k < eb; k++) if (b[k] == ',' || b[k] == ':' || b[k] == '(') return 0;
+	*pre = xstrdup(a); (*pre)[p] = 0;
+	*suf = xstrdup(a + ea);
+	*ta = xstrdup(a + p); (*ta)[ea - p] = 0;
+	*tb = xstrdup(b + p); (*tb)[eb - p] = 0;
+	return 1;
+}
+
 static void print_module(u32 unit) {
 	static Buf label, doc, sum, sig, pan;
 	static Items items;
@@ -314,6 +337,8 @@ static void print_module(u32 unit) {
 	printf("%s: %s\n", label.v, sp);
 	module_items(unit, &items);
 	if (items.n) printf("\n");
+	/* every item's lines first: overloads of one name with the same doc then print as one line */
+	char **sigs_ = xcalloc((items.n + 1) * sizeof *sigs_), **sums = xcalloc((items.n + 1) * sizeof *sums), **pans = xcalloc((items.n + 1) * sizeof *pans);
 	for (u32 i = 0; i < items.n; i++) {
 		u32 n = items.v[i].node;
 		const char *src = mods.v[items.v[i].file].src;
@@ -323,11 +348,34 @@ static void print_module(u32 unit) {
 		first_sentence(doc.v, &sum);
 		panics_line(doc.v, &pan);
 		if (undocumented_panic(n, doc.v)) bstr(&pan, "panics: undocumented");
-		printf("%s\n", sig.v);
-		if (!sum.n && NK(n) == N_EXTERN) printf("    (C: %s)\n", str_of(c_name(n)));
-		else if (!sum.n) printf("    (no doc)%s%s\n", pan.n ? "   " : "", pan.v);
-		else printf("    %s%s%s\n", sum.v, pan.n ? "   " : "", pan.v);
+		sigs_[i] = xstrdup(sig.v); sums[i] = xstrdup(sum.v); pans[i] = xstrdup(pan.v);
 	}
+	static Buf merged;
+	for (u32 i = 0; i < items.n;) {
+		u32 n = items.v[i].node;
+		u32 j = i;
+		bclear(&merged);
+		char *pre = NULL, *suf = NULL;
+		while (j + 1 < items.n && sums[i][0] && !strcmp(sums[i], sums[j + 1]) && !strcmp(pans[i], pans[j + 1])
+			&& TOKSTR(NT(items.v[j + 1].node)) == TOKSTR(NT(n))) {
+			char *p2, *s2, *t1, *t2;
+			if (!one_type_apart(sigs_[i], sigs_[j + 1], &p2, &s2, &t1, &t2)) break;
+			if (pre && (strcmp(pre, p2) || strcmp(suf, s2))) { free(p2); free(s2); free(t1); free(t2); break; }
+			if (!pre) { pre = p2; suf = s2; bstr(&merged, pre); bstr(&merged, t1); } else { free(p2); free(s2); }
+			bstr(&merged, " | "); bstr(&merged, t2);
+			free(t1); free(t2);
+			j++;
+		}
+		if (j > i) { bstr(&merged, suf); printf("%s\n", merged.v); }
+		else printf("%s\n", sigs_[i]);
+		free(pre); free(suf);
+		if (!sums[i][0] && NK(n) == N_EXTERN) printf("    (C: %s)\n", str_of(c_name(n)));
+		else if (!sums[i][0]) printf("    (no doc)%s%s\n", pans[i][0] ? "   " : "", pans[i]);
+		else printf("    %s%s%s\n", sums[i], pans[i][0] ? "   " : "", pans[i]);
+		i = j + 1;
+	}
+	for (u32 i = 0; i < items.n; i++) { free(sigs_[i]); free(sums[i]); free(pans[i]); }
+	free(sigs_); free(sums); free(pans);
 }
 
 /* one name: its signature and whole doc, every declaration of that name (op_ functions overload) */
