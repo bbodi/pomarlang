@@ -875,6 +875,7 @@ static u32 parse_block(void) {
 				error_at(NT(last), "there is no defer: consume own values on every return; the compiler checks each path");
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "const"))
 				error_at(NT(last), "there is no const: write let MAX = 10");
+			else if (K(P - 1) == T_PLUS && P >= 2 && K(P - 2) == T_PLUS) { skip_nl(); continue; }   /* i++ swallowed the newline after it: reported already, the next line is a statement */
 			else if ((K(P - 1) == T_INT || K(P - 1) == T_FLOAT) && toks.v[P].off == toks.v[P - 1].off + tok_len(P - 1)) {   /* 0xFFu8 */
 				Module *m = &mods.v[toks.v[P].mod];
 				error_at(P - 1, "a literal has no type suffix: write %.*s(%.*s), or give the let its type", (int)tok_len(P), m->src + toks.v[P].off, (int)tok_len(P - 1), m->src + toks.v[P - 1].off);
