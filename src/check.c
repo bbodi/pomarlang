@@ -1381,10 +1381,11 @@ static COLD const char *near_dot(StrId name, TypeId rt) {
 	if (!near_begin(&nr, name)) return "";
 	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
 	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
+	if (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT) t = types.v[t].a;   /* the names are the payload's */
 	near_mod(&nr, cur_mod, NEAR_FN, 0);
 	u32 tm = types.v[t].decl != NONE ? decls.v[types.v[t].decl].mod : NONE;
 	if (tm != NONE && tm != cur_mod) near_mod(&nr, tm, NEAR_FN, 1);
-	for (int b = 1; b < BI_WITH_CAP; b++) if (b != BI_MOVE_OUT) near_try(&nr, bi_ids[b]);
+	else for (int b = 1; b < BI_WITH_CAP; b++) if (b != BI_MOVE_OUT) near_try(&nr, bi_ids[b]);
 	return near_end(&nr);
 }
 
@@ -3310,6 +3311,25 @@ static COLD TypeId call_used(u32 n, u32 callee, u32 d, TypeId exp, int mark) {
 	return finish_user_call(n, d, exp);
 }
 
+/* x.f(...) where x is ?T or T or E and f exists for T: the receiver is to be unwrapped first. 1 when reported. */
+static COLD int dot_call_on_wrapped(u32 n, StrId name, TypeId rt) {
+	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
+	if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_RESULT) return 0;
+	TypeId inner = types.v[t].a;
+	u32 d = lookup_fn_for_dot(name, inner);
+	if (d == NONE) {
+		/* a pointer parameter takes the payload's address */
+		d = lookup_fn_for_dot(name, type_ptr(inner, 0));
+		if (d == NONE) return 0;
+	}
+	Sig *sg = &sigs.v[decls.v[d].aux];
+	TypeId p0 = sg->np ? sparams.v[sg->pstart].type : NONE;
+	error_at(NT(n), "%s takes %s, but %s is %s: unwrap it first, (x orelse ...).%s()", str_of(name), p0 != NONE ? type_str(p0) : type_str(inner),
+		arg_text(call_args[0]), type_str(t), str_of(name));
+	check_args_loose(1, 0);
+	return 1;
+}
+
 /* x.f(...) found nothing: the nearest name, or for an op_ function the signature the caller needs */
 static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	TypeId t = types.v[rt].kind == TY_PTR ? types.v[rt].a : rt;
@@ -3358,6 +3378,7 @@ static TypeId check_call(u32 n, TypeId exp) {
 			if (decls.v[d].flags & DF_BUILTIN) return call_builtin_decl(n, d, exp, mark, 1);
 			return finish_user_call(n, d, exp);
 		}
+		if (dot_call_on_wrapped(n, name, rt)) return set_type(n, T_BAD_ID);
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) {
 			if (b == BI_SLICE && !fixed_slice_recv(rt)) break;   /* slice belongs to Array, Str and String, and a fixed array */
 			node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp);
