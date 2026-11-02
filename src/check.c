@@ -4752,7 +4752,17 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 	TypeId T = T_BAD_ID, E = NONE;
 	if (types.v[lt].kind == TY_OPT) T = types.v[lt].a;
 	else if (types.v[lt].kind == TY_RESULT) { T = types.v[lt].a; E = types.v[lt].b; }
-	else if (types.v[lt].kind != TY_BAD) error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
+	else if (types.v[lt].kind != TY_BAD) {
+		u32 l = NA(n);
+		TypeId bt = NK(l) == N_INDEX ? node_type[NA(l)] : NONE;
+		if (bt != NONE && types.v[bt].kind == TY_PTR) bt = types.v[bt].a;
+		if (bt != NONE && types.v[bt].kind == TY_MAP) {
+			/* m[k] as if it were the read that may miss */
+			const char *fb = kind == ORELSE_EXPR && !is_stmt_kind(rhs) ? str_of(node_text(rhs, 1)) : "...";
+			error_at(NT(l), "%s panics when the key is missing, so it takes no orelse: get(%s, %s) orelse %s is the read that may miss",
+				str_of(node_text(l, 0)), arg_text(NA(l)), str_of(node_text(NB(l), 0)), fb);
+		} else error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
+	}
 	(void)exp;
 	u32 limit = paths.n;
 	Acc acc = {0};
