@@ -195,6 +195,12 @@ let c = (a + b) * 2.0              // op_mul(op_add(a, b), 2.0)
   declares `T`. The first parameter may be a number type, `?T`, `Array(T)` or
   `Map(K, V)` too, one function each (`std/json` declares them for every
   number type).
+- `op_from_json` is selected by its successful return type instead of its first
+  parameter: `pub fn op_from_json(v: *json::Value) -> Point or json::Mismatch`.
+  Call it as `op_from_json[Point](v)`, or use `json::decode[Point](text)` and
+  `json::from_value[Point](v)`. A generic hook returning `Box(T) or json::Mismatch`
+  infers `T` from the requested `Box(int)`. Plain structs get default JSON hooks
+  when no custom hook exists; see `std/json` in the standard library reference.
 - A call written out, `op_x(a)` or `a.op_x()`, also finds an `op_x` whose first
   parameter is a slice when `a` converts to one (an `Array`, a `[N]T`, a `Str`),
   and else the module's only `op_x`, whatever its first parameter. So a plain

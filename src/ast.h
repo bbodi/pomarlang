@@ -20,6 +20,7 @@ enum {
 	N_IMPORT,    /* tok=string; aux: has alias; b=alias StrId or NONE */
 	/* types */
 	N_TY_NAME,   /* tok=first name tok; a=qualifier module StrId or NONE; b=extra[nnames, names..., nargs, args...]; flags F_OWN: written own T */
+	N_TY_RESOLVED, /* compiler-generated concrete type: a=TypeId */
 	N_TY_NUM,    /* aux=numeric kind */
 	N_TY_PTR,    /* a=pointee; flags F_MUT */
 	N_TY_OPT,    /* a=inner */

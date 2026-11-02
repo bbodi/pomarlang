@@ -1,0 +1,101 @@
+// Automatic conversions compose with containers, recursive types, and custom hooks.
+import "std/json"
+import "lib/json_model"
+
+struct Point { x: int, y: int }
+struct Empty {}
+struct Fixed { values: [2]Point }
+struct Optional { point: ?Point }
+struct Box[T] { item: T }
+struct Tree { value: int, children: Array(Tree) }
+struct Document {
+    name:    Str,
+    points:  Array(Point),
+    by_name: Map(Str, Box(Point)),
+    note:    ?Str,
+    hidden:  json_model::Hidden,
+    renamed: json_model::Renamed,
+    wrapped: json_model::Wrapped(Point),
+}
+
+// Each direction can be overridden independently.
+struct EncodeOnly { x: int }
+pub fn op_to_json(p: EncodeOnly, w: *mut json::Writer) { json::write(mut w, p.x) }
+struct DecodeOnly { x: int }
+pub fn op_from_json(v: *json::Value) -> DecodeOnly or json::Mismatch {
+    let x = json::from_value[int](v) orelse e { return err(e) }
+    return DecodeOnly(x = x)
+}
+
+fn mismatch[T](text: Str, path: Str, why: Str) {
+    if let v = json::decode[T](text) {
+        panic("unexpected success: ", v)
+    } else e {
+        if e as json::JsonError.{
+            BadJson  { panic("unexpected syntax error: ", e) }
+            Mismatch {
+                assert(e.path == path)
+                assert(e.why == why)
+            }
+        }
+    }
+}
+
+fn main() {
+    let point = Point(x = 10, y = 20)
+    assert(json::encode(point) == """{"x":10,"y":20}""")
+    assert(json::encode_indent(point, 2) == "{\n  \"x\": 10,\n  \"y\": 20\n}")
+    let p = json::decode[Point]("""{"y":20,"extra":true,"x":1,"x":10}""") orelse e { panic(e) }
+    assert(p.x == 10 and p.y == 20)
+    let fixed = Fixed(values = [2]Point[point, point])
+    assert(json::encode(fixed) == """{"values":[{"x":10,"y":20},{"x":10,"y":20}]}""")
+    let anonymous = struct(point = point)
+    assert(json::encode(anonymous) == """{"point":{"x":10,"y":20}}""")
+    let v = json::to_value(point)
+    let x = json::read[int](&v, "x") orelse e { panic(e) }
+    assert(x == 10)
+    let num: json::Value = json::Value.Num("7")
+    let direct = op_from_json[DecodeOnly](&num) orelse e { panic(e) }
+    assert(direct.x == 7)
+    assert(json::encode(direct) == """{"x":7}""")
+    let enc = json::decode[EncodeOnly]("""{"x":8}""") orelse e { panic(e) }
+    assert(json::encode(enc) == "8")
+
+    let mut by_name = Map(Str, Box(Point)).with_cap(1)
+    (&mut by_name).put("home", Box(item = point))
+    let d = Document(name = "a\"b\nc", points = [
+        point,
+    ], by_name = by_name, note = none, hidden = json_model::make_hidden(9), renamed = json_model::Renamed(
+        x = 11,
+    ), wrapped = json_model::Wrapped(value = point))
+    let text = json::encode(d)
+    let decoded = json::decode[Document](text) orelse e { panic(e) }
+    assert(json::encode(decoded) == text)
+    assert(decoded.hidden.value() == 9)
+    assert(decoded.renamed.x == 11)
+    assert(decoded.wrapped.value.y == 20)
+    let boxed = decoded.by_name.get("home") orelse panic("missing home")
+    assert(boxed.item.x == 10)
+    assert(json::encode(Box(item = 3)) == """{"item":3}""")
+    let box = json::decode[Box(Str)]("""{"item":"text"}""") orelse e { panic(e) }
+    assert(box.item == "text")
+
+    let tree = json::decode[Tree]("""{"value":1,"children":[{"value":2,"children":[]}]}""") orelse e { panic(e) }
+    assert(tree.children[0].value == 2)
+    assert(json::encode(tree) == """{"value":1,"children":[{"value":2,"children":[]}]}""")
+    let empty = json::decode[Empty]("{}") orelse e { panic(e) }
+    assert(json::encode(empty) == "{}")
+    let optional = json::decode[Optional]("{}") orelse e { panic(e) }
+    assert(json::encode(optional) == """{"point":null}""")
+    let null_optional = json::decode[Optional]("""{"point":null}""") orelse e { panic(e) }
+    assert(json::encode(null_optional) == """{"point":null}""")
+
+    mismatch[Point]("{}", "x", "missing")
+    mismatch[Point]("[]", "", "expected an object, found array")
+    mismatch[Empty]("null", "", "expected an object, found null")
+    mismatch[Optional]("false", "", "expected an object, found bool")
+    mismatch[Array(Point)]("""[{"x":1,"y":"bad"}]""", "[0].y", "expected an integer, found string")
+    mismatch[Map(Str, Point)]("""{"home":{"x":1}}""", "home.y", "missing")
+    mismatch[Tree]("""{"value":1,"children":[{"children":[]}]}""", "children[0].value", "missing")
+    println("struct json ok")
+}

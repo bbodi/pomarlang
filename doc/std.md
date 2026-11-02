@@ -96,12 +96,47 @@ re.replace_all(s, "$2=${k} $$")  regex::quote(s)  re.literal_prefix()   // Prefi
 ## std/json
 
 `std/json` (`import "std/json"`): RFC 8259, strict (JSONTestSuite's y_ files parse, its n_ files do not). A `Value`
-tree, a writer that nests with blocks, and `encode`/`decode` for any type with an `op_to_json`/`op_from_json`
-(found like `op_fmt`; bool, every number type, `Str`, `String`, `Value`, `?T`, `Array(T)` and `Map(Str, V)` have
-them). Numbers keep their text, so big ids keep every digit. Unescaped strings are slices of the parsed text.
+tree, a writer that nests with blocks, and automatic `encode`/`decode` for plain structs. Numbers keep their
+text, so big ids keep every digit. Unescaped strings are slices of the parsed text: keep the input alive
+while decoded `Str` fields are in use; `String` fields copy the text into the current arena.
+
+```pmr
+struct Point { x: int, y: int }
+let text = json::encode(Point(x = 1, y = 2))           // {"x":1,"y":2}
+let p = json::decode[Point](text) orelse e { panic(e) } // JsonError = BadJson | Mismatch { path, why }
+let v = json::parse(text) orelse e { panic(e) }        // BadJson { at, why }; MAX_DEPTH nesting
+let x = json::read[int](&v, "x") orelse e { panic(e) }
+```
+
+Every declared field, including private fields, becomes an object member, in declaration order. Nested
+structs, generic structs, `?T`, `Array(T)` and `Map(Str, T)` compose automatically. Missing optional fields
+become `none`; missing required fields fail; unknown keys are ignored. Duplicate keys use the last value.
+Even empty structs require an object. Errors name paths such as `users[2].name`. Unsupported fields produce
+a compile-time diagnostic naming the field; pointers, own resources and unions need an explicit representation.
+
+Custom `pub` functions in the type's module override either direction independently. Encoding keeps one shared
+mutable writer; decoding returns the constructed value without a zero-initialized output allocation:
+
+```pmr
+pub fn op_to_json(p: Point, w: *mut json::Writer) {
+    json::object(mut w, {
+        json::field(mut w, "horizontal", p.x)
+        json::field(mut w, "vertical", p.y)
+    })
+}
+pub fn op_from_json(v: *json::Value) -> Point or json::Mismatch {
+    let x = json::read[int](v, "horizontal") orelse e { return err(e) }
+    let y = json::read[int](v, "vertical") orelse e { return err(e) }
+    return Point(x = x, y = y)
+}
+```
+
+`json::from_value[T](&v)` decodes an existing tree. Internally `op_from_json[T](v)` selects the hook by its
+successful return type; a generic hook's parameters are inferred from that type. `json::read[T](v, key)`
+returns the member value and adds the key to any mismatch path. These replace the former output-pointer
+forms of `op_from_json` and `read`.
 
 ```
-let v = json::parse(text) orelse e { return err(e) }     // BadJson { at, why }; MAX_DEPTH nesting
 v.get("k")  v.at(0)  v.pointer("/a/0")  -> ?Value      v.len()  v.kind()  v.is_null()
 v.as_str()  v.as_int()  v.as_f64()  v.as_bool()         // ?T; as_int only for integer text that fits
 for x in json::items(&v) { }  for k, x in json::members(&v) { }
@@ -109,15 +144,13 @@ json::put(&mut obj, "k", json::number(1.5))  json::append(&mut arr, json::intege
 println(v)  json::encode(x)  json::encode_indent(x, 2)
 let mut w = json::Writer.make(2)                        // 0: compact
 json::object(&mut w, { json::field(&mut w, "id", 7); json::key(&mut w, "xs"); json::array(&mut w, { ... }) })
-json::write(&mut w, x)  json::null(&mut w)  json::raw(&mut w, text)  json::finish(&w)   // finish panics while open
+json::write(&mut w, x)  json::null(&mut w)  json::raw(&mut w, text)  json::finish(&w)
 json::build(2, { mut w => ... })                        // a Writer, handed to the block, and its text
-pub fn op_to_json(p: Point, w: *mut json::Writer) { json::object(mut w, { json::field(mut w, "x", p.x) }) }
-pub fn op_from_json(out: *mut Point, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "x", &mut out.x) orelse e { return err(e) }   // missing key: none for ?T, else Mismatch
-    return ok()
-}
-let p = json::decode[Point](text) orelse e { ... }      // JsonError = BadJson | Mismatch { path, why }
 ```
+
+The library supplies conversions for bool, every number type, `Str`, `String` and `Value`, as well as the
+containers above. Slices and fixed arrays also encode. `finish` panics while an object or array is open;
+encoding NaN or infinity panics.
 
 ## std/bin
 

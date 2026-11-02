@@ -188,6 +188,7 @@ enum {
 	C_FOLD = 1 << 20, /* an untyped constant expression folded to one value: aux = index into nums */
 	C_IF_THEN = 1 << 23, /* an if on a build constant (std/build) that is true: only the then-arm is made */
 	C_IF_ELSE = 1 << 24, /* ... that is false: only the else-arm */
+	C_DIRECT = 1 << 26, /* compiler-generated call: node_ref already identifies its declaration */
 	C_CAPTURE = 1 << 25, /* a part of an assert's condition: gen keeps its value for the failure message */
 };
 extern u32 *node_type;    /* type of the expression */

@@ -1,15 +1,15 @@
 // An error inside a std generic made from user code is reported at the call that made it, and an op_
 // function the generic needs is spelled out.
 import "std/json"
-struct User { name: Str }
+struct User { name: *Str }
 fn main() {
-    let u = User(name = "a")
-    println(json::encode(u))   // error: inst_relocate.pmr:7:25: error: User has no op_to_json: write fn op_to_json(x: User, w: *mut json::Writer) in User's module
+    let u = User(name = &"a")
+    println(json::encode(u))   // error: inst_relocate.pmr:7:25: error: cannot automatically encode User.name: *Str has no JSON conversion; define op_to_json for User
 }
-struct Config { workers: int }
+struct Config { workers: *int }
 fn load() -> int {
-    let cfg = json::decode[Config]("""{"workers": 3}""") orelse e { return -1 }   // error: inst_relocate.pmr:11:27: error: Config has no op_from_json: write fn op_from_json(out: *mut Config, v: *json::Value) in Config's module
-    return cfg.workers
+    let cfg = json::decode[Config]("""{"workers": 3}""") orelse e { return -1 }   // error: inst_relocate.pmr:11:27: error: cannot automatically decode Config.workers: *int has no JSON conversion; define op_from_json for Config
+    return *cfg.workers
 }
 // no error: none has nothing to bind
 // no error: unknown name e

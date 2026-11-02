@@ -8,8 +8,8 @@
 //     json::put(&mut v, "k", json::number(1.5))  json::append(&mut v, json::Value.Null)
 //     println(v)                                                          // compact JSON
 //
-//     let s = json::encode(p)  json::encode_indent(p, 2)       // any type with an op_to_json, see below
-//     let p = json::decode[Point](text) orelse e { ... }       // any type with an op_from_json; JsonError
+//     let s = json::encode(p)  json::encode_indent(p, 2)       // structs and types with an op_to_json, see below
+//     let p = json::decode[Point](text) orelse e { ... }       // structs and types with an op_from_json; JsonError
 //
 // The writer nests with blocks, so every { and [ is closed by the code's own shape:
 //
@@ -21,20 +21,26 @@
 //     })
 //     let text = json::finish(&w)                              // panics while a { or [ is open
 //
-// A type takes part by declaring two pub functions in its own module, found the way op_fmt is:
+// Plain structs convert automatically: all fields, including private fields, become object members
+// in declaration order. Nested structs and supported containers convert recursively. A type can
+// override either direction with a pub function in its own module:
 //
 //     pub fn op_to_json(p: Point, w: *mut json::Writer) {
-//         json::object(mut w, { json::field(mut w, "x", p.x); json::field(mut w, "y", p.y) })
+//         json::object(mut w, { json::field(mut w, "horizontal", p.x); json::field(mut w, "vertical", p.y) })
 //     }
-//     pub fn op_from_json(out: *mut Point, v: *json::Value) -> Nothing or json::Mismatch {
-//         json::read(v, "x", &mut out.x) orelse e { return err(e) }
-//         json::read(v, "y", &mut out.y) orelse e { return err(e) }
-//         return ok()
+//     pub fn op_from_json(v: *json::Value) -> Point or json::Mismatch {
+//         let x = json::read[int](v, "horizontal") orelse e { return err(e) }
+//         let y = json::read[int](v, "vertical") orelse e { return err(e) }
+//         return Point(x = x, y = y)
 //     }
 //
-// This module has both for bool, every integer type, f32, f64, Str, String, Value, ?T, Array(T) and
-// Map(Str, V). A missing key reads as null, so a ?T field may be left out; keys nobody reads are ignored.
-// decode starts every value from zeroed memory, so only plain types decode.
+// Encoding writes into one shared Writer, as op_fmt does. Decoding returns a value; op_from_json[T](v)
+// selects the hook by its successful return type. Generic hooks infer their parameters from T.
+// This module has both hooks for bool, every integer type, f32, f64, Str, String, Value, ?T, Array(T)
+// and Map(Str, V); Slice(T) and fixed arrays also encode. Pointers, own types and unions need an
+// explicit representation instead of a generated struct conversion.
+// A missing key reads as null, so a ?T field may be left out; keys nobody reads are ignored. Every
+// default struct decoder requires an object, even for an empty struct. Errors retain the field path.
 //
 // Parsing is strict: one value with only whitespace around it, no comments, no trailing commas, no NaN,
 // UTF-8 text with no control characters inside strings, at most MAX_DEPTH nested arrays and objects. Two
@@ -870,9 +876,9 @@ pub fn op_to_json[T](x: Array(T), w: *mut Writer) {
 
 // Writes x as an array.
 // panics: a second value at the top level, or a value in an object with no key before it
-pub fn op_to_json[T](x: Slice(T), w: *mut Writer) {
+pub fn op_to_json[T](x: *[T], w: *mut Writer) {
     array(mut w, {
-        for v in x { v.op_to_json(mut w) }
+        for v in *x { v.op_to_json(mut w) }
     })
 }
 
@@ -909,22 +915,24 @@ pub fn decode[T](text: Str) -> T or JsonError {
 
 // v read into a T through its op_from_json.
 pub fn from_value[T](v: *Value) -> T or Mismatch {
-    let mut a = Array(T).with_len(1)   // a zeroed T for op_from_json to fill
-    (&mut a[0]).op_from_json(v) orelse e { return err(e) }
-    return a[0]
+    return op_from_json[T](v)
 }
 
-// Member key of the object v, read into out.
-// A missing key reads as null: fine for a ?T, a Mismatch "missing" for anything else. The error's path starts
-// with key.
-pub fn read[T](v: *Value, key: Str, out: *mut T) -> Nothing or Mismatch {
+// Member key of the object v, returned as T.
+// A missing key reads as null: fine for a ?T, a Mismatch "missing" for anything else.
+// The error's path starts with key.
+pub fn read[T](v: *Value, key: Str) -> T or Mismatch {
     if kind(v) != "object" then return err(wrong("an object", v))
     let x = get(v, key) orelse {
         let null_: Value = Value.Null
-        (mut out).op_from_json(&null_) orelse e { return err(Mismatch(path = key, why = "missing")) }
-        return ok()
+        return from_value[T](&null_) orelse e { return err(Mismatch(path = key, why = "missing")) }
     }
-    (mut out).op_from_json(&x) orelse e { return err(Mismatch(path = join_path(key, e.path), why = e.why)) }
+    return from_value[T](&x) orelse e { return err(Mismatch(path = join_path(key, e.path), why = e.why)) }
+}
+
+// Used by generated struct decoders, including structs with no fields.
+fn expect_object(v: *Value) -> Nothing or Mismatch {
+    if kind(v) != "object" then return err(wrong("an object", v))
     return ok()
 }
 
@@ -950,56 +958,49 @@ fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
 }
 
 // Reads an integer that fits in an int; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut int, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> int or Mismatch {
     let n = read_int(v, -9223372036854775807 - 1, 9223372036854775807) orelse e { return err(e) }
-    set *out = n
-    return ok()
+    return n
 }
 
 // Reads an integer that fits in an i32; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut i32, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> i32 or Mismatch {
     let n = read_int(v, -2147483648, 2147483647) orelse e { return err(e) }
-    set *out = #cast(i32, n)
-    return ok()
+    return #cast(i32, n)
 }
 
 // Reads an integer that fits in an i16; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut i16, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> i16 or Mismatch {
     let n = read_int(v, -32768, 32767) orelse e { return err(e) }
-    set *out = #cast(i16, n)
-    return ok()
+    return #cast(i16, n)
 }
 
 // Reads an integer that fits in an i8; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut i8, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> i8 or Mismatch {
     let n = read_int(v, -128, 127) orelse e { return err(e) }
-    set *out = #cast(i8, n)
-    return ok()
+    return #cast(i8, n)
 }
 
 // Reads an integer that fits in a u8; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut u8, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> u8 or Mismatch {
     let n = read_int(v, 0, 255) orelse e { return err(e) }
-    set *out = #cast(u8, n)
-    return ok()
+    return #cast(u8, n)
 }
 
 // Reads an integer that fits in a u16; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut u16, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> u16 or Mismatch {
     let n = read_int(v, 0, 65535) orelse e { return err(e) }
-    set *out = #cast(u16, n)
-    return ok()
+    return #cast(u16, n)
 }
 
 // Reads an integer that fits in a u32; a Mismatch for another kind, a fraction or a value out of range.
-pub fn op_from_json(out: *mut u32, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> u32 or Mismatch {
     let n = read_int(v, 0, 4294967295) orelse e { return err(e) }
-    set *out = #cast(u32, n)
-    return ok()
+    return #cast(u32, n)
 }
 
 // Reads an integer that fits in a u64; a Mismatch for another kind, a sign, a fraction or a value out of range.
-pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> u64 or Mismatch {
     if v as Value.Num {
         let s = v.value
         let mut n: u64 = 0
@@ -1010,99 +1011,89 @@ pub fn op_from_json(out: *mut u64, v: *Value) -> Nothing or Mismatch {
             if n > ((max - d) / 10) then return err(Mismatch(path = "", why = fmt(s, " is out of range")))
             set n = (n * 10) + d
         }
-        set *out = n
-        return ok()
+        return n
     }
     return err(wrong("an integer", v))
 }
 
 // Reads any number, the nearest f64; a Mismatch for another kind.
-pub fn op_from_json(out: *mut f64, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> f64 or Mismatch {
     if v as Value.Num {
         let x = parse_float(v.value) orelse {
             return err(Mismatch(path = "", why = fmt(v.value, " is not a number")))
         }
-        set *out = x
-        return ok()
+        return x
     }
     return err(wrong("a number", v))
 }
 
 // Reads any number, as the nearest f64 cut to f32; a Mismatch for another kind.
-pub fn op_from_json(out: *mut f32, v: *Value) -> Nothing or Mismatch {
-    let mut x = 0.0
-    op_from_json(&mut x, v) orelse e { return err(e) }
-    set *out = #cast(f32, x)
-    return ok()
+pub fn op_from_json(v: *Value) -> f32 or Mismatch {
+    let x = from_value[f64](v) orelse e { return err(e) }
+    return #cast(f32, x)
 }
 
 // Reads true or false; a Mismatch for another kind.
-pub fn op_from_json(out: *mut bool, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> bool or Mismatch {
     if v as Value.Bool {
-        set *out = v.value
-        return ok()
+        return v.value
     }
     return err(wrong("a bool", v))
 }
 
 // Reads a string, sharing the Value's text; a Mismatch for another kind.
-pub fn op_from_json(out: *mut Str, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> Str or Mismatch {
     if v as Value.Text {
-        set *out = v.value
-        return ok()
+        return v.value
     }
     return err(wrong("a string", v))
 }
 
 // Reads a string into a new String; a Mismatch for another kind.
 // cost: one String in the current arena
-pub fn op_from_json(out: *mut String, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json(v: *Value) -> String or Mismatch {
     if v as Value.Text {
         let mut s = String.with_cap(v.value.len())
         (&mut s).push_str(v.value)
-        set *out = s
-        return ok()
+        return s
     }
     return err(wrong("a string", v))
 }
 
 // Reads any value as it is; never a Mismatch.
-pub fn op_from_json(out: *mut Value, v: *Value) -> Nothing or Mismatch {
-    set *out = *v
-    return ok()
+pub fn op_from_json(v: *Value) -> Value or Mismatch {
+    return *v
 }
 
 // Reads null as none, anything else as a T.
-pub fn op_from_json[T](out: *mut ?T, v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json[T](v: *Value) -> ?T or Mismatch {
     if is_null(v) {
-        set *out = none
-        return ok()
+        return none
     }
     let x = from_value[T](v) orelse e { return err(e) }
-    set *out = some(x)
-    return ok()
+    return some(x)
 }
 
 // Reads an array, each element into a T; a Mismatch for another kind, its path naming the bad element.
 // cost: one Array in the current arena
-pub fn op_from_json[T](out: *mut Array(T), v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json[T](v: *Value) -> Array(T) or Mismatch {
     if v as Value.Arr {
         let n = v.value.len()
-        let mut a = Array(T).with_len(n)
+        let mut a = Array(T).with_cap(n)
         for i in 0..n {
-            (&mut a[i]).op_from_json(v.value.at(i)) orelse e {
+            let x = from_value[T](v.value.at(i)) orelse e {
                 return err(Mismatch(path = join_path(fmt("[", i, "]"), e.path), why = e.why))
             }
+            (&mut a).push(x)
         }
-        set *out = a
-        return ok()
+        return a
     }
     return err(wrong("an array", v))
 }
 
 // Reads an object, each member into a V; a Mismatch for another kind, its path naming the bad member.
 // cost: one Map in the current arena
-pub fn op_from_json[V](out: *mut Map(Str, V), v: *Value) -> Nothing or Mismatch {
+pub fn op_from_json[V](v: *Value) -> Map(Str, V) or Mismatch {
     if v as Value.Obj {
         let mut m = Map(Str, V).with_cap(v.keys.len())
         for i in 0..v.keys.len() {
@@ -1111,8 +1102,7 @@ pub fn op_from_json[V](out: *mut Map(Str, V), v: *Value) -> Nothing or Mismatch 
             }
             (&mut m).put(v.keys[i], x)
         }
-        set *out = m
-        return ok()
+        return m
     }
     return err(wrong("an object", v))
 }

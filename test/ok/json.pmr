@@ -10,10 +10,10 @@ pub fn op_to_json(p: Point, w: *mut json::Writer) {
     })
 }
 
-pub fn op_from_json(out: *mut Point, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "x", &mut out.x) orelse e { return err(e) }
-    json::read(v, "y", &mut out.y) orelse e { return err(e) }
-    return ok()
+pub fn op_from_json(v: *json::Value) -> Point or json::Mismatch {
+    let x = json::read[int](v, "x") orelse e { return err(e) }
+    let y = json::read[int](v, "y") orelse e { return err(e) }
+    return Point(x = x, y = y)
 }
 
 struct User {
@@ -38,15 +38,15 @@ pub fn op_to_json(u: User, w: *mut json::Writer) {
     })
 }
 
-pub fn op_from_json(out: *mut User, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "name", &mut out.name) orelse e { return err(e) }
-    json::read(v, "age", &mut out.age) orelse e { return err(e) }
-    json::read(v, "email", &mut out.email) orelse e { return err(e) }
-    json::read(v, "tags", &mut out.tags) orelse e { return err(e) }
-    json::read(v, "path", &mut out.path) orelse e { return err(e) }
-    json::read(v, "score", &mut out.score) orelse e { return err(e) }
-    json::read(v, "admin", &mut out.admin) orelse e { return err(e) }
-    return ok()
+pub fn op_from_json(v: *json::Value) -> User or json::Mismatch {
+    let name = json::read[Str](v, "name") orelse e { return err(e) }
+    let age = json::read[u8](v, "age") orelse e { return err(e) }
+    let email = json::read[?Str](v, "email") orelse e { return err(e) }
+    let tags = json::read[Array(Str)](v, "tags") orelse e { return err(e) }
+    let path = json::read[Array(Point)](v, "path") orelse e { return err(e) }
+    let score = json::read[f64](v, "score") orelse e { return err(e) }
+    let admin = json::read[bool](v, "admin") orelse e { return err(e) }
+    return User(name = name, age = age, email = email, tags = tags, path = path, score = score, admin = admin)
 }
 
 fn or_null(x: ?json::Value) -> json::Value { return x orelse json::Value.Null }

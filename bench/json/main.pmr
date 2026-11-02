@@ -11,24 +11,24 @@ struct Geometry { kind: Str, coordinates: Array(Array(Array(f64))) }
 struct Feature { kind: Str, name: Str, geometry: Geometry }
 struct Collection { kind: Str, features: Array(Feature) }
 
-pub fn op_from_json(out: *mut Geometry, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
-    json::read(v, "coordinates", &mut out.coordinates) orelse e { return err(e) }
-    return ok()
+pub fn op_from_json(v: *json::Value) -> Geometry or json::Mismatch {
+    let kind = json::read[Str](v, "type") orelse e { return err(e) }
+    let coordinates = json::read[Array(Array(Array(f64)))](v, "coordinates") orelse e { return err(e) }
+    return Geometry(kind = kind, coordinates = coordinates)
 }
 
-pub fn op_from_json(out: *mut Feature, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
+pub fn op_from_json(v: *json::Value) -> Feature or json::Mismatch {
+    let kind = json::read[Str](v, "type") orelse e { return err(e) }
     let props = v.get("properties") orelse json::Value.Null
-    json::read(&props, "name", &mut out.name) orelse e { return err(e) }
-    json::read(v, "geometry", &mut out.geometry) orelse e { return err(e) }
-    return ok()
+    let name = json::read[Str](&props, "name") orelse e { return err(e) }
+    let geometry = json::read[Geometry](v, "geometry") orelse e { return err(e) }
+    return Feature(kind = kind, name = name, geometry = geometry)
 }
 
-pub fn op_from_json(out: *mut Collection, v: *json::Value) -> Nothing or json::Mismatch {
-    json::read(v, "type", &mut out.kind) orelse e { return err(e) }
-    json::read(v, "features", &mut out.features) orelse e { return err(e) }
-    return ok()
+pub fn op_from_json(v: *json::Value) -> Collection or json::Mismatch {
+    let kind = json::read[Str](v, "type") orelse e { return err(e) }
+    let features = json::read[Array(Feature)](v, "features") orelse e { return err(e) }
+    return Collection(kind = kind, features = features)
 }
 
 pub fn op_to_json(g: Geometry, w: *mut json::Writer) {

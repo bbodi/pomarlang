@@ -48,6 +48,7 @@ const char *bi_names[] = {
 	"#build_flag",
 };
 static StrId bi_ids[BI_COUNT];
+static StrId S_op_from_json, S_op_to_json;
 static StrId bi_mem_ns;   /* the name mem, for mem::at, mem::move_out and the rest */
 
 /* the builtin a mem:: name stands for, or 0 */
@@ -118,11 +119,21 @@ static StrId type_nominal(TypeId t) {
 	default: return types.v[t].name;
 	}
 }
-/* the key of an op_ function declaration: from the spelling of its first parameter's type */
+/* The key of an op_ declaration: first parameter, or a JSON decoder's success type. */
 static StrId op_decl_key(u32 fn_node, StrId name) {
 	u32 rec = NA(fn_node);
-	if (extra.v[rec + 1] == 0) return name;
-	u32 tn = NA(extra.v[extra.v[rec]]);
+	u32 tn;
+	/* Decoders are selected by the value they return, not their JSON input. */
+	if (name == S_op_from_json) {
+		if (extra.v[rec + 1] == 2)
+			error_at(NT(fn_node), "op_from_json no longer takes an output pointer: return T or json::Mismatch from op_from_json(v: *json::Value)");
+		tn = extra.v[rec + 2];
+		if (tn == NONE) return name;
+		if (NK(tn) == N_TY_RESULT) tn = NA(tn);
+	} else {
+		if (extra.v[rec + 1] == 0) return name;
+		tn = NA(extra.v[extra.v[rec]]);
+	}
 	while (NK(tn) == N_TY_PTR) tn = NA(tn);
 	if (NK(tn) == N_TY_NUM) return op_key(name, types.v[num_type_of_kw(NX(tn))].name);   /* i64 and int are one type */
 	if (NK(tn) == N_TY_OPT) return op_key(name, intern_c("Maybe"));
@@ -698,6 +709,7 @@ static void check_own_prefix(u32 n, TypeId t) {
 
 static TypeId resolve_type(u32 n) {
 	switch (NK(n)) {
+	case N_TY_RESOLVED: return NA(n);
 	case N_TY_NUM: if (NF(n) & F_OWN) error_at(NT(n), "%s is plain, write %s", type_str(num_type_of_kw(NX(n))), type_str(num_type_of_kw(NX(n)))); return num_type_of_kw(NX(n));
 	case N_TY_FIXED: {
 		i64 len = fixed_len(cur_mod, NB(n));
@@ -2827,6 +2839,7 @@ static COLD int op_fallback(u32 mod, StrId name, TypeId recv_t) {
 		int d = module_lookup(mod, op_key(name, S_Slice));
 		if (d >= 0) return d;
 	}
+	if (name == S_op_to_json) return -1;   /* a different type's hook must not hide a struct default */
 	int found = -1;
 	for (u32 d = 0; d < decls.n; d++) {
 		Decl *dd = &decls.v[d];
@@ -2839,7 +2852,8 @@ static COLD int op_fallback(u32 mod, StrId name, TypeId recv_t) {
 
 static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 	StrId plain = name;
-	if (is_op_name(name)) name = op_key(name, type_nominal(recv_t));
+	int op = is_op_name(name);
+	if (op) name = op_key(name, type_nominal(recv_t));
 	TypeId t = recv_t;
 	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
 	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
@@ -2850,7 +2864,7 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 		int d = module_lookup(m, name);
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
-	if (local < 0 && plain != name) local = op_fallback(cur_mod, plain, recv_t);
+	if (local < 0 && op) local = op_fallback(cur_mod, plain, recv_t);
 	return local >= 0 ? (u32)local : NONE;
 }
 
@@ -3116,6 +3130,7 @@ static COLD u32 generic_type_used(u32 tyname) {
 }
 
 static u32 generic_type_decl(u32 tyname) {
+	if (NK(tyname) == N_TY_RESOLVED) return NONE;
 	u32 rec = NB(tyname);
 	if (extra.v[rec + 1 + extra.v[rec]] != 0) return NONE;   /* has type arguments */
 	u32 mod = cur_mod;
@@ -3568,6 +3583,196 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	error_at(NT(n), "no %s for %s in this module or %s's module%s", nm, type_str(rt), type_str(rt), *hint ? hint : near_dot(name, rt));
 }
 
+/* JSON defaults are ordinary checked functions. Only calls that need a default
+   create one, cached per concrete type and direction; no runtime type metadata. */
+typedef struct { TypeId type; u32 decl; int decode; } JsonDefault;
+static VEC(JsonDefault) json_defaults;
+static u32 json_mod = NONE;
+
+static u32 json_module(void) {
+	if (json_mod != NONE) return json_mod;
+	for (u32 m = 0; m < mods.n; m++)
+		if (mods.v[m].is_std && mods.v[m].std_name == intern_c("json")) { json_mod = mods.v[m].unit; break; }
+	return json_mod;
+}
+
+static u32 json_ident(u32 tok, const char *name) {
+	return mk_node(N_IDENT, 0, 0, synth_tok(tok, name), intern_c(name), 0);
+}
+static u32 json_type(u32 tok, TypeId t) { return mk_node(N_TY_RESOLVED, 0, 0, tok, t, 0); }
+static u32 json_block(u32 tok, const u32 *stmts, u32 n) {
+	u32 rec = extra.n;
+	for (u32 i = 0; i < n; i++) vpush(extra, stmts[i]);
+	return mk_node(N_BLOCK, 0, 0, tok, rec, n);
+}
+static u32 json_call(u32 tok, const char *name, const u32 *args, u32 n, TypeId targ) {
+	u32 callee = json_ident(tok, name), tn = targ == NONE ? NONE : json_type(tok, targ);
+	u32 rec = extra.n;
+	vpush(extra, n);
+	for (u32 i = 0; i < n; i++) vpush(extra, args[i]);
+	if (tn != NONE) { vpush(extra, 1); vpush(extra, tn); }
+	u32 call = mk_node(N_CALL, tn == NONE ? 0 : F_TARGS, 0, tok, callee, rec);
+	int d = module_lookup(json_mod, intern_c(name));
+	if (d < 0 && !strcmp(name, "err")) d = module_lookup(prelude_core_mod, intern_c(name));
+	if (d >= 0) { node_ref[call] = (u32)d; node_cfl[call] |= C_DIRECT; }
+	return call;
+}
+/* expr orelse e { return err(e) } */
+static u32 json_try(u32 tok, u32 expr) {
+	u32 e = json_ident(tok, "e"), args[] = {e};
+	u32 err = json_call(tok, "err", args, 1, NONE);
+	u32 ret = mk_node(N_RETURN, 0, 0, tok, err, 0);
+	u32 block = json_block(tok, &ret, 1), rec = extra.n;
+	vpush(extra, ORELSE_BLOCK); vpush(extra, NT(e)); vpush(extra, block);
+	return mk_node(N_ORELSE, 0, 0, tok, expr, rec);
+}
+static u32 json_mut_writer(u32 tok) {
+	return mk_node(N_MARK, 0, MARK_MUT, tok, json_ident(tok, "w"), 0);
+}
+
+/* Validate a field through the standard container adapters. Struct fields are
+   checked when their own default is requested, so recursive structs terminate.
+   A user hook defines its own representation and is checked normally instead. */
+static int json_field_ok(TypeId t, int decode) {
+	Type ty = types.v[t];
+	if (ty.kind == TY_PTR || type_is_own(t)) return 0;
+	if (ty.decl != NONE) {
+		u32 mod = decls.v[ty.decl].mod;
+		int d = module_lookup(mod, op_key(decode ? S_op_from_json : S_op_to_json, type_nominal(t)));
+		if (d >= 0 && (decls.v[d].flags & DF_PUB)) return 1;
+	}
+	if (type_is_num(t) || ty.kind == TY_BOOL || ty.kind == TY_STR || ty.kind == TY_STRING) return 1;
+	switch (ty.kind) {
+	case TY_STRUCT: return !(ty.flags & (TF_ERROR | TF_VARIANT));
+	case TY_OPT: case TY_ARRAY: return json_field_ok(ty.a, decode);
+	case TY_FIXED: case TY_SLICE: return !decode && json_field_ok(ty.a, decode);
+	case TY_MAP: return ty.a == T_STR_ID && json_field_ok(ty.b, decode);
+	default: return 0;
+	}
+}
+
+static u32 json_default(TypeId t, int decode, u32 tok) {
+	if (types.v[t].kind != TY_STRUCT || (types.v[t].flags & (TF_OWN | TF_ERROR | TF_VARIANT)) || json_module() == NONE) return NONE;
+	for (u32 i = 0; i < json_defaults.n; i++)
+		if (json_defaults.v[i].type == t && json_defaults.v[i].decode == decode) return json_defaults.v[i].decl;
+	for (u32 i = 0; i < types.v[t].count; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		if (!json_field_ok(f.type, decode)) {
+			error_at(tok, "cannot automatically %s %s.%s: %s has no JSON conversion; define %s for %s", decode ? "decode" : "encode", type_str(t), str_of(f.name), type_str(f.type), decode ? "op_from_json" : "op_to_json", type_str(t));
+			return NONE;
+		}
+	}
+	int vd = module_lookup(json_mod, intern_c(decode ? "Value" : "Writer"));
+	int ed = module_lookup(json_mod, intern_c("Mismatch"));
+	if (vd < 0 || ed < 0) return NONE;
+	TypeId param = type_ptr(decls.v[vd].type, !decode);
+	TypeId ret = decode ? type_result(t, decls.v[ed].type) : T_NOTHING_ID;
+	u32 first = nodes.n, nf = types.v[t].count;
+	VecU32 stmts = {0}, fields = {0};
+	if (decode) {
+		u32 args[] = {json_ident(tok, "v")};
+		u32 check = json_try(tok, json_call(tok, "expect_object", args, 1, NONE));
+		vpush(stmts, mk_node(N_EXPRSTMT, 0, 0, tok, check, 0));
+	}
+	for (u32 i = 0; i < nf; i++) {
+		TField f = tfields.v[types.v[t].fields + i];
+		u32 ft = synth_tok(f.tok, str_of(f.name));
+		u32 key = mk_node(N_STR, 0, 0, ft, f.name, 0);
+		if (decode) {
+			u32 args[] = {json_ident(ft, "v"), key};
+			u32 value = json_try(ft, json_call(ft, "read", args, 2, f.type));
+			vpush(fields, mk_node(N_NAMED, 0, 0, ft, value, 0));
+		} else {
+			u32 value = mk_node(N_FIELDX, 0, 0, ft, json_ident(ft, "x"), 0);
+			u32 args[] = {json_mut_writer(ft), key, value};
+			u32 call = json_call(ft, "field", args, 3, NONE);
+			vpush(fields, mk_node(N_EXPRSTMT, 0, 0, ft, call, 0));
+		}
+	}
+	if (decode) {
+		u32 ty = mk_node(N_TYPEREF, 0, 0, tok, json_type(tok, t), 0), rec = extra.n;
+		vpush(extra, nf); for (u32 i = 0; i < nf; i++) vpush(extra, fields.v[i]);
+		u32 value = mk_node(N_CALL, 0, 0, tok, ty, rec);
+		vpush(stmts, mk_node(N_RETURN, 0, 0, tok, value, 0));
+	} else {
+		u32 body = json_block(tok, fields.v, fields.n), rec = extra.n;
+		vpush(extra, 0); vpush(extra, body);
+		u32 block = mk_node(N_BLOCKEXPR, 0, 0, tok, rec, 0);
+		u32 args[] = {json_mut_writer(tok), block};
+		u32 call = json_call(tok, "object", args, 2, NONE);
+		vpush(stmts, mk_node(N_EXPRSTMT, 0, 0, tok, call, 0));
+	}
+	u32 body = json_block(tok, stmts.v, stmts.n);
+	free(stmts.v); free(fields.v);
+	u32 p0 = mk_node(N_PARAM, 0, 0, synth_tok(tok, decode ? "v" : "x"), json_type(tok, decode ? param : t), NONE);
+	u32 p1 = decode ? NONE : mk_node(N_PARAM, 0, 0, synth_tok(tok, "w"), json_type(tok, param), NONE);
+	u32 rt = json_type(tok, ret), ps = extra.n;
+	vpush(extra, p0); if (!decode) vpush(extra, p1);
+	u32 rec = extra.n;
+	vpush(extra, ps); vpush(extra, decode ? 1 : 2); vpush(extra, rt); vpush(extra, body);
+	StrId name = decode ? S_op_from_json : S_op_to_json;
+	u32 node = mk_node(N_FN, 0, 0, synth_tok(tok, str_of(name)), rec, 0);
+	u32 mod = types.v[t].decl != NONE ? decls.v[types.v[t].decl].mod : cur_mod;
+	u32 d = new_decl(D_FN, mod, name, node, err_site != NONE ? err_site : tok);
+	decls.v[d].flags = DF_INSTANCE;
+	node_ref[node] = d;
+	sig_from(d, ps, decode ? 1 : 2, rt, 0);
+	JsonDefault entry = {t, d, decode}; vpush(json_defaults, entry);
+	push_span(d, first, nodes.n);
+	vpush(pending_insts, d);
+	return d;
+}
+
+/* op_from_json[T](v): T selects the overload; the hook's own generic parameters
+   are inferred from its successful return type (Array(T), Box(T), ?T, ...). */
+static TypeId check_json_decoder(u32 n, TypeId exp, u32 mod, int mark) {
+	u32 at = NB(n) + 1 + extra.v[NB(n)];
+	if (!(NF(n) & F_TARGS) || extra.v[at] != 1) {
+		error_at(NT(n), "write op_from_json[T](value): the target type selects the decoder");
+		check_args_loose(0, 1);
+		return set_type(n, T_BAD_ID);
+	}
+	TypeId t = resolve_type(extra.v[at + 1]);
+	if (t == T_BAD_ID) return set_type(n, t);
+	StrId name = intern_c("op_from_json"), key = op_key(name, type_nominal(t));
+	u32 tm = types.v[t].decl != NONE ? decls.v[types.v[t].decl].mod : NONE;
+	int d = tm != NONE ? module_lookup(tm, key) : -1;
+	if (d >= 0 && tm != mod && !(decls.v[d].flags & DF_PUB)) d = -1;
+	if (d < 0) d = module_lookup(mod, key);
+	if (d < 0) {
+		int before = n_errors;
+		d = (int)json_default(t, 1, NT(n));
+		if (n_errors != before) return set_type(n, T_BAD_ID);
+	}
+	if (d < 0) {
+		error_at(NT(n), "%s has no op_from_json: write fn op_from_json(v: *json::Value) -> %s or json::Mismatch in %s's module", type_str(t), type_str(t), type_str(t));
+		check_args_loose(0, 1);
+		return set_type(n, T_BAD_ID);
+	}
+	if (decls.v[d].flags & DF_GENERIC) {
+		TypeId ph[16], bound[16]; u32 ntp;
+		TypeId pat = fn_ret_pattern((u32)d, ph, &ntp);
+		for (u32 i = 0; i < 16; i++) bound[i] = NONE;
+		unify(types.v[pat].kind == TY_RESULT ? types.v[pat].a : pat, t, bound);
+		if (!all_bound((u32)d, bound, ntp, NT(n), "op_from_json")) return set_type(n, T_BAD_ID);
+		d = (int)instantiate_fn((u32)d, bound, ntp, NT(n));
+		if (d < 0) return set_type(n, T_BAD_ID);
+	}
+	Sig sig = sigs.v[decls.v[d].aux];
+	TypeId ret = sig.ret;
+	u32 jm = json_module();
+	int vd = jm != NONE ? module_lookup(jm, intern_c("Value")) : -1;
+	int ed = jm != NONE ? module_lookup(jm, intern_c("Mismatch")) : -1;
+	if (types.v[ret].kind != TY_RESULT || types.v[ret].a != t || ed < 0 || types.v[ret].b != decls.v[ed].type ||
+	    sig.np != 1 || vd < 0 || sparams.v[sig.pstart].type != type_ptr(decls.v[vd].type, 0)) {
+		error_at(NT(n), "op_from_json for %s must be op_from_json(v: *json::Value) -> %s or json::Mismatch", type_str(t), type_str(t));
+		return set_type(n, T_BAD_ID);
+	}
+	NF(n) &= ~F_TARGS;   /* the explicit target has already selected and instantiated the hook */
+	in_unsafe = mark;
+	return finish_user_call(n, (u32)d, exp);
+}
+
 static TypeId check_call_in(u32 n, TypeId exp);
 static TypeId check_call(u32 n, TypeId exp) {
 	if (NK(n) != N_DOTCALL) return check_call_in(n, exp);
@@ -3587,6 +3792,11 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 		u32 recv = NA(n);
 		TypeId rt = recv_type_peek(recv);
 		u32 d = lookup_for_call(n, name, rt);
+		if (d == NONE && name == S_op_to_json) {
+			int before = n_errors;
+			d = json_default(rt, 0, NT(n));
+			if (n_errors != before) return set_type(n, T_BAD_ID);
+		}
 		gather_args(n, recv);
 		if (d != NONE) {
 			in_unsafe = mark;
@@ -3616,8 +3826,20 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 	}
 	u32 callee = NA(n);
 	gather_args(n, NONE);
+	if (node_cfl[n] & C_DIRECT) {
+		u32 d = node_ref[n];
+		if (decls.v[d].flags & DF_BUILTIN) return call_builtin_decl(n, d, exp, mark, 0);
+		in_unsafe = mark;
+		return finish_user_call(n, d, exp);
+	}
 	if (NX(n) == CALL_ISTR) { node_cfl[n] |= C_BUILTIN; node_ref[n] = BI_FMT; in_unsafe = mark; return check_builtin(n, BI_FMT, exp); }   /* "a ${x}" */
 	if (NK(callee) == N_TYPEREF) return check_constructor(n, callee, exp);
+	if ((NK(callee) == N_IDENT && NA(callee) == S_op_from_json) ||
+	    (NK(callee) == N_QUAL && NB(callee) == S_op_from_json)) {
+		u32 m = NK(callee) == N_QUAL ? lookup_import(cur_mod, NA(callee), NT(callee)) : cur_mod;
+		if (m == NONE) return set_type(n, T_BAD_ID);
+		return check_json_decoder(n, exp, m, mark);
+	}
 	if (NK(callee) == N_IDENT) {
 		StrId name = NA(callee);
 		int d = lookup_local(name);
@@ -3717,7 +3939,7 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp) {
 		argbuf.n = 0; for (u32 i = 0; i < cn0; i++) vpush(argbuf, keep[i]);
 		call_args = argbuf.v; call_nargs = cn0;
 		free(keep);
-	} else t = resolve_type_name(NA(tyref), 1);
+	} else t = NK(NA(tyref)) == N_TY_RESOLVED ? NA(NA(tyref)) : resolve_type_name(NA(tyref), 1);
 	set_type(tyref, t);
 	Type *ty = &types.v[t];
 	if (ty->kind == TY_BAD) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
@@ -6384,6 +6606,7 @@ void check_program(void) {
 	S_value = intern_c("value"); S_none = intern_c("none"); S_main = intern_c("main"); S_ptr = intern_c("ptr");
 	S_len = intern_c("len"); S_cap = intern_c("cap"); S_file = intern_c("file"); S_line = intern_c("line");
 	S_str = intern_c("str"); S_array = intern_c("array"); S_map = intern_c("map"); S_string = intern_c("string"); S_core = intern_c("core");
+	S_op_from_json = intern_c("op_from_json"); S_op_to_json = intern_c("op_to_json");
 	for (int b = 1; b < BI_COUNT; b++) bi_ids[b] = intern_c(bi_names[b]);
 	bi_mem_ns = intern_c("mem");
 	mod_has_use = xcalloc(mods.n + 1);
@@ -6426,10 +6649,15 @@ void check_program(void) {
 		u32 d2 = pending_insts.v[i];
 		Inst *fi = NULL;
 		for (u32 k = 0; k < fn_insts.n; k++) if (fn_insts.v[k].result == d2) { fi = &fn_insts.v[k]; break; }
-		u32 idx = (u32)(fi - fn_insts.v);
-		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
-		inst_ctx = idx; inst_ctx_type = 0;
-		err_site = fi->site;
+		if (fi) {
+			u32 idx = (u32)(fi - fn_insts.v);
+			tenv_set(decl_tparams(fi->decl, NULL), fi->args);
+			inst_ctx = idx; inst_ctx_type = 0;
+			err_site = fi->site;
+		} else {   /* a generated JSON conversion already has concrete types */
+			tenv.n = 0; inst_ctx = NONE;
+			err_site = decls.v[d2].tok;
+		}
 		u32 first = nodes.n;
 		check_fn(d2);
 		push_span(d2, first, nodes.n);
@@ -6472,6 +6700,7 @@ void check_reset(void) {
 	main_decl = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
 	pr_writer_type = NONE;
+	json_mod = NONE; json_defaults.n = 0;
 	deffmt_types.n = deffmt_first.n = deffmt_ops.n = 0; free(deffmt_live); deffmt_live = NULL;
 	fn_order.n = 0; spawn_types.n = 0; static_order.n = 0;
 	if (mtab_cap) memset(mtab_v, 0xff, mtab_cap * sizeof *mtab_v);
