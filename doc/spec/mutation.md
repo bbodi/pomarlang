@@ -252,6 +252,7 @@ to it is marked as well:
 fn record(s: Str) {
     #unsafe set hits += 1          // set, +=, a field, an element: #unsafe set
     push(#unsafe &mut log, s)      // its address for a *mut parameter: #unsafe &mut
+    #unsafe mut log.push(s)        // the same as a dot-call: #unsafe mut
     println(hits)                  // a read needs no mark
 }
 ```

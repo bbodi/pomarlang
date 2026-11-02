@@ -2640,7 +2640,7 @@ static COLD const char *mark_hint(u32 a, const char *fname, const char *mark, in
 }
 /* mut x.f() on a value x: the receiver is &mut x. The node becomes that address; x is checked again under it */
 static COLD void recv_mut_addr(u32 a) {
-	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT; nodes.v[a].aux = 0;
+	nodes.v[a].kind = N_ADDR; nodes.v[a].flags = F_MUT | F_RECVMUT | (NF(a) & F_UNSAFEFN); nodes.v[a].aux = 0;   /* #unsafe mut g.f() keeps its mark */
 }
 /* was the chain a written as mut x.f()...: its first call's receiver carries the moved mark */
 static COLD int chain_marked(u32 a) {
@@ -5650,7 +5650,8 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		write_ctx = 0;
 		u32 g = m && is_place(in) ? global_root(in) : NONE;
 		if (marked && g == NONE) error_at(NT(n), "#unsafe &mut marks a write to a global let mut");
-		if (!marked && g != NONE && !(node_cfl[n] & C_USERIDX)) error_at(NT(n), "%s is a global, write #unsafe &mut", str_of(decls.v[g].name));
+		if (!marked && g != NONE && (NF(n) & F_RECVMUT)) error_at(NT(n), "%s is a global: write #unsafe before the mut, #unsafe mut %s.f(...)", str_of(decls.v[g].name), str_of(decls.v[g].name));
+		else if (!marked && g != NONE && !(node_cfl[n] & C_USERIDX)) error_at(NT(n), "%s is a global, write #unsafe &mut", str_of(decls.v[g].name));
 		else if (!marked && g != NONE) error_at(NT(n), "%s is a global, write #unsafe set", str_of(decls.v[g].name));
 		else if (!is_place(in)) {
 			if (m) error_at(NT(n), "cannot take &mut of a temporary");

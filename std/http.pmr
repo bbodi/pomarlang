@@ -205,7 +205,7 @@ fn hex_digit(b: u8) -> int {
 }
 
 fn push_grow[T](a: *mut Array(T), x: T) {
-    if a.len() == a.cap() then (mut a).grow(max(8, a.cap() * 2))
+    if a.len() == a.cap() then mut a.grow(max(8, a.cap() * 2))
     push(mut a, x)
 }
 
@@ -213,7 +213,7 @@ fn append(dst: *mut Array(u8), src: *[u8]) {
     if src.len() == 0 then return
     let at = dst.len()
     let need = at + src.len()
-    if need > dst.cap() then (mut dst).grow(max(need, dst.cap() * 2))
+    if need > dst.cap() then mut dst.grow(max(need, dst.cap() * 2))
     resize(mut dst, need)
     #unsafe mem::copy(&mut dst[at], src.ptr(), src.len())
 }
@@ -270,7 +270,7 @@ fn fill(c: *mut own Stream, r: *mut Reader) -> int or HttpError {
         set r.at = 0
     }
     if r.end == r.data.len() then return BadMessage(why = "header section too large")
-    let mut room = (&mut r.data).slice(r.end, r.data.len())
+    let mut room = mut r.data.slice(r.end, r.data.len())
     let n = s_read(mut c, &mut room) orelse e { return e }
     set r.end += n
     return n
@@ -337,7 +337,7 @@ fn read_exact(c: *mut own Stream, r: *mut Reader, n: int) -> Array(u8) or HttpEr
     set r.at += have
     let mut got = have
     while got < n {
-        let mut room = (&mut out).slice(got, n)
+        let mut room = mut out.slice(got, n)
         let k = s_read(mut c, &mut room) orelse e { return e }
         if k == 0 then return BadMessage(why = "connection closed in the body")
         set got += k

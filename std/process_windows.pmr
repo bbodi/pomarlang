@@ -130,10 +130,10 @@ fn quote_arg(out: *mut String, a: Str) {
         if (b == 32) or (b == 9) or (b == 10) or (b == 11) or (b == 34) then set plain = false
     }
     if plain {
-        (mut out).push_str(a)
+        mut out.push_str(a)
         return
     }
-    (mut out).push(34)
+    mut out.push(34)
     let mut slashes = 0
     for i in 0..a.len() {
         let b = a.as_bytes()[i]
@@ -143,12 +143,12 @@ fn quote_arg(out: *mut String, a: Str) {
         }
         // backslashes before a quote are doubled, and the quote escaped; elsewhere they stay as they are
         let n = if b == 34 then (2 * slashes) + 1 else slashes
-        for k in 0..n { (mut out).push(92) }
-        (mut out).push(b)
+        for k in 0..n { mut out.push(92) }
+        mut out.push(b)
         set slashes = 0
     }
-    for k in 0..(2 * slashes) { (mut out).push(92) }   // before the closing quote: doubled
-    (mut out).push(34)
+    for k in 0..(2 * slashes) { mut out.push(92) }   // before the closing quote: doubled
+    mut out.push(34)
 }
 
 fn is_relative(p: Str) -> bool {
@@ -194,8 +194,8 @@ fn env_block(c: *Cmd) -> Array(u8) {
     for e in entries { set size += e.len() + 1 }
     let mut all = String.with_cap(size)
     for e in entries {
-        (&mut all).push_str(e)
-        (&mut all).push(0)
+        mut all.push_str(e)
+        mut all.push(0)
     }
     // the last nul ends the block; an empty block is two
     return wide_z(all.as_str(), if entries.len() == 0 then 4 else 2)
@@ -216,7 +216,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
     let mut line = String.with_cap(size)
     quote_arg(&mut line, c.program)
     for a in c.args {
-        (&mut line).push(32)
+        mut line.push(32)
         quote_arg(&mut line, a)
     }
 

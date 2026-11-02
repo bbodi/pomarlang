@@ -463,6 +463,29 @@ static u32 mut_mark(u32 t, u32 e) {
 	return e;
 }
 
+/* the receiver mark mut_mark moved into the chain e, or NONE */
+static u32 recv_mark_of(u32 e) {
+	for (u32 x = e;;) {
+		if (NK(x) == N_DOTCALL) { u32 r = NA(x); if (NK(r) == N_MARK && (NF(r) & F_RECVMUT)) return r; x = r; }
+		else if (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
+		else return NONE;
+	}
+}
+
+/* (&mut x).f() and (mut p).f(): reported with the one form, and taken as it; (#unsafe &mut g).f() with #unsafe mut g.f() */
+static COLD u32 paren_mut_recv(u32 e) {
+	u32 in = NA(e);
+	Module *m = &mods.v[toks.v[NT(in)].mod];
+	u32 a = toks.v[NT(e)].off, b = toks.v[P - 1].off;   /* from the & or mut to the ) */
+	u32 from = toks.v[NT(in)].off;
+	while (from > a && m->src[from - 1] != ' ' && m->src[from - 1] != '(') from--;
+	const char *fn = K(P + 1) == T_IDENT ? str_of(TOKSTR(P + 1)) : "f";
+	int uns = (NF(e) & F_UNSAFEFN) != 0;
+	error_at(NT(e), "write %smut %.*s.%s(...)", uns ? "#unsafe " : "", (int)(b - from), m->src + from, fn);
+	n_repaired++;
+	return mkf(N_MARK, NT(e), in, 0, F_RECVMUT | (uns ? F_UNSAFEFN : 0), MARK_MUT);
+}
+
 __attribute__((cold, noinline)) static u32 primary_error(u32 t) {
 	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
 	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
@@ -539,6 +562,7 @@ static u32 parse_primary(void) {
 			while (!at(T_EOF) && depth) { if (at(T_LPAREN)) depth++; else if (at(T_RPAREN)) depth--; if (depth) adv(); }
 		}
 		expect(T_RPAREN, ")");
+		if (at(T_DOT) && ((NK(e) == N_ADDR && (NF(e) & F_MUT)) || (NK(e) == N_MARK && NX(e) == MARK_MUT))) e = paren_mut_recv(e);
 		return e;
 	}
 	case T_LBRACK: {
@@ -609,6 +633,8 @@ static u32 parse_primary(void) {
 			u32 e = parse_unary();
 			/* #unsafe &mut g: the mark rides on the &mut, so the call-site rules still see an &mut */
 			if (NK(e) == N_ADDR && (NF(e) & F_MUT)) { nodes.v[e].flags |= F_UNSAFEFN; return e; }
+			/* #unsafe mut g.f(): the mark rides on g, the receiver the mut moved to */
+			if (K(t + 1) == T_MUT) { u32 r = recv_mark_of(e); if (r != NONE) { nodes.v[r].flags |= F_UNSAFEFN; return e; } }
 			return mk(N_UNSAFE, t, e, 0);
 		}
 		error_at(t, "unknown directive %s", d);

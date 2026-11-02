@@ -1,10 +1,10 @@
 // a slice of a local fixed array points into the frame: like &x, it cannot outlive the function
 fn first_two() -> Slice(int) {
     let mut a = [3]int[1, 2, 3]
-    return (&mut a).slice(0, 2)   // error: this is a view of a local array, which ends with the function
+    return mut a.slice(0, 2)   // error: this is a view of a local array, which ends with the function
 }
 
-fn pass_through(xs: *mut [int]) -> Slice(int) { return (mut xs).slice(0, 1) }
+fn pass_through(xs: *mut [int]) -> Slice(int) { return mut xs.slice(0, 1) }
 
 fn via_call() -> Slice(int) {
     let mut a = [3]int[1, 2, 3]
@@ -15,7 +15,7 @@ fn via_call() -> Slice(int) {
 
 fn store() {
     let mut a = [3]int[1, 2, 3]
-    let mut v = (&mut a).slice(0, 2)
+    let mut v = mut a.slice(0, 2)
     set kept = v   // error: a view of a local array cannot be stored here: it would outlive the function
 }
 
