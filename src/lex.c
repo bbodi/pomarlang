@@ -288,7 +288,10 @@ int lex_module(u32 mi) {
 		case ';': k = T_SEMI; break;
 		case '?': k = T_QUESTION; break;
 		case '~': k = T_TILDE; break;
-		case '.': if (d == '.') { k = T_DOTDOT; i++; if (i + 1 < n && s[i + 1] == '=') { k = T_DOTDOTEQ; i++; } } else k = T_DOT; break;
+		case '.':
+			/* a line that starts with .name continues the statement: a chain written one call a line */
+			if (last == T_NL && d != '.' && toks.n > m->tok_first + 1 && s[toks.v[toks.n - 1].off] == '\n') { toks.n--; tok_val.n--; last = toks.v[toks.n - 1].kind; }
+			if (d == '.') { k = T_DOTDOT; i++; if (i + 1 < n && s[i + 1] == '=') { k = T_DOTDOTEQ; i++; } } else k = T_DOT; break;
 		case ':': if (d == ':') { k = T_COLONCOLON; i++; } else k = T_COLON; break;
 		case '=': if (d == '>') { k = T_FATARROW; i++; } else if (d == '=') { k = T_EQEQ; i++; } else k = T_EQ; break;
 		case '-': if (d == '>') { k = T_ARROW; i++; } else if (d == '=') { k = T_MINUSEQ; i++; } else k = T_MINUS; break;

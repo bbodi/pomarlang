@@ -43,7 +43,8 @@ builtin functions, not keywords. `use` is not a keyword either: it starts a
 
 **Newlines.** A newline ends a statement unless the previous token is one
 of: a binary operator, `,`, `(`, `[`, `{`, `=>`, `=`, `.`, `::`, or the
-keywords `then`, `else`, `in`, `as`, `orelse`. The lexer emits a `NL`
+keywords `then`, `else`, `in`, `as`, `orelse`, or the next line starts with `.name`
+(a chain written one call a line; `..` does not count). The lexer emits a `NL`
 token in every other case, and the parser treats `NL` as the statement
 terminator. `;` is accepted as an explicit separator, for short one-line
 blocks.

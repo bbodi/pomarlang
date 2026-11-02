@@ -52,7 +52,8 @@ and write `\n` as is. A glibc arm64 program needs an aarch64 sysroot under qemu
   `u8 u16 u32 u64`, `f32 f64`, `bool`. Other builtin types: `Str`, `String`,
   `Array(T)`, `Slice(T)`, `Map(K, V)`, `Maybe(T)` (written `?T` for short), `Result(T, E)`
   (written `T or E` for short), `*fn(T) -> R` (the address of a function), `Nothing`, `Never`.
-- A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces. `;`
+- A newline ends a statement. Inside `( )` and `[ ]` newlines are spaces, and a line that
+  starts with `.name` continues the one above, for a chain written one call a line. `;`
   also separates statements.
 - `//` comments only.
 - `"hello ${name}, ${n + 1} left"` is a `String` built from its pieces, usable wherever a `Str` is:
@@ -774,7 +775,8 @@ comments, so a formatting bug can only refuse a file, never change a program.
 - Lines are 120 columns. A list (arguments, parameters, fields, array elements) goes on one line when it fits,
   else one item a line with a comma after every item. A chain of one operator breaks after the operator.
   A last argument that is a struct literal, array or block hugs the call: `push(&mut xs, Ship(` and its fields below.
-- A struct, enum or error written with its fields on lines of their own keeps them there.
+- A struct, enum or error written with its fields on lines of their own keeps them there, and so does a
+  chain written one `.call()` a line.
 - A block holding one statement, written on one line, stays on one line when it fits; any other block is a
   statement a line, and `;` go. In an `if` with an `else` every block is expanded, and `else` follows the `}`.
 - Arrays written as rows keep their rows, and columns of numbers line up to the right.

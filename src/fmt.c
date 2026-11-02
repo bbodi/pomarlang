@@ -772,9 +772,13 @@ static u32 f_postfix(void) {
 	put(f_primary());
 	for (;;) {
 		if (at(T_DOT) && K(P + 1) == T_IDENT) {
+			int own_line = line_of(P) != line_of(P - 1);   /* a chain written one call a line keeps its lines */
+			u32 m2 = beg();
 			put(eat()); put(eat());
 			if (at(T_LBRACK) && targs_ahead()) put(f_type_list(T_RBRACK));
 			if (at(T_LPAREN)) put(f_args());
+			u32 seg = endc(m2);
+			put(own_line ? indent(CAT(hard(), seg)) : seg);
 		} else if (at(T_LBRACK) && targs_ahead()) {
 			put(f_type_list(T_RBRACK));
 			put(f_args());
