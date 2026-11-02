@@ -112,6 +112,10 @@ printf 'ok    test_twice\nok    test_shared_name\n2 passed, 0 failed\nexit 0\n' 
 pcheck "the main module's tests, main not run" "$tmp/t_main.out" $d/main_test.pmr
 printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\n      count("a b") = 2\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\n5 passed, 3 failed\nexit 1\n' $d $d $d > "$tmp/t_file.out"
 pcheck "a file: its module only" "$tmp/t_file.out" $d/lib/words.pmr
+# --timeout: the hung test fails with what it printed, the next still runs; 2s, as a fresh program starts slowly on macOS
+d=test/project_timeout
+{ cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t_timeout.out"
+pcheck "--timeout" "$tmp/t_timeout.out" $d --timeout 2s
 # normal builds ignore _test files and refuse them by name
 if $POMAR build $d --quiet -o "$tmp/pt" 2> "$tmp/pt.err" && $RUN "$tmp/pt" | grep -qx "main ran: 3"; then pass=$((pass+1)); else say "FAIL a normal build of test/project_test"; cat "$tmp/pt.err"; fail=$((fail+1)); fi
 if $POMAR build $d/main_test.pmr --quiet -o "$tmp/pt" 2> "$tmp/pt.err"; then say "FAIL main_test.pmr built as a program"; fail=$((fail+1))

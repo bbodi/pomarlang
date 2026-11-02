@@ -44,10 +44,6 @@ d=test/project_test
 { $POMAR test $d $FLAGS 2>&1; echo "exit $?"; } | sed 's/  ([0-9.]*s)$//' | grep -v '^      at ' > "$tmp/t.got"
 { cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t.want"
 if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test $d"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
-d=test/project_timeout
-{ $POMAR test $d --timeout 200ms $FLAGS 2>&1; echo "exit $?"; } > "$tmp/t.got"
-{ cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t.want"
-if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test $d"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
 
 # pomar api: a module's surface, one name's whole doc
 { $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
