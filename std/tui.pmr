@@ -54,7 +54,6 @@
 
 import "std/os"
 import "std/path"
-import "std/slices"
 import "std/time"
 import "std/unicode"
 import "std/utf8"
@@ -1800,7 +1799,7 @@ pub fn filtered(items: *[Str], filter: Str, rank: bool = false) -> Array(int) {
         set scores[i] = fuzzy(filter, it)
         if scores[i] >= 0 then push(&mut out, i)
     }
-    if rank then slices::stable_sort(&mut out, { a, b => scores[a] > scores[b] })
+    if rank then stable_sort(&mut out, { a, b => scores[a] > scores[b] })
     return out
 }
 
@@ -2004,9 +2003,9 @@ pub fn sorted_rows(rows: *[Array(Str)], state: *TableState) -> Array(int) {
     if (state.sort <= 0) or (len(order) < 2) then return order
     let c = state.sort - 1
     if state.desc {
-        slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[b], c), cell_of(rows[a], c)) < 0 })
+        stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[b], c), cell_of(rows[a], c)) < 0 })
     } else {
-        slices::stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[a], c), cell_of(rows[b], c)) < 0 })
+        stable_sort(&mut order, { a, b => compare_cells(cell_of(rows[a], c), cell_of(rows[b], c)) < 0 })
     }
     return order
 }

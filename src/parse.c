@@ -1,5 +1,6 @@
 /* Hand-written recursive descent parser. One token of lookahead except where noted.
  * Produces flat nodes; children are appended before their parent. */
+#include <assert.h>
 #include "ast.h"
 
 VecNode nodes;
@@ -1005,7 +1006,7 @@ static u32 parse_if(int as_expr) {
 	if (at(T_OWN) && K(P + 1) != T_LPAREN) { adv(); fl = F_OWN; }            /* if own x as */
 	else if (at(T_MUT) && K(P + 1) == T_IDENT) { adv(); fl = F_MUT; }        /* if mut p as */
 	u32 cond = parse_expr();
-	if (at(T_IN)) { error_at(P, "there is no membership in: import \"std/slices\" and write slices::contains(xs, value)"); adv(); parse_expr(); }
+	if (at(T_IN)) { error_at(P, "there is no membership in: write xs.contains(value)"); adv(); parse_expr(); }
 	if (accept(T_AS)) {
 		u32 ty;
 		if (at(T_IDENT) && K(P + 1) == T_COLONCOLON) { u32 q = TOKSTR(adv()); adv(); ty = parse_type_name(q, 0); }
@@ -1140,9 +1141,19 @@ static u32 parse_stmt(void) {
 
 /* (decl node, type parameter record [n, StrId...], first token) for each generic declaration */
 static VecU32 generics;
+static void push_generic(u32 node, u32 tp, u32 first) {
+	assert(!generics.n || generics.v[generics.n - 3] < node);
+	vpush(generics, node); vpush(generics, tp); vpush(generics, first);
+}
 
+/* the decl nodes come in increasing order (a node is made after its body, and nodes only grow): binary search */
 int generic_params(u32 decl_node, u32 *rec, u32 *first_tok) {
-	for (u32 i = 0; i + 2 < generics.n; i += 3) if (generics.v[i] == decl_node) { *rec = generics.v[i + 1]; *first_tok = generics.v[i + 2]; return 1; }
+	u32 lo = 0, hi = generics.n / 3;
+	while (lo < hi) {
+		u32 mid = (lo + hi) / 2;
+		if (generics.v[mid * 3] < decl_node) lo = mid + 1; else hi = mid;
+	}
+	if (lo < generics.n / 3 && generics.v[lo * 3] == decl_node) { *rec = generics.v[lo * 3 + 1]; *first_tok = generics.v[lo * 3 + 2]; return 1; }
 	return 0;
 }
 
@@ -1223,11 +1234,11 @@ static u32 parse_decl(void) {
 		builtin_sig = 0;
 		u32 body = NONE, lazy = NONE;
 		if (builtinfn) { }   /* a #builtin fn has no body: the compiler supplies it */
-		else if (parse_lazy_std && mods.v[mod_id].is_std && !saw_block_type && at(T_LBRACE) && (lazy = skip_body()) != NONE) { }
+		else if (parse_lazy_std && mods.v[mod_id].is_std && at(T_LBRACE) && (lazy = skip_body()) != NONE) { }
 		else body = parse_block();
 		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body); xput(lazy);
 		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), builtinfn);
-		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
+		if (tp != NONE) push_generic(fnode, tp, decl_first);
 		return fnode;
 	}
 	case T_STRUCT: {
@@ -1238,7 +1249,7 @@ static u32 parse_decl(void) {
 		if (builtinfn) { if (at(T_LBRACE)) { error_at(P, "a #builtin struct has no fields: the compiler supplies the layout"); u32 fs, fc; parse_fields(&fs, &fc, 1); } }
 		else parse_fields(&s, &c, 1);
 		u32 node = mkf(N_STRUCT, name, s, c, fl | (packed ? F_PACKED : 0), builtinfn);
-		if (tp != NONE) { vpush(generics, node); vpush(generics, tp); vpush(generics, decl_first); }
+		if (tp != NONE) push_generic(node, tp, decl_first);
 		return node;
 	}
 	case T_UNION: {
@@ -1267,7 +1278,7 @@ static u32 parse_decl(void) {
 		expect(T_RBRACE, "}");
 		u32 c; u32 s = list_end(mark, &c);
 		u32 node = mkf(N_UNION, name, s, c, fl, 0);
-		if (utp != NONE) { vpush(generics, node); vpush(generics, utp); vpush(generics, decl_first); }
+		if (utp != NONE) push_generic(node, utp, decl_first);
 		return node;
 	}
 	case T_ERROR: {

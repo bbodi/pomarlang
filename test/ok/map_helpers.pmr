@@ -1,19 +1,17 @@
-// std/maps: keys and values, with ints, Str and a struct as the value.
-import "std/maps"
-import "std/slices"
+// the map helpers: keys and values, with ints, Str and a struct as the value.
 
 struct P { x: int }
 
 fn main() {
     // empty
     let e = Map(Str, int).with_cap(4)
-    println("empty ", maps::keys(&e).len(), " ", maps::values(&e).len())
+    println("empty ", keys(&e).len(), " ", values(&e).len())
 
     // one entry
     let mut one = Map(int, Str).with_cap(4)
     put(&mut one, 5, "five")
-    let k1 = maps::keys(&one)
-    let v1 = maps::values(&one)
+    let k1 = keys(&one)
+    let v1 = values(&one)
     println("one ", k1.len(), " ", k1[0], " ", v1[0])
 
     // int keys: iteration order is not promised, so sort before looking
@@ -21,17 +19,17 @@ fn main() {
     for i in 0..10 { put(&mut m, i, i * i) }
     put(&mut m, 3, 100)   // an overwrite is still one key
     remove(&mut m, 4)
-    let mut ks = maps::keys(&m)
-    let mut vs = maps::values(&m)
+    let mut ks = keys(&m)
+    let mut vs = values(&m)
     println("len ", m.len(), " ", ks.len(), " ", vs.len())
     sort(&mut ks)
     sort(&mut vs)
-    println("keys ", ks[0], " ", ks[3], " ", ks[8], " ", slices::contains(&ks, 4))
-    println("sum of values ", slices::sum(&vs), " max ", slices::max_of(&vs) orelse -1)
+    println("keys ", ks[0], " ", ks[3], " ", ks[8], " ", contains(&ks, 4))
+    println("sum of values ", sum(&vs), " max ", max_of(&vs) orelse -1)
 
     // keys and values come out in the same order: pairing them rebuilds the map
-    let ks2 = maps::keys(&m)
-    let vs2 = maps::values(&m)
+    let ks2 = keys(&m)
+    let vs2 = values(&m)
     let mut paired = true
     for i in 0..ks2.len() { if (get(&m, ks2[i]) orelse -1) != vs2[i] then set paired = false }
     println("paired ", paired)
@@ -41,10 +39,10 @@ fn main() {
     put(&mut ps, "a", P(x = 1))
     put(&mut ps, "b", P(x = 2))
     put(&mut ps, "c", P(x = 3))
-    let pk = maps::keys(&ps)
-    let pv = maps::values(&ps)
-    println(pk.len(), " ", slices::count_where(&pk, { s => s.eq("b") }))
-    println("x sum ", slices::count_where(&pv, { p => p.x > 1 }))
+    let pk = keys(&ps)
+    let pv = values(&ps)
+    println(pk.len(), " ", count_where(&pk, { s => s.eq("b") }))
+    println("x sum ", count_where(&pv, { p => p.x > 1 }))
 
     // the arrays are copies: changing the map after does not change them
     put(&mut m, 77, 1)

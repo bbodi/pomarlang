@@ -263,6 +263,7 @@ static COLD int source_has_public_fn(const char *s, const char *name, TypeId rec
 }
 
 static int prelude_fn(StrId name);
+static int prelude_by_arg(StrId name, int d);
 
 /* Cold path, imported names first, then at most three std alternatives in stable
    alphabetical order. No persistent cache: library clients can change std/overlays. */
@@ -1090,6 +1091,7 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 }
 
 static int scan_block_calls(u32 n, StrId name, int depth);
+static u32 sig_block_loops(u32 sig_id);
 
 /* a generic function for these type arguments: its declaration parsed again into fresh
    nodes, its signature resolved with the parameters bound; the body is checked later */
@@ -1126,11 +1128,7 @@ static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	inst_ctx = save_ctx; inst_ctx_type = save_ctx_type;
 	tenv = save; cur_mod = save_mod; generic_hint = save_hint;
 	Sig *s = &sigs.v[decls.v[d2].aux];
-	if (s->is_inline) {
-		u32 body = extra.v[rec + 3];
-		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
-			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
-	}
+	if (s->is_inline) s->block_in_loop = BIL_PENDING;   /* found from the body at the first call */
 	vpush(pending_insts, d2);
 	return d2;
 }
@@ -2818,7 +2816,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 			if (bnp != types.v[pt].count) error_at(NT(a), "the block takes %u parameters, not %u", types.v[pt].count, bnp);
 			int own_block = 0;
 			for (u32 k = 0; k < types.v[pt].count; k++) if (tfields.v[types.v[pt].fields + k].offset && type_is_own(tfields.v[types.v[pt].fields + k].type)) own_block = 1;
-			int breakable = (sigs.v[sig_id].block_in_loop >> j) & 1;
+			int breakable = (sig_block_loops(sig_id) >> j) & 1;
 			u32 drec = extra.n;
 			for (u32 k = 0; k < bnp; k++) vpush(extra, NONE);
 			check_block_body(&extra.v[rec + 1], bnp < types.v[pt].count ? bnp : types.v[pt].count, extra.v[rec + 1 + bnp], pt, 1, own_block, breakable, NT(a), drec);
@@ -3583,10 +3581,10 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	if (types.v[t].kind == TY_BAD) return;   /* the receiver failed already */
 	int k = types.v[t].kind;
 	if (k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
-		static const char *sl[] = {"contains", "index", "reverse", "search"};
-		static const char *loop[] = {"map", "filter", "reduce", "fold", "sum", "first", "reversed", "find", "any", "all", "count", "for_each", "each", "min", "max"};
-		for (u32 i = 0; i < 4; i++) if (!strcmp(nm, sl[i])) { error_at(NT(n), "no %s on %s: import \"std/slices\" and write slices::%s(xs, ...)", nm, type_str(t), nm); return; }
-		for (u32 i = 0; i < 15; i++) if (!strcmp(nm, loop[i])) { error_at(NT(n), "there is no %s on %s: write a for loop", nm, type_str(t)); return; }
+		static const char *alt[][2] = {{"find", "index_where"}, {"any", "contains_where"}, {"count", "count_where"}, {"sort_by_key", "sort_by"}, {"extend_from_slice", "extend"}, {"append", "extend"}, {"position", "index_where"}, {"index_of", "index"}};
+		static const char *loop[] = {"map", "filter", "reduce", "fold", "first", "reversed", "all", "for_each", "each"};
+		for (u32 i = 0; i < 8; i++) if (!strcmp(nm, alt[i][0])) { error_at(NT(n), "no %s on %s: write xs.%s(...)", nm, type_str(t), alt[i][1]); return; }
+		for (u32 i = 0; i < 9; i++) if (!strcmp(nm, loop[i])) { error_at(NT(n), "there is no %s on %s: write a for loop", nm, type_str(t)); return; }
 	}
 	if (!strcmp(nm, "to_string") && type_is_num(t)) { error_at(NT(n), "number to text: write fmt(value)"); return; }
 	if (!strcmp(nm, "unwrap") && (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT)) { error_at(NT(n), "there is no unwrap: write value orelse panic(\"...\")"); return; }
@@ -3913,6 +3911,7 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			if (d < 0) d = op_fallback(cur_mod, name, rt0);
 		}
 		if (fnptr_decl(d)) return check_fnptr_call(n, callee, exp);
+		if (d >= 0 && (decls.v[d].flags & DF_BUILTIN) && toks.v[decls.v[d].tok].mod == cur_mod) d = -1;   /* std/array calling its own push: the builtin */
 		if (d >= 0) {
 			Decl *dd = &decls.v[d];
 			if (dd->kind == D_FN && (dd->flags & DF_BUILTIN)) { builtin_fn_misuse(n, (u32)d); return set_type(n, T_BAD_ID); }
@@ -3922,7 +3921,7 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			return set_type(n, T_BAD_ID);
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
-		if ((d = prelude_fn(name)) >= 0) { node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
+		if ((d = prelude_fn(name)) >= 0) { if (call_nargs) d = prelude_by_arg(name, d); node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp); }
 		if (parsed_use && (d = use_lookup(cur_mod, name, NT(callee))) >= 0) return call_used(n, callee, (u32)d, exp, mark);
 		if (!strcmp(str_of(name), "with_cap") || !strcmp(str_of(name), "with_len"))
 			error_at(NT(callee), "%s is a constructor: write Type.%s(n), as in Array(T).%s(n)", str_of(name), str_of(name), str_of(name));
@@ -5923,6 +5922,28 @@ static int prelude_fn(StrId name) {
 	return -1;
 }
 
+/* a bare name two prelude modules declare, contains(s, "x") and contains(xs, 2): the first argument's type picks */
+static COLD int prelude_by_arg_slow(StrId name, int d) {
+	u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
+	memcpy(keep, call_args, cn0 * sizeof *keep);
+	TypeId rt0 = recv_type_peek(keep[0]);
+	argbuf.n = 0; for (u32 i = 0; i < cn0; i++) vpush(argbuf, keep[i]);
+	call_args = argbuf.v; call_nargs = cn0;
+	free(keep);
+	u32 f = lookup_fn_for_dot(name, rt0);
+	return f != NONE ? (int)f : d;
+}
+static int prelude_by_arg(StrId name, int d) {
+	u32 pre[] = {prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod};
+	u32 dm = toks.v[decls.v[d].tok].mod;
+	for (u32 i = 0; i < 5; i++) {
+		if (pre[i] >= mods.n || pre[i] == dm) continue;
+		int e = module_lookup(pre[i], name);
+		if (e >= 0 && e != d && decls.v[e].kind == D_FN && (decls.v[e].flags & DF_PUB) && !(decls.v[e].flags & DF_BUILTIN)) return prelude_by_arg_slow(name, d);
+	}
+	return d;
+}
+
 static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 	*is_dot = NK(call) == N_DOTCALL;
 	u32 d = NONE;
@@ -6110,7 +6131,7 @@ static void check_for(u32 n) {
 			if (nv != types.v[bt].count) error_at(NT(n), "the block of %s takes %u variables", str_of(decls.v[d].name), types.v[bt].count);
 			int own_block = 0;
 			for (u32 k = 0; k < types.v[bt].count; k++) if (tfields.v[types.v[bt].fields + k].offset && type_is_own(tfields.v[types.v[bt].fields + k].type)) own_block = 1;
-			int breakable = (s->block_in_loop >> (s->np - 1)) & 1;
+			int breakable = (sig_block_loops(decls.v[d].aux) >> (s->np - 1)) & 1;
 			u32 drec = extra.n;
 			vpush(extra, (u32)FK_INLINE); vpush(extra, nv);
 			for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
@@ -6317,6 +6338,21 @@ static void ensure_body(u32 d) {
 	sema_tables_grow();
 }
 
+/* bit i: #block parameter i is called inside a loop of the body, so a break in its block leaves that loop.
+   Found at the first call, which parses a lazy std body then */
+static u32 sig_block_loops(u32 sig_id) {
+	if (!(sigs.v[sig_id].block_in_loop & BIL_PENDING)) return sigs.v[sig_id].block_in_loop;
+	u32 d = sigs.v[sig_id].decl;
+	ensure_body(d);
+	Sig *s = &sigs.v[sig_id];
+	u32 body = extra.v[NA(decls.v[d].node) + 3], bits = 0;
+	if (body != NONE)
+		for (u32 i = 0; i < s->np && i < 31; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
+			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) bits |= 1u << i;
+	sigs.v[sig_id].block_in_loop = bits;
+	return bits;
+}
+
 static void check_fn(u32 d) {
 	ensure_body(d);
 	if (extra.v[NA(decls.v[d].node) + 3] == NONE) return;   /* no body: a #builtin fn cut short, after its parse error */
@@ -6344,7 +6380,7 @@ static void check_fn(u32 d) {
 	u32 body = extra.v[NA(decls.v[d].node) + 3];
 	check_block(body);
 	fsig = &sigs.v[fsig_id];
-	if (reach && fret != T_NOTHING_ID && types.v[fret].kind != TY_BAD) {
+	if (reach && fret != T_NOTHING_ID && types.v[fret].kind != TY_BAD && !(types.v[fret].kind == TY_RESULT && types.v[fret].a == T_NOTHING_ID)) {   /* Nothing or E: the end is ok() */
 		if (fret == T_NEVER_ID) error_at(NT(body), "%s returns Never but its end is reachable", str_of(decls.v[d].name));
 		else {
 			u32 last = NB(body) ? extra.v[NA(body) + NB(body) - 1] : NONE;
@@ -6755,10 +6791,7 @@ void check_program(void) {
 	}
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_STATIC) { reset_fn_state(); static_type(d); }
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE) && !(decls.v[d].flags & DF_GENERIC)) {
-		Sig *s = &sigs.v[decls.v[d].aux];
-		u32 body = extra.v[NA(decls.v[d].node) + 3];
-		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
-			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
+		sigs.v[decls.v[d].aux].block_in_loop = BIL_PENDING;
 	}
 	#define LAZY_STD(d_) (lazy && mods.v[decls.v[d_].mod].is_std)
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN)) && !LAZY_STD(d)) {
@@ -6804,9 +6837,11 @@ void check_program(void) {
 	}
 	#undef LAZY_STD
 	error_hook = NULL;
-	/* inline functions may not reach themselves */
-	for (u32 d = 0; d < nd; d++) {
-		if (decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_INLINE)) continue;
+	/* inline functions may not reach themselves; one that calls no inline function is in no cycle */
+	u8 *calls_inline = xcalloc(nd + 1);
+	for (u32 e = 0; e + 2 < inline_edges.n; e += 3) if (inline_edges.v[e] < nd) calls_inline[inline_edges.v[e]] = 1;
+	for (u32 d = 0; d < nd && inline_edges.n; d++) {
+		if (!calls_inline[d] || decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_INLINE)) continue;
 		u8 *seen = xcalloc(nd);
 		VecU32 stack = {0};
 		vpush(stack, d);
@@ -6823,6 +6858,7 @@ void check_program(void) {
 		if (cyc) error_at(at_tok, "inline function %s calls itself", str_of(decls.v[d].name));
 		free(seen); free(stack.v);
 	}
+	free(calls_inline);
 	if (getenv("POMAR_DECL_MAP")) print_decl_map();
 	if (test_build || !check_need_main) return;   /* the test entry replaces main; the library checks any file */
 	if (main_decl == NONE) error_at(NONE, "the main module has no fn main()");

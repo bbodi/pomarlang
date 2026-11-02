@@ -41,20 +41,23 @@ static u32 hash_bytes(const char *s, u32 n) {
 const char *str_of(StrId id) { return sptr_chunks[id / SCHUNK][id % SCHUNK]; }
 u32 str_len(StrId id) { return slen_chunks[id / SCHUNK][id % SCHUNK]; }
 static void stab_grow(void) {
-	u32 ncap = stab_cap ? stab_cap * 2 : 4096;
+	u32 ncap = stab_cap ? stab_cap * 2 : 8192;
 	u32 *nt = xrealloc(NULL, ncap * sizeof *nt), *nh = xrealloc(NULL, ncap * sizeof *nh);
 	memset(nt, 0xff, ncap * sizeof *nt);
-	for (u32 i = 0; i < nstr; i++) {
-		u32 fh = hash_bytes(str_of(i), str_len(i)), h = fh & (ncap - 1);
+	for (u32 j = 0; j < stab_cap; j++) {   /* the full hashes are kept: no string is hashed again */
+		if (stab[j] == NONE) continue;
+		u32 fh = shash[j], h = fh & (ncap - 1);
 		while (nt[h] != NONE) h = (h + 1) & (ncap - 1);
-		nt[h] = i; nh[h] = fh;
+		nt[h] = stab[j]; nh[h] = fh;
 	}
 	free(stab); free(shash); stab = nt; shash = nh; stab_cap = ncap;
 }
-StrId intern(const char *s, u32 len) {
+StrId intern(const char *s, u32 len) { return intern_hashed(s, len, hash_bytes(s, len)); }
+/* fh is hash_bytes(s, len), found by a caller that read the bytes already (the lexer) */
+StrId intern_hashed(const char *s, u32 len, u32 fh) {
 	if (intern_threads) pthread_mutex_lock(&intern_lock);
 	if ((nstr + 1) * 2 >= stab_cap) stab_grow();
-	u32 fh = hash_bytes(s, len), h = fh & (stab_cap - 1);
+	u32 h = fh & (stab_cap - 1);
 	while (stab[h] != NONE) {
 		if (shash[h] == fh) {
 			u32 id = stab[h];

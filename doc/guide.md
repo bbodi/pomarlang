@@ -198,7 +198,7 @@ error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
 fn open(p: Str) -> own File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
-fn check(x: int) -> Nothing or IoError { ... return ok() }                   // ok() and err(e) spell it out
+fn check(x: int) -> Nothing or IoError { ... }   // reaching the end is ok(); ok() and err(e) spell it out
 
 fn main() -> Nothing or IoError { ... }        // main may too: an err prints error: and the value on stderr, exit 1
 let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
@@ -310,7 +310,7 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
+| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
 |---|---|
 | Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
 | Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
@@ -632,7 +632,6 @@ walks each module with its idioms, the part the signatures cannot show.
 | `std/bin` | numbers in bytes, le and be, varints; no allocation |
 | `std/time` | the monotonic clock as `Instant` and `Duration`, the wall clock, `Date` arithmetic |
 | `std/rand`, `std/math` | seeded xoshiro with no global state; constants and functions |
-| `std/slices`, `std/maps` | generic helpers: `index contains reverse sort_by search`, `keys values` |
 | `std/os`, `std/path` | args, files, folders, env, exit, also under wasm; Go's `path` on text |
 | `std/process` | run programs with no shell; pipes are `os::File` values; native only |
 | `std/net`, `std/tls`, `std/http` | TCP after Go's `net.Conn`; TLS 1.2 with BearSSL, always verifying; HTTP/1.1 client and server |

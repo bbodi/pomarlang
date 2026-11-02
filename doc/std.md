@@ -351,9 +351,9 @@ tui::Colors.Ansi256)` overrides it (`Mono`, `Ansi16`, `Ansi256`, `Rgb`). Cells h
 one code point (combining marks are dropped) and
 widths come from a table of wide ranges, so a cluster of several code points can be off.
 
-## std/rand, std/math, std/slices, std/maps
+## std/rand, std/math, and the Array and Map helpers
 
-`std/rand`, `std/math`, `std/slices`, `std/maps`: imported on demand, never in the prelude.
+`std/rand` and `std/math` are imported on demand. The Array and Map helpers are in the prelude, called on the value.
 
 ```
 let mut r = rand::make(42)          // seeded xoshiro256**, no global state; same seed, same numbers everywhere
@@ -363,12 +363,12 @@ rand::shuffle(&mut r, &mut xs)  rand::pick(&mut r, xs)  rand::next_u64(&mut r)
 math::PI TAU EULER SQRT2 LN2 LN10 INF NEG_INF NAN MAX_INT MIN_INT MAX_I32 MIN_I32 MAX_U32 MAX_U64 MAX_F64 EPSILON_F64 ...
 math::is_nan is_inf is_finite trunc sign lerp inv_lerp remap log10 cbrt deg_to_rad rad_to_deg approx_eq(a, b, eps)
 math::wrap wrap_angle smoothstep gcd lcm ipow(overflow panics) is_pow2 next_pow2 div_floor mod_floor div_euclid mod_euclid
-slices::index contains reverse equal fill extend(dst, src) compact min_of max_of binary_search is_sorted sum   // use == and <
-                                         // read: *[T] (pass a); reverse fill stable_sort: *mut [T] (&mut a); extend compact: *mut Array(T)
-slices::index_where(a, { x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
-slices::search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
-slices::stable_sort(&mut a, { x, y => x.k < y.k })   // merge sort; the prelude's sort is not stable
-maps::keys(&m)  maps::values(&m)    // new Arrays, in the map's (unsorted) order
+xs.index(x)  contains  reverse  equal  fill  extend(src)  compact  min_of  max_of  binary_search  is_sorted  sum   // use == and <
+                                         // read: *[T]; reverse fill stable_sort: *mut [T]; extend compact: *mut Array(T)
+xs.index_where({ x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
+search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
+stable_sort(&mut a, { x, y => x.k < y.k })   // merge sort; sort and sort_by are not stable
+m.keys()  m.values()    // new Arrays, in the map's (unsorted) order
 ```
 
 Generic functions are checked per element type: the `==` and `<` ones work for numbers, not for `Str` or

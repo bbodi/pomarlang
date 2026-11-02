@@ -1,0 +1,22 @@
+// a Nothing or E function may end without a return: the end is ok()
+error Bad { why: Str }
+
+fn check(n: int) -> Nothing or Bad {
+    if n < 0 then return Bad(why = "negative")
+}
+
+fn twice(n: int, body: #block(i: int)) -> Nothing or Bad {
+    if n > 9 then return Bad(why = "too many")
+    for i in 0..n { body(i) }
+}
+
+fn main() -> Nothing or Bad {
+    check(1) orelse e { return e }
+    if let _ = check(-1) {
+        println("no")
+    } else e {
+        println("err ", e.why)
+    }
+    twice(2, { i => println(i) }) orelse e { return e }
+    println("done")
+}

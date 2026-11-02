@@ -47,3 +47,20 @@ pub #builtin fn cap[K, V](m: *Map(K, V)) -> int
 // Removes every entry. Plain values only.
 // cost: O(slots)
 pub #builtin fn clear[K, V](m: *mut Map(K, V))
+
+// keys and values come in the map's own order, which is not sorted: sort the result when the order matters.
+// The keys as a new Array, in iteration order.
+// cost: O(slots), one Array of len(m) elements in the current arena
+pub fn keys[K, V](m: *Map(K, V)) -> Array(K) {
+    let mut out = Array(K).with_cap(m.len())
+    for k, v in m { push(&mut out, k) }
+    return out
+}
+
+// The values as a new Array, in iteration order (the order keys gives).
+// cost: O(slots), one Array of len(m) elements in the current arena
+pub fn values[K, V](m: *Map(K, V)) -> Array(V) {
+    let mut out = Array(V).with_cap(m.len())
+    for k, v in m { push(&mut out, v) }
+    return out
+}

@@ -119,6 +119,7 @@ typedef struct {
 typedef VEC(Decl) VecDecl;
 extern VecDecl decls;
 
+#define BIL_PENDING 0x80000000u   /* Sig.block_in_loop not yet found from the body */
 typedef struct { StrId name; TypeId type; u8 own; u32 def; u32 tok; u32 decl; } SigParam;
 typedef struct {
 	u32 pstart, np;
@@ -127,7 +128,7 @@ typedef struct {
 	u32 local_first, local_end;   /* decl range of params and locals, for inline expansion */
 	u8 is_inline, is_extern, is_unsafe;
 	StrId link;
-	u32 block_in_loop;            /* bit i: #block param i is called inside a loop of the body */
+	u32 block_in_loop;            /* bit i: #block param i is called inside a loop of the body; BIL_PENDING: not yet looked */
 } Sig;
 typedef VEC(SigParam) VecSigParam;
 typedef VEC(Sig) VecSig;

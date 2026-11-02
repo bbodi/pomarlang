@@ -46,6 +46,16 @@ static int continues(int k) {
 }
 
 static int is_ident(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+#define I1(c) [c] = 1
+static const u8 ident_byte[256] = {   /* 1: is_ident, as a table for the lexer's name loop; 2: a byte skip_raw_body stops at */
+	I1('_'), I1('0'), I1('1'), I1('2'), I1('3'), I1('4'), I1('5'), I1('6'), I1('7'), I1('8'), I1('9'),
+	I1('a'), I1('b'), I1('c'), I1('d'), I1('e'), I1('f'), I1('g'), I1('h'), I1('i'), I1('j'), I1('k'), I1('l'), I1('m'),
+	I1('n'), I1('o'), I1('p'), I1('q'), I1('r'), I1('s'), I1('t'), I1('u'), I1('v'), I1('w'), I1('x'), I1('y'), I1('z'),
+	I1('A'), I1('B'), I1('C'), I1('D'), I1('E'), I1('F'), I1('G'), I1('H'), I1('I'), I1('J'), I1('K'), I1('L'), I1('M'),
+	I1('N'), I1('O'), I1('P'), I1('Q'), I1('R'), I1('S'), I1('T'), I1('U'), I1('V'), I1('W'), I1('X'), I1('Y'), I1('Z'),
+	['/'] = 2, ['"'] = 2, ['{'] = 2, ['}'] = 2,   /* what skip_raw_body stops at */
+};
+#undef I1
 
 static int hex_val(char h) { return h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1; }
 
@@ -114,6 +124,19 @@ static u32 skip_raw_body(const char *s, u32 i, u32 n) {
 	int depth = 0, istr[64], is = 0;   /* istr: the brace depth at each open ${, inside a string */
 	while (i < n) {
 		char c = s[i];
+		u8 k = ident_byte[(u8)c];   /* 0: nothing to see, 1: a name or number, read whole, 2: / " { } */
+		if (!k) { i++; continue; }
+		if (k == 1) {
+			if (c == 'c' && i + 1 < n && s[i + 1] == '\'') {
+				i += 2;
+				while (i < n && s[i] != '\'' && s[i] != '\n') i += s[i] == '\\' ? 2 : 1;
+				i++; continue;
+			}
+			if (c == 'u' && i + 3 < n && s[i + 1] == 's' && s[i + 2] == 'e' && s[i + 3] == ' ') return 0;
+			i++;
+			while (i < n && ident_byte[(u8)s[i]] == 1) i++;
+			continue;
+		}
 		if (c == '/' && i + 1 < n && s[i + 1] == '/') { const char *e = memchr(s + i, '\n', n - i); if (!e) return 0; i = (u32)(e - s); continue; }
 		if (c == '"' && i + 2 < n && s[i + 1] == '"' && s[i + 2] == '"') {
 			i += 3;
@@ -132,12 +155,6 @@ static u32 skip_raw_body(const char *s, u32 i, u32 n) {
 			if (i >= n || s[i] != '"') return 0;
 			i++; continue;
 		}
-		if (c == 'c' && i + 1 < n && s[i + 1] == '\'' && (i == 0 || !is_ident(s[i - 1]))) {
-			i += 2;
-			while (i < n && s[i] != '\'' && s[i] != '\n') i += s[i] == '\\' ? 2 : 1;
-			i++; continue;
-		}
-		if (c == 'u' && i + 3 < n && s[i + 1] == 's' && s[i + 2] == 'e' && s[i + 3] == ' ' && (i == 0 || !is_ident(s[i - 1]))) return 0;
 	code:
 		if (s[i] == '{') depth++;
 		else if (s[i] == '}') {
@@ -208,8 +225,9 @@ static int lex_span(u32 mi, u32 from, u32 to, int whole) {
 				EMIT(T_CHAR, start, nums.n - 1);
 				continue;
 			}
-			while (i < n && is_ident(s[i])) i++;
-			StrId id = intern(s + start, i - start);
+			u32 fh = 2166136261u;   /* FNV-1a as intern hashes, while reading */
+			while (i < n && ident_byte[(u8)s[i]] == 1) { fh = (fh ^ (u8)s[i]) * 16777619u; i++; }
+			StrId id = intern_hashed(s + start, i - start, fh);
 			/* A capital start names a type, unless there is no lowercase letter and at
 			   least two capital letters: that is a constant. Digits and underscores do
 			   not count, so T, F1, A4 and V2 are types and MAX, KEY_F1 are constants. */
@@ -320,7 +338,7 @@ static int lex_span(u32 mi, u32 from, u32 to, int whole) {
 			i++;
 			while (i < n && is_ident(s[i])) i++;
 			EMIT(T_DIRECTIVE, start, intern(s + start, i - start));
-			if (fn_pending && i - start == 6 && !memcmp(s + start, "#block", 6)) fn_pending = 0;   /* a #block parameter keeps the body: the call needs it */
+			
 			continue;
 		}
 		if (c == '/' && i + 1 < n && s[i + 1] == '*') {

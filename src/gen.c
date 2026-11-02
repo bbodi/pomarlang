@@ -1443,7 +1443,10 @@ static GV gen_inline(u32 call, u32 for_node) {
 	gen_block(body);
 	inline_depth--;
 	Frame fr = frames.v[cur_frame];
-	if (!terminated()) tyg_jump(P, fr.exit);
+	if (!terminated()) {
+		if (fr.has_result && types.v[rt].kind == TY_RESULT && types.v[rt].a == T_NOTHING_ID) tyg_zero(P, fr.result, tsize(rt));   /* ok() */
+		tyg_jump(P, fr.exit);
+	}
 	tyg_block_set(P, fr.exit);
 	cur_frame = old; frames.n--;
 	memcpy(dstore + lo, saved, (hi - lo) * sizeof(Store));
@@ -3149,7 +3152,12 @@ static void gen_fn(u32 d) {
 	gen_block(body);
 	if (!terminated()) {
 		if (s->ret == T_NOTHING_ID) { trace_pop(); tyg_ret(P, 0); }
-		else tyg_unreachable(P);
+		else if (types.v[s->ret].kind == TY_RESULT && types.v[s->ret].a == T_NOTHING_ID) {   /* the end of Nothing or E is ok() */
+			tyg_addr r = temp(s->ret); tyg_zero(P, r, tsize(s->ret));
+			trace_pop();
+			if (is_scalar(s->ret)) tyg_ret(P, tyg_load(P, sc(s->ret), r, 0));
+			else tyg_ret_mem(P, r);
+		} else tyg_unreachable(P);
 	}
 	trace_in_fn = 0;
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }

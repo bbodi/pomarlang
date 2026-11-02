@@ -33,6 +33,7 @@ char *xfmt(const char *f, ...);
 /* ---- strings ---- */
 typedef u32 StrId;
 StrId intern(const char *s, u32 len);
+StrId intern_hashed(const char *s, u32 len, u32 hash);   /* hash: FNV-1a 32 of the bytes */
 StrId intern_c(const char *s);
 const char *str_of(StrId id);
 u32 str_len(StrId id);

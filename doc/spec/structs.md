@@ -88,7 +88,7 @@ folded constant) is data in the program, read-only unless `#unsafe let mut`: it
 costs nothing at startup and little to compile, so a generated table belongs
 in one. Any other initializer runs before `main`.
 
-`slices::equal(a, b)` compares two of plain elements.
+`a.equal(b)` compares two arrays of plain elements.
 
 ## 5. Errors
 
