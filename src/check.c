@@ -3674,8 +3674,9 @@ static COLD int dot_call_on_wrapped(u32 n, StrId name, TypeId rt) {
 		d = lookup_fn_for_dot(name, type_ptr(inner, 0));
 		if (d == NONE) return 0;
 	}
-	Sig *sg = &sigs.v[decls.v[d].aux];
-	TypeId p0 = sg->np ? sparams.v[sg->pstart].type : NONE;
+	/* a #builtin has no Sig */
+	u32 sid = decls.v[d].aux;
+	TypeId p0 = sid != NONE && sigs.v[sid].np ? sparams.v[sigs.v[sid].pstart].type : NONE;
 	error_at(NT(n), "%s takes %s, but %s is %s: unwrap it first, (x orelse ...).%s()", str_of(name), p0 != NONE ? type_str(p0) : type_str(inner),
 		arg_text(call_args[0]), type_str(t), str_of(name));
 	check_args_loose(1, 0);

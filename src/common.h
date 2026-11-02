@@ -35,8 +35,13 @@ typedef u32 StrId;
 StrId intern(const char *s, u32 len);
 StrId intern_hashed(const char *s, u32 len, u32 hash);   /* hash: FNV-1a 32 of the bytes */
 StrId intern_c(const char *s);
-const char *str_of(StrId id);
-u32 str_len(StrId id);
+/* the interned names, in chunks of SCHUNK: inline, as str_of is called everywhere */
+#define SCHUNK 4096
+#define SCHUNKS 8192
+extern const char **sptr_chunks[SCHUNKS];
+extern u32 *slen_chunks[SCHUNKS];
+static inline const char *str_of(StrId id) { return sptr_chunks[id / SCHUNK][id % SCHUNK]; }
+static inline u32 str_len(StrId id) { return slen_chunks[id / SCHUNK][id % SCHUNK]; }
 
 /* ---- tokens ---- */
 enum {

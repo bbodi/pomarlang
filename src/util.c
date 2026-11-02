@@ -23,10 +23,8 @@ char *xfmt(const char *f, ...) {
    id -> pointer table is chunked so it never moves either: str_of needs no lock while
    code generator threads intern under the mutex ---- */
 #include <pthread.h>
-#define SCHUNK 4096
-#define SCHUNKS 8192
-static const char **sptr_chunks[SCHUNKS];
-static u32 *slen_chunks[SCHUNKS];
+const char **sptr_chunks[SCHUNKS];
+u32 *slen_chunks[SCHUNKS];
 static u32 nstr;
 static char *blk; static size_t blk_left;
 static u32 *stab, *shash; static u32 stab_cap;   /* open addressing: the id, and its full hash to skip the compare */
@@ -38,8 +36,6 @@ static u32 hash_bytes(const char *s, u32 n) {
 	for (u32 i = 0; i < n; i++) { h ^= (u8)s[i]; h *= 16777619u; }
 	return h;
 }
-const char *str_of(StrId id) { return sptr_chunks[id / SCHUNK][id % SCHUNK]; }
-u32 str_len(StrId id) { return slen_chunks[id / SCHUNK][id % SCHUNK]; }
 static void stab_grow(void) {
 	u32 ncap = stab_cap ? stab_cap * 2 : 8192;
 	u32 *nt = xrealloc(NULL, ncap * sizeof *nt), *nh = xrealloc(NULL, ncap * sizeof *nh);
