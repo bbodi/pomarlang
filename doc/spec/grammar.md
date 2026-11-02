@@ -137,7 +137,9 @@ starts with `if` is the statement form.
 
 The tiers every language agrees on have precedence; left to right within a tier. The bit
 operators and `orelse` have none: a chain of them holds one operator, and mixing it with
-any other needs parentheses. Two comparisons in a row (`a < b < c`) are an error.
+any other needs parentheses. Two comparisons in a row (`a < b < c`) are an error, and so is
+`not` followed by a comparison or arithmetic operator (`not a == b`): write `not (a == b)` or `(not a) == b`;
+`not a and b` is fine, it reads the same everywhere.
 
 ```
 expr        = or_expr | unary { bitop unary } | unary { "orelse" orelse_rhs }
@@ -204,6 +206,7 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
 |--------------------------------------------------|
 | `mixed operators need parentheses`               |
 | `comparison chains are not allowed, use parentheses` |
+| `not needs parentheses: write not (a == b) or (not a) == b` |
 | `there is no ?: write orelse e { return e }`     |
 | `there is no as: write f64(x)`                   |
 | `there is no &&: write and` (also `||`, `!`)     |

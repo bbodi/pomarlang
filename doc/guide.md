@@ -74,7 +74,8 @@ what to write instead.
 - The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..`, then comparisons, then
   `and`, then `or`; left to right within a tier. `a + b * c`, `x % 2 == 0` and `a < b and b < c` read as in
   C. The bit operators `& | ^ << >>` and `orelse` mix with no other operator without parentheses
-  (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error.
+  (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error. `not` takes
+  one operand: `not done`, `not (a == b)`, `not a and b`; `not a == b` is an error, since C and Python read it differently.
 - `and or not` for booleans. `& | ^ << >> ~` for bits. Enum-like unions (no payloads), `Str`
   and pool handles compare with `==`. On a struct or union an operator calls the type's function:
   `a + b` is `op_add(a, b)`, `-a` is `op_neg(a)`, `a == b` is `op_eq(a, b)`, `a < b` compares

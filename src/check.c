@@ -4421,6 +4421,7 @@ static void acc_finish(Acc *a) {
 	else reach = 0;
 }
 
+static int unify_compare;   /* the unifier serves a comparison: its message says so */
 static TypeId unify_branches(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
 	if (ta == tb) return ta;
 	if (types.v[ta].kind == TY_NEVER) return tb;
@@ -4435,7 +4436,8 @@ static TypeId unify_branches(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
 	}
 	if (convertible(tb, ta)) { coerce(b, tb, ta, tok); return ta; }
 	if (convertible(ta, tb)) { coerce(a, ta, tb, tok); return tb; }
-	error_at(tok, "the branches have different types, %s and %s", type_str(ta), type_str(tb));
+	if (unify_compare) error_at(tok, "cannot compare %s with %s", type_str(ta), type_str(tb));
+	else error_at(tok, "the branches have different types, %s and %s", type_str(ta), type_str(tb));
 	return T_BAD_ID;
 }
 
@@ -4963,7 +4965,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 		}
 		TypeId t;
 		if (type_is_num(ta) && type_is_num(tb)) t = arith_unify(a, ta, b, tb, NT(n));
-		else t = unify_branches(a, ta, b, tb, NT(n));
+		else { unify_compare = 1; t = unify_branches(a, ta, b, tb, NT(n)); unify_compare = 0; }
 		Type *ty = &types.v[t];
 		int eq = op == T_EQEQ || op == T_NE;
 		if (ty->kind == TY_BAD) {}

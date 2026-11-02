@@ -681,12 +681,24 @@ static COLD u32 repair_as_num(u32 lhs) {
 }
 
 /* minp: the lowest tier this level takes; mixed: an error was reported in this expression already */
+/* not a == b: reported with both readings; from is the not, op the first operator after its operand */
+static COLD void not_needs_parens(u32 from, u32 op) {
+	Module *m = &mods.v[toks.v[from].mod];
+	u32 a = toks.v[from + 1].off, b = toks.v[op].off, c = toks.v[P - 1].off + tok_len(P - 1);
+	while (b > a && (m->src[b - 1] == ' ' || m->src[b - 1] == '\t')) b--;
+	error_at(from, "not needs parentheses: write not (%.*s) or (not %.*s) %.*s", (int)(c - a), m->src + a, (int)(b - a), m->src + a,
+		(int)(c - toks.v[op].off), m->src + toks.v[op].off);
+}
+
 static u32 parse_bin(int minp, int *mixed) {
+	u32 not_at = at(T_NOT) ? P : NONE, not_op = NONE;   /* an operand that is a not, and the operator after it */
 	u32 lhs = parse_unary();
 	int chain = -1;    /* the untiered operator of this chain */
 	int tiered = 0;    /* a tiered operator was applied at this level */
 	int last_cmp = 0;  /* the operator applied last here was a comparison */
 	for (;;) {
+		/* not a == b reads two ways; not a and b reads one way everywhere, so and/or are fine */
+		if (not_at != NONE && not_op == NONE && (at(T_ORELSE) || (binop_kind(cur()) && !at(T_AND) && !at(T_OR)))) not_op = P;
 		if (at(T_QUESTION)) { lhs = repair_question(lhs); continue; }
 		if (at(T_AS) && is_numeric_kw(K(P + 1))) { lhs = repair_as_num(lhs); continue; }
 		int k = cur();
@@ -716,6 +728,7 @@ static u32 parse_bin(int minp, int *mixed) {
 		u32 rhs = parse_unary();
 		lhs = mkf(N_BIN, t, lhs, rhs, 0, k);
 	}
+	if (not_op != NONE) not_needs_parens(not_at, not_op);
 	return lhs;
 }
 
