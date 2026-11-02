@@ -5,8 +5,7 @@
 //
 // A result that is a part of the input is a slice sharing its bytes: no allocation. A result that is
 // new text (or an Array of slices) is allocated in the current arena. Each doc says which. The prelude
-// already has starts_with, ends_with, find, trim (all ASCII whitespace), parse_int, parse_float, eq,
-// slice and split_byte (a loop over the pieces between one byte).
+// has only Str's representation: len, slice, eq, as_bytes and chars.
 
 // The two sides of a separator, both slices of the input.
 pub struct Cut { pub before: Str, pub after: Str }
@@ -44,6 +43,18 @@ fn upper_byte(c: u8) -> u8 {
 }
 
 // ---- searching ----
+
+// Whether s begins with prefix.
+// cost: O(len of prefix)
+pub #builtin fn starts_with(s: Str, prefix: Str) -> bool
+
+// Whether s ends with suffix.
+// cost: O(len of suffix)
+pub #builtin fn ends_with(s: Str, suffix: Str) -> bool
+
+// The index of the first occurrence of needle in s, or none.
+// cost: O(n * m)
+pub #builtin fn find(s: Str, needle: Str) -> ?int
 
 // Whether sub is in s.
 // The empty sub is in every s.
@@ -147,16 +158,18 @@ pub fn trim_chars(s: Str, cutset: Str) -> Str {
 
 // s without leading and trailing ASCII whitespace: Go's name for the prelude's trim.
 // cost: O(n), no allocation
-pub fn trim_space(s: Str) -> Str { return trim(s) }
+// s without leading and trailing ASCII whitespace (space, \t \n \v \f \r), sharing s's bytes.
+// cost: O(n), no allocation
+pub #builtin fn trim(s: Str) -> Str
 
-// s without leading ASCII whitespace (is_space): the left half of the prelude's trim.
+// s without leading ASCII whitespace (is_space): the left half of trim.
 pub fn trim_space_left(s: Str) -> Str {
     let mut i = 0
     while (i < s.len()) and is_space(s.as_bytes()[i]) { set i += 1 }
     return s.slice(i, s.len())
 }
 
-// s without trailing ASCII whitespace (is_space): the right half of the prelude's trim.
+// s without trailing ASCII whitespace (is_space): the right half of trim.
 pub fn trim_space_right(s: Str) -> Str {
     let mut j = s.len()
     while (j > 0) and is_space(s.as_bytes()[j - 1]) { set j -= 1 }
@@ -211,6 +224,11 @@ pub fn split_each(s: Str, sep: Str, body: #block(part: Str)) {
     }
     body(s.slice(from, s.len()))
 }
+
+// The for-loop source that gives the pieces of s between separator bytes, as Str sharing s, both ends included.
+// `for part in strings::split_byte(s, c',') { }`. Only for loops call it; split below gives an Array and
+// split_each takes a Str separator.
+pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))
 
 // The pieces of s between the non-overlapping occurrences of sep, as slices of s.
 // A sep that is not in s gives one piece, s; the empty s gives one empty piece.
@@ -382,6 +400,14 @@ fn base_prefix(s: Str, base: int) -> Cut2 {
 }
 
 struct Cut2 { rest: Str, base: int }
+
+// The integer s spells (an optional + or -, digits), or none when it spells anything else or overflows int.
+// cost: O(n)
+pub #builtin fn parse_int(s: Str) -> ?int
+
+// The number s spells, or none when it does not.
+// cost: O(n)
+pub #builtin fn parse_float(s: Str) -> ?f64
 
 // The unsigned integer s spells in base 2..36 (digits 0-9, a-z, A-Z), or none.
 // none for an empty s, a bad digit, a sign or a value past u64. Base 0 reads a 0x, 0b, 0o or leading-0

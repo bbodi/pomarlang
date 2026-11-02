@@ -2,6 +2,7 @@
 // a fuzzy filter, check boxes and two-line items, the sortable table
 import "std/tui"
 import "std/utf8"
+import "std/strings"
 
 fn screen(t: *own tui::Terminal) {
     println("+------------------------------+")
@@ -78,7 +79,7 @@ fn events(keys: Str) -> Array(Str) {
                 set end += 1
                 // a paste is one event, up to its end
                 if keys.slice(at, end) == "\x1b[200~" {
-                    set end = (at + (keys.slice(at, keys.len()).find("\x1b[201~") orelse (keys.len() - at))) + 6
+                    set end = (at + (strings::find(keys.slice(at, keys.len()), "\x1b[201~") orelse (keys.len() - at))) + 6
                 }
             }
         } else if keys.as_bytes()[at] >= 0xC0 {

@@ -41,10 +41,10 @@ struct Line { lo: int, hi: int, f1: Str, f2: Str }
 // Calls body with each data line of a UCD property file ("lo..hi ; value ; value # comment").
 fn data_lines(text: Str, body: #block(l: Line)) {
     for raw in split_byte(text, 10) {
-        let line = (strings::cut(raw, "#") orelse strings::Cut(before = raw, after = "")).before.trim()
+        let line = strings::trim((strings::cut(raw, "#") orelse strings::Cut(before = raw, after = "")).before)
         if line.len() == 0 then continue
         let f = strings::split(line, ";")
-        let r = f[0].trim()
+        let r = strings::trim(f[0])
         let mut lo = 0
         let mut hi = 0
         if let c = strings::cut(r, "..") {
@@ -54,8 +54,8 @@ fn data_lines(text: Str, body: #block(l: Line)) {
             set lo = hex(r)
             set hi = lo
         }
-        let f1 = if f.len() > 1 then f[1].trim() else ""
-        let f2 = if f.len() > 2 then f[2].trim() else ""
+        let f1 = if f.len() > 1 then strings::trim(f[1]) else ""
+        let f2 = if f.len() > 2 then strings::trim(f[2]) else ""
         body(Line(lo = lo, hi = hi, f1 = f1, f2 = f2))
     }
 }
@@ -110,16 +110,16 @@ fn load(dir: Str) -> Ucd {
         let f = strings::split(line, ";")
         let c = hex(f[0])
         let gc = f[2]
-        if f[1].ends_with(", First>") {
+        if strings::ends_with(f[1], ", First>") {
             set first = c
             continue
         }
-        let lo = if f[1].ends_with(", Last>") then first else c
+        let lo = if strings::ends_with(f[1], ", Last>") then first else c
         for x in lo..(c + 1) {
             set u.cat[x] = gc.as_bytes()[0]
             set u.sub[x] = gc.as_bytes()[1]
         }
-        if f[6].len() > 0 then set u.digit[c] = f[6].parse_int() orelse -1
+        if f[6].len() > 0 then set u.digit[c] = strings::parse_int(f[6]) orelse -1
         if f[12].len() > 0 then set u.upper[c] = hex(f[12])
         if f[13].len() > 0 then set u.lower[c] = hex(f[13])
     }

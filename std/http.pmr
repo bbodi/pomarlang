@@ -367,7 +367,7 @@ fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
         let line = read_line(mut c, mut r) orelse e { return e }
         let mut size_text = line
         if let cut = strings::cut(line, ";") { set size_text = cut.before }   // chunk extensions
-        let n = strings::parse_int_base(trim(size_text), 16) orelse -1
+        let n = strings::parse_int_base(strings::trim(size_text), 16) orelse -1
         if n < 0 then return BadMessage(why = "bad chunk size")
         if n > (BODY_MAX - out.len()) then return BadMessage(why = "body too large")
         if n == 0 then break
@@ -392,7 +392,7 @@ fn read_body(c: *mut own Stream, r: *mut Reader, hs: *[Header], to_end: bool) ->
         return read_rest(mut c, mut r)
     }
     if let cl = header(hs, "content-length") {
-        let n = cl.parse_int() orelse -1
+        let n = strings::parse_int(cl) orelse -1
         if n < 0 then return BadMessage(why = "bad content-length")
         if n > BODY_MAX then return BadMessage(why = "body too large")
         return read_exact(mut c, mut r, n)
@@ -414,7 +414,7 @@ fn parse_head(head: Str) -> Head or BadMessage {
             if (c.before.len() == 0) or strings::contains_byte(c.before, 32) or strings::contains_byte(c.before, 9) {
                 return BadMessage(why = "bad header name")
             }
-            push(&mut hs, Header(name = c.before, value = trim(c.after)))
+            push(&mut hs, Header(name = c.before, value = strings::trim(c.after)))
         } else {
             return BadMessage(why = "header line without a colon")
         }
@@ -466,11 +466,11 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
         }
         let h = parse_head(text) orelse e { return e }
         // HTTP/1.1 200 OK
-        if not h.first.starts_with("HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
+        if not strings::starts_with(h.first, "HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
         let rest = strings::cut(h.first, " ") orelse return BadMessage(why = "bad status line")
         let mut code_text = rest.after
         if let cc = strings::cut(rest.after, " ") { set code_text = cc.before }
-        let status = code_text.parse_int() orelse -1
+        let status = strings::parse_int(code_text) orelse -1
         if (code_text.len() != 3) or (status < 100) then return BadMessage(why = "bad status code")
         // 100 Continue and the other interim answers come before the real one
         if (status >= 100) and (status < 200) and (status != 101) then continue
@@ -549,8 +549,8 @@ fn keeps(r: *Request) -> bool {
 struct Url { secure: bool, host: Str, port: int, authority: Str, target: Str }
 
 fn parse_url(url: Str) -> Url or BadUrl {
-    let secure = url.starts_with("https://")
-    if (not secure) and (not url.starts_with("http://")) then return BadUrl(
+    let secure = strings::starts_with(url, "https://")
+    if (not secure) and (not strings::starts_with(url, "http://")) then return BadUrl(
         url = url,
         why = "not an http:// or https:// URL",
     )
@@ -572,7 +572,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     )
     let mut host = authority
     let mut port_text = ""
-    if authority.starts_with("[") {
+    if strings::starts_with(authority, "[") {
         let close = strings::find_byte(authority, 93) orelse -1   // ]
         if close < 0 then return BadUrl(url = url, why = "no ] after an IPv6 address")
         set host = authority.slice(1, close)
@@ -588,7 +588,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     if host.len() == 0 then return BadUrl(url = url, why = "no host")
     let mut port = if secure then 443 else 80
     if port_text.len() > 0 {
-        set port = port_text.parse_int() orelse -1
+        set port = strings::parse_int(port_text) orelse -1
         if (port < 1) or (port > 65535) then return BadUrl(url = url, why = "bad port")
     }
     return Url(secure = secure, host = host, port = port, authority = authority, target = target)
@@ -648,8 +648,8 @@ fn is_redirect(s: int) -> bool { return (s == 301) or (s == 302) or (s == 303) o
 fn resolve(base: *Url, loc: Str) -> Str {
     if has_scheme(loc) then return loc   // parse_url refuses one that is not http or https
     let scheme = if base.secure then "https:" else "http:"
-    if loc.starts_with("//") then return fmt(scheme, loc)
-    if loc.starts_with("/") then return fmt(scheme, "//", base.authority, loc)
+    if strings::starts_with(loc, "//") then return fmt(scheme, loc)
+    if strings::starts_with(loc, "/") then return fmt(scheme, "//", base.authority, loc)
     // relative to the directory of the base's path
     let mut path = base.target
     if let c = strings::cut(path, "?") { set path = c.before }

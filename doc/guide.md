@@ -298,7 +298,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `(&mut a).grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable) |
 |---|---|
 | Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
-| Strings | `eq starts_with ends_with find trim parse_int parse_float as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()` |
+| Strings | `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; text functions are `std/strings`: `strings::trim find starts_with ends_with parse_int parse_float split cut fields join replace to_upper` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
 | Values | `some none ok err copy forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
@@ -476,7 +476,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in split_byte(s, c',')
+for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name; for c in s.chars() gives code points; for w in strings::split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }

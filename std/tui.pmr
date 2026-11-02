@@ -1126,7 +1126,7 @@ fn mouse(b: *[u8], from: int, fin: int, up: bool) -> Parsed {
 // esc [ 200 ~ text esc [ 201 ~
 fn paste(b: *[u8], from: int, last: bool) -> Parsed {
     let s = Str.from_bytes(b.slice(from, len(b)))
-    if let end = s.find("\x1b[201~") {
+    if let end = strings::find(s, "\x1b[201~") {
         return Parsed(n = from + end + 6, ev = some(Event.Paste(s.slice(0, end))))
     }
     if not last then return Parsed(n = 0, ev = none)
@@ -2024,8 +2024,8 @@ fn cell_of(row: *[Str], c: int) -> Str { return if c < len(row) then row[c] else
 
 // -1, 0 or 1: as numbers when both read as one, else byte by byte
 fn compare_cells(a: Str, b: Str) -> int {
-    if let x = a.trim().parse_float() {
-        if let y = b.trim().parse_float() { return if x < y then -1 else if x > y then 1 else 0 }
+    if let x = strings::parse_float(strings::trim(a)) {
+        if let y = strings::parse_float(strings::trim(b)) { return if x < y then -1 else if x > y then 1 else 0 }
     }
     let n = min(a.len(), b.len())
     for i in 0..n {
@@ -2371,7 +2371,7 @@ fn is_up(f: *Frame) -> bool {
 fn completions(text: Str, offers: Slice(Str), mask: u32) -> Array(Str) {
     let mut out = Array(Str).with_cap(len(offers))
     if (text.len() == 0) or (mask != 0) then return out
-    for o in offers { if o.starts_with(text) and (o.len() > text.len()) then push(&mut out, o) }
+    for o in offers { if strings::starts_with(o, text) and (o.len() > text.len()) then push(&mut out, o) }
     return out
 }
 
@@ -2395,7 +2395,7 @@ fn field_text(f: *mut Frame, r: Rect, s: Str, st: Style, mask: u32) {
     }
 }
 
-fn strings_trim_cr(s: Str) -> Str { return if s.ends_with("\r") then s.slice(0, s.len() - 1) else s }
+fn strings_trim_cr(s: Str) -> Str { return if strings::ends_with(s, "\r") then s.slice(0, s.len() - 1) else s }
 
 // s[from..to] replaced by b, as much of b as fits s's capacity (whole code points): where b's end landed
 fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
@@ -3689,7 +3689,7 @@ pub fn file_refresh(state: *mut FileState) {
     for pass in 0..2 {
         for d in list {
             if d.is_dir != (pass == 0) then continue
-            if (not state.hidden) and d.name.starts_with(".") then continue
+            if (not state.hidden) and strings::starts_with(d.name, ".") then continue
             if (not d.is_dir) and (len(state.ext) > 0) and (path::ext(d.name) != state.ext) then continue
             // a name with a line break would split in two
             if has_newline(d.name) then continue
@@ -3773,7 +3773,7 @@ pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
         return none
     }
     // folders end in "/"
-    if name.ends_with("/") {
+    if strings::ends_with(name, "/") {
         file_go(mut state, path::join(state.dir, name.slice(0, name.len() - 1)))
         again(mut f)
         return none

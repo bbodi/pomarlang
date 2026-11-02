@@ -1,6 +1,7 @@
 // std/os folders: read_dir, exists, is_dir, is_file, rename, remove_dir, remove_all, make_dir_all,
 // append_file, copy_file, cwd and chdir, getenv and setenv, temp_dir
 import "std/os"
+import "std/strings"
 
 fn why(e: os::FsError) -> Str {
     if e as os::FsError.{
@@ -91,7 +92,7 @@ fn main() {
         println("append failed")
         return
     }
-    println("log: ", text(log).trim())
+    println("log: ", strings::trim(text(log)))
     os::append_file(fmt(root, "/nope/x"), "x") orelse e { println("append: ", why(e)) }
 
     // copy_file: a copy, over an existing file, an empty file, a big one, a missing source
@@ -100,7 +101,7 @@ fn main() {
         println("copy failed")
         return
     }
-    println("copy: ", text(cp).trim())
+    println("copy: ", strings::trim(text(cp)))
     os::write_file(cp, "old content that is longer than the new one") orelse e { return }
     os::copy_file(fmt(root, "/f.txt"), cp) orelse e {
         println("copy failed")
@@ -164,7 +165,7 @@ fn main() {
         println("cwd failed")
         return
     }
-    println("cwd ends with z: ", inside.ends_with("z"))
+    println("cwd ends with z: ", strings::ends_with(inside, "z"))
     os::chdir("nope") orelse e { println("chdir: ", why(e)) }
     os::chdir(before) orelse e {
         println("chdir back failed")

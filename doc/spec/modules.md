@@ -22,7 +22,7 @@ from `tools/` name the same file, and it loads once. `vendor/` holds bindings to
 standard library, as Odin's `vendor:` collection.
 The module is referred to by its last path segment, or the `as` name.
 The prelude (`std/str`, `std/array`, `std/map`, `std/string`, `std/core`) is in every program
-and is never imported: `str::find(s, x)` and `array::len(a)` work as written, and an import of one is an error.
+and is never imported: `str::len(s)` and `array::len(a)` work as written, and an import of one is an error.
 Imports are not transitive, and cycles are an error:
 `net/pool imports net/conn imports net/pool`.
 

@@ -33,12 +33,14 @@ against a fake context under node.
 ## std/strings
 
 `std/strings` (`import "std/strings"`, Go's strings): ASCII, byte based, UTF-8 passes through. A part of the input is a
-slice sharing its bytes (no allocation); new text allocates in the current arena. The prelude's `starts_with ends_with find trim` are not repeated.
+slice sharing its bytes (no allocation); new text allocates in the current arena. The prelude has only Str's representation.
 
 ```
 strings::contains(s, sub)  contains_byte(s, b)  find_byte(s, b)  find_last(s, sub)  count(s, sub)
 if let c = strings::cut(s, "=") { c.before; c.after }                 // ?Cut, both slices of s
-trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset) trim_space trim_space_left trim_space_right   // slices; trim_space is the prelude's trim
+trim(s)  trim_prefix trim_suffix trim_left trim_right trim_chars(s, cutset)  trim_space_left  trim_space_right   // slices
+starts_with(s, p)  ends_with(s, p)  find(s, sub) -> ?int  parse_int(s) -> ?int  parse_float(s) -> ?f64
+for part in strings::split_byte(s, c',') { }                          // the pieces between one byte, no Array
 fields(s)  split(s, sep)  lines(s)  -> Array(Str) of slices (an empty sep panics)
 for part in strings::split_each(s, ",") { }                           // no Array
 join(parts, sep)  repeat(s, n)  replace(s, old, new)  replace_n(s, old, new, n)  // new text
@@ -169,7 +171,7 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 ## The prelude and std/os
 
 `std/core`, `std/str`, `std/array`, `std/map` and `std/string` are the prelude (guide: Builtins, Str, Array and Map): in every program, never imported, and
-`str::find(s, x)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
+`str::len(s)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
 `m[k]` on a Map reads a value that must be there and panics otherwise; `set m[k] = v` puts it, new or not; `set m[k] += 1`,
 `&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. A Map of own values is filled with
 `set m[k] = own v` (a new key, else a panic), swapped with `replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`,

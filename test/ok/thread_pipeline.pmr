@@ -2,6 +2,7 @@
 // before the workers start and the result channel has room for all of them, so it also runs under
 // wasm, where spawn runs a thread to its end.
 import "std/thread"
+import "std/strings"
 
 struct Job { id: int, word: Str }
 struct Pool { jobs: thread::Channel(Job), done: thread::Channel(Str) }
@@ -28,8 +29,8 @@ fn main() {
     let mut got = Array(Str).with_len(8)
     for k in 0..8 {
         let s = done.recv() orelse panic("short")
-        let colon = s.find(":") orelse panic("no colon")
-        let i = s.slice(0, colon).parse_int() orelse panic("no id")
+        let colon = strings::find(s, ":") orelse panic("no colon")
+        let i = strings::parse_int(s.slice(0, colon)) orelse panic("no id")
         set got[i] = s.slice(colon + 1, s.len())
     }
     let mut total = 0

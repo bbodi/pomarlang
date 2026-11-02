@@ -3,6 +3,8 @@
 // takes this declaration as THE Str type (a pointer and a length, both private to the compiler), so literals, printing
 // and the functions below all work on it. The #builtin fns are code the compiler supplies; from_bytes, from_cstr,
 // op_eq, decode_at and chars are ordinary code over them. They are called as s.f(...) or Str.f(...).
+// Only the representation is here: the bytes, the length, slicing, equality and the code points. Text functions
+// (trim, find, starts_with, parse_int, split_byte, ...) are std/strings.
 //
 // A Str is UTF-8, so it is neither indexed nor iterated as such: s.as_bytes() is the bytes, a Slice(u8)
 // sharing them, and s.chars() the code points. (The constructors below do not check the bytes yet.)
@@ -54,30 +56,6 @@ pub #builtin fn eq(a: Str, b: Str) -> bool
 
 // a == b and a != b on two Str (or a String, which passes as a Str): the same as eq.
 pub fn op_eq(a: Str, b: Str) -> bool { return a.eq(b) }
-
-// Whether s begins with prefix.
-// cost: O(len of prefix)
-pub #builtin fn starts_with(s: Str, prefix: Str) -> bool
-
-// Whether s ends with suffix.
-// cost: O(len of suffix)
-pub #builtin fn ends_with(s: Str, suffix: Str) -> bool
-
-// The index of the first occurrence of needle in s, or none.
-// cost: O(n * m)
-pub #builtin fn find(s: Str, needle: Str) -> ?int
-
-// s without leading and trailing ASCII whitespace (space, \t \n \v \f \r), sharing s's bytes.
-// cost: O(n), no allocation
-pub #builtin fn trim(s: Str) -> Str
-
-// The integer s spells (an optional + or -, digits), or none when it spells anything else or overflows int.
-// cost: O(n)
-pub #builtin fn parse_int(s: Str) -> ?int
-
-// The number s spells, or none when it does not.
-// cost: O(n)
-pub #builtin fn parse_float(s: Str) -> ?f64
 
 // The bytes of s as a read-only Slice(u8) sharing them: no copy, the same pointer and length.
 // A String passes too. copy(s.as_bytes()) is an Array(u8) of its own, in the current arena.
@@ -137,8 +115,3 @@ pub fn chars_indexed(s: Str, body: #block(at: int, cp: u32)) {
         }
     }
 }
-
-// The for-loop source that gives the pieces of s between separator bytes, as Str sharing s, both ends included.
-// `for part in split_byte(s, c',') { }`. Only for loops call it. std/strings has split (an Array) and
-// split_each (a Str separator); chars above gives the code points.
-pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))

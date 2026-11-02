@@ -11,6 +11,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 int fmt_main(int argc, char **argv);
 int api_main(int argc, char **argv);
@@ -718,8 +721,20 @@ static void usage(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __APPLE__
+	uint32_t size = sizeof exe_dir;
+	if (_NSGetExecutablePath(exe_dir, &size) != 0) {
+		fprintf(stderr, "pomar: executable path exceeds %zu bytes\n", sizeof exe_dir);
+		return 1;
+	}
+	char resolved[PATH_MAX];
+	if (realpath(exe_dir, resolved)) snprintf(exe_dir, sizeof exe_dir, "%s", resolved);
+	char *slash = strrchr(exe_dir, '/');
+	if (slash) *slash = 0; else strcpy(exe_dir, ".");
+#else
 	ssize_t n = readlink("/proc/self/exe", exe_dir, sizeof exe_dir - 1);
 	if (n > 0) { exe_dir[n] = 0; char *s = strrchr(exe_dir, '/'); if (s) *s = 0; } else strcpy(exe_dir, ".");
+#endif
 	const char *env_std = getenv("POMAR_STD");
 	if (env_std) snprintf(std_dir, sizeof std_dir, "%s", env_std);
 	else snprintf(std_dir, sizeof std_dir, "%s/../std", exe_dir);

@@ -441,7 +441,7 @@ fn prepare(s: *mut Server, o: *mut Array(Str), p: Str) -> int {
 // the OS a file is for by its name, x_linux.pmr, x_unix.pmr; "" for every OS
 fn os_of(stem: Str) -> Str {
     for x in ["linux", "macos", "windows", "wasm", "unix"] {
-        if stem.ends_with(fmt("_", x)) then return x
+        if strings::ends_with(stem, fmt("_", x)) then return x
     }
     return ""
 }
@@ -453,7 +453,7 @@ fn os_here(os: Str) -> bool {
 // Sets the build a root file loads in: x_test.pmr a test build, x_windows.pmr one for windows.
 fn configure(p: Str) {
     let stem = strings::trim_suffix(path::stem(p), "_test")
-    pomarc::set_test(path::stem(p).ends_with("_test"))
+    pomarc::set_test(strings::ends_with(path::stem(p), "_test"))
     let os = os_of(stem)
     pomarc::set_os(if (os.len() == 0) or (os == "unix") then build::OS else os)
 }
@@ -467,7 +467,7 @@ fn declares_main(p: Str) -> bool {
     }
     for line in strings::split(text, "\n") {
         let l = strings::trim_prefix(strings::trim_left(line, " \t"), "pub ")
-        if l.starts_with("fn main(") or l.starts_with("fn main (") then return true
+        if strings::starts_with(l, "fn main(") or strings::starts_with(l, "fn main (") then return true
     }
     return false
 }
@@ -480,7 +480,7 @@ fn main_in(d: Str) -> Str {
     let es = os::read_dir(d) orelse { return "" }
     let mut found: Str = ""
     for e in es {
-        if e.is_dir or not e.name.ends_with(".pmr") or e.name.ends_with("_test.pmr") then continue
+        if e.is_dir or not strings::ends_with(e.name, ".pmr") or strings::ends_with(e.name, "_test.pmr") then continue
         if not os_here(os_of(path::stem(e.name))) then continue
         let f = path::join(d, e.name)
         if not declares_main(f) then continue
@@ -505,8 +505,8 @@ struct Root {
 fn project_root(s: *mut Server, p: Str) -> Root {
     let stem = path::stem(p)
     let alone = Root(file = p, dir = "")
-    if p.starts_with(fmt(s.std, "/")) or not os_here(os_of(strings::trim_suffix(stem, "_test"))) then return alone
-    if stem.ends_with("_test") {
+    if strings::starts_with(p, fmt(s.std, "/")) or not os_here(os_of(strings::trim_suffix(stem, "_test"))) then return alone
+    if strings::ends_with(stem, "_test") {
         // the program of the module it tests
         let m = path::join(path::dir(p), fmt(strings::trim_suffix(stem, "_test"), ".pmr"))
         if not os::exists(m) then return alone
@@ -713,7 +713,7 @@ fn hex(b: u8) -> int {
 
 // The path of a file: URI, "" for another scheme.
 fn file_path(uri: Str) -> Str {
-    if not uri.starts_with("file://") then return ""
+    if not strings::starts_with(uri, "file://") then return ""
     let u = uri.slice(7, uri.len())
     let mut p = String.with_cap(u.len())
     let mut i = 0
@@ -853,7 +853,7 @@ fn renamable(s: *Server, h: *Here) -> int {
     if token_text(h.f, pomarc::token_at(h.f, h.off)) != pomarc::decl_name(d) then return -1
     let sp = pomarc::decl_span(d)
     if sp.file < 0 then return -1
-    if pomarc::file_path(sp.file).starts_with(fmt(s.std, "/")) then return -1
+    if strings::starts_with(pomarc::file_path(sp.file), fmt(s.std, "/")) then return -1
     return d
 }
 
@@ -1060,9 +1060,9 @@ fn skip_literal(text: Str, off: int) -> int {
         return i
     }
     if c == c'"' {
-        if text.slice(off, text.len()).starts_with("\"\"\"") {
+        if strings::starts_with(text.slice(off, text.len()), "\"\"\"") {
             let rest = text.slice(off + 3, text.len())
-            let end = rest.find("\"\"\"") orelse { return text.len() }
+            let end = strings::find(rest, "\"\"\"") orelse { return text.len() }
             return off + 3 + end + 3
         }
         let mut i = off + 1
@@ -1182,7 +1182,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
 
 // The parameters of a function's header as written, "fn name[T](a: int, b: Str) -> R": where each is.
 fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(int)) {
-    let at = label.find(fmt(name)) orelse { return }
+    let at = strings::find(label, fmt(name)) orelse { return }
     let mut i = at + name.len()
     if (i < label.len()) and (label.as_bytes()[i] == c'[') {
         let mut depth = 0
@@ -1230,7 +1230,7 @@ fn score(name: Str, q: Str) -> int {
     if q.len() == 0 then return 3
     let n = strings::to_lower(name)
     let lq = strings::to_lower(q)
-    if n.starts_with(lq) then return 3
+    if strings::starts_with(n, lq) then return 3
     if strings::contains(n, lq) then return 2
     let mut j = 0
     for b in n.as_bytes() {
@@ -1252,11 +1252,11 @@ fn workspace_symbols(w: *mut json::Writer, s: *Server, q: Str) {
         let d = (&mut dirs).pop() orelse ""
         let es = os::read_dir(d) orelse { continue }
         for e in es {
-            if e.name.starts_with(".") then continue
+            if strings::starts_with(e.name, ".") then continue
             let full = path::join(d, e.name)
             if e.is_dir {
                 out(&mut dirs, full)
-            } else if e.name.ends_with(".pmr") {
+            } else if strings::ends_with(e.name, ".pmr") {
                 out(&mut files, full)
             }
         }
@@ -1514,15 +1514,15 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
             if (d.file != h.f) or (d.kind != pomarc::ERROR) or ((d.off + d.len) < a) or (d.off > b) then continue
             let mut m = pomarc::diag_msg(i)
             // the suggestion and the fix hint at the end are not part of the shape matched below
-            if let k = find(m, ", did you mean ") { set m = m.slice(0, k) }
-            if let k = find(m, ": declare it let mut") { set m = m.slice(0, k) }
-            if let k = find(m, "; declare it let mut") { set m = m.slice(0, k) }
+            if let k = strings::find(m, ", did you mean ") { set m = m.slice(0, k) }
+            if let k = strings::find(m, ": declare it let mut") { set m = m.slice(0, k) }
+            if let k = strings::find(m, "; declare it let mut") { set m = m.slice(0, k) }
             if m == "mixed operators need parentheses" {
                 paren_fixes(mut w, h, i)
-            } else if m.ends_with(" is not let mut") {
+            } else if strings::ends_with(m, " is not let mut") {
                 let name = strings::trim_prefix(m.slice(0, m.len() - 15), "cannot take &mut of ")
                 mut_fix(mut w, h, i, strings::trim_suffix(name, ": it"))
-            } else if m.ends_with(" is not an imported module") {
+            } else if strings::ends_with(m, " is not an imported module") {
                 import_fix(mut w, s, h, i, m.slice(0, m.len() - 26))
             } else if strings::contains(m, " takes *mut ") {
                 mark_fix(mut w, h, i, m)
@@ -1532,7 +1532,7 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
                     let edits = [Edit(off = d.off, len = 0, text = "own ")]
                     put_action(mut w, h, "Write let own", &edits, true, i)
                 }
-            } else if m.starts_with("unknown name ") or m.starts_with("unknown function ") {
+            } else if strings::starts_with(m, "unknown name ") or strings::starts_with(m, "unknown function ") {
                 let name = strings::trim_prefix(strings::trim_prefix(m, "unknown name "), "unknown function ")
                 name_fixes(mut w, s, h, i, name)
             }
@@ -1570,13 +1570,13 @@ fn import_edit(text: Str, m: Str) -> Edit {
     let mut in_header = true
     let mut i = 0
     while i < text.len() {
-        let nl = text.slice(i, text.len()).find("\n") orelse (text.len() - i)
+        let nl = strings::find(text.slice(i, text.len()), "\n") orelse (text.len() - i)
         let l = text.slice(i, i + nl)
-        if l.starts_with("import ") {
+        if strings::starts_with(l, "import ") {
             if (at < 0) and before(line.as_str(), fmt(l, "\n").as_str()) then set at = i
             set after_last = min(i + nl + 1, text.len())
         }
-        if in_header and l.starts_with("//") {
+        if in_header and strings::starts_with(l, "//") {
             set header_end = min(i + nl + 1, text.len())
         } else {
             set in_header = false
@@ -1740,12 +1740,12 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
     if strings::contains(m, ", write &mut ") and (text.as_bytes()[d.off] == c'&') {
         let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
-    } else if let k = find(m, "write (&mut ") {
-        let close = find(m.slice(k + 12, m.len()), ").") orelse return
+    } else if let k = strings::find(m, "write (&mut ") {
+        let close = strings::find(m.slice(k + 12, m.len()), ").") orelse return
         let edits = [Edit(off = d.off, len = 0, text = "(&mut "), Edit(off = d.off + close, len = 0, text = ")")]
         put_action(mut w, h, "Write (&mut x).f()", &edits, true, di)
-    } else if let k = find(m, "write (mut ") {
-        let close = find(m.slice(k + 11, m.len()), ").") orelse return
+    } else if let k = strings::find(m, "write (mut ") {
+        let close = strings::find(m.slice(k + 11, m.len()), ").") orelse return
         let edits = [Edit(off = d.off, len = 0, text = "(mut "), Edit(off = d.off + close, len = 0, text = ")")]
         put_action(mut w, h, "Pass it on with (mut p).f()", &edits, true, di)
     } else if strings::contains(m, "(&mut ") {
@@ -1835,7 +1835,7 @@ fn std_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str, pre
     let mut files = Array(Str).with_cap(es.len())
     for e in es {
         let stem = path::stem(e.name)
-        if e.is_dir or not e.name.ends_with(".pmr") or stem.ends_with("_test") or (os_of(stem).len() > 0) then continue
+        if e.is_dir or not strings::ends_with(e.name, ".pmr") or strings::ends_with(stem, "_test") or (os_of(stem).len() > 0) then continue
         let mut skip = false
         for x in prelude { if x == stem then set skip = true }
         if not skip then push(&mut files, stem)
@@ -1911,7 +1911,7 @@ fn folding(w: *mut json::Writer, h: *Here) {
         let mut last = -1
         for i in 0..h.lines.starts.len() {
             let a = h.lines.starts[i]
-            if text.slice(a, text.len()).starts_with("import ") {
+            if strings::starts_with(text.slice(a, text.len()), "import ") {
                 if first < 0 then set first = i
                 set last = i
             } else if first >= 0 {
@@ -1937,12 +1937,12 @@ fn put_fold(w: *mut json::Writer, from: int, to: int, kind: Str) {
 fn code_lens(w: *mut json::Writer, h: *Here) {
     let p = pomarc::file_path(h.f)
     json::array(mut w, {
-        if path::stem(p).ends_with("_test") {
+        if strings::ends_with(path::stem(p), "_test") {
             let text = pomarc::file_text(h.f)
             put_lens(mut w, h, 0, p, "", "run the tests")
             for x in pomarc::outline(text) {
                 let name = text.slice(x.off, x.off + x.len)
-                if (x.kind == pomarc::D_FN) and name.starts_with("test_") then put_lens(
+                if (x.kind == pomarc::D_FN) and strings::starts_with(name, "test_") then put_lens(
                     mut w,
                     h,
                     x.off,
@@ -1997,7 +1997,7 @@ fn run_test(s: *Server, o: *mut Array(Str), file: Str, name: Str) {
     if let r = process::output(&c) {
         let all = fmt(Str.from_bytes(r.stdout), Str.from_bytes(r.stderr)).as_str()
         set log = all
-        for l in strings::lines(all) { if l.trim().len() > 0 then set msg = l.trim() }
+        for l in strings::lines(all) { if strings::trim(l).len() > 0 then set msg = strings::trim(l) }
         if r.status.success() then set kind = 3
     } else e {
         set msg = fmt("cannot run ", pomar_exe(s)).as_str()

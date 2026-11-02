@@ -8,6 +8,7 @@
 //
 // Run it from this directory:  pomar run 17_calc.pmr < data/calc.stdin
 import "std/os"
+import "std/strings"
 
 error CalcError { msg: Str }
 
@@ -36,7 +37,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             let start = i
             while (i < line.len()) and is_digit(line.as_bytes()[i]) { set i += 1 }
             let text = line.slice(start, i)
-            let v = parse_float(text) orelse {
+            let v = strings::parse_float(text) orelse {
                 return err(fail(fmt("bad number '", text, "'")))
             }
             push(&mut p.tokens, Token.Num(v))
@@ -49,7 +50,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             push(&mut p.tokens, Token.Name(at = start, n = i - start))
             continue
         }
-        if ("+-*/()=^".find(line.slice(i, i + 1)) orelse -1) < 0 {
+        if (strings::find("+-*/()=^", line.slice(i, i + 1)) orelse -1) < 0 {
             return err(fail(fmt("unexpected character '", line.slice(i, i + 1), "'")))
         }
         push(&mut p.tokens, Token.Op(c))
@@ -190,7 +191,7 @@ fn main() {
     let input = os::read_stdin()
     for line in split_byte(input, c'\n') {
         print("> ")
-        let t = trim(line)
+        let t = strings::trim(line)
         if t.len() == 0 then continue
         if t.eq("quit") then break
         if let v = evaluate(&mut vars, line) {

@@ -9,6 +9,7 @@
 //
 // Run it from this directory:  pomar run 18_json.pmr [file.json]
 import "std/os"
+import "std/strings"
 
 error ParseError { msg: Str, at: int }
 
@@ -124,7 +125,7 @@ fn is_number_byte(c: u8) -> bool {
 fn parse_number(p: *mut Parser) -> f64 or ParseError {
     let start = p.pos
     while (p.pos < p.text.len()) and is_number_byte(p.text.as_bytes()[p.pos]) { set p.pos += 1 }
-    let v = parse_float(p.text.slice(start, p.pos)) orelse {
+    let v = strings::parse_float(p.text.slice(start, p.pos)) orelse {
         return err(fail(p, "bad number"))
     }
     return ok(v)

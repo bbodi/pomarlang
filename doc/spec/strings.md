@@ -82,8 +82,7 @@ s.as_bytes()                  // Slice(u8), no copy: s.as_bytes()[i], for b in s
 for cp in s.chars() { }       // u32 code points; for at, cp in s.chars_indexed() gives the byte offset too
 s.eq(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy
-s.starts_with(t)
-s.find(t)                     // ?int
+strings::starts_with(s, t)    // the text functions are std/strings: find, trim, parse_int, split, ...
 (&mut buf).push_str(s)        // String
 (&mut buf).push(c'x')
 string::concat(a, b)          // a new String in the current arena
@@ -112,9 +111,9 @@ Str.from_bytes(b)                // all of b: an Array(u8), a [N]u8 or a slice o
 `for b in s` yields `u8`. Code points are `std/utf8`'s: `for cp in utf8::chars(s)`
 yields each as a `u32`, decoding as it goes, and `std/unicode` gives them meaning
 (letters, case, grapheme clusters). The language itself never interprets UTF-8.
-`for part in split_byte(s, c',')` yields the pieces between a separator
-byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
-`Array`) and `split_each` (a `Str` separator).
+`for part in strings::split_byte(s, c',')` yields the pieces between a separator
+byte, both ends included, as `Str` into `s`; `strings::split` gives an
+`Array`, and `split_each` takes a `Str` separator.
 
 ## 5. Formatting
 

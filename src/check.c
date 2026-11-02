@@ -29,15 +29,15 @@ const char *bi_names[] = {
 	"", "push", "pop", "len", "cap", "clear", "at", "at_mut", "get", "swap_remove", "slice",
 	"last", "free", "drain", "resize", "insert_at", "remove_at",
 	"put", "has", "remove", "get_ptr",
-	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "write", "parse_int", "parse_float",
-	"trim", "#str_as_bytes",
+	"eq", "#starts_with", "#ends_with", "#find", "push_str", "as_str", "write", "#parse_int", "#parse_float",
+	"#trim", "#str_as_bytes",   /* #name: std/strings declares it, no bare or dot call reaches it */
 	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
 	"some", "none", "ok", "err", "replace", "take", "move_out",
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort", "sort_by",
 	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
-	"each", "each_indexed", "range", "split_byte",
+	"each", "each_indexed", "range", "#split_byte",
 	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
@@ -268,7 +268,7 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 	for (u32 d = 0; d < decls.n; d++) if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == cur_mod) {
 		int f = module_lookup(decls.v[d].aux, name);
 		if (f >= 0 && (decls.v[f].kind == D_FN || decls.v[f].kind == D_EXTERN) && (decls.v[f].flags & DF_PUB)) {
-			if (dot) {
+			if (dot && !(decls.v[f].flags & DF_BUILTIN)) {   /* a #builtin fn has no Sig; std/strings' take a Str */
 				if (decls.v[f].flags & DF_GENERIC) continue;
 				Sig *sig = &sigs.v[decls.v[f].aux];
 				if (!sig->np) continue;
@@ -796,12 +796,12 @@ static void fill_fields(TypeId t, u32 start, u32 count, int priv_default) {
 /* ---- collection ---- */
 
 /* the std files that declare builtins, by name */
-enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_BUILD, SK_OTHER };
+enum { SK_NONE, SK_STR, SK_ARRAY, SK_MAP, SK_STRING, SK_CORE, SK_MEM, SK_POOL, SK_WEB, SK_THREAD, SK_BUILD, SK_STRINGS, SK_OTHER };
 static int std_kind(u32 mi) {
 	if (!mods.v[mi].is_std) return SK_NONE;
-	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread", "build"};
+	static const char *names[] = {"str", "array", "map", "string", "core", "mem", "pool", "web", "thread", "build", "strings"};
 	const char *n = str_of(mods.v[mi].std_name);
-	for (int i = 0; i < 10; i++) if (!strcmp(n, names[i])) return SK_STR + i;
+	for (int i = 0; i < 11; i++) if (!strcmp(n, names[i])) return SK_STR + i;
 	return SK_OTHER;
 }
 
@@ -836,6 +836,11 @@ static int bind_builtin_struct(u32 d, u32 n, int sk) {
 static int builtin_for(int sk, StrId name) {
 	const char *nm = str_of(name);
 	if (sk == SK_MEM) return mem_builtin(name);
+	if (sk == SK_STRINGS) {   /* the text builtins live in std/strings, not in the prelude */
+		static const int text[] = {BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_TRIM, BI_PARSE_INT, BI_PARSE_FLOAT, BI_SPLIT};
+		for (u32 i = 0; i < sizeof text / sizeof *text; i++) if (!strcmp(nm, bi_names[text[i]] + 1)) return text[i];
+		return 0;
+	}
 	if (sk == SK_WEB) return !strcmp(nm, "run") ? BI_WEB_RUN : 0;
 	if (sk == SK_BUILD) { have_build = 1; return !strcmp(nm, "flag") ? BI_BUILD_FLAG : 0; }   /* std/build is loaded */
 	if (sk == SK_THREAD) {
@@ -5962,6 +5967,7 @@ static void check_for(u32 n) {
 			u32 m = qual_module(cur_mod, NA(NA(iter)));
 			if (m != NONE) { int fd = module_lookup(m, NB(NA(iter))); if (fd >= 0 && decls.v[fd].kind == D_FN && (decls.v[fd].flags & DF_BUILTIN)) bdecl = (u32)fd; }
 		}
+		if (is_split && bdecl == NONE) builtin_name = 0;   /* split_byte is std/strings', reached as strings::split_byte */
 		if (bdecl != NONE && decls.v[bdecl].aux2 == BI_POOL_FREE) kind = FK_POOL_FREE;
 		else if (!builtin_name) user = 1;
 		else if (bdecl != NONE) user = 0;
