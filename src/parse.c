@@ -99,7 +99,7 @@ static void parse_fields(u32 *start, u32 *count, int allow_pub) {
 	while (!at(T_RBRACE) && !at(T_EOF)) {
 		int pub = 0;
 		if (at(T_PUB)) {
-			if (!allow_pub) error_at(P, "pub on a field is only for struct declarations, the fields of unions, errors and anonymous structs are always public");
+			if (!allow_pub) error_at(P, "pub on a field is only for struct declarations, the fields of enums, errors and anonymous structs are always public");
 			adv(); pub = 1;
 		}
 		u32 name = expect(T_IDENT, "field name");
@@ -251,7 +251,7 @@ static u32 parse_fn_type(u32 t, int m) {
 static u32 parse_type_one(void) {
 	u32 t = P;
 	if (accept(T_OWN)) {
-		/* own File: the prefix of a type declared own struct, union or error; it sits on the name */
+		/* own File: the prefix of a type declared own struct, enum or error; it sits on the name */
 		u32 in = parse_type_one();
 		if (NK(in) == N_TY_NAME || NK(in) == N_TY_NUM) nodes.v[in].flags |= F_OWN;   /* own int: the checker names it plain */
 		else error_at(t, "own goes before the type name: *own File, ?own File, Array(own File)");
@@ -844,7 +844,7 @@ static u32 parse_block(void) {
 			u32 last = scratch.v[scratch.n - 1];
 			if ((unsigned)(cur() - T_EQ) <= T_SLASHEQ - T_EQ && NK(last) == N_EXPRSTMT) { scratch.v[scratch.n - 1] = repair_set(last); skip_nl(); continue; }
 			if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "match"))
-				error_at(NT(last), "there is no match: write if x as Union.{ A { ... } B { ... } } for a union, if/else for values");
+				error_at(NT(last), "there is no match: write if x as Enum.{ A { ... } B { ... } } for an enum, if/else for values");
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "switch"))
 				error_at(NT(last), "there is no switch: write if x == 1 { ... } else if x == 2 { ... }; for variants use if x as Type.{ ... }");
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "defer"))
@@ -1188,7 +1188,7 @@ static u32 parse_decl(void) {
 	}
 	case T_UNION: {
 		adv();
-		u32 name = expect_type_name("union name");
+		u32 name = expect_type_name("enum name");
 		u32 utp = parse_tparams();
 		expect(T_LBRACE, "{");
 		u32 mark = list_begin();
@@ -1265,7 +1265,7 @@ static u32 parse_decl(void) {
 		error_at(P, "static is gone: a global is let x = v, or #unsafe let mut x = v when it changes");
 	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "impl") && K(P + 1) == T_TIDENT)
 		error_at(P, "there are no impl blocks: write the functions at the top level, x.f() finds them by the type of x");
-	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "enum")) error_at(P, "there is no enum: write union Color { Red, Green }");
+	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "union")) error_at(P, "there is no union: write enum Color { Red, Green }");
 	else if (at(T_IDENT) && !strcmp(str_of(TOKSTR(P)), "const")) error_at(P, "there is no const: write let MAX = 10");
 	else error_at(P, "expected a declaration, found %s", tok_name(cur()));
 	skip_stmt_rest();

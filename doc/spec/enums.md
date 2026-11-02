@@ -1,13 +1,13 @@
-# Unions
+# Enums
 
-A union is a tagged value: one of a fixed set of named variants, each with
+An enum is a tagged value: one of a fixed set of named variants, each with
 its own payload. Variants are identified by their tag, never by their payload
-type, so two variants may share a type and unions may nest freely.
+type, so two variants may share a type and enums may nest freely.
 
 ## 1. Declaration
 
 ```
-union Packet {
+enum Packet {
     Empty                              // no payload
     Ping: int                          // one payload, read as p.value
     Welcome { id: int, nick: ?Str }    // inline struct payload
@@ -20,10 +20,10 @@ with fields `id` and `nick`, `Packet.Ping` wraps an `int` in a field named
 `value`, `Packet.Empty` has no fields. These types can be used anywhere a
 type can: parameters, fields, locals.
 
-A union is own if any payload is own, and must then be declared
-`own union`. The error otherwise is `own payload in plain union`.
+An enum is own if any payload is own, and must then be declared
+`own enum`. The error otherwise is `own payload in plain enum`.
 
-The intrinsic `Maybe(T)` is the union `{ some: T, none }`. `?T` is sugar for
+The intrinsic `Maybe(T)` is the enum `{ some: T, none }`. `?T` is sugar for
 it: both spellings are the same type. Its
 its values `some(x)` and `none` need no prefix. `x == none` and `x != none` test
 presence (also with `none` on the left), without comparing payloads. Two optional
@@ -40,7 +40,7 @@ let b = Packet.Ping(42)
 let c = Packet.Welcome(id = 7, nick = none)
 ```
 
-A value of a variant type converts to its union with nothing written,
+A value of a variant type converts to its enum with nothing written,
 because the tag is part of the type:
 
 ```
@@ -48,9 +48,9 @@ fn make_welcome(id: int) -> Packet.Welcome { return Packet.Welcome(id = id, nick
 let p: Packet = make_welcome(1)
 ```
 
-Where no type is expected, a variant value has the type of its union:
+Where no type is expected, a variant value has the type of its enum:
 `let d = Dir.North` declares `d: Dir`, and `[Event.Key(1), Event.Quit]` is an
-`Array(Event)`. Payload-less unions compare with `==`.
+`Array(Event)`. Payload-less enums compare with `==`.
 
 A plain `int` does not convert to `Packet`, `Packet.Ping(42)` is required.
 The one exception is `?T`: `let n: ?int = 5` converts, there is nothing to
@@ -98,7 +98,7 @@ fn rename(p: *mut Packet, nick: Str) {
 A writable narrowing is marked: `if mut p as …`. Without `mut`, the narrowed
 pointer is read-only.
 
-## 4. Consuming an own union
+## 4. Consuming an own enum
 
 `own` on the matched value means the match consumes it. Every branch then
 owns its payload and must consume it. Variants with nothing own inside have
@@ -118,11 +118,11 @@ payload and consume nothing. The ownership chapter has the path rules.
 
 ## 5. Nesting
 
-A union inside a union is a payload like any other. Each level has its own
+An enum inside an enum is a payload like any other. Each level has its own
 tags, so nothing collides.
 
 ```
-union Event { Net: Packet, Key: int, Quit }
+enum Event { Net: Packet, Key: int, Quit }
 
 if ev as Event.{
     Net  { if ev.value as Packet.{ Ping { pong(ev.value.value) }, else {} } }
@@ -145,7 +145,7 @@ sees.
 
 | Message                                   | Section |
 |-------------------------------------------|---------|
-| `own payload in plain union`              | 1       |
+| `own payload in plain enum`              | 1       |
 | `Welcome is not a type, write Packet.Welcome` | 2   |
 | `int does not convert to Packet`          | 2       |
 | `Packet.Data not handled`                 | 3       |

@@ -15,15 +15,15 @@ pub fn op_from_json(out: *mut OldHook, v: *json::Value) -> Nothing or json::Mism
 
 struct PointerField { ptrs: Array(*int) }
 struct UnionField { value: Choice }
-union Choice { A, B }
+enum Choice { A, B }
 struct FixedField { value: [2]int }
 
 fn main() {
     let no_input = json::decode[NoInput]("{}") orelse e { panic(e) }   // error: op_from_json for NoInput must be op_from_json(v: *json::Value) -> NoInput or json::Mismatch
-    let a = json::decode[Bad]("{}") orelse e { panic(e) }   // error: op_from_json for Bad must be op_from_json(v: *json::Value) -> Bad or json::Mismatch
-    let b = json::decode[PointerField]("{}") orelse e { panic(e) }   // error: cannot automatically decode PointerField.ptrs
-    let c = json::decode[UnionField]("{}") orelse e { panic(e) }   // error: cannot automatically decode UnionField.value
-    let d = json::decode[FixedField]("{}") orelse e { panic(e) }   // error: cannot automatically decode FixedField.value
+    let a = json::decode[Bad]("{}") orelse e { panic(e) }              // error: op_from_json for Bad must be op_from_json(v: *json::Value) -> Bad or json::Mismatch
+    let b = json::decode[PointerField]("{}") orelse e { panic(e) }     // error: cannot automatically decode PointerField.ptrs
+    let c = json::decode[UnionField]("{}") orelse e { panic(e) }       // error: cannot automatically decode UnionField.value
+    let d = json::decode[FixedField]("{}") orelse e { panic(e) }       // error: cannot automatically decode FixedField.value
     let v = json::Value.Null
-    let e = op_from_json(&v)   // error: write op_from_json[T](value): the target type selects the decoder
+    let e = op_from_json(&v)                                           // error: write op_from_json[T](value): the target type selects the decoder
 }

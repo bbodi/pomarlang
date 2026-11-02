@@ -121,7 +121,7 @@ byte, both ends included, as `Str` into `s`; `std/strings` has `split` (an
 `fmt(values…)` builds a `String` in the current arena from its arguments, printed one after another
 with nothing between them; `print`, `println` and `eprintln` write the same text to stdout or stderr,
 `panic` makes it the message. A value is a number, `bool`, `Str`, `String`, a pointer (printed in hex),
-a payload-less union or error (its tag's name), or a struct or union whose module declares `op_fmt`
+a payload-less enum or error (its tag's name), or a struct or enum whose module declares `op_fmt`
 (functions chapter, 3c):
 
 ```

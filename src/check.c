@@ -402,7 +402,7 @@ static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
 	return t;
 }
 
-/* Camel path, maybe qualified: a type, or a variant of a union. */
+/* Camel path, maybe qualified: a type, or a variant of an enum. */
 static TypeId resolve_type_name(u32 n, int allow_variant);
 /* a type name module mod lacks: a use's, else an error. A use's makes the node qualified, as if written so */
 static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
@@ -418,7 +418,7 @@ static COLD TypeId type_name_missing(u32 n, int allow_variant, u32 mod) {
 		nodes.v[n].a = intern_c(mod_shown(prelude_string_mod));
 		return resolve_type_name(n, allow_variant);
 	}
-	/* a bare variant name: point at its union */
+	/* a bare variant name: point at its enum */
 	for (u32 d2 = 0; d2 < decls.n; d2++) {
 		if (decls.v[d2].kind != D_TYPE || decls.v[d2].mod != mod || types.v[decls.v[d2].type].kind != TY_UNION) continue;
 		if (tfield_type(decls.v[d2].type, first, NULL, NULL) != NONE) {
@@ -686,7 +686,7 @@ static TypeId fnptr_intern(u32 np, const TypeId *pt, const u8 *own, TypeId ret) 
 	return t;
 }
 
-/* A type declared own struct, union or error is written `own T` wherever a type is written, and only
+/* A type declared own struct, enum or error is written `own T` wherever a type is written, and only
    such a type is: a container is own by what it holds, a type parameter may turn out plain. The
    prefix is checked here, in type position only: a constructor File(fd = 1) is a value, own there
    is the hand-over mark. */
@@ -1684,7 +1684,7 @@ static TypeId check_call(u32 n, TypeId exp);
 static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out);
 
 static TypeId set_type(u32 n, TypeId t) { node_type[n] = t; return t; }
-/* a variant value used where no type is expected is a value of its union */
+/* a variant value used where no type is expected is a value of its enum */
 static TypeId decay(TypeId t) { return (types.v[t].flags & TF_VARIANT) ? types.v[t].a : t; }
 
 /* an untyped constant: number literals joined by arithmetic. It takes its type from
@@ -1821,7 +1821,7 @@ static int value_depth(u32 n) {
 	case N_STR: case N_EMBED: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
 	case N_TYPEREF: return 0;
 	case N_CALL: case N_DOTCALL:
-		/* a struct, union or variant constructor allocates nothing: it is as inner as
+		/* a struct, enum or variant constructor allocates nothing: it is as inner as
 		   its innermost memory-holding field (fields of plain data do not count) */
 		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && node_type[n] != T_BAD_ID && types.v[node_type[n]].kind == TY_STRUCT) {
 			TypeId t = node_type[n];
@@ -2446,7 +2446,7 @@ static TypeId check_field(u32 n) {
 	}
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
-		if (b->kind == TY_UNION) error_at(NT(n), "%s is a union; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
+		if (b->kind == TY_UNION) error_at(NT(n), "%s is an enum; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
 		else error_at(NT(n), "%s has no field %s%s", type_str(bt), str_of(f), near_field(bt, f));
 		return set_type(n, T_BAD_ID);
 	}
@@ -2721,7 +2721,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		return;
 	}
 	if (t != P && types.v[t].kind != TY_BAD) {
-		/* a String passed where *Str is wanted, or a variant where *Union is: not a place of the right type */
+		/* a String passed where *Str is wanted, or a variant where *Enum is: not a place of the right type */
 		if (types.v[P].kind == TY_SLICE) error_at(NT(a), "expected %s: an Array, a [N]T or a slice of %s, found %s", type_str(pt), type_str(types.v[P].a), type_str(t));
 		else error_at(NT(a), "expected %s or a %s, found %s", type_str(pt), ptee(P), type_str(t));
 		return;
@@ -3075,7 +3075,7 @@ static u32 infer_call(u32 n, u32 d, TypeId exp) {
 	return instantiate_fn(d, bound, ntp, NT(n));
 }
 
-/* a constructor of a generic struct, or of a variant of a generic union, without type
+/* a constructor of a generic struct, or of a variant of a generic enum, without type
    arguments: Pair(a = 1, b = "x"), Tree.Leaf(5). The arguments decide the instance. */
 static TypeId infer_constructor(u32 tyname, u32 d, u32 *cargs, u32 nargs, TypeId exp) {
 	TypeId hint = exp;
@@ -4076,7 +4076,7 @@ static u32 part_op(TypeId t) {
 	}
 	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;
 	if (d != NONE && op_fmt_shape_ok(d)) return d;
-	/* a name alone: an enum-like union and its variants (Green), an error (NotFound); a variant of a union
+	/* a name alone: a payload-less enum and its variants (Green), an error (NotFound); a variant of an enum
 	   with payloads prints qualified, Packet.Empty, through the default printer */
 	if (type_payloadless(t) || ty->kind == TY_ERRSET || (ty->kind == TY_STRUCT && (ty->flags & TF_ERROR) && ty->count == 0)) return PR_NAME;
 	if (ty->kind == TY_STRUCT && (ty->flags & TF_VARIANT) && ty->count == 0 && type_payloadless(ty->a)) return PR_NAME;
@@ -4087,7 +4087,7 @@ static u32 part_op(TypeId t) {
 }
 
 /* PR_DEF | k for t, registered with the ops of its parts the first time: the fields of a struct, each variant
-   of a union (a variant prints as the struct it is), the payload of ?T, ok and err, the element, key and value */
+   of an enum (a variant prints as the struct it is), the payload of ?T, ok and err, the element, key and value */
 static u32 deffmt_of(TypeId t) {
 	for (u32 k = 0; k < deffmt_types.n; k++) if (deffmt_types.v[k] == t) return PR_DEF | k;
 	u32 k = deffmt_types.n;
@@ -4110,7 +4110,7 @@ static u32 deffmt_of(TypeId t) {
 }
 
 /* how a value of type t prints: PR_BI | kind for the builtin types, whose text codegen makes in place;
-   the type's own op_fmt otherwise; PR_NAME for a payload-less union, whose tag's name is printed; PR_DEF | k
+   the type's own op_fmt otherwise; PR_NAME for a payload-less enum, whose tag's name is printed; PR_DEF | k
    for the rest, printed as source writes it; NONE after an error */
 static u32 fmt_decl_for(TypeId t, u32 tok) {
 	Type *ty = &types.v[t];
@@ -4121,7 +4121,7 @@ static u32 fmt_decl_for(TypeId t, u32 tok) {
 	if (ty->kind == TY_BOOL) return PR_BI | PR_BOOL;
 	if (ty->kind == TY_STR || ty->kind == TY_STRING) return PR_BI | PR_STR;
 	if (ty->kind == TY_PTR) return PR_BI | PR_HEX;
-	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;   /* a variant value finds its union's */
+	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;   /* a variant value finds its enum's */
 	if (d != NONE) {
 		if (!op_fmt_shape_ok(d)) { error_at(tok, "op_fmt for %s must be op_fmt(x: %s, w: *mut Writer) with no result", type_str(t), type_str(t)); return NONE; }
 		return d;
@@ -4771,7 +4771,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId et = types.v[c].a;
 		if (type_is_own(et)) error_at(NT(n), "%s of own elements is not supported", nm);
 		if (!by) {
-			/* a struct or union sorts by its op_cmp, as a < b compares by it; gen finds the decl in sort_cmps */
+			/* a struct or enum sorts by its op_cmp, as a < b compares by it; gen finds the decl in sort_cmps */
 			if (!type_is_num(et) && types.v[et].kind != TY_STR && types.v[et].kind != TY_BAD) {
 				u32 d = op_overloadable(et) ? lookup_op("op_cmp", et) : NONE;
 				int ok = 0;
@@ -4975,7 +4975,7 @@ static TypeId check_if(u32 n, TypeId exp, int as_value) {
 	return set_type(n, r);
 }
 
-/* variant of a union or member of an error set, by name */
+/* variant of an enum or member of an error set, by name */
 static int variant_index(TypeId u, StrId name, TypeId *vt) {
 	Type *t = &types.v[u];
 	for (u32 i = 0; i < t->count; i++) if (tfields.v[t->fields + i].name == name) { *vt = tfields.v[t->fields + i].type; return (int)i; }
@@ -4995,7 +4995,7 @@ static TypeId scrutinee(u32 scrut, int own, TypeId *ut, int *via_ptr, int *ptr_m
 	if (types.v[u].kind == TY_PTR) { *via_ptr = 1; *ptr_mut = types.v[u].b; u = types.v[u].a; if (own) error_at(tok, "own needs a value, not a pointer"); }
 	*ut = u;
 	if (types.v[u].kind != TY_UNION && types.v[u].kind != TY_ERRSET && types.v[u].kind != TY_BAD) {
-		error_at(tok, "%s is not a union or an error set", type_str(u));
+		error_at(tok, "%s is not an enum or an error set", type_str(u));
 		*ut = T_BAD_ID;
 	}
 	if (!own && type_is_own(u) && !is_place(scrut) && !*via_ptr && reach) error_at(tok, "result not consumed: match it with if own ... as");
@@ -5347,7 +5347,7 @@ static TypeId check_cast(u32 n) {
 	return set_type(n, to);
 }
 
-/* An operator on a struct, union, Str or Handle calls a function of the left operand's type, found like
+/* An operator on a struct, enum, Str or Handle calls a function of the left operand's type, found like
    index is (functions chapter, 3a): a + b is op_add(a, b), a == b is op_eq(a, b), a != b is not op_eq(a, b),
    and the four orderings compare op_cmp(a, b) with 0. The left operand decides. */
 static const char *op_fn_name(int op) {

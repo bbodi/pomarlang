@@ -21,7 +21,7 @@ own struct File { fd: int }
   otherwise it is `Ship has private fields (name), build it with a function
   from its module`. A module that wants outsiders to make its struct gives
   them a function, as `Str.from_ptr` does for `Str`.
-- Only `struct` fields have this rule. Union variant payloads (`Welcome { id:
+- Only `struct` fields have this rule. Enum variant payloads (`Welcome { id:
   int, nick: Str }`), error fields and the fields of an anonymous struct are
   always public, and `pub` on them is an error. Compiler-internal walks
   (`copy`, printing, the arena depth check) do not look at visibility.
@@ -51,13 +51,13 @@ the deep copy, and is the only thing that looks inside.
 
 An anonymous struct type is written `struct { … }` where a type goes. Two
 anonymous structs with the same fields in the same order are the same
-type. They cannot be `own`, and cannot be matched by name in a union.
+type. They cannot be `own`, and cannot be matched by name in an enum.
 
 ## 4. Fixed-size arrays
 
 `[N]T` is `N` values of `T` stored inline, a plain value like a struct: it is
 copied by assignment, passed and returned by value, and allocates nothing.
-It works as a local, a field, a union payload, a global and a parameter.
+It works as a local, a field, an enum payload, a global and a parameter.
 `N` is an integer literal or an ALL_CAPS constant: a global `let` whose
 initializer is an integer literal, another such constant, or arithmetic on
 those (`let VOLUME = WIDTH * HEIGHT * DEPTH`), here or in an imported module

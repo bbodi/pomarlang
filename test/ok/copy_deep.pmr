@@ -1,5 +1,5 @@
 // copy() is deep: everything a value holds memory for (Str, String, Array, Map, and structs,
-// unions and Maybe of those) is duplicated into the enclosing arena. Each case changes the
+// enums and Maybe of those) is duplicated into the enclosing arena. Each case changes the
 // original after the copy, or lets the original's arena go, and checks the copy kept its values.
 struct Inner { tag: Str, nums: Array(int) }
 struct Outer { id: int, inner: Inner, label: String, extra: ?Inner }
@@ -7,7 +7,7 @@ struct Names { list: Array(Str), best: ?Str }
 struct Node { label: Str, kids: Array(Node) }
 struct Plain { a: int, b: f64 }
 struct Table { by_name: Map(Str, Array(int)), by_id: Map(int, Str), total: int }
-union Shape { Empty, Circle: f64, Named: Str, Poly { points: Array(int), name: Str } }
+enum Shape { Empty, Circle: f64, Named: Str, Poly { points: Array(int), name: Str } }
 struct Holder { shape: Shape, shapes: Array(Shape) }
 
 fn nums(a: int, b: int) -> Array(int) {
@@ -108,7 +108,7 @@ fn main() {
         len(c4),
     )
 
-    // 5. unions: each variant, in a struct and in an array
+    // 5. enums: each variant, in a struct and in an array
     let mut h = Holder(shape = Shape.Poly(points = nums(7, 8), name = "tri"), shapes = Array(Shape).with_cap(4))
     push(&mut h.shapes, Shape.Empty)
     push(&mut h.shapes, Shape.Circle(2.5))

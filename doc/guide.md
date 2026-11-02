@@ -76,9 +76,9 @@ what to write instead.
   C. The bit operators `& | ^ << >>` and `orelse` mix with no other operator without parentheses
   (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error. `not` takes
   one operand: `not done`, `not (a == b)`, `not a and b`; `not a == b` is an error, since C and Python read it differently.
-- `and or not` for booleans. `& | ^ << >> ~` for bits. Enum-like unions (no payloads), `Str`
+- `and or not` for booleans. `& | ^ << >> ~` for bits. Enums without payloads, `Str`
   and pool handles compare with `==`. `Str` also supports `< <= > >=`, comparing bytes lexicographically.
-  Optionals compare with `none` using `==` or `!=` to test presence; their payloads are not compared. On a struct or union an operator calls the type's function:
+  Optionals compare with `none` using `==` or `!=` to test presence; their payloads are not compared. On a struct or enum an operator calls the type's function:
   `a + b` is `op_add(a, b)`, `-a` is `op_neg(a)`, `a == b` is `op_eq(a, b)`, `a < b` compares
   `op_cmp(a, b)` with 0 (also `op_sub op_mul op_div op_rem`). The left operand's type decides, and
   a module may declare one `op_add` per type:
@@ -157,7 +157,7 @@ A function that only reads the elements of an array takes `*[T]`, one that write
 `*mut [T]`, and one that changes the length or capacity (`push`, `pop`, `clear`, `resize`) takes `*mut Array(T)`.
 `*[T]` is short for `*Slice(T)`, see Slices below.
 
-## Structs, unions, errors
+## Structs, enums, errors
 
 ```
 struct Point { x: int, y: int }
@@ -166,8 +166,8 @@ pub struct Ship { pub hp: int, name: Str }   // fields are private to their modu
                                       // other modules read and write hp; name is invisible to them, and
                                       // Ship(...) from another module needs every field pub (use a function)
 
-union Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
-let s = Shape.Rect(w = 2.0, h = 3.0)  // the union name is always written
+enum Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
+let s = Shape.Rect(w = 2.0, h = 3.0)  // the enum name is always written
 let c = Shape.Circle(1.5)             // a single payload is positional, read as .value
 
 if s as Shape.{                        // exhaustive; s is narrowed in each arm
@@ -235,7 +235,7 @@ own `T`.
 
 ## Ownership
 
-`own struct`, `own union` and `own error` declare types that must be consumed
+`own struct`, `own enum` and `own error` declare types that must be consumed
 exactly once on every path: passed with `own x`, returned, stored, or matched
 with `own`. `Result` is always own, so every result must be handled. A binding
 of an own value is written `let own f = open(p)`, and is writable. Wherever a type is
@@ -357,7 +357,7 @@ ships[h]  pool::index(&ships, h)                      // the same thing; p[h] is
 for c in pool::free(own conns) { close(own c) }       // a pool of own values is drained like an Array
 ```
 
-`x[i]` on a user struct or union is `*index(x, i)`, or `*index_mut(&mut x, i)` when the place is
+`x[i]` on a user struct or enum is `*index(x, i)`, or `*index_mut(&mut x, i)` when the place is
 written (`set`, `&mut`, a write through a field). `for a, b in x` is `each(x)`, and `for a, mut b in &mut x`
 is `each_mut(&mut x)`. You write these functions yourself (the builtin `Pool` declares the same four, with
 code the compiler supplies):
@@ -665,7 +665,7 @@ fn main() {
   frame. Lasting state lives in the state; `copy` a frame's allocation to keep it there (a debug
   build panics with `use copy` otherwise). The browser keeps `main`'s frame, so a local of `main`
   is a fine state.
-- `web::poll_event() -> ?web::Event`, a union: `Key { code, down, mods }` (the browser's keyCode,
+- `web::poll_event() -> ?web::Event`, an enum: `Key { code, down, mods }` (the browser's keyCode,
   `web::KEY_LEFT` and friends, `web::MOD_SHIFT` bits), `MouseMove { x, y }`, `MouseButton { button,
   down, x, y }`, `Wheel { dx, dy }`, `Touch { id, phase, x, y }`, `Resize { w, h }`, `Focus: bool`.
   Positions are canvas pixels. The page writes them into a ring of 256 in wasm memory and never
@@ -709,7 +709,7 @@ struct Vec2 { x: f32, y: f32 }
 #link("b2Body_GetPosition") extern fn body_get_position(b: BodyId) -> Vec2
 ```
 
-Own structs, `#packed` ones and anything holding a `Str`, `Array` or union are rejected, and
+Own structs, `#packed` ones and anything holding a `Str`, `Array` or enum are rejected, and
 the error names the field. Under `--target wasm` a struct by value needs `#c_source` C in the same
 module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills), or as `a.as_bytes(), a.size()` to a C `void *`. C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `#unsafe Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
@@ -775,12 +775,12 @@ comments, so a formatting bug can only refuse a file, never change a program.
 - Lines are 120 columns. A list (arguments, parameters, fields, array elements) goes on one line when it fits,
   else one item a line with a comma after every item. A chain of one operator breaks after the operator.
   A last argument that is a struct literal, array or block hugs the call: `push(&mut xs, Ship(` and its fields below.
-- A struct, union or error written with its fields on lines of their own keeps them there.
+- A struct, enum or error written with its fields on lines of their own keeps them there.
 - A block holding one statement, written on one line, stays on one line when it fits; any other block is a
   statement a line, and `;` go. In an `if` with an `else` every block is expanded, and `else` follows the `}`.
 - Arrays written as rows keep their rows, and columns of numbers line up to the right.
 - Lined up: trailing comments in a run of lines at one indentation (3 spaces after the longest code), the types of
-  fields and union payloads, the `=` of named arguments in a broken call, the `=` of consecutive globals, and
+  fields and enum payloads, the `=` of named arguments in a broken call, the `=` of consecutive globals, and
   the opening braces of match arms. Match arms require braces; `then` is not allowed.
 - `//` is followed by a space.
 
@@ -813,7 +813,7 @@ pub fn split(s: Str, sep: Str) -> Array(Str) {
 - No history, no restating the signature, no "This function...".
 
 `pomar api` prints a module's surface: each pub declaration, its signature on one line (a struct with its pub
-fields, a union with its variants), and the first sentence of its doc, with the `panics:` line beside it.
+fields, an enum with its variants), and the first sentence of its doc, with the `panics:` line beside it.
 
 ```
 pomar api std/strings            # one module; std/ and vendor/ resolve like an import

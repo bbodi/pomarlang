@@ -128,7 +128,7 @@ current arena, never grow, and panic on a negative size.
 
 ## 3a. Index and loop overloading
 
-Two pieces of syntax call functions you write, for a struct or union
+Two pieces of syntax call functions you write, for a struct or enum
 `T` that is not a builtin container.
 
 ```
@@ -162,7 +162,7 @@ pub fn each_mut[T](p: *mut Pool(T), body: #block(h: Handle(T), x: *mut T))
 
 ## 3c. Operators call functions
 
-An operator on a struct, union, `Str` or `Handle` calls a function of the
+An operator on a struct, enum, `Str` or `Handle` calls a function of the
 left operand's type, found as `index` is: in the type's module first, then in
 the current module when the function's first parameter is the type.
 

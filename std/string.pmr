@@ -61,15 +61,15 @@ pub #builtin fn slice(s: String, from: int, to: int) -> Str
 
 // Where printed text goes: a String buffer, stdout or stderr.
 // fmt, println and eprintln make a Writer and print every value into it: the builtin types as the compiler knows them,
-// a struct or union through the `pub fn op_fmt(x: T, w: *mut Writer)` its module declares. An op_fmt writes with
+// a struct or enum through the `pub fn op_fmt(x: T, w: *mut Writer)` its module declares. An op_fmt writes with
 // put_str, or write(mut w, x) for any value that prints.
-pub union Writer {
+pub enum Writer {
     Buffer: String,   // the text so far, in the current arena; it moves to a bigger String when full (the runtime knows this layout)
     Stdout,
     Stderr,
 }
 
-// the runtime's, over the Writer's bytes: a union cannot cross to C, its address can
+// the runtime's, over the Writer's bytes: an enum cannot cross to C, its address can
 #link("rt_w_bytes") extern fn rt_w_bytes(w: *mut u8, p: *u8, n: int)
 #link("rt_w_f64") extern fn rt_w_f64(w: *mut u8, v: f64, prec: int)
 #link("rt_w_hex") extern fn rt_w_hex(w: *mut u8, v: u64)

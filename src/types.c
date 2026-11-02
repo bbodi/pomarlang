@@ -331,7 +331,7 @@ void type_layout(TypeId id, u32 tok) {
 		}
 		t = &types.v[id];
 		if ((fl & TF_OWN) && !(t->flags & TF_DECLOWN) && t->kind == TY_UNION)
-			error_at(tok != NONE ? tok : (t->decl != NONE ? decls.v[t->decl].tok : NONE), "own payload in plain union, declare own union %s", type_str(id));
+			error_at(tok != NONE ? tok : (t->decl != NONE ? decls.v[t->decl].tok : NONE), "own payload in plain enum, declare own enum %s", type_str(id));
 		if (t->flags & TF_DECLOWN) fl |= TF_OWN;
 		u32 a = pa > 4 ? pa : 4;
 		t->payload_off = align_up(4, pa);
@@ -347,7 +347,7 @@ void type_layout(TypeId id, u32 tok) {
 	t->flags = (uint16_t)((t->flags & ~TF_BUSY) | fl | TF_DONE);
 }
 
-/* a type as it is written: an own struct, union or error carries its own prefix. type_str_bare leaves the
+/* a type as it is written: an own struct, enum or error carries its own prefix. type_str_bare leaves the
    prefix off the outermost name, for a message that says the type is own and then shows the fix */
 static const char *type_str_in(TypeId id, int prefix);
 const char *type_str(TypeId id) { return type_str_in(id, 1); }

@@ -23,13 +23,13 @@ static i64 line_above(const char *s, i64 ls) {
 }
 static const char *skip_ws(const char *p) { while (*p == ' ' || *p == '\t') p++; return p; }
 static int is_comment_line(const char *s, i64 b) { const char *p = skip_ws(s + b); return p[0] == '/' && p[1] == '/'; }
-/* whether the line at b starts a declaration: fn, let, struct, union, error or extern */
+/* whether the line at b starts a declaration: fn, let, struct, enum, error or extern */
 static int is_decl_line(const char *s, i64 b) {
 	const char *p = skip_ws(s + b);
 	if (!strncmp(p, "pub ", 4)) p += 4;
 	while (*p == '#') { while (*p && *p != ' ' && *p != '\n') p++; p = skip_ws(p); }
 	if (!strncmp(p, "own ", 4)) p += 4;
-	static const char *kw[] = {"fn ", "let ", "struct ", "union ", "error ", "extern "};
+	static const char *kw[] = {"fn ", "let ", "struct ", "enum ", "error ", "extern "};
 	for (int i = 0; i < 6; i++) if (!strncmp(p, kw[i], strlen(kw[i]))) return 1;
 	return 0;
 }
@@ -135,7 +135,7 @@ static void signature(u32 n, Buf *out) {
 	bstr(out, " }");
 }
 
-/* the struct and union names declared in the module shown */
+/* the struct and enum names declared in the module shown */
 static StrId mod_types[256];
 static u32 mod_types_n;
 static int is_mod_type(const char *name, size_t n) {

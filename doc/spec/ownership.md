@@ -22,7 +22,7 @@ Own-ness is decided by the type alone:
 | `*T`, `*mut T`                  | plain                             |
 | `struct`                        | plain                             |
 | `own struct`                    | own                               |
-| `union`                         | own if any variant is own         |
+| `enum`                         | own if any variant is own         |
 | `?T`                            | own if `T` is own                 |
 | `String`                        | plain                             |
 | `Array(T)`                      | own if `T` is own                 |
@@ -31,7 +31,7 @@ Own-ness is decided by the type alone:
 Memory is not a resource here: containers are freed by their arena (memory
 chapter). A container is own only because of what it holds.
 
-A type declared `own struct`, `own union` or `own error` is written `own T`
+A type declared `own struct`, `own enum` or `own error` is written `own T`
 wherever a type is written: a field, a type argument, a parameter, a result, a
 pointee, a `let` annotation. Only such a type carries the prefix. A container
 is own by what it holds, so it is `Array(own File)` and `Map(Str, own File)`,
@@ -196,9 +196,9 @@ section 4a), which a plain container converts to by itself. Own elements have no
 that must see them, and every function of a `Map`, take `*Array(T)` or `*Map(K, V)`: passing an `Array(own File)` or
 a `Map(Str, own File)` by value would consume it, and there is no way to borrow it read-only except by pointer.
 
-## 6. Unions and `?T`
+## 6. Enums and `?T`
 
-An own union or `?T` is consumed by matching it with `own`. Every branch then
+An own enum or `?T` is consumed by matching it with `own`. Every branch then
 owns its binding and must consume it. A branch with no binding, such as the
 `none` case, has nothing to consume.
 

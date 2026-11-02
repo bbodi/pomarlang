@@ -1,12 +1,12 @@
 # Generics
 
-Functions, structs and unions take type parameters in brackets after their
+Functions, structs and enums take type parameters in brackets after their
 name. Each use with concrete types makes an instance, and every instance is
 checked and compiled as ordinary code.
 
 ```
 struct Pair[A, B] { first: A, second: B }
-union Tree[T] { Leaf: T, Node { left: *Tree(T), right: *Tree(T) } }
+enum Tree[T] { Leaf: T, Node { left: *Tree(T), right: *Tree(T) } }
 
 fn max[T](a: T, b: T) -> T { return if a > b then a else b }
 fn swap[A, B](p: Pair(A, B)) -> Pair(B, A) { return Pair(first = p.second, second = p.first) }

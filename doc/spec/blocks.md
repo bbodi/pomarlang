@@ -62,7 +62,7 @@ forms are the same sugar:
 | `for b in s.as_bytes()` | `each(s.as_bytes())`, `s: Str` | `u8`; `for cp in s.chars()` the code points |
 | `for i in 0..n`    | `range(0, n)`        | `int`          |
 
-A struct or union of your own is iterated by its `each` function, `for mut`
+A struct or enum of your own is iterated by its `each` function, `for mut`
 by `each_mut` (functions chapter, 3a): `for h, s in pool` is `each(pool)`
 and `for h, mut s in &mut pool` is `each_mut(&mut pool)`. The only writable loop
 is `for mut p in &mut a`: `for mut p in a` is the error `for mut needs &mut a`,

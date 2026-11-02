@@ -274,7 +274,7 @@ i64 pc_type_decl(i64 t) { return is_type(t) && types.v[t].decl != NONE ? (i64)ty
 /* what a pointer points to, the inner type of ?T, an array's element, the ok type of a result: types.a */
 i64 pc_type_inner(i64 t) { return is_type(t) && types.v[t].a != NONE && types.v[t].a < types.n ? (i64)types.v[t].a : -1; }
 static TypeId deref(i64 t) { while (is_type(t) && types.v[t].kind == TY_PTR) t = types.v[t].a; return is_type(t) ? (TypeId)t : NONE; }
-/* fields of a struct (through pointers, as a dot reads them), variants of a union */
+/* fields of a struct (through pointers, as a dot reads them), variants of an enum */
 i64 pc_type_field_count(i64 t) { TypeId b = deref(t); return b == NONE ? 0 : types.v[b].count; }
 static TField *field(i64 t, i64 i) { TypeId b = deref(t); return b != NONE && i >= 0 && i < types.v[b].count ? &tfields.v[types.v[b].fields + i] : NULL; }
 PStr pc_type_field_name(i64 t, i64 i) { TField *f = field(t, i); return f ? pstr_c(str_of(f->name)) : pstr_none(); }

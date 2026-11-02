@@ -92,7 +92,7 @@ pub let KEY_F1: u32 = 0x110011
 
 // A key for pressed: the named keys, F1 to F12, the letters, the digits and every other printable ASCII character.
 // Key.J is the j key; J is Key.J with shift. Text beyond ASCII comes from typed.
-pub union Key {
+pub enum Key {
     Enter,
     Tab,
     Backspace,
@@ -191,10 +191,10 @@ pub union Key {
 }
 
 // What a mouse event was: a button down or up, a drag, a move, or the wheel.
-pub union MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
+pub enum MouseKind { Down, Up, Drag, Move, WheelUp, WheelDown }
 
 // What woke a frame: a key, the mouse, a resize or a paste.
-pub union Event {
+pub enum Event {
     // a key; mods has MOD_SHIFT, MOD_ALT, MOD_CTRL
     Key { code: u32, mods: int },
     // x and y are cells from the top left, 0-based; button: 0 left, 1 middle, 2 right
@@ -241,7 +241,7 @@ let RGB: u32 = 0x1000000
 // What the terminal shows of colors.
 // open guesses from COLORTERM and TERM (NO_COLOR is Mono); colors it cannot
 // show come out as the nearest it can.
-pub union Colors { Mono, Ansi16, Ansi256, Rgb }
+pub enum Colors { Mono, Ansi16, Ansi256, Rgb }
 
 // How a cell looks.
 // fg and bg DEFAULT leave the cell's color as it is, so text keeps the background it is drawn on.
@@ -310,13 +310,13 @@ pub struct Rect { pub x: int, pub y: int, pub w: int, pub h: int }
 
 // One part of rows or cols: Len cells, Percent of the room, Min cells or more, or Fill(weight) of what is left.
 // Min also takes a share of what is left, like Fill(1); Fill shares what the others leave.
-pub union Size { Len: int, Percent: int, Min: int, Fill: int }
+pub enum Size { Len: int, Percent: int, Min: int, Fill: int }
 
 // Where a box or a line sits in a rect from left to right.
-pub union Align { Left, Center, Right }
+pub enum Align { Left, Center, Right }
 
 // Where a box sits in a rect from top to bottom.
-pub union VAlign { Top, Middle, Bottom }
+pub enum VAlign { Top, Middle, Bottom }
 
 // r cut into rows top to bottom, one per size, with gap empty rows between.
 // When the sizes ask for more than there is, the last ones shrink.
@@ -1641,7 +1641,7 @@ pub fn spans_width(items: *[Span]) -> int {
 }
 
 // The lines a block's frame is drawn with.
-pub union Border { Plain, Rounded, Double, Thick }
+pub enum Border { Plain, Rounded, Double, Thick }
 
 // Draws a frame around r with title on its top edge, and returns the rect inside it.
 // An r smaller than 2 by 2 draws nothing and gives an empty rect.
@@ -3171,7 +3171,7 @@ fn popup_draw(f: *mut Frame, box: Rect, items: *[Str]) {
 // ---- dialogs ----
 
 // What a dialog says: Pending while it is up, the button picked (its index), or Cancelled with esc.
-pub union Reply { Pending, Picked: int, Cancelled }
+pub enum Reply { Pending, Picked: int, Cancelled }
 
 // the popup id of the first dialog of a frame, the next ones count down from it
 let DIALOG_ID = -3
@@ -3327,7 +3327,7 @@ pub fn confirm(
 // ---- spinners ----
 
 // The look of a spinner: the frames it cycles through, at a speed that suits them.
-pub union Spinner { Line, Dot, MiniDot, Jump, Pulse, Points, Globe, Moon, Monkey, Meter, Hamburger, Ellipsis }
+pub enum Spinner { Line, Dot, MiniDot, Jump, Pulse, Points, Globe, Moon, Monkey, Meter, Hamburger, Ellipsis }
 
 // Every kind of Spinner in order, for a program that lists them.
 pub let SPINNERS: Array(Spinner) = [
@@ -3453,7 +3453,7 @@ pub fn paginator(
 // ---- toast ----
 
 // A corner of an area.
-pub union Corner { TopLeft, TopRight, BottomLeft, BottomRight }
+pub enum Corner { TopLeft, TopRight, BottomLeft, BottomRight }
 
 // A note in a corner of area for life seconds, age seconds after it was shown: true while it shows.
 // The program counts age from its own clock and stops calling when the toast is over. In the last fade seconds the
@@ -4125,7 +4125,7 @@ fn number_text(v: f64) -> Str {
 pub struct Point { pub x: f64, pub y: f64 }
 
 // How a dataset is drawn: its points joined by lines, or each one alone.
-pub union ChartKind { Line, Scatter }
+pub enum ChartKind { Line, Scatter }
 
 // Points drawn in one style, named in the legend.
 pub struct Dataset { pub name: Str, pub points: Array(Point), pub st: Style, pub kind: ChartKind }

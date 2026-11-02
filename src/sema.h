@@ -32,12 +32,12 @@ typedef struct {
 	u32 count;        /* fields, variants, members, block params */
 	u32 size, align;
 	TypeId a, b;      /* ptr: pointee, mut; array: elem; map: key, val; opt: inner; result: ok, err;
-	                     variant struct: parent union, variant index; block: -, ret */
+	                     variant struct: parent enum, variant index; block: -, ret */
 	u32 fields;       /* index into tfields */
 	u32 decl;         /* declaring decl for nominal types */
 	StrId name;
 	u32 tag;          /* global tag of an error struct */
-	u32 payload_off;  /* unions, optionals, results, error sets */
+	u32 payload_off;  /* enums, optionals, results, error sets */
 	const void *tg;   /* unused */
 	u32 targs;        /* an instance of a generic type: extra[n, TypeId...] */
 } Type;
@@ -84,7 +84,7 @@ int type_bits(TypeId t);
 int type_is_scalar(TypeId t);   /* lives in a register */
 int type_is_own(TypeId t);
 TypeId type_strip_mut(TypeId t);
-int type_payloadless(TypeId t); /* enum-like union */
+int type_payloadless(TypeId t); /* payload-less enum */
 TypeId num_type_of_kw(int numkind);
 int errset_contains(TypeId set, TypeId member); /* member: error struct or set */
 TypeId tfield_type(TypeId st, StrId name, u32 *offset, int *index);
@@ -205,12 +205,12 @@ extern u32 prelude_mod;      /* the module of std/str.pmr, loaded into every pro
 extern u32 prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod;   /* std/array.pmr, map.pmr, string.pmr and core.pmr, loaded the same way */
 extern VecU32 fn_order;      /* fn decls to generate */
 extern u32 pr_writer_type;   /* std/string's Writer: the type a print call builds its text through */
-/* in a print record, instead of an op_fmt decl: the union tag's name is printed, or a builtin type's text is made inline */
+/* in a print record, instead of an op_fmt decl: the enum tag's name is printed, or a builtin type's text is made inline */
 #define PR_NAME 0x80000000u
 #define PR_BI 0x40000000u
 enum { PR_STR = 1, PR_BOOL, PR_INT, PR_U64, PR_F64, PR_F32, PR_HEX, PR_QSTR, PR_FN, PR_HANDLE, PR_OPAQUE };
 /* PR_DEF | k: the k-th type of deffmt_types, printed by a function gen writes for it (pf<type>): a struct,
-   a union with payloads, ?T, T or E, an Array, a Slice, a [N]T or a Map without an op_fmt of its own */
+   an enum with payloads, ?T, T or E, an Array, a Slice, a [N]T or a Map without an op_fmt of its own */
 #define PR_DEF 0x20000000u
 extern VecU32 sort_cmps;   /* pairs: a sort call node, the element type's op_cmp it orders by */
 extern VecU32 deffmt_types, deffmt_first, deffmt_ops;   /* per k: the type, and where its parts' ops start in deffmt_ops */

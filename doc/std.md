@@ -112,7 +112,7 @@ Every declared field, including private fields, becomes an object member, in dec
 structs, generic structs, `?T`, `Array(T)` and `Map(Str, T)` compose automatically. Missing optional fields
 become `none`; missing required fields fail; unknown keys are ignored. Duplicate keys use the last value.
 Even empty structs require an object. Errors name paths such as `users[2].name`. Unsupported fields produce
-a compile-time diagnostic naming the field; pointers, own resources and unions need an explicit representation.
+a compile-time diagnostic naming the field; pointers, own resources and enums need an explicit representation.
 
 Custom `pub` functions in the type's module override either direction independently. Encoding keeps one shared
 mutable writer; decoding returns the constructed value without a zero-initialized output allocation:

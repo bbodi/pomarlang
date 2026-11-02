@@ -49,7 +49,7 @@ nest. The cost of a block is two stores.
 memory cannot leave the block: it cannot be assigned to a binding declared
 outside, stored into a place reached from outside, or returned. "Holds
 memory" is a property of the type, computed once like own-ness: `Array`,
-`Map`, `String`, every pointer type, and any struct or union containing one.
+`Map`, `String`, every pointer type, and any struct or enum containing one.
 
 The check is lexical: each binding knows the arena block it was declared in,
 and `set`, `return`, and `push` compare depths. No flow analysis. It is
@@ -62,7 +62,7 @@ its own, and the depth check below catches one that keeps the value.
 
 Three kinds of value are outer, that is, they belong to the enclosing arena:
 the result of `copy`, a value declared outside the block, and plain data. A
-struct, union, or `some`/`ok`/`err` constructor is outer when every field that
+struct, enum, or `some`/`ok`/`err` constructor is outer when every field that
 holds memory is outer, so `Font(name = copy(s), size = 12)` may leave the
 block. An immutable `let` of an outer value stays outer, so
 `let name = copy(s)` followed by `Font(name = name, size = 12)` works too. A
@@ -84,7 +84,7 @@ for types holding a `*mut` or an own value: the former would alias, the
 latter would duplicate a resource.
 
 Str, String, Array and Map are duplicated, with whatever their elements hold, and so are the
-fields of structs, unions and Maybe. A plain `*T` is copied as the pointer, and a `Pool` is not
+fields of structs, enums and Maybe. A plain `*T` is copied as the pointer, and a `Pool` is not
 duplicated.
 
 Own values follow the ownership chapter: they must be consumed before the
@@ -285,7 +285,7 @@ division by a constant. An address outside the image (a C pointer, a string
 literal, a local on the machine stack) has no depth and is ignored.
 
 On every store of a value that holds memory (a pointer, `Array`, `String`,
-`Str`, `Map`, or a struct, union, `?T`, `T or E` containing one, field by
+`Str`, `Map`, or a struct, enum, `?T`, `T or E` containing one, field by
 field) into a place that lives in the image or is a global, the generated
 code checks that the value is not deeper than the place. A global counts as
 depth 0, and so does the state `web::run` hands its frames. A value built from plain data, such as a struct of numbers, is not

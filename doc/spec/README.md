@@ -8,7 +8,7 @@ the call site, no implicit anything.
 |----------------|---------------------------------------------------------------|
 | ownership.md   | own types, paths, the eight checker rules, containers of own values |
 | mutation.md    | `let` / `let mut`, `set`, `*T` / `*mut T`, call-site marks, deep read-only |
-| unions.md      | named variants, root type always written, matching, narrowing |
+| enums.md      | named variants, root type always written, matching, narrowing |
 | memory.md      | one image, arenas, `arena { }`, escape rule, fixed-capacity containers |
 | errors.md      | `error` declarations and sets, widening, `Result(T, E)`, `orelse` |
 | functions.md   | declarations, named args, dot-call sugar, operators and `op_` functions, `*fn` pointers, numbers |
@@ -17,7 +17,7 @@ the call site, no implicit anything.
 | structs.md     | every field named, no defaults, no embedding, no tuples, `[N]T` fixed arrays |
 | blocks.md      | `#block` inline functions, `for` sugar, control flow in blocks |
 | grammar.md     | tokens, newline rule, the whole grammar, why it is context free |
-| generics.md    | `[T]` on functions, structs, unions; inference; per-instance checking |
+| generics.md    | `[T]` on functions, structs, enums; inference; per-instance checking |
 | ffi.md         | `extern`, `#unsafe`, the full list of unchecked operations    |
 | threads.md     | `std/thread`: spawn and join, a thread's arena, channels that carry copies |
 
@@ -35,7 +35,7 @@ the call site, no implicit anything.
   operators, which call `op_add`, `op_eq`, `op_cmp` and the rest (functions.md, 3c).
   No methods, no closures, precedence only for the tiers every language agrees on
   (grammar.md, 6). No implicit
-  conversions except: own-type variant to its union, error to its superset,
+  conversions except: own-type variant to its enum, error to its superset,
   lossless numeric widening, `T` to `?T`, `T` or `E` to `T or E` (errors.md, 3), and a
   function's name to its `*fn` type (functions.md, 9).
 - Every semantic event has a token you can grep for. `set` finds the writes,
@@ -51,4 +51,4 @@ the call site, no implicit anything.
 
 - Code point literal and type.
 - Globals and the call-site invariant.
-- `if mut p as …` for writable narrowing: open in unions.md.
+- `if mut p as …` for writable narrowing: open in enums.md.

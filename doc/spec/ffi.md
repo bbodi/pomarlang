@@ -12,7 +12,7 @@ extern fn host_log(msg: *u8, n: usize)
 
 These types cross: numeric types, `bool`, pointers (to numbers, `bool`, pointers, and
 plain structs, `#packed` ones included), and a `struct` by value, see 1a. `Str`, `Array`, `Map`,
-`String`, `Pool`, unions, optionals, results, own types and `*fn` pointers do not (so there are no
+`String`, `Pool`, enums, optionals, results, own types and `*fn` pointers do not (so there are no
 callbacks). Pass a `Str` as `s.ptr()` and `s.len()`. C memory
 comes back as a `Str` with `#unsafe Str.from_ptr(p, n)` or `#unsafe Str.from_cstr(p, maxlen)`, and as an
 `Array(T)` with `#unsafe Array(T).from_ptr(p, n)` (section 3b). To fill a buffer, allocate it in
@@ -42,7 +42,7 @@ A struct crosses when every field crosses on its own: numbers, `bool`, pointers,
 crosses (nested to any depth), and `[N]T` of a `T` that crosses (C's `float m[16]` inside a
 struct). A `[N]T` alone, as a parameter or result, does not cross: C passes arrays as pointers,
 so wrap it in a struct. Not accepted: own structs, `Str`, `Array`, `Map`, `String`, `Pool`,
-unions, optionals, results, empty structs, and `#packed` structs, whose layout is not C's. The
+enums, optionals, results, empty structs, and `#packed` structs, whose layout is not C's. The
 error names the field: `Body.name: Str can't cross to C`.
 
 The layout is C's with no conversion: fields in declaration order, each at its natural

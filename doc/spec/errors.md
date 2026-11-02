@@ -28,7 +28,7 @@ error IoError  = NotFound | Permission
 error AppError = IoError | BadLine        // NotFound | Permission | BadLine
 ```
 
-A set is a union whose tags are the error names. It is own if any member is
+A set is an enum whose tags are the error names. It is own if any member is
 own.
 
 **Widening.** A value of an error or a set converts to any set that
@@ -101,7 +101,7 @@ ended with `#unsafe forget(own e)`.
 
 ## 5. Matching the error
 
-The normal union match, exhaustive, root written. `else` covers the rest,
+The normal enum match, exhaustive, root written. `else` covers the rest,
 which is what a widened set usually needs.
 
 ```
@@ -164,7 +164,7 @@ with `…`, and a part that `and` or `or` skipped reads `b: not evaluated`.
 
 ## 9. Layout
 
-An error set is a union: a tag and the largest payload. Tags are global
+An error set is an enum: a tag and the largest payload. Tags are global
 numbers, assigned per program, so widening is a copy with no tag
-translation. `Result(T, E)` is a union of `ok: T` and `err: E`. A set with
+translation. `Result(T, E)` is an enum of `ok: T` and `err: E`. A set with
 no payloads is a bare integer.

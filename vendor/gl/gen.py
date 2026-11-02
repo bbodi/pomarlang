@@ -40,7 +40,7 @@ SCALARS = {
 }
 HANDLES = {"GLsync": "*u8"}       # opaque pointers by value
 CALLBACKS = {"GLDEBUGPROC"}       # no function pointers in pomarlang: C glue only
-KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct union error
+KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct enum error
 import pub extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64
 f32 f64 bool""".split())
 

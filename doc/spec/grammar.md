@@ -8,7 +8,7 @@ table.
 ## 1. Lexical
 
 **Casing.** `CamelCase` (a capital letter and at least one lowercase letter)
-is a type, a union variant, or an error name. `snake_case` is a value,
+is a type, an enum variant, or an error name. `snake_case` is a value,
 function, field, module, or label. A name with no lowercase letter and at
 least two capital letters, such as `MAX_LAMPS` or `KEY_F1`, is a value too,
 for constants. Digits and underscores do not count as letters, so a name
@@ -20,7 +20,7 @@ constructor, by `.CamelCase` a nested type, by `.{` a match table.
 **Keywords.**
 ```
 fn let mut set own if then else as loop while for in break continue return
-struct union error import pub extern arena and or not orelse
+struct enum error import pub extern arena and or not orelse
 true false
 int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
 ```
@@ -67,7 +67,7 @@ params      = param { "," param } [ "," ]
 param       = [ "own" ] snake ":" type [ "=" expr ]
 struct_decl = [ "own" ] "struct" Camel "{" NL { [ "pub" ] field NL } "}"
 field       = snake ":" type          (* "pub" only on a struct declaration's fields *)
-union_decl  = [ "own" ] "union" Camel "{" NL { variant NL } "}"
+union_decl  = [ "own" ] "enum" Camel "{" NL { variant NL } "}"
 variant     = Camel [ ":" type | "{" NL { field NL } "}" ]
 error_decl  = [ "own" ] "error" Camel [ "{" NL { field NL } "}" | "=" Camel { "|" Camel } ]
 global_decl = "let" snake [ ":" type ] "=" expr
@@ -214,7 +214,7 @@ binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">=
 | `there is no &&: write and` (also `||`, `!`)     |
 | `else needs a block: write else { ... }`         |
 | `if needs then or a block: write if c then ...`  |
-| `there is no match: write if x as Union.{ ... }` |
+| `there is no match: write if x as Enum.{ ... }` |
 | `there is no while let: write loop { ... }`      |
 | `there are no impl blocks`                       |
 | `there are no tuples: write a struct`            |

@@ -5,7 +5,7 @@ usage: gen.py OUT_DIR [LINES]   (default 50000 lines)
 
 The program is deterministic and spread over several modules, so parallel
 code generation is exercised. Each unit uses a different mix of features:
-structs, unions and match, generics, optionals and results, arrays, maps,
+structs, enums and match, generics, optionals and results, arrays, maps,
 strings and fmt, fixed arrays, #block functions, arena blocks, own types.
 """
 import os, sys
@@ -17,7 +17,7 @@ os.makedirs(os.path.join(out, "lib"), exist_ok=True)
 
 COMMON = '''pub struct Vec2 { pub x: f64, pub y: f64 }
 pub struct Box[T] { pub item: T, pub count: int }
-pub union Shape { Circle { r: f64 }, Rect { w: f64, h: f64 }, Empty }
+pub enum Shape { Circle { r: f64 }, Rect { w: f64, h: f64 }, Empty }
 error DivZero
 error Negative
 pub error MathError = DivZero | Negative

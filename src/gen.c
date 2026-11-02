@@ -549,7 +549,7 @@ static tyg_addr addr_of_expr(u32 n);
 static u32 narrow_off(u32 n) { return node_aux[n] >> 20; }
 static u32 field_off(u32 n) { return node_aux[n] & 0xFFFFFu; }
 static GV narrow_value(u32 n, tyg_addr a) {
-	/* a is the address of the original (a union, or a pointer to one) */
+	/* a is the address of the original (an enum, or a pointer to one) */
 	if (node_cfl[n] & C_NARROW_PTR) {
 		tyg_val p = tyg_load(P, TYG_I64, a, 0);
 		return gv_val(tyg_bin(P, TYG_ADD, p, ic(narrow_off(n))));
@@ -874,7 +874,7 @@ static GV gen_bin(u32 n) {
 			return gv_val(tyg_cmp(P, cmp_cond(op, T_INT_ID), c, ic(0)));
 		}
 		if (!is_scalar(t)) {
-			/* optionals compared with none, and enum-like unions compare their tags */
+			/* optionals compared with none, and payload-less enums compare their tags */
 			tyg_val ta = tyg_load(P, TYG_I32, a.a, 0), tb = tyg_load(P, TYG_I32, b.a, 0);
 			return gv_val(tyg_cmp(P, op == T_EQEQ ? TYG_EQ : TYG_NE, ta, tb));
 		}
@@ -2142,7 +2142,7 @@ static void call_fmt(u32 d, GV x, TypeId pt, tyg_addr w) {
 
 static void put_lit(StrId text, tyg_addr w) { rtcall("rt_w_bytes", 'v', "ppl", tyg_addr_of(P, w), str_ptr(text), ic(str_len(text))); }
 
-/* a value of type t into w through op: PR_BI | kind for a builtin type, PR_NAME for a union tag's name,
+/* a value of type t into w through op: PR_BI | kind for a builtin type, PR_NAME for an enum tag's name,
    else its op_fmt decl */
 static void put_value(GV g, TypeId t, u32 op, tyg_addr w) {
 	Type *ty = &types.v[t];

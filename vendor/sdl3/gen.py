@@ -66,7 +66,7 @@ NUM = {"Uint8": "u8", "Sint8": "i8", "Uint16": "u16", "Sint16": "i16", "Uint32":
        "unsigned char": "u8", "signed char": "i8", "SDL_Time": "i64", "Uint": "u32"}
 SIZE = {"u8": 1, "i8": 1, "bool": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "f32": 4,
         "u64": 8, "i64": 8, "f64": 8, "usize": 8, "isize": 8}
-KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct union
+KEYWORDS = set("""fn let mut set own if then else as loop while for in break continue return struct enum
 error import pub extern arena and or not orelse true false int uint usize isize i8 i16 i32 i64
 u8 u16 u32 u64 f32 f64 bool none some ok err copy forget panic fmt len min max""".split())
 

@@ -87,7 +87,7 @@ resolved to a `TypeId` by the signatures or check pass and stored in
 
 ```c
 typedef struct {
-    uint8_t  kind;      /* fn, struct, union, error, error set, static, extern, param, local */
+    uint8_t  kind;      /* fn, struct, enum, error, error set, static, extern, param, local */
     uint8_t  flags;     /* pub, own, mut, inline (has #block) */
     StrId    name;
     ModId    mod;
@@ -105,7 +105,7 @@ discarded after the function.
 
 ```c
 typedef struct {
-    uint8_t  kind;      /* int kinds, bool, Str, ptr, array, map, opt, result, struct, union, error set, fn, block, nothing, never */
+    uint8_t  kind;      /* int kinds, bool, Str, ptr, array, map, opt, result, struct, enum, error set, fn, block, nothing, never */
     uint8_t  flags;     /* OWN, HOLDS_MEM, HAS_MUT_PTR, PACKED */
     uint16_t count;     /* fields, variants, params */
     uint32_t size, align;
@@ -177,7 +177,7 @@ other IR.
 | `set`                       | `tyg_store` or `tyg_copy`                      |
 | `if`, `if … then`           | `tyg_if`/`tyg_else`/`tyg_endif`, `tyg_select` for scalars |
 | `loop`, `while`, `for`      | `tyg_loop`/`tyg_endloop`, `break` depth from the loop stack |
-| union match                 | `tyg_switch_begin` on the tag                  |
+| enum match                 | `tyg_switch_begin` on the tag                  |
 | call                        | `tyg_call`, aggregates by address, results in memory via `result` |
 | inline function             | walked in place with the same environment as check, no call |
 | `arena { }`                 | `rt_arena_mark` / `rt_arena_reset` calls around the block |
@@ -187,8 +187,8 @@ other IR.
 | a global `let`             | `tyg_data` in `DATA` or `BSS`, initialised by a generated `mod_init` proc |
 
 Value layout: a struct is a `tyg_type_record` with natural offsets; a
-union is a record with a tag at 0 and the payload at the aligned offset,
-built with overlapping fields; `?T` and `Result(T, E)` are unions;
+enum is a record with a tag at 0 and the payload at the aligned offset,
+built with overlapping fields; `?T` and `Result(T, E)` are enums;
 `Str` is `{ptr, len}`; `Slice(T)` is `{ptr, len}` too; `Array(T)` is `{ptr, len, cap}`.
 
 Debug info: `tyg_loc` on every statement, `tyg_debug_var` for every local,
