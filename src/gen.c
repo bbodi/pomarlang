@@ -3536,6 +3536,7 @@ static void *gen_worker(void *arg) {
 			Sig *s = &sigs.v[dd->aux];
 			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);
 		} else if (dd->kind == D_STATIC) {
+			if (static_dead && static_dead[d]) continue;   /* a std global nothing reads */
 			sym_name(d, name, sizeof name);
 			dsym[d] = tyg_symbol(M, name, TYG_SYM_GLOBAL | (w->index == 0 ? 0 : TYG_SYM_FOREIGN));
 			TypeId t = dd->type;

@@ -15,6 +15,7 @@ VecU32 fn_order;
 VecU32 spawn_types;
 VecU32 static_order;
 u8 *static_guard;
+u8 *static_dead;
 
 void sema_tables_grow(void) {
 	if (tables_n >= nodes.n) return;
@@ -6645,6 +6646,33 @@ void prune_fns(void) {
 	u32 o = 0;
 	for (u32 i = 0; i < fn_order.n; i++) if (live[fn_order.v[i]]) fn_order.v[o++] = fn_order.v[i];
 	fn_order.n = o;
+	/* std globals nothing live reads (unicode's tables in a program that never asks) are not emitted. One whose
+	   initializer calls a function stays: that call already made its callee live above. */
+	free(static_dead); static_dead = xcalloc(nd + 1);
+	{
+		u8 *gl = xcalloc(nd + 1);
+		VecU32 gw = {0};
+		for (u32 i = 0; i < static_order.n; i++) {
+			u32 d = static_order.v[i], keep = !mods.v[decls.v[d].mod].is_std;
+			for (u32 j = iv_head[d]; j && !keep; j = ivs.v[j - 1].next)
+				for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) { u32 r = node_ref[k]; if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_FN) { keep = 1; break; } }
+			if (keep && !gl[d]) { gl[d] = 1; vpush(gw, d); }
+		}
+		for (u32 d = 0; d < nd; d++) if (live[d] && decls.v[d].kind == D_FN && !gl[d]) { gl[d] = 1; vpush(gw, d); }
+		for (u32 k = 0; k < nn; k++) if (!owned[k]) { u32 r = node_ref[k]; if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && !gl[r]) { gl[r] = 1; vpush(gw, r); } }
+		while (gw.n) {
+			u32 d = gw.v[--gw.n];
+			for (u32 j = iv_head[d]; j; j = ivs.v[j - 1].next)
+				for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) {
+					u32 r = node_ref[k];
+					if (!(node_cfl[k] & C_BUILTIN) && r < nd && decls.v[r].kind == D_STATIC && !gl[r]) { gl[r] = 1; vpush(gw, r); }
+				}
+		}
+		u32 so = 0;
+		for (u32 i = 0; i < static_order.n; i++) { u32 d = static_order.v[i]; if (gl[d]) static_order.v[so++] = d; else static_dead[d] = 1; }
+		static_order.n = so;
+		free(gl); free(gw.v);
+	}
 	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v); free(dead);
 }
 
