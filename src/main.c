@@ -804,6 +804,7 @@ int main(int argc, char **argv) {
 	if (!is_testcmd && (run_filter || verbose || list_only || timeout_ms != -2)) { fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n"); return 2; }
 	if (timeout_ms == -2) timeout_ms = 10000;
 	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
+	parse_lazy_std = !is_testcmd;   /* std function bodies are parsed when first used; a test build checks every std body */
 	test_build = is_testcmd;
 	/* the phase timings: on a terminal, never in a pipe; for pomar test the report is the output. --time and --quiet decide */
 	if (timing < 0) timing = is_testcmd ? 0 : isatty(2);

@@ -96,6 +96,8 @@ extern VecNode nodes;
 extern VecU32 extra;
 
 u32 parse_module(u32 mod);
+u32 parse_lazy_body(u32 tok);   /* lazy std: a function body skipped at parse time, parsed at its first use */
+extern int parse_lazy_std;
 extern int parsed_use;   /* some file has a use: without one, the checker never looks at uses */
 /* generic declarations: their type parameters, and where their tokens start, so an
    instantiation can parse them again into fresh nodes */

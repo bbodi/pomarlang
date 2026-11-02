@@ -1088,6 +1088,11 @@ static int scan_block_calls(u32 n, StrId name, int depth);
 /* a generic function for these type arguments: its declaration parsed again into fresh
    nodes, its signature resolved with the parameters bound; the body is checked later */
 static void push_span(u32 d, u32 lo, u32 hi);
+/* lazy std: a function of a std module is checked only once something checked refers to it. fn_used[d] is that
+   reference, set wherever the checker resolves a function: a call, a function value, an op_fmt a print reaches,
+   an op_cmp a sort reaches. fn_checked[d] says its body was checked. Off for test builds and the library. */
+static u8 *fn_used, *fn_checked; static u32 fn_used_n;
+static inline void mark_fn_used(u32 d) { if (d < fn_used_n) fn_used[d] = 1; }
 static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	Inst *have = inst_find(&fn_insts, d, args, n);
 	if (have) return have->result;
@@ -2324,6 +2329,7 @@ static TypeId fnptr_of_fn(u32 d) {
 
 /* a function's name used as a value: its address, of type *fn(...). Only a plain function has one. */
 static TypeId fn_value(u32 n, u32 d) {
+	mark_fn_used(d);
 	Decl *dd = &decls.v[d];
 	const char *why = NULL;
 	if (dd->kind == D_EXTERN) why = "%s is an extern: a C function has no address here";
@@ -3153,6 +3159,7 @@ static u32 generic_type_decl(u32 tyname) {
 }
 
 static TypeId finish_user_call_in(u32 n, u32 d, TypeId exp) {
+	mark_fn_used(d);
 	int marked = in_unsafe;   /* the #unsafe mark, taken before inference peeks at nested calls */
 	in_unsafe = 0;
 	if ((NF(n) & F_TARGS) && !(decls.v[d].flags & DF_GENERIC)) {
@@ -4088,7 +4095,7 @@ static u32 part_op(TypeId t) {
 	default: break;
 	}
 	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;
-	if (d != NONE && op_fmt_shape_ok(d)) return d;
+	if (d != NONE && op_fmt_shape_ok(d)) { mark_fn_used(d); return d; }
 	/* a name alone: a payload-less enum and its variants (Green), an error (NotFound); a variant of an enum
 	   with payloads prints qualified, Packet.Empty, through the default printer */
 	if (type_payloadless(t) || ty->kind == TY_ERRSET || (ty->kind == TY_STRUCT && (ty->flags & TF_ERROR) && ty->count == 0)) return PR_NAME;
@@ -4137,6 +4144,7 @@ static u32 fmt_decl_for(TypeId t, u32 tok) {
 	u32 d = op_overloadable(t) ? lookup_op("op_fmt", t) : NONE;   /* a variant value finds its enum's */
 	if (d != NONE) {
 		if (!op_fmt_shape_ok(d)) { error_at(tok, "op_fmt for %s must be op_fmt(x: %s, w: *mut Writer) with no result", type_str(t), type_str(t)); return NONE; }
+		mark_fn_used(d);
 		return d;
 	}
 	u32 op = part_op(t);
@@ -4792,7 +4800,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 					Sig *s = &sigs.v[decls.v[d].aux];
 					ok = s->np == 2 && s->ret == T_INT_ID && sparams.v[s->pstart].type == et && sparams.v[s->pstart + 1].type == et && !(decls.v[d].flags & (DF_INLINE | DF_GENERIC));
 				}
-				if (ok) { vpush(sort_cmps, n); vpush(sort_cmps, d); }
+				if (ok) { vpush(sort_cmps, n); vpush(sort_cmps, d); mark_fn_used(d); }
 				else error_at(NT(n), "sort orders numbers, Str and types with an op_cmp, not %s: declare fn op_cmp(a: %s, b: %s) -> int, or sort_by(&mut arr, { a, b => ... })", type_str(et), type_str(et), type_str(et));
 			}
 			break;
@@ -6255,7 +6263,20 @@ static void reset_fn_state(void) {
 	reach = 1; arena_depth = 0; suppress_use = 0; in_unsafe = 0;
 }
 
+/* lazy std: a body the parser skipped is parsed at its first check; its nodes land in this function's span */
+static void ensure_body(u32 d) {
+	u32 rec = NA(decls.v[d].node);
+	if (extra.v[rec + 3] != NONE || (decls.v[d].flags & DF_BUILTIN) || !mods.v[decls.v[d].mod].is_std) return;
+	u32 tok = extra.v[rec + 4];
+	if (tok == NONE) return;
+	extra.v[rec + 4] = NONE;
+	u32 b = parse_lazy_body(tok);
+	extra.v[rec + 3] = b;   /* extra may have moved: index again */
+	sema_tables_grow();
+}
+
 static void check_fn(u32 d) {
+	ensure_body(d);
 	if (extra.v[NA(decls.v[d].node) + 3] == NONE) return;   /* no body: a #builtin fn cut short, after its parse error */
 	/* decls grows while locals are declared: never keep a Decl pointer across that */
 	cur_mod = decls.v[d].mod;
@@ -6618,6 +6639,9 @@ void prune_fns(void) {
 			for (u32 k = ivs.v[j - 1].lo; k < ivs.v[j - 1].hi; k++) REACH(k);
 	}
 	#undef REACH
+	for (u32 d = 0; d < nd && d < fn_used_n; d++)
+		if (live[d] && !fn_checked[d] && !fn_used[d] && decls.v[d].kind == D_FN && mods.v[decls.v[d].mod].is_std && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN | DF_INSTANCE)))
+			error_at(decls.v[d].tok, "compiler bug: %s is reached but its body was never checked (lazy std)", str_of(decls.v[d].name));
 	u32 o = 0;
 	for (u32 i = 0; i < fn_order.n; i++) if (live[fn_order.v[i]]) fn_order.v[o++] = fn_order.v[i];
 	fn_order.n = o;
@@ -6646,6 +6670,9 @@ void check_program(void) {
 	for (u32 i = 0; i < own_checks.n; i++) check_not_own(own_checks.v[i].t, own_checks.v[i].tok, own_checks.v[i].map_key);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC)) { cur_mod = decls.v[d].mod; type_layout(decls.v[d].type, decls.v[d].tok); }
 	resolve_sigs();
+	/* lazy std, before anything checks a body: the defaults and the initializers refer to functions too */
+	int lazy = !test_build && check_need_main && !getenv("POMAR_CHECK_ALL");
+	free(fn_used); free(fn_checked); fn_used = xcalloc(nd + 1); fn_checked = xcalloc(nd + 1); fn_used_n = nd;
 	if (test_build) collect_tests(nd);
 	if (getenv("POMAR_RESOLVE_DECLS")) lint_builtin_decls();
 	/* defaults, checked once in an empty function */
@@ -6663,14 +6690,27 @@ void check_program(void) {
 		for (u32 i = 0; i < s->np && i < 32; i++) if (types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK)
 			if (scan_block_calls(body, sparams.v[s->pstart + i].name, 0)) s->block_in_loop |= 1u << i;
 	}
-	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN))) {
+	#define LAZY_STD(d_) (lazy && mods.v[decls.v[d_].mod].is_std)
+	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN)) && !LAZY_STD(d)) {
 		u32 first = nodes.n;
 		check_fn(d);
 		push_span(d, first, nodes.n);
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
 	}
-	/* the instances the program uses, including ones those instances make */
-	for (u32 i = 0; i < pending_insts.n; i++) {
+	/* the std functions something refers to, and the instances the program uses, including ones those make:
+	   each round can refer to more, so until nothing new */
+	u32 inst_i = 0;
+	for (int progress = 1; progress; ) {
+	progress = 0;
+	if (lazy) for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_FN && !(decls.v[d].flags & (DF_GENERIC | DF_BUILTIN)) && LAZY_STD(d) && fn_used[d] && !fn_checked[d]) {
+		fn_checked[d] = 1; progress = 1;
+		u32 first = nodes.n;
+		check_fn(d);
+		push_span(d, first, nodes.n);
+		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
+	}
+	for (u32 i = inst_i; i < pending_insts.n; i++, inst_i++) {
+		progress = 1;
 		u32 d2 = pending_insts.v[i];
 		Inst *fi = NULL;
 		for (u32 k = 0; k < fn_insts.n; k++) if (fn_insts.v[k].result == d2) { fi = &fn_insts.v[k]; break; }
@@ -6691,6 +6731,8 @@ void check_program(void) {
 		tenv.n = 0;
 		if (!(decls.v[d2].flags & DF_INLINE)) vpush(fn_order, d2);
 	}
+	}
+	#undef LAZY_STD
 	error_hook = NULL;
 	/* inline functions may not reach themselves */
 	for (u32 d = 0; d < nd; d++) {

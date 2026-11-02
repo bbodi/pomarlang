@@ -7,6 +7,8 @@ VecU32 extra;
 
 static u32 P;          /* current token */
 static u32 mod_id;
+int parse_lazy_std;            /* a std function's body is skipped: the checker parses it when the function is first used */
+static int saw_block_type;     /* a #block type was parsed since the fn's parameters began: its body is needed early */
 
 #define K(i) (toks.v[i].kind)
 static int cur(void) { return K(P); }
@@ -72,6 +74,7 @@ static u32 parse_type(void);
 static u32 parse_expr(void);
 static u32 call_node(int kind, u32 tok, u32 callee, u32 args_start, u32 argc, const u32 *targs, u32 ntargs);
 static u32 parse_block(void);
+static u32 skip_body(void);
 static u32 parse_stmt(void);
 static int redo_as_use(void);
 static u32 parse_unary(void);
@@ -283,6 +286,7 @@ static u32 parse_type_one(void) {
 	}
 	if (at(T_STRUCT)) { adv(); u32 s, c; parse_fields(&s, &c, 0); return mk(N_TY_ANON, t, s, c); }
 	if (at(T_DIRECTIVE) && strcmp(str_of(TOKSTR(P)), "#block") == 0) {
+		saw_block_type = 1;
 		adv(); u32 c; u32 s = parse_params(&c, 0, MAX_BLOCK_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
@@ -1165,12 +1169,16 @@ static u32 parse_decl(void) {
 		u32 name = expect(T_IDENT, "function name");
 		u32 tp = parse_tparams();
 		builtin_sig = builtinfn;
+		saw_block_type = 0;
 		u32 np; u32 ps = parse_params(&np, 1, MAX_PARAMS);
 		u32 ret = NONE;
 		if (accept(T_ARROW)) ret = parse_type();
 		builtin_sig = 0;
-		u32 body = builtinfn ? NONE : parse_block();   /* a #builtin fn has no body: the compiler supplies it */
-		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body);
+		u32 body = NONE, lazy = NONE;
+		if (builtinfn) { }   /* a #builtin fn has no body: the compiler supplies it */
+		else if (parse_lazy_std && mods.v[mod_id].is_std && !saw_block_type && at(T_LBRACE) && (lazy = skip_body()) != NONE) { }
+		else body = parse_block();
+		u32 rec = extra.n; xput(ps); xput(np); xput(ret); xput(body); xput(lazy);
 		u32 fnode = mkf(N_FN, name, rec, 0, fl | (unsafefn ? F_UNSAFEFN : 0), builtinfn);
 		if (tp != NONE) { vpush(generics, fnode); vpush(generics, tp); vpush(generics, decl_first); }
 		return fnode;
@@ -1286,6 +1294,32 @@ u32 reparse_decl(u32 first_tok) {
 	u32 n = parse_decl();
 	P = save_p; mod_id = save_mod;
 	return n;
+}
+
+/* Lazy std: the body at P is skipped, brace for brace, and its first token returned, NONE when it holds a use
+   (which must be declared before checking) so it is parsed now. A #block parameter also keeps a body eager: the
+   signature of each call wants to know whether the block runs in a loop. */
+static int is_use_tok(u32 t);
+static u32 skip_body(void) {
+	u32 start = P, depth = 0;
+	do {
+		int k = cur();
+		if (k == T_LBRACE) depth++;
+		else if (k == T_RBRACE) depth--;
+		else if (k == T_IDENT && is_use_tok(P) && K(P + 1) == T_IDENT) { P = start; return NONE; }
+		else if (k == T_EOF) break;
+		adv();
+	} while (depth);
+	return start;
+}
+
+/* the checker: the body skipped at tok, parsed now in its own module; the parser's place is kept */
+u32 parse_lazy_body(u32 tok) {
+	u32 save_p = P, save_mod = mod_id;
+	P = tok; mod_id = toks.v[tok].mod;
+	u32 b = parse_block();
+	P = save_p; mod_id = save_mod;
+	return b;
 }
 
 u32 parse_module(u32 mi) {
