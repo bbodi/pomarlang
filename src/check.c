@@ -558,14 +558,13 @@ static void check_own_prefix(u32 n, TypeId t) {
 	if (t == T_BAD_ID || t == NONE) return;
 	StrId first = extra.v[NB(n) + 1];
 	if (NA(n) == NONE) for (u32 k = 0; k < tenv.n; k++) if (tenv.names[k] == first) {
-		if (wrote) { error_at(NT(n), "%s is a type parameter and may be plain: write %s", str_of(first), str_of(first)); nodes.v[n].flags &= ~F_OWN; }
+		if (wrote) error_at(NT(n), "%s is a type parameter and may be plain: write %s", str_of(first), str_of(first));
 		return;
 	}
 	Type *ty = &types.v[t];
 	if (ty->flags & TF_VARIANT) ty = &types.v[ty->a];
 	int need = (ty->flags & TF_DECLOWN) || ty->kind == TY_THREAD;
 	if (need == wrote) return;
-	nodes.v[n].flags ^= F_OWN;   /* reported once: a generic body is resolved per instance */
 	if (need) error_at(NT(n), "%s is own, write %s", type_str_bare(t), type_str(t));
 	else if (type_is_own(t)) error_at(NT(n), "%s is own by what it holds: write %s", type_str(t), type_str(t));
 	else error_at(NT(n), "%s is plain, write %s", type_str(t), type_str(t));
@@ -2887,9 +2886,13 @@ static int infer_bound(u32 n, u32 d, TypeId exp, TypeId *bound, u32 *pntp) {
 	TEnv save = tenv; u32 save_mod = cur_mod;
 	cur_mod = decls.v[d].mod;
 	tenv_set(decl_tparams(d, NULL), ph);
+	/* the patterns only match arguments: a bad type in the signature is reported by the instance */
+	int q = errors_quiet, dc = diag_collect, ne = n_errors;
+	errors_quiet = 1; diag_collect = 0;
 	TypeId pat[64];
 	for (u32 i = 0; i < np && i < 64; i++) pat[i] = resolve_type(NA(extra.v[ps + i]));
 	TypeId retpat = extra.v[rec + 2] != NONE ? resolve_type(extra.v[rec + 2]) : NONE;
+	errors_quiet = q; diag_collect = dc; n_errors = ne;
 	tenv = save; cur_mod = save_mod;
 	/* match arguments to parameters as check_args does: positional first, then named */
 	u32 res[64]; for (u32 i = 0; i < 64; i++) res[i] = NONE;
@@ -2938,7 +2941,10 @@ static TypeId infer_constructor(u32 tyname, u32 d, u32 *cargs, u32 nargs, TypeId
 	}
 	TypeId ph[16]; u32 ntp = placeholders(d, ph);
 	u32 save_mod = cur_mod; cur_mod = decls.v[d].mod;
+	int q = errors_quiet, dc = diag_collect, ne = n_errors;   /* a pattern: the instance reports a bad field type */
+	errors_quiet = 1; diag_collect = 0;
 	TypeId pinst = instantiate_type(d, ph, ntp, NT(tyname));
+	errors_quiet = q; diag_collect = dc; n_errors = ne;
 	cur_mod = save_mod;
 	/* the pattern of the constructed type: the instance, or its variant */
 	TypeId pt = pinst;
@@ -3160,7 +3166,10 @@ static TypeId fn_ret_pattern(u32 d, TypeId *ph, u32 *ntp) {
 	TEnv save = tenv; u32 save_mod = cur_mod;
 	cur_mod = decls.v[d].mod;
 	tenv_set(decl_tparams(d, NULL), ph);
+	int q = errors_quiet, dc = diag_collect, ne = n_errors;   /* a pattern: the instance reports a bad type */
+	errors_quiet = 1; diag_collect = 0;
 	TypeId r = ret != NONE ? resolve_type(ret) : T_NOTHING_ID;
+	errors_quiet = q; diag_collect = dc; n_errors = ne;
 	tenv = save; cur_mod = save_mod;
 	return r;
 }
