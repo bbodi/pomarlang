@@ -225,7 +225,8 @@ typedef struct { u32 decl; u32 n; TypeId args[16]; u32 result; u32 tok; u32 site
 static VEC(Inst) type_insts;
 static VEC(Inst) fn_insts;
 static VecU32 pending_insts;
-static u32 inst_ctx = NONE;   /* index in fn_insts of the instance being checked, for error notes (an index: fn_insts grows meanwhile) */
+static u32 inst_ctx = NONE;   /* index of the instance being checked, for error notes (an index: the vectors grow meanwhile) */
+static int inst_ctx_type;     /* inst_ctx is in type_insts, not fn_insts: a generic struct's fields are being resolved */
 
 static Inst *inst_find(void *vv, u32 d, const TypeId *args, u32 n) {
 	VEC(Inst) *v = vv;
@@ -266,9 +267,12 @@ static TypeId instantiate_type(u32 d, const TypeId *args, u32 n, u32 tok) {
 	for (u32 k = 0; k < n && k < 16; k++) in.args[k] = args[k];
 	vpush(type_insts, in);   /* before the fields: a field may name this same instance */
 	TEnv save = tenv; TypeId save_hint = generic_hint;
+	u32 save_ctx = inst_ctx; int save_ctx_type = inst_ctx_type;
 	tenv_set(decl_tparams(d, NULL), args);
 	generic_hint = NONE;
+	inst_ctx = type_insts.n - 1; inst_ctx_type = 1;   /* a bad field type says which instance */
 	fill_type(d, t);
+	inst_ctx = save_ctx; inst_ctx_type = save_ctx_type;
 	tenv = save; generic_hint = save_hint;
 	return t;
 }
@@ -959,7 +963,10 @@ static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	cur_mod = decls.v[d].mod; generic_hint = NONE;
 	tenv_set(prec, args);
 	u32 rec = NA(node);
+	u32 save_ctx = inst_ctx; int save_ctx_type = inst_ctx_type;
+	inst_ctx = fn_insts.n - 1; inst_ctx_type = 0;   /* a bad type in the signature says which instance */
 	sig_from(d2, extra.v[rec], extra.v[rec + 1], extra.v[rec + 2], 0);
+	inst_ctx = save_ctx; inst_ctx_type = save_ctx_type;
 	tenv = save; cur_mod = save_mod; generic_hint = save_hint;
 	Sig *s = &sigs.v[decls.v[d2].aux];
 	if (s->is_inline) {
@@ -982,9 +989,10 @@ static const char *inst_name(u32 d, const TypeId *args, u32 n) {
 /* after an error inside an instance: which one, and where it was made */
 static void inst_error_note(void) {
 	if (inst_ctx == NONE) return;
-	Inst *c = &fn_insts.v[inst_ctx];
-	if (err_moved_from != NONE) note_at(err_moved_from, "in %s, here", inst_name(c->decl, c->args, c->n));
-	else note_at(c->tok, "in %s, instantiated here", inst_name(c->decl, c->args, c->n));
+	Inst *c = inst_ctx_type ? &type_insts.v[inst_ctx] : &fn_insts.v[inst_ctx];
+	const char *nm = inst_ctx_type ? type_str(c->result) : inst_name(c->decl, c->args, c->n);
+	if (err_moved_from != NONE) note_at(err_moved_from, "in %s, here", nm);
+	else note_at(c->tok, "in %s, instantiated here", nm);
 }
 
 /* ffi: what crosses to C. Numbers, bool and pointers, and by value a plain struct whose every
@@ -6216,6 +6224,7 @@ void check_program(void) {
 	for (u32 i = 0; i < pending_uses.n; i++) { u32 n = pending_uses.v[i]; cur_mod = mods.v[toks.v[NT(n)].mod].unit; declare_use(n, cur_mod, 1); }
 	u32 nd = decls.n;
 	filling_types = 1;
+	error_hook = inst_error_note;   /* an error inside an instance gets a note naming it; inst_ctx is NONE elsewhere */
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) != N_ERRSET) resolve_type_decl(d);
 	for (u32 d = 0; d < nd; d++) if (decls.v[d].kind == D_TYPE && !(decls.v[d].flags & DF_GENERIC) && NK(decls.v[d].node) == N_ERRSET) resolve_type_decl(d);
 	filling_types = 0;
@@ -6246,14 +6255,13 @@ void check_program(void) {
 		if (!(decls.v[d].flags & DF_INLINE)) vpush(fn_order, d);
 	}
 	/* the instances the program uses, including ones those instances make */
-	error_hook = inst_error_note;
 	for (u32 i = 0; i < pending_insts.n; i++) {
 		u32 d2 = pending_insts.v[i];
 		Inst *fi = NULL;
 		for (u32 k = 0; k < fn_insts.n; k++) if (fn_insts.v[k].result == d2) { fi = &fn_insts.v[k]; break; }
 		u32 idx = (u32)(fi - fn_insts.v);
 		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
-		inst_ctx = idx;
+		inst_ctx = idx; inst_ctx_type = 0;
 		err_site = fi->site;
 		u32 first = nodes.n;
 		check_fn(d2);
