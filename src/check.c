@@ -221,7 +221,7 @@ static u32 decl_tparams(u32 d, u32 *first_tok) {
 	return rec;
 }
 
-typedef struct { u32 decl; u32 n; TypeId args[16]; u32 result; u32 tok; } Inst;
+typedef struct { u32 decl; u32 n; TypeId args[16]; u32 result; u32 tok; u32 site; } Inst;   /* site: the user code this instance serves, through std instances */
 static VEC(Inst) type_insts;
 static VEC(Inst) fn_insts;
 static VecU32 pending_insts;
@@ -926,6 +926,7 @@ static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	push_span(d2, first, node + 1);
 	Inst in; memset(&in, 0, sizeof in);
 	in.decl = d; in.n = n; in.result = d2; in.tok = tok;
+	in.site = err_site != NONE && tok != NONE && mods.v[toks.v[tok].mod].is_std ? err_site : tok;
 	for (u32 k = 0; k < n && k < 16; k++) in.args[k] = args[k];
 	vpush(fn_insts, in);
 	TEnv save = tenv; u32 save_mod = cur_mod; TypeId save_hint = generic_hint;
@@ -3323,10 +3324,19 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 			TypeId bare = types.v[at].kind == TY_PTR ? types.v[at].a : at;
 			u32 dm = types.v[bare].decl != NONE ? decls.v[types.v[bare].decl].mod : site_mod;
 			const char *q = dm != site_mod && mods.v[dm].name != NONE ? str_of(mods.v[dm].name) : "";
-			l += (size_t)snprintf(sig + l, sizeof sig - l, ", %c: %s%s%s%s", 'a' + (int)i - 1, types.v[at].kind == TY_PTR ? (types.v[at].b ? "*mut " : "*") : "",
+			/* the parameter is named after the argument when that is a plain name */
+			u32 a = call_args[i];
+			while (NK(a) == N_MARK || NK(a) == N_ADDR) a = NA(a);
+			char pn[2] = {(char)('a' + (int)i - 1), 0};
+			const char *pname = NK(a) == N_IDENT ? str_of(NA(a)) : pn;
+			l += (size_t)snprintf(sig + l, sizeof sig - l, ", %s: %s%s%s%s", pname, types.v[at].kind == TY_PTR ? (types.v[at].b ? "*mut " : "*") : "",
 				q, *q ? "::" : "", type_str(bare));
 		}
-		error_at(NT(n), "%s has no %s: write fn %s(x: %s%s) in %s's module", type_str(t), nm, nm, type_str(t), sig, type_str(t));
+		/* the receiver's form: its mark, or its pointer type */
+		u32 r = call_nargs ? call_args[0] : NONE;
+		int pm = types.v[rt].kind == TY_PTR ? types.v[rt].b != 0 : r != NONE && ((NK(r) == N_ADDR && (NF(r) & F_MUT)) || (NK(r) == N_MARK && NX(r) == MARK_MUT));
+		int pr = !pm && (types.v[rt].kind == TY_PTR || (r != NONE && NK(r) == N_ADDR));
+		error_at(NT(n), "%s has no %s: write fn %s(%s: %s%s%s) in %s's module", type_str(t), nm, nm, pm ? "out" : "x", pm ? "*mut " : pr ? "*" : "", type_str(t), sig, type_str(t));
 		return;
 	}
 	error_at(NT(n), "no %s for %s in this module or %s's module%s", nm, type_str(rt), type_str(rt), near_dot(name, rt));
@@ -4688,7 +4698,8 @@ static void check_iflet(u32 n) {
 	node_aux[n] = NONE;
 	scope_push();
 	if (ebind != NONE) {
-		if (E == NONE) error_at(ebind, "none has nothing to bind");
+		if (E == NONE && types.v[t].kind == TY_BAD) node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), T_BAD_ID, ebind, DF_RO);   /* the subject failed already */
+		else if (E == NONE) error_at(ebind, "none has nothing to bind");
 		else node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), E, ebind, consumed ? DF_MUT : (DF_RO | (type_is_own(E) ? DF_BORROW : 0)));
 	} else if (E != NONE && consumed && type_is_own(E)) error_at(NT(n), "the error is own and not consumed, bind it: else e { ... }");
 	if (els != NONE) check_branch(els, NONE, 0);
@@ -4718,7 +4729,8 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 	} else {
 		scope_push();
 		if (bind != NONE) {
-			if (E == NONE) error_at(bind, "none has nothing to bind");
+			if (E == NONE && types.v[T].kind == TY_BAD) node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), T_BAD_ID, bind, DF_RO);   /* the subject failed already */
+			else if (E == NONE) error_at(bind, "none has nothing to bind");
 			else node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), E, bind, type_is_own(E) ? DF_MUT : DF_RO);
 		} else if (E != NONE && type_is_own(E)) error_at(NT(n), "e not consumed, bind it: orelse e { ... }");
 		check_block_value(rhs, T);
@@ -6107,7 +6119,7 @@ void check_program(void) {
 		u32 idx = (u32)(fi - fn_insts.v);
 		tenv_set(decl_tparams(fi->decl, NULL), fi->args);
 		inst_ctx = idx;
-		err_site = fi->tok;
+		err_site = fi->site;
 		u32 first = nodes.n;
 		check_fn(d2);
 		push_span(d2, first, nodes.n);

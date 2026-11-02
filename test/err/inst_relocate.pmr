@@ -4,5 +4,12 @@ import "std/json"
 struct User { name: Str }
 fn main() {
     let u = User(name = "a")
-    println(json::encode(u))   // error: inst_relocate.pmr:7:25: error: User has no op_to_json: write fn op_to_json(x: User, a: *mut json::Writer) in User's module
+    println(json::encode(u))   // error: inst_relocate.pmr:7:25: error: User has no op_to_json: write fn op_to_json(x: User, w: *mut json::Writer) in User's module
 }
+struct Config { workers: int }
+fn load() -> int {
+    let cfg = json::decode[Config]("""{"workers": 3}""") orelse e { return -1 }   // error: inst_relocate.pmr:11:27: error: Config has no op_from_json: write fn op_from_json(out: *mut Config, v: *json::Value) in Config's module
+    return cfg.workers
+}
+// no error: none has nothing to bind
+// no error: unknown name e
