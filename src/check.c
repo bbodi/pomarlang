@@ -2826,11 +2826,12 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
 		/* a temporary given to own x: T of a function returning T comes back, so nothing is given up: x.a().b() */
 		int returns = j == 0 && pt == s.ret && !is_place(a);
-		if (sp->own && !marked && !returns && !(type_is_own(pt) && is_place(a)) && !(decls.v[s.decl].flags & DF_BUILTIN))
+		if (sp->own && !marked && !returns && type_is_own(pt) && !is_place(a) && !(decls.v[s.decl].flags & DF_BUILTIN))   /* the mark is for an own value: a plain one is copied, nothing changes hands */
 			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 		/* no escape check: where the callee puts the value is not visible here, the debug depth check sees the store */
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
-		if (sp->own && marked && (node_cfl[NA(a)] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(NA(a)))
+		u32 av = marked ? NA(a) : a;   /* a plain value handed to own x is a writable copy: not one that reaches through a read-only *mut */
+		if (sp->own && (node_cfl[av] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(av))
 			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut that %s could write through", type_str(t), fname);
 	}
 	u32 rec = extra.n;
@@ -3482,7 +3483,7 @@ static void check_fnptr_arg(u32 a, TField f) {
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); return; }
 	if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value, write %s", type_str(pt), arg_text(a)); check_expr(NA(a), NONE); set_type(a, T_BAD_ID); return; }
 	int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
-	if (f.offset && !marked && !(type_is_own(pt) && is_place(a)))
+	if (f.offset && !marked && type_is_own(pt) && !is_place(a))
 		error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
 	TypeId vt = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
 	if (f.offset && marked && (node_cfl[NA(a)] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(NA(a)))

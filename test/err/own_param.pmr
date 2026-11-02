@@ -25,25 +25,26 @@ fn render(own b: Band) -> Band { return b }
 fn chains() {
     let x = div().column()
     let base = div()
-    let y = base.column()         // error: column takes d by own, write column(own base)
-    let z = merge(div(), div())   // error: merge takes b by own, write merge(own ...)
-    let w = div().width()         // error: width takes d by own, write width(own ...)
-    let m = div().maybe()         // error: maybe takes d by own, write maybe(own ...)
+    let y = base.column()         // Div is plain: a copy, no mark
+    let z = merge(div(), div())
+    let w = div().width()
+    let m = div().maybe()
 }
 fn spawned() {
     let mut fb = Array(int).with_len(2)
-    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb))   // error: the function takes this argument by own, write own ...
+    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb))   // Band is plain: no mark
     let b = thread::join(own t)
 }
 
 fn main() {
     let mut fb = Array(int).with_len(2)
     let mut b = Band(y0 = 0, px = &mut fb)
-    fill(b)                            // error: fill takes b by own, write fill(own b)
-    fill(Band(y0 = 1, px = &mut fb))   // error: fill takes b by own, write fill(own ...)
+    fill(b)                            // Band is plain: a copy, no mark
+    fill(Band(y0 = 1, px = &mut fb))
     close(open())                      // error: close takes f by own, write close(own ...)
     let ro = Band(y0 = 0, px = &mut fb)
     fill(own ro)                       // error: read-only value cannot be passed by own
+    fill(ro)                           // error: read-only value cannot be passed by own
 }
 
 fn lets() {

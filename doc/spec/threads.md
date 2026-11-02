@@ -64,7 +64,7 @@ then `&mut a[i]`) rather than in locals, so the threads can sit in an `Array(own
 
 A by-value parameter is read-only through every depth (mutation chapter, section 2), so a thread
 that writes through its argument declares it `own` and is spawned with `own`:
-`fn render(own b: Band)`, `thread::spawn(render, own Band(y0 = y, px = &mut img))`. Taking it as
+`fn render(own b: Band)`, `thread::spawn(render, Band(y0 = y, px = &mut img))`. Taking it as
 `*mut T` works too: `thread::spawn(fill, &mut slots[i])`.
 
 Two threads writing the same memory at the same time is a race the checker does not see. A global

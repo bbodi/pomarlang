@@ -98,13 +98,15 @@ struct Band { y0: int, y1: int, px: *mut Array(u32) }
 fn render(own b: Band) {
     for y in b.y0..b.y1 { set b.px[y] = shade(y) }    // ok: b was handed over
 }
-render(own Band(y0 = 0, y1 = 8, px = &mut img))
+render(Band(y0 = 0, y1 = 8, px = &mut img))
 ```
 
-The caller writes `own` at every call, even for a temporary: `render(b)` is
-the error `render takes b by own, write render(own b)`. One exception: a
-temporary given to the first parameter `own x: T` of a function that returns
-`T` comes back as the result, so nothing is given up and no mark is needed.
+The caller writes `own` when the value is of an own type, even for a temporary:
+`close(open(p))` is the error `close takes f by own, write close(own ...)`. A plain
+value such as `Band` is copied into the parameter, so `render(b)` needs no mark;
+one reached through a read-only binding that holds a `*mut` cannot be handed over.
+A temporary given to the first parameter `own x: T` of a function that returns
+`T` comes back as the result, so no mark is needed either.
 That is what makes a builder chain read plainly, in either call form:
 
 ```

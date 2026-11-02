@@ -87,15 +87,15 @@ A value is consumed by exactly these actions:
 6. By being handed to a `#block(own x: T)` parameter, which runs the block
    once per value (section 7).
 
-The marker `own` is required at the call site whenever the parameter is
-declared `own`, whatever the argument: a binding, a field, a temporary. A
+The marker `own` is required at the call site when the argument's type is own,
+for a binding, a field or a temporary; a plain value is copied, so it needs none. A
 parameter of an own type must be declared `own`; a plain one may be, and is
 then writable in the callee (mutation chapter, section 2). A missing marker is
 an error that names the fix: `File is own, write own f`, or `close takes f by
 own, write close(own ...)` for a temporary. A temporary given to the first
 parameter `own x: T` of a function returning `T` needs no mark: it comes back
-as the result (mutation chapter, section 2). Builtins such as `push` take their
-element `own x: T` and need the marker only when `T` is own.
+as the result (mutation chapter, section 2). The rule is the same for builtins
+such as `push` and for a generic `own x: T`: the mark follows the type `T` turns out to be.
 
 Returned values of an own type belong to the caller: a result type `own File`
 names the type, nothing more, since returning always transfers.

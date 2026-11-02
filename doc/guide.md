@@ -127,7 +127,7 @@ it too early; a debug build panics there and names the global, so move that one 
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
 it; an `own` parameter belongs to the function and is writable, whatever its type,
-and the caller always writes `own`: `fn render(own b: Band)`, `render(own b)`. A builder step
+and the caller writes `own` when the value is own: `close(own f)`; a plain `Band` is copied, `render(b)`. A builder step
 that takes `own d: Div` and returns `Div` chains without marks: `div::div(mut c).column().p(16.0)`.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
