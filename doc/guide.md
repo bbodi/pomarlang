@@ -198,8 +198,8 @@ if let v = o and v > 0 then use(v)                   // the same for if let; no 
 if ch == {                                           // on values: literals, constants, ranges, payload-free variants
     c'+', c'-' { op(ch) }                            // compared with ==, top to bottom; a case written twice is an error
     c'0'..=c'9' { digit(ch) }                        // a..b leaves b out, a..=b takes it
-    else { other(ch) }                               // else is required, and last
-}
+    else { other(ch) }                               // else goes last; it may be left out only when the cases
+}                                                    // cover every value: true and false, or every variant
 
 error NotFound { path: Str }
 error Permission

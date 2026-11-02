@@ -346,6 +346,7 @@ static COLD void arrow_block(u32 r) {
 }
 
 static u32 parse_value_cases(void);
+VecU32 case_checks;
 static int value_cases_seen;   /* parse_value_cases ran: the if whose condition it ends lowers it */
 static u32 parse_block_expr(void) {
 	if (K(P - 1) == T_EQEQ) return parse_value_cases();   /* if x == { 1 { ... } else { ... } } */
@@ -1063,7 +1064,7 @@ static int same_case(u32 a, u32 b) {
    x is read once: a value that is not a name or a field path goes into a hidden let first */
 static COLD u32 lower_value_cases(u32 t, u32 scrut, u32 sw, int as_expr) {
 	u32 rec = NA(sw), ncase = NX(sw), els = NB(sw);
-	if (els == NONE) error_at(NT(sw), "if x == { } needs an else case, last: else { }");
+	u32 no_else = els == NONE;
 	u32 let = NONE, name = NONE, ntok = NONE;
 	if (!plain_place(scrut)) {
 		if (as_expr) error_at(NT(scrut), "the value is compared once per case: bind it first, let v = ...; then if v == { ... }");
@@ -1100,6 +1101,23 @@ static COLD u32 lower_value_cases(u32 t, u32 scrut, u32 sw, int as_expr) {
 	}
 	#undef SREF
 	free(seen.v);
+	if (no_else) {
+		/* no else: the checker, knowing x's type, sees whether the cases cover every value (true and false, every
+		   variant); this panic, never reached then, stands for the else */
+		u32 msg = mk(N_STR, NT(sw), intern_c("if x == { }: a value no case lists"), 0);
+		u32 mark = list_begin();
+		vpush(scratch, msg);
+		u32 c; u32 st = list_end(mark, &c);
+		u32 call = call_node(N_CALL, NT(sw), mk(N_IDENT, NT(sw), intern_c("panic"), 0), st, c, NULL, 0);
+		u32 m2 = list_begin();
+		vpush(scratch, mk(N_EXPRSTMT, NT(sw), call, 0));
+		u32 c2; u32 st2 = list_end(m2, &c2);
+		els = mk(N_BLOCK, NT(sw), st2, c2);
+		u32 x = NONE;
+		for (u32 i = 0; i < n && x == NONE; i++) x = conds[i];
+		while (x != NONE && NK(x) == N_BIN && (NX(x) == T_OR || NX(x) == T_AND)) x = NA(x);
+		if (x != NONE) { vpush(case_checks, call); vpush(case_checks, NA(x)); vpush(case_checks, rec); vpush(case_checks, ncase); }
+	}
 	u32 chain = els;
 	for (u32 i = n; i-- > 0;) {
 		if (conds[i] == NONE) continue;
@@ -1594,9 +1612,12 @@ u32 parse_module(u32 mi) {
 }
 
 void parse_reset(void) {
-	nodes.n = 0; extra.n = 0; scratch.n = 0; generics.n = 0;
+	nodes.n = 0; extra.n = 0; scratch.n = 0; generics.n = 0; case_checks.n = 0;
 	P = 0; mod_id = 0; no_fill_args = 0; builtin_sig = 0; parse_no_embed = 0; parsed_use = 0;
 }
 /* the library formats a buffer between queries: what it parses is taken back off */
 void parse_marks(u32 *nn, u32 *ne, u32 *ng) { *nn = nodes.n; *ne = extra.n; *ng = generics.n; }
-void parse_truncate(u32 nn, u32 ne, u32 ng) { nodes.n = nn; extra.n = ne; generics.n = ng; parse_no_embed = 0; }
+void parse_truncate(u32 nn, u32 ne, u32 ng) {
+	nodes.n = nn; extra.n = ne; generics.n = ng; parse_no_embed = 0;
+	while (case_checks.n >= 4 && case_checks.v[case_checks.n - 4] >= nn) case_checks.n -= 4;
+}

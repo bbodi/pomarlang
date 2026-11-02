@@ -113,8 +113,9 @@ fn kind(ch: u8) -> Str {
 
 A case is a literal, an `ALL_CAPS` constant, a payload-free variant or a range of them (`a..b` leaves `b`
 out, `a..=b` takes it); a variable is an error, since an `if` says that better. The cases compare with `==` (a
-range with `>=` and `<` or `<=`), top to bottom; the same literal twice is an error, and `else` is required and
-last, as nothing proves the cases cover every value. `x` is read once: a call is evaluated before the first case. In
+range with `>=` and `<` or `<=`), top to bottom; the same literal twice is an error, and `else` goes last. It
+may be left out when the cases cover every value, `true` and `false`, or every variant of an enum without payloads;
+for any other type it is required, and a missing variant is named: `Green, Blue missing`. `x` is read once: a call is evaluated before the first case. In
 a value position (`let k = if x == { … }`) `x` must be a name or a field path.
 
 ## 4. Consuming an own enum

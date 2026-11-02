@@ -1,4 +1,7 @@
-// the cases are compared with ==, so their type is checked; x == { } outside an if is reported
+// the cases are compared with ==, so their type is checked; x == { } outside an if is reported; with no else the
+// cases must cover every value, which only a bool or an enum without payloads can
+enum Color { Red, Green, Blue }
+
 fn main() {
     let n = 3
     if n == {
@@ -6,5 +9,16 @@ fn main() {
         else { }
     }
     let x = n == { 1 { 2 } }   // error: x == { cases } goes after if
+    if n == {                  // error: if x == { } needs an else case, last: else { }
+        1 { println(1) }
+    }
+    let c = Color.Red
+    if c == {                  // error: if x == { } covers not every value, Green, Blue missing: list them, or write else { }
+        Color.Red { println(1) }
+    }
+    let b = true
+    if b == {                  // error: false missing: list it
+        true { println(2) }
+    }
     println(x)
 }

@@ -96,6 +96,7 @@ typedef struct { u8 kind; u8 flags; uint16_t aux; u32 tok; u32 a, b; } Node;
 typedef VEC(Node) VecNode;
 extern VecNode nodes;
 extern VecU32 extra;
+extern VecU32 case_checks;   /* if x == { } with no else: [panic call, a read of x, cases rec, ncase] each, its coverage checked once typed */
 
 u32 parse_module(u32 mod);
 u32 parse_lazy_body(u32 tok);   /* lazy std: a function body skipped at parse time, parsed at its first use */

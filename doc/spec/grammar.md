@@ -114,7 +114,7 @@ if_stmt     = "if" cond body [ "else" ( if_stmt | tail ) ]
             | "if" "let" snake "=" [ "own" ] expr body [ "else" [ snake ] tail ]
             | "if" [ "own" ] expr "as" named_type ".{" NL { arm NL } "}"
             | "if" [ "own" ] expr "as" named_type body [ "else" ( if_stmt | tail ) ]
-            | "if" expr "==" "{" NL { case NL } "else" block NL "}"
+            | "if" expr "==" "{" NL { case NL } [ "else" block NL ] "}"   // no else: true and false, or every variant, listed
 body        = block | "then" stmt                // the then form takes one statement
 tail        = block | stmt                       // a bare statement only after then
 arm         = ( Camel | "else" ) block

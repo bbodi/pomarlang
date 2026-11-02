@@ -1511,6 +1511,7 @@ static COLD const char *param_mut_hint(u32 d) {
 
 static StrId node_text(u32 n, int whole);
 static void span_of(u32 n, u32 *lo, u32 *hi);
+static void check_case_cover(void);
 static COLD const char *arg_text(u32 n);
 /* the source text of an argument, for a hint that shows the fix: "write add(&mut inv)"; x when there is none */
 static COLD const char *arg_text(u32 n) {
@@ -6960,6 +6961,7 @@ void check_program(void) {
 	}
 	#undef LAZY_STD
 	error_hook = NULL;
+	if (case_checks.n) check_case_cover();
 	/* inline functions may not reach themselves; one that calls no inline function is in no cycle */
 	u8 *calls_inline = xcalloc(nd + 1);
 	for (u32 e = 0; e + 2 < inline_edges.n; e += 3) if (inline_edges.v[e] < nd) calls_inline[inline_edges.v[e]] = 1;
@@ -6990,6 +6992,43 @@ void check_program(void) {
 		int res = types.v[s->ret].kind == TY_RESULT && types.v[s->ret].a == T_NOTHING_ID;   /* Nothing or E: an err prints and exits 1 */
 		if (s->np || (s->ret != T_NOTHING_ID && s->ret != T_INT_ID && !res)) error_at(decls.v[main_decl].tok, "main takes no parameters and returns nothing, int or Nothing or E");
 		else if (res) { print_init(); main_err_op = fmt_decl_for(types.v[s->ret].b, decls.v[main_decl].tok); }
+	}
+}
+
+/* if x == { } with no else: the cases must list every value, true and false, or every variant of an enum without
+   payloads; else the else is needed. Entries whose call was never checked (an unused std function) are skipped */
+static COLD void check_case_cover(void) {
+	for (u32 e = 0; e + 3 < case_checks.n; e += 4) {
+		u32 call = case_checks.v[e], ref = case_checks.v[e + 1], rec = case_checks.v[e + 2], ncase = case_checks.v[e + 3];
+		if (call >= nodes.n || !(node_cfl[call] & 4096)) continue;
+		TypeId t = node_type[ref];
+		if (t == NONE || t >= types.n) continue;
+		if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+		if (types.v[t].kind == TY_BAD) continue;
+		u32 nv = t == T_BOOL_ID ? 2 : types.v[t].kind == TY_UNION && (types.v[t].flags & TF_ENUMLIKE) ? types.v[t].count : 0;
+		u32 iftok = NT(call);
+		if (!nv) { error_at(iftok, "if x == { } needs an else case, last: else { }; only true and false, or every variant of an enum, need none"); continue; }
+		u8 got[256] = {0};
+		for (u32 i = 0, at = rec; i < ncase; i++) {
+			u32 np = extra.v[at++];
+			for (u32 k = 0; k < np; k++) {
+				u32 p = extra.v[at++];
+				if (t == T_BOOL_ID) { if (NK(p) == N_BOOL) got[NX(p) ? 1 : 0] = 1; continue; }
+				u32 lo = NONE, hi = NONE;
+				span_of(p, &lo, &hi);
+				if (lo == NONE) continue;
+				while (lo + 2 < toks.n && toks.v[lo + 1].kind == T_DOT && (toks.v[lo + 2].kind == T_TIDENT || toks.v[lo + 2].kind == T_IDENT)) lo += 2;   /* Color.Red: the last name */
+				for (u32 v = 0; v < nv && v < 256; v++) if (tfields.v[types.v[t].fields + v].name == TOKSTR(lo)) got[v] = 1;
+			}
+			at++;   /* the body */
+		}
+		char miss[400]; size_t l = 0; u32 nm = 0;
+		for (u32 v = 0; v < nv && v < 256; v++) if (!got[v]) {
+			const char *vn = t == T_BOOL_ID ? (v ? "true" : "false") : str_of(tfields.v[types.v[t].fields + v].name);
+			if (l < 300) l += snprintf(miss + l, sizeof miss - l, "%s%s", nm ? ", " : "", vn);
+			nm++;
+		}
+		if (nm) error_at(iftok, "if x == { } covers not every value, %s missing: list %s, or write else { }", miss, nm > 1 ? "them" : "it");
 	}
 }
 
