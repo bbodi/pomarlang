@@ -435,6 +435,19 @@ static u32 parse_build(u32 t) {
 	return mkf(N_BOOL, t, 0, 0, 0, v);
 }
 
+/* no expression starts here: the error, with a hint for the habits that reach this point */
+__attribute__((cold, noinline)) static u32 primary_error(u32 t) {
+	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
+	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
+	else if ((at(T_INT_T) || at(T_I64_T)) && (K(P + 1) == T_DOT || K(P + 1) == T_COLONCOLON))
+		error_at(P, "integer limits live in math: import \"std/math\" and write math::MAX_INT");
+	else if (at(T_FN)) { error_at(P, "there are no nested functions: declare it at the top level, or pass a { x => ... } block"); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
+	else if (at(T_LOOP) || at(T_WHILE) || at(T_FOR)) { error_at(P, "%s is a statement, not a value: declare let mut v first and set it in the loop", tok_name(cur())); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
+	else error_at(P, "expected an expression, found %s", tok_name(cur()));
+	adv();
+	return mk(N_BOOL, t, 0, 0);
+}
+
 static u32 parse_primary(void) {
 	u32 t = P;
 	switch (cur()) {
@@ -575,15 +588,7 @@ static u32 parse_primary(void) {
 		return mk(N_BOOL, t, 0, 0);
 	}
 	}
-	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
-	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
-	else if ((at(T_INT_T) || at(T_I64_T)) && (K(P + 1) == T_DOT || K(P + 1) == T_COLONCOLON))
-		error_at(P, "integer limits live in math: import \"std/math\" and write math::MAX_INT");
-	else if (at(T_FN)) { error_at(P, "there are no nested functions: declare it at the top level, or pass a { x => ... } block"); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
-	else if (at(T_LOOP) || at(T_WHILE) || at(T_FOR)) { error_at(P, "%s is a statement, not a value: declare let mut v first and set it in the loop", tok_name(cur())); skip_stmt_rest(); return mk(N_BOOL, t, 0, 0); }
-	else error_at(P, "expected an expression, found %s", tok_name(cur()));
-	adv();
-	return mk(N_BOOL, t, 0, 0);
+	return primary_error(t);
 }
 
 /* At `[`: does the matching `]` come right before `(`? Then the brackets hold type
@@ -870,6 +875,10 @@ static u32 parse_block(void) {
 				error_at(NT(last), "there is no defer: consume own values on every return; the compiler checks each path");
 			else if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && !strcmp(str_of(NA(NA(last))), "const"))
 				error_at(NT(last), "there is no const: write let MAX = 10");
+			else if ((K(P - 1) == T_INT || K(P - 1) == T_FLOAT) && toks.v[P].off == toks.v[P - 1].off + tok_len(P - 1)) {   /* 0xFFu8 */
+				Module *m = &mods.v[toks.v[P].mod];
+				error_at(P - 1, "a literal has no type suffix: write %.*s(%.*s), or give the let its type", (int)tok_len(P), m->src + toks.v[P].off, (int)tok_len(P - 1), m->src + toks.v[P - 1].off);
+			}
 			else error_at(P, "expected newline after statement, found %s", tok_name(cur()));
 			skip_stmt_rest();
 		}
