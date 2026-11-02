@@ -169,6 +169,10 @@ begin "pomar fmt"
 begin "test/check_twice.sh: front end twice"
 sh test/check_twice.sh > "$tmp/twice.out" 2>&1
 tally "$tmp/twice.out" test/check_twice.sh
+# pomar check --watch reruns on an edit, and on a new file an import asks for
+begin "test/watch.sh: check --watch"
+sh test/watch.sh > "$tmp/watch.out" 2>&1
+tally "$tmp/watch.out" test/watch.sh
 # the library on broken code: cut and damaged versions of every file load and check without a crash
 begin "test/lib_fuzz.sh: broken code"
 sh test/lib_fuzz.sh > "$tmp/fuzz.out" 2>&1

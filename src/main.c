@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
+#include <time.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -696,6 +697,100 @@ static const char *snapshot_diff(Snapshot *a, Snapshot *b) {
 	return NULL;
 }
 
+
+/* pomar check --watch: each run is a forked child doing a plain pomar check. The child sends the
+   files it loaded down a pipe ("!n" ends with its error count); the parent stats them and their folders */
+static int watch_fd = -1;
+static void watch_send(void) {
+	if (watch_fd < 0) return;
+	FILE *f = fdopen(watch_fd, "w");
+	if (!f) return;
+	for (u32 m = 0; m < mods.n; m++) fprintf(f, "%s\n", mods.v[m].path);
+	fprintf(f, "!%d\n", n_errors);
+	fclose(f); watch_fd = -1;
+}
+static u64 watch_print(StrList *paths) {
+	u64 h = 1469598103934665603ull;
+	for (u32 i = 0; i < paths->n; i++) {
+		struct stat st;
+		u64 x[5] = {0};
+		if (stat(paths->v[i], &st) == 0 && S_ISDIR(st.st_mode)) {
+			/* a folder counts by its .pmr names only: other files come and go, in /tmp all the time */
+			DIR *d = opendir(paths->v[i]);
+			struct dirent *e;
+			x[0] = 2;
+			while (d && (e = readdir(d))) {
+				if (!ends_with(e->d_name, ".pmr")) continue;
+				u64 eh = 1469598103934665603ull;
+				for (const char *c = e->d_name; *c; c++) { eh ^= (u8)*c; eh *= 1099511628211ull; }
+				x[1] += eh;   /* a sum: readdir's order does not matter */
+			}
+			if (d) closedir(d);
+		} else if (stat(paths->v[i], &st) == 0) {
+#ifdef __APPLE__
+			long ns = st.st_mtimespec.tv_nsec;
+#else
+			long ns = st.st_mtim.tv_nsec;
+#endif
+			x[0] = 1; x[1] = (u64)st.st_mtime; x[2] = (u64)ns; x[3] = (u64)st.st_size; x[4] = (u64)st.st_ino;
+		}
+		for (int k = 0; k < 5; k++) { h ^= x[k]; h *= 1099511628211ull; }
+	}
+	return h;
+}
+static void watch_add(StrList *l, const char *p) {
+	for (u32 i = 0; i < l->n; i++) if (!strcmp(l->v[i], p)) return;
+	l->v = xrealloc(l->v, sizeof(char *) * (l->n + 1)); l->v[l->n++] = xstrdup(p);
+}
+static void watch_quit(int sig) { (void)sig; _exit(0); }
+static void sleep_ms(int ms) { struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000}; nanosleep(&t, NULL); }
+/* returns only in a child, which goes on to check */
+static void watch_loop(const char *target) {
+	int tty = isatty(2);
+	StrList paths = {0};
+	u32 nfiles = 0;
+	signal(SIGINT, watch_quit); signal(SIGTERM, watch_quit);
+	for (int run = 0;; run++) {
+		int fds[2];
+		if (pipe(fds)) { perror("pomar: pipe"); exit(1); }
+		if (tty) fprintf(stderr, "\033[H\033[2J\033[3J");
+		else if (run) fprintf(stderr, "----\n");
+		pid_t pid = fork();
+		if (pid < 0) { perror("pomar: fork"); exit(1); }
+		if (pid == 0) { signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); close(fds[0]); watch_fd = fds[1]; return; }
+		close(fds[1]);
+		/* the child's list; without one (it exited early) the last list stays */
+		StrList got = {0};
+		int errs = -1;
+		FILE *f = fdopen(fds[0], "r");
+		char line[PATH_MAX + 2];
+		while (fgets(line, sizeof line, f)) {
+			line[strcspn(line, "\n")] = 0;
+			if (line[0] == '!') errs = atoi(line + 1); else watch_add(&got, line);
+		}
+		fclose(f);
+		int st = 0;
+		waitpid(pid, &st, 0);
+		if (errs >= 0) {
+			paths.n = 0; nfiles = got.n;
+			for (u32 i = 0; i < got.n; i++) { watch_add(&paths, got.v[i]); watch_add(&paths, dir_of(got.v[i])); }
+		}
+		/* a file target's folder catches a save by rename; a folder target is watched itself */
+		struct stat ts;
+		watch_add(&paths, target);
+		if (stat(target, &ts) || !S_ISDIR(ts.st_mode)) watch_add(&paths, dir_of(target));
+		time_t now = time(NULL); char hms[16]; strftime(hms, sizeof hms, "%H:%M:%S", localtime(&now));
+		if (WIFSIGNALED(st)) fprintf(stderr, "pomar: check crashed (signal %d) · %s\n", WTERMSIG(st), hms);
+		else if (WEXITSTATUS(st) == 0) fprintf(stderr, "pomar: ok · %s · %u files watched\n", hms, nfiles);
+		else if (errs > 0) fprintf(stderr, "pomar: %d error%s · %s\n", errs, errs == 1 ? "" : "s", hms);
+		else fprintf(stderr, "pomar: failed · %s\n", hms);
+		/* wait for a change, then until nothing moved for 150 ms: editors save by temp file and rename */
+		u64 h0 = watch_print(&paths), h;
+		while ((h = watch_print(&paths)) == h0) sleep_ms(200);
+		for (;;) { sleep_ms(150); u64 h2 = watch_print(&paths); if (h2 == h) break; h = h2; }
+	}
+}
+
 static void usage(void) {
 	fprintf(stderr,
 		"usage: pomar build file.pmr|dir [-o out] [--release] [--unchecked] [--stack-trace|--no-stack-trace] [--cc[=compiler]] [--emit-c] [--target name] [--preload path] [--flag name] [--quiet]\n"
@@ -714,7 +809,8 @@ static void usage(void) {
 		"       pomar run file.pmr [-- args...]\n"
 		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files\n"
 		"         --timeout d    a test running longer is killed and fails (default 10s; ms, s or m; 0 is no limit)\n"
-		"       pomar check file.pmr [--os linux|macos|windows|wasm]   check the files of another OS\n"
+		"       pomar check file.pmr|dir [--os linux|macos|windows|wasm] [--watch]   --os checks the files of another OS\n"
+		"         --watch        check again whenever a loaded file or its folder changes; Ctrl-C ends it\n"
 		"       pomar fmt [--check] [file.pmr|dir ...]   format in place (default: .); --stdin formats standard input\n"
 		"       pomar api module|dir [name] [--all] [--os name]   the pub declarations, signatures and doc summaries; with name, its whole doc\n");
 	exit(2);
@@ -757,7 +853,7 @@ int main(int argc, char **argv) {
 	const char *cc_name = getenv("CC");
 	const Target *tgt = NULL;
 	const char *run_filter = NULL;
-	int verbose = 0, list_only = 0;
+	int verbose = 0, list_only = 0, watch = 0;
 	long timeout_ms = -2;   /* -2: not given */
 	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
 	for (int i = 3; i < argc; i++) {
@@ -796,16 +892,20 @@ int main(int argc, char **argv) {
 			if (timeout_ms < 0) { fprintf(stderr, "pomar: --timeout takes a duration like 30s, 500ms or 2m\n"); return 2; }
 		}
 		else if (!strcmp(argv[i], "--list")) list_only = 1;
+		else if (!strcmp(argv[i], "--watch")) watch = 1;
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
 		else usage();
 	}
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check"), is_testcmd = !strcmp(cmd, "test");
 	if (!is_run && !is_check && !is_testcmd && strcmp(cmd, "build")) usage();
+	if (watch && !is_check) { fprintf(stderr, "pomar: --watch is for pomar check\n"); return 2; }
+	if (watch && getenv("POMAR_CHECK_TWICE")) { fprintf(stderr, "pomar: --watch and POMAR_CHECK_TWICE do not go together\n"); return 2; }
+	if (watch) watch_loop(file);
 	if (!is_testcmd && (run_filter || verbose || list_only || timeout_ms != -2)) { fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n"); return 2; }
 	if (timeout_ms == -2) timeout_ms = 10000;
 	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
-	parse_lazy_std = !is_testcmd;   /* std function bodies are parsed when first used; a test build checks every std body */
 	test_build = is_testcmd;
+	parse_lazy_std = !is_testcmd;   /* std function bodies are parsed when first used; a test build checks every std body */
 	/* the phase timings: on a terminal, never in a pipe; for pomar test the report is the output. --time and --quiet decide */
 	if (timing < 0) timing = is_testcmd ? 0 : isatty(2);
 	if (npre && !web) { fprintf(stderr, "pomar: --preload is for --target web\n"); return 2; }
@@ -867,6 +967,7 @@ int main(int argc, char **argv) {
 		const char *what = snapshot_diff(&a, &b);
 		if (what) { fprintf(stderr, "pomar: POMAR_CHECK_TWICE: the second run differs in %s\n", what); return 3; }
 	}
+	watch_send();
 	if (bad) return 1;
 	for (u32 i = 0; i < n_build_flags && !n_errors; i++) {
 		StrId f = intern(build_flags[i], (u32)strlen(build_flags[i]));

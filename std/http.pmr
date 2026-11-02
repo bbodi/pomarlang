@@ -85,7 +85,7 @@ pub let IDLE_TIMEOUT = 15.0
 // The value of the first header called name, ignoring case.
 pub fn header(hs: *[Header], name: Str) -> ?Str {
     for h in hs {
-        if h.name.equal_fold(name) then return some(h.value)
+        if h.name.equal_fold_ascii(name) then return some(h.value)
     }
     return none
 }
@@ -386,7 +386,7 @@ fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
 // The body the headers announce; with neither length nor chunks, to_end reads until the close.
 fn read_body(c: *mut own Stream, r: *mut Reader, hs: *[Header], to_end: bool) -> Array(u8) or HttpError {
     if let te = header(hs, "transfer-encoding") {
-        if te.to_lower().contains("chunked") then return read_chunked(mut c, mut r)
+        if te.to_lower_ascii().contains("chunked") then return read_chunked(mut c, mut r)
         if not to_end then return BadMessage(why = "unsupported transfer-encoding")
         return read_rest(mut c, mut r)
     }
@@ -444,7 +444,7 @@ fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
     }
     // a client that sent Expect: 100-continue waits for this before it sends the body
     if let ex = header(h.headers, "expect") {
-        if ex.equal_fold("100-continue") and (version == "HTTP/1.1") {
+        if ex.equal_fold_ascii("100-continue") and (version == "HTTP/1.1") {
             s_write(mut c, "HTTP/1.1 100 Continue\r\n\r\n") orelse e { return e }
         }
     }
@@ -484,7 +484,7 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
 // ---- Writing
 
 fn ours(name: Str) -> bool {
-    return name.equal_fold("content-length") or name.equal_fold("transfer-encoding") or name.equal_fold("connection")
+    return name.equal_fold_ascii("content-length") or name.equal_fold_ascii("transfer-encoding") or name.equal_fold_ascii("connection")
 }
 
 fn breaks_line(s: Str) -> bool { return s.contains_byte(13) or s.contains_byte(10) }
@@ -537,8 +537,8 @@ fn bad_request(c: *mut own Stream, e: HttpError) {
 // HTTP/1.1 keeps the connection unless told to close it; HTTP/1.0 closes unless told to keep it
 fn keeps(r: *Request) -> bool {
     let conn = header(r.headers, "connection") orelse ""
-    if r.version == "HTTP/1.0" then return conn.equal_fold("keep-alive")
-    return not conn.equal_fold("close")
+    if r.version == "HTTP/1.0" then return conn.equal_fold_ascii("keep-alive")
+    return not conn.equal_fold_ascii("close")
 }
 
 // ---- Client
@@ -669,7 +669,7 @@ fn without(hs: *[Header], names: *[Str]) -> Array(Header) {
     for h in hs {
         let mut drop = false
         for n in names {
-            if h.name.equal_fold(n) then set drop = true
+            if h.name.equal_fold_ascii(n) then set drop = true
         }
         if not drop then push_grow(&mut out, h)
     }

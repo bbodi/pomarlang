@@ -10,6 +10,7 @@ make                                  # builds build/pomar and build/rt.o
 ./build/pomar run file.pmr -- args    # build and run one file
 ./build/pomar build file.pmr -o out   # build an executable
 ./build/pomar check file.pmr          # only check
+./build/pomar check . --watch         # check again on every save
 ./build/pomar test .                  # run the tests: every module with a _test file (see Testing)
 ./build/pomar test file.pmr --run name -v   # one module's tests, those whose name has "name", with output
                                       # on a terminal, phase timings go to stderr; --time forces them, --quiet hides them
@@ -118,8 +119,8 @@ let TABLE = build_table() // may call: computed once at startup, in declaration 
 ```
 
 A global `let` is read-only like any `let`. One that changes is `#unsafe let mut`, and each write
-to it is marked too: `#unsafe set hits += 1`, `push(#unsafe &mut log, x)`. Reads need no mark. So a
-call with no `&mut` changes nothing, globals included, and `grep -n "#unsafe set\|#unsafe &mut"` lists
+to it is marked too: `#unsafe set hits += 1`, `push(#unsafe &mut log, x)`, `#unsafe mut log.push(x)`. Reads need no mark. So a
+call with no `&mut` or `mut` changes nothing, globals included, and `grep -n "#unsafe set\|#unsafe &mut\|#unsafe mut"` lists
 every global write (a bare `#unsafe` also finds the C calls). Prefer state in a struct passed by `*mut`;
 the mark is for what has no other home.
 
@@ -137,7 +138,6 @@ Pattern bindings are read-only like `let`. Write `mut` to write through them:
 and `if mut p as Shape.Rect { set p.w = 1.0 }` for a narrowed `*mut` pointer.
 `if let mut s = &mut slot { set s.hp = 1 }` (or a `*mut ?T` value) binds a `*mut T` into the optional's payload.
 
-## Pointers and call-site marks
 ## Calls
 
 ```
@@ -147,6 +147,7 @@ fn greet(name: Str, greeting: Str = "hi") -> String { return fmt(greeting, " ", 
 greet("bob")  greet("bob", greeting = "hello")   // a parameter with a default is passed by name only
 ```
 
+## Pointers and call-site marks
 
 ```
 fn bump(p: *mut Point) { set p.x += 1 }
@@ -180,9 +181,9 @@ pub struct Ship { pub hp: int, name: Str }   // fields are private to their modu
 enum Shape { Empty, Circle: f64, Rect { w: f64, h: f64 } }
 let s = Shape.Rect(w = 2.0, h = 3.0)  // the enum name is always written
 let c = Shape.Circle(1.5)             // a single payload is positional, read as .value
-
 enum Color { Red, Green, Blue }       // without payloads: int(c) is the tag, 0 for Red; Color(n) the variant
                                       // with tag n, which panics past Blue
+
 if s as Shape.{                        // exhaustive; s is narrowed in each arm
     Empty { println("empty") }
     Circle { println("r = ", s.value) }
@@ -192,7 +193,6 @@ if s as Shape.Rect { ... } else { ... }
 if s as Shape.Rect then return s.w     // then takes one statement, on every if: if c, if let, if x as V
 let name = if s as Shape.Circle then "circle" else "rect"   // and every if is a value with then and else
 if let v = o then set n += v else e { set n = -1 }   // else follows, with the error bound as ever
-
 if s as Shape.Circle and s.value > 1.0 { ... }      // a guard after and sees the narrowed s; false runs the else
 if let v = o and v > 0 then use(v)                   // the same for if let; no guard on an own value
 if ch == {                                           // on values: literals, constants, ranges, payload-free variants
@@ -200,13 +200,14 @@ if ch == {                                           // on values: literals, con
     c'0'..=c'9' { digit(ch) }                        // a..b leaves b out, a..=b takes it
     else { other(ch) }                               // else is required, and last
 }
+
 error NotFound { path: Str }
 error Permission
 error IoError = NotFound | Permission  // sets flatten and widen by themselves
 fn open(p: Str) -> own File or IoError { ... return Permission ... return f }   // an error or a value converts by itself
 fn check(x: int) -> Nothing or IoError { ... }   // reaching the end is ok(); ok() and err(e) spell it out
-
 fn main() -> Nothing or IoError { ... }        // main may too: an err prints error: and the value on stderr, exit 1
+
 let own f = open(p) orelse e { return e }    // value, or leave: the error is handed up as it is
 let n = read(&mut f) orelse e { close(own f); return e }   // with an own value in hand, every early return consumes it first
 let n = parse_int(s) orelse 0                // or a fallback value
