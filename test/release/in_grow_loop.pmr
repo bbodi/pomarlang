@@ -1,0 +1,17 @@
+// grow in a loop body wrapped in arena { }: every grown buffer goes in the block, so depth 0
+// stays flat in release builds too.
+import "std/mem"
+
+fn main() {
+    let base = mem::used()
+    for i in 0..1000 {
+        arena {
+            let mut a = Array(int).with_cap(1)
+            for j in 0..64 {
+                if a.len() == a.cap() then mut a.grow(2 * a.cap())
+                push(&mut a, j)
+            }
+        }
+    }
+    println("depth 0 grew by ", mem::used() - base)
+}

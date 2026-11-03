@@ -14,7 +14,9 @@ where the image is one large reservation committed on touch. The two targets
 share one model; only the pointer width differs.
 
 Locals live on the machine stack, outside the image; the runtime gives
-them the depth of the arena block their function runs in (3a).
+them the depth of the arena block their function runs in (3a). A container's
+memory is where its buffer is, which for an `Array` header on the stack is
+usually an arena (3a).
 
 ## 2. Arenas
 
@@ -98,7 +100,13 @@ or into a buffer it was handed puts memory where it cannot see the arena.
 
 `in(dest) e` evaluates `e` with its allocations going to the arena that `dest`'s
 memory is in: a pointer's target, the buffer of an `Array`, `Slice`, `Map`,
-`String`, `Str` or `Pool`, or a global. Only allocations move: `mem::depth()`
+`String`, `Str` or `Pool`, or a global. For a container, or a pointer to one, the
+buffer decides when it is in an arena or on the stack; a literal, empty or C
+buffer has no arena, and then the container's own place does: the field, the
+element, the local or the global that holds it. So `grow(a: *mut Array(T))`
+allocates beside the buffer even when the header is a local of the function that
+opened the block, and `in(app.title)` with a literal title goes where `*app` is.
+A pointer to anything else goes by its target. Only allocations move: `mem::depth()`
 stays, and an `arena { }` block that `e` opens nests inside the current block,
 not inside `dest`'s. A local on the machine stack is in the block its function
 runs in: the runtime records the stack pointer at each `arena {`, and the stack
@@ -135,9 +143,9 @@ into a global, or into a buffer the function was handed (`set`, `push`,
 `fresh memory stored through app, whose arena this function cannot see: write
 in(app) fmt(dt)`. The hint names what the store lands in: the pointer for `set
 p.f`, `set *p` and `mem::write(p, v)`, the container for `push`, `put`, `set
-a[i]`, the global for a global. It never names a buffer behind a pointer: that
-may be a literal or empty, outside the arenas, while the struct a pointer points
-at has a depth wherever it lives. A buffer the function made itself is its own arena's, so
+a[i]`, the global for a global. It never names a buffer behind a pointer: `in(app)`
+goes where `*app` lives, while `in(app.names)` goes by a buffer that may be older
+than `*app` and keep the value longer. A buffer the function made itself is its own arena's, so
 `push(&mut local, fmt(x))` is fine. Like the stack taints the check is lexical
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
@@ -363,10 +371,15 @@ checked. The stores checked are `set` to a place behind a pointer, a field
 of one, an index, or a global; `push`, `insert_at`, `put` (key and value),
 and `replace`. Stores into plain locals are not checked: the lexical rule
 covers them. A store through a pointer to a local is checked against the
-deepest block the local may be in: for a local of the function that opened
-blocks, the last of those, since the stack cannot tell whether it was declared
-inside them. So a local of `main` takes values from the blocks `main` opened,
-and a value from a block a callee opened panics (test/ok/abort_depth_stack). A store through a pointer to a
+deepest block the local may be in. A local in the frame of the function that
+opened the next block may be declared inside it, so it takes values from the
+last of the blocks that function opened in a row; any other local has the depth
+of the block its function runs in. `rt_arena_push` gets the top of the opener's
+frame to tell them apart: natively the frame pointer, as tinygen keeps every
+local below it; in a C build (wasm, `--cc`) the end of the highest local whose
+address is taken. So a local of `main` takes values from the blocks `main`
+opened, and a value from a block a callee opened panics, whether `main` opened
+one or not (test/ok/abort_depth_stack, abort_depth_stack_callee). A store through a pointer to a
 global, whose address is outside the image, is not checked.
 
 ```

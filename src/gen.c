@@ -11,6 +11,23 @@ int gen_unchecked;             /* --unchecked: + - * wrap and u8(x) truncates */
 int gen_arch = -1, gen_os = -1, gen_dwarf;  /* --target: a tyg_arch and tyg_os, -1 for the host; DWARF debug info on Windows */
 static __thread tyg_proc *P;
 static __thread tyg_file *mod_file;
+static __thread int gen_c;     /* this worker writes C */
+
+/* The locals of the function being generated: size, and bit 31 once its address is taken.
+   A C build hands rt_arena_push the end of the highest such local, see frame_top. */
+static __thread VecU32 loc_info;
+static tyg_local local_new(tyg_proc *p, int64_t size, int64_t align) {
+	tyg_local l = (tyg_local_new)(p, size, align);
+	while (loc_info.n <= (u32)l) vpush(loc_info, 0);
+	loc_info.v[l] = (u32)size;
+	return l;
+}
+static tyg_val addr_of(tyg_proc *p, tyg_addr a) {
+	if (a.kind == TYG_ADDR_LOCAL && (u32)a.base < loc_info.n) loc_info.v[a.base] |= 1u << 31;
+	return (tyg_addr_of)(p, a);
+}
+#define tyg_local_new local_new
+#define tyg_addr_of addr_of
 
 /* ---- storage of declarations ---- */
 enum { ST_NONE, ST_LOCAL, ST_VAL, ST_SYM };
@@ -236,6 +253,39 @@ static tyg_val rtcall(const char *name, char ret, const char *kinds, ...) {
 	tyg_sig *s = tyg_sig_new(M, rt, ps, n, ret == 'n' ? TYG_SIG_NORETURN : 0);
 	if (ret == 'n') s = tyg_sig_new(M, tyg_type_scalar(M, TYG_VOID), ps, n, TYG_SIG_NORETURN);
 	return tyg_call(P, s, tyg_direct(rt_sym(name)), args, n, NULL, NULL);
+}
+
+/* rt_arena_push(top): an address above every local of this frame and below its callers' locals,
+   so the runtime can tell which locals may be declared inside the block (rt.c stack_depth).
+   tinygen keeps every local below the frame pointer. A C compiler need not, so a C build uses
+   the end of the highest local whose address is taken, worked out in fn_pre at entry. */
+static __thread tyg_local fn_top = -1;
+static __thread tyg_block fn_pre, fn_body;
+static tyg_val frame_top(void) {
+	if (gen_release) return ic(0);   /* no depth check */
+	if (!gen_c) return tyg_intrin(P, TYG_FRAME_ADDRESS, 0);
+	if (fn_top < 0) return ic(-1);   /* not in gen_fn: any local above the block may be the opener's */
+	return tyg_load(P, TYG_I64, tyg_at_local(fn_top, 0), 0);
+}
+static void frame_top_begin(void) {
+	if (gen_release || !gen_c) return;
+	fn_top = tyg_local_new(P, 8, 8);
+	fn_pre = tyg_block_new(P); fn_body = tyg_block_new(P);
+	tyg_jump(P, fn_pre);
+	tyg_block_set(P, fn_body);
+}
+static void frame_top_end(void) {
+	if (fn_top < 0) return;
+	tyg_block_set(P, fn_pre);
+	tyg_val top = ic(0);
+	for (u32 l = 0; l < loc_info.n; l++) {
+		if (!(loc_info.v[l] >> 31)) continue;
+		tyg_val e = tyg_bin(P, TYG_ADD, (tyg_addr_of)(P, tyg_at_local((tyg_local)l, 0)), ic(loc_info.v[l] & 0x7fffffff));
+		top = tyg_select(P, tyg_cmp(P, TYG_ULT, top, e), e, top);
+	}
+	tyg_store(P, TYG_I64, tyg_at_local(fn_top, 0), top, 0);
+	tyg_jump(P, fn_body);
+	fn_top = -1;
 }
 
 /* ---- the call chain a panic prints (see rt/rt.c) ----
@@ -991,13 +1041,28 @@ static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
 
 static int has_value_type(TypeId t);
 static tyg_val reloc_table(TypeId t);
-/* in(dest): an address in the memory dest stands for. A pointer's value, a buffer's first word;
-   a global of another type has no arena block, and 0, outside the image, means depth 0. */
-static tyg_val in_dest(u32 d) {
+static int has_buffer(TypeId t) {
+	switch (types.v[t].kind) { case TY_ARRAY: case TY_SLICE: case TY_STR: case TY_STRING: case TY_POOL: case TY_MAP: return 1; }
+	return 0;
+}
+/* in(dest): an address in the memory dest stands for, and *buf the buffer's when dest is or points at
+   a container (its first word), else 0. A global of another type has no arena block, and 0, outside
+   the image, means depth 0. */
+static tyg_val in_dest(u32 d, tyg_val *buf) {
 	TypeId t = node_type[d];
+	*buf = ic(0);
 	switch (types.v[t].kind) {
-	case TY_PTR: case TY_MAP: case TY_CHANNEL: return gen_value(d).v;
-	case TY_ARRAY: case TY_SLICE: case TY_STR: case TY_STRING: case TY_POOL: return tyg_load(P, TYG_I64, to_mem(gen_value(d), t), 0);
+	case TY_PTR: {
+		tyg_val p = gen_value(d).v;
+		if (has_buffer(types.v[t].a)) *buf = tyg_load(P, TYG_I64, tyg_at_val(p, 0), 0);
+		return p;
+	}
+	case TY_MAP: case TY_CHANNEL: return gen_value(d).v;
+	case TY_ARRAY: case TY_SLICE: case TY_STR: case TY_STRING: case TY_POOL: {
+		tyg_addr a = to_mem(gen_value(d), t);
+		*buf = tyg_load(P, TYG_I64, a, 0);
+		return tyg_addr_of(P, a);
+	}
 	}
 	return ic(0);
 }
@@ -1162,8 +1227,8 @@ static GV gen_expr(u32 n) {
 	case N_SIZEOF: return gv_val(ic(node_aux[n]));
 	case N_UNSAFE: return gen_value(NA(n));
 	case N_IN: {
-		tyg_val dest = in_dest(NA(n));
-		tyg_val old = rtcall("rt_in_begin", 'l', "ppl", dest, str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+		tyg_val buf, dest = in_dest(NA(n), &buf);
+		tyg_val old = rtcall("rt_in_begin", 'l', "pppl", dest, buf, str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
 		tyg_local sl = tyg_local_new(P, 8, 8);
 		tyg_store(P, TYG_I64, tyg_at_local(sl, 0), old, 0);
 		scope_push(1, sl);
@@ -1174,7 +1239,7 @@ static GV gen_expr(u32 n) {
 	}
 	case N_ARENA: {   /* arena { ... } as a value: moved out of the block's arena before the block ends */
 		TypeId t = node_type[n];
-		rtcall("rt_arena_push", 'v', "");
+		rtcall("rt_arena_push", 'v', "p", frame_top());
 		scope_push(0, scope_old[0]);
 		GV v = gen_block_value(NA(n));
 		GV r = gv_val(0);
@@ -2191,7 +2256,7 @@ static void gen_stmt(u32 n) {
 	}
 	case N_FOR: gen_for(n); break;
 	case N_ARENA:
-		rtcall("rt_arena_push", 'v', "");
+		rtcall("rt_arena_push", 'v', "p", frame_top());
 		scope_push(0, scope_old[0]);
 		gen_block(NA(n));
 		if (!terminated()) rtcall("rt_arena_pop", 'v', "");
@@ -3206,6 +3271,7 @@ static GV gen_builtin(u32 n, int bi) {
 static void gen_fn(u32 d) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	P = tyg_proc_begin(M, dsym[d], sig_of(decls.v[d].aux));
+	loc_info.n = 0;
 	frames.n = 0; gloops.n = 0; cur_arena = 0; trace_in_fn = 0;
 	trace_mod = toks.v[decls.v[d].tok].mod; inline_depth = 0;
 	Frame f; memset(&f, 0, sizeof f); f.ret = s->ret;
@@ -3230,6 +3296,7 @@ static void gen_fn(u32 d) {
 			dstore[sp->decl].kind = ST_VAL; dstore[sp->decl].base = (i32)tyg_load(P, TYG_I64, tyg_at_local(l, 0), 0);
 		}
 	}
+	frame_top_begin();
 	u32 body = extra.v[NA(decls.v[d].node) + 3];
 	gen_block(body);
 	if (!terminated()) {
@@ -3242,6 +3309,7 @@ static void gen_fn(u32 d) {
 		} else tyg_unreachable(P);
 	}
 	trace_in_fn = 0;
+	frame_top_end();
 	if (tyg_proc_end(P)) { fprintf(stderr, "tinygen: %s (in %s)\n", tyg_error(M), str_of(decls.v[d].name)); exit(1); }
 }
 
@@ -3636,6 +3704,7 @@ static void *gen_worker(void *arg) {
 	if (gen_arch >= 0) { tg.arch = (tyg_arch)gen_arch; tg.os = (tyg_os)gen_os; }
 	tg.debug_info = gen_dwarf ? TYG_DEBUG_DWARF : TYG_DEBUG_DEFAULT;
 	if (w->emit_c) tg.output = TYG_OUTPUT_C;
+	gen_c = w->emit_c;
 	M = tyg_module_new(tg, mods.v[0].path);
 	if (!M) { fprintf(stderr, "tinygen: unsupported target\n"); w->failed = 1; return NULL; }
 	ss_syms[0] = TYG_NO_SYM;

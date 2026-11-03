@@ -1,0 +1,39 @@
+// in(x) of a container goes where its buffer is, not where its header is: a header on the
+// stack of the block's opener would send it one block up. A literal or empty buffer has no
+// arena, so then the header decides.
+import "std/mem"
+
+struct App { title: Str, n: int }
+
+fn retitle(app: *mut App, n: int) {
+    set app.title = in(app.title) fmt("title ", n)
+}
+
+fn main() {
+    // grow in a loop body wrapped in arena { }: every grown buffer goes in the block
+    let base = mem::used()
+    for i in 0..1000 {
+        arena {
+            let mut a = Array(int).with_cap(1)
+            for j in 0..64 {
+                if a.len() == a.cap() then mut a.grow(2 * a.cap())
+                push(&mut a, j)
+            }
+        }
+    }
+    println("grow loop grew depth 0 by ", mem::used() - base)
+
+    arena {
+        let names = Array(Str).with_cap(4)
+        let s = in(names) fmt("x")
+        println("in(local Array) at depth ", mem::depth_of(s.ptr()), " of ", mem::depth())
+    }
+
+    // the App is in block 1, its title a literal: in(app.title) goes to block 1, not depth 0
+    arena {
+        let mut apps = Array(App).with_cap(1)
+        push(&mut apps, App(title = "", n = 0))
+        arena { retitle(&mut apps[0], 1) }
+        println(apps[0].title, " at depth ", mem::depth_of(apps[0].title.ptr()))
+    }
+}

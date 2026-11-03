@@ -1,0 +1,20 @@
+// A local declared inside a block of its own function takes values from that block, also
+// through a callee, and so does one declared in a block nested in it.
+struct Out { name: Str }
+
+fn keep(o: *mut Out, s: Str) {
+    set o.name = s
+}
+
+fn main() {
+    arena {
+        let mut o = Out(name = "")
+        keep(&mut o, fmt("inner"))
+        println(o.name)
+        arena {
+            let mut p = Out(name = "")
+            keep(&mut p, fmt("nested"))
+            println(p.name)
+        }
+    }
+}

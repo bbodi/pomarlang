@@ -1,0 +1,18 @@
+// A block a callee opens is not main's, even when main opened none: the value would dangle
+// in main's struct once deeper returns.
+struct Out { name: Str }
+
+fn keep(o: *mut Out, s: Str) {
+    set o.name = s
+}
+
+fn deeper(o: *mut Out) {
+    arena { keep(mut o, fmt("inner")) }
+}
+
+fn main() {
+    println("start")
+    let mut o = Out(name = "")
+    deeper(&mut o)
+    println("unreachable ", o.name)
+}

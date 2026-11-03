@@ -315,8 +315,9 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 /* peak[d]: the highest bump[d] since depth d was entered; allocs: allocations on this thread, ever (mem::)
  * tgt1: in(...) sends allocations to depth tgt1 - 1 instead of the current one; 0 when none does.
  * saved1[d]: tgt1 as it was when depth d was entered, put back when it ends.
- * sp[d]: the caller's stack pointer when depth d was entered; stack_top: above every frame of the thread's code. */
-typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; int saved1[MAX_DEPTH]; uintptr_t sp[MAX_DEPTH], stack_top; i64 allocs; int depth, slot, tgt1; } Arenas;
+ * sp[d]: the caller's stack pointer when depth d was entered; top[d]: above the caller's locals, below its callers';
+ * stack_top: above every frame of the thread's code. */
+typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; int saved1[MAX_DEPTH]; uintptr_t sp[MAX_DEPTH], top[MAX_DEPTH], stack_top; i64 allocs; int depth, slot, tgt1; } Arenas;
 static Arenas arenas[MAX_SLOTS];
 static TLS Arenas *A = &arenas[0];
 static u8 *region_of(Arenas *a, int d) { return slot_region(a->slot, d); }
@@ -361,12 +362,12 @@ void *rt_alloc(i64 size, i64 align) {
 	Arenas *a = A;
 	return bump_alloc(a, alloc_depth(a), size, align);
 }
-/* rt_arena_push hands rt_arena_push_at the caller's stack pointer at the call: the frames of what runs in
- * the block start below it, the caller's locals are above it. */
-void rt_arena_push_at(uintptr_t sp);
+/* rt_arena_push(top) hands rt_arena_push_at the caller's stack pointer at the call: the frames of what runs in
+ * the block start below it, the caller's locals are above it, and below top (gen.c frame_top). */
+void rt_arena_push_at(uintptr_t sp, uintptr_t top);
 #if defined(__wasm__)
 /* the shadow stack holds no return addresses, and this function makes no frame: this is the caller's pointer */
-void rt_arena_push(void) { rt_arena_push_at((uintptr_t)__builtin_frame_address(0)); }
+void rt_arena_push(const void *top) { rt_arena_push_at((uintptr_t)__builtin_frame_address(0), (uintptr_t)top); }
 #elif defined(__x86_64__) || defined(__aarch64__)
 #ifdef __APPLE__
 #define ASM_SYM(s) "_" s
@@ -374,22 +375,23 @@ void rt_arena_push(void) { rt_arena_push_at((uintptr_t)__builtin_frame_address(0
 #define ASM_SYM(s) s
 #endif
 #if defined(__aarch64__)
-#define PUSH_BODY "mov x0, sp\n\tb " ASM_SYM("rt_arena_push_at")
+#define PUSH_BODY "mov x1, x0\n\tmov x0, sp\n\tb " ASM_SYM("rt_arena_push_at")
 #elif defined(_WIN32)
-#define PUSH_BODY "lea 8(%rsp), %rcx\n\tjmp " ASM_SYM("rt_arena_push_at")
+#define PUSH_BODY "mov %rcx, %rdx\n\tlea 8(%rsp), %rcx\n\tjmp " ASM_SYM("rt_arena_push_at")
 #else
-#define PUSH_BODY "lea 8(%rsp), %rdi\n\tjmp " ASM_SYM("rt_arena_push_at")
+#define PUSH_BODY "mov %rdi, %rsi\n\tlea 8(%rsp), %rdi\n\tjmp " ASM_SYM("rt_arena_push_at")
 #endif
 __asm__(".text\n.globl " ASM_SYM("rt_arena_push") "\n.p2align 4\n" ASM_SYM("rt_arena_push") ":\n\t" PUSH_BODY "\n");
-void rt_arena_push(void);
+void rt_arena_push(const void *top);
 #else
-void rt_arena_push(void) { rt_arena_push_at((uintptr_t)__builtin_dwarf_cfa()); }
+void rt_arena_push(const void *top) { rt_arena_push_at((uintptr_t)__builtin_dwarf_cfa(), (uintptr_t)top); }
 #endif
-__attribute__((noinline)) void rt_arena_push_at(uintptr_t sp) {
+__attribute__((noinline)) void rt_arena_push_at(uintptr_t sp, uintptr_t top) {
 	Arenas *a = A;
 	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	a->depth++;
 	a->sp[a->depth] = sp;
+	a->top[a->depth] = top;
 	a->saved1[a->depth] = a->tgt1;   /* a block inside in(...) allocates in itself, not where in(...) points */
 	a->tgt1 = 0;
 	a->bump[a->depth] = region_of(a, a->depth);
@@ -405,25 +407,27 @@ void rt_arena_pop(void) {
 }
 /* The stack grows down, so a local lies in a frame called inside every block whose recorded
  * stack pointer is above it: its depth is the deepest such block. -1: not on this thread's live stack.
- * inner: also count the blocks the next frame down entered, as that may be the local's own function,
- * which may have declared it inside them. */
+ * inner: when the local lies in the frame of the next block's opener (below its top), it may be declared
+ * inside that block and the opener's blocks nested in it: count the last of them. */
 static int stack_depth(Arenas *a, uintptr_t p, int inner) {
 	char here;
 	if (p < (uintptr_t)&here || p >= a->stack_top) return -1;
 	int d = 0;
 	while (d < a->depth && a->sp[d + 1] > p) d++;
-	if (inner && d < a->depth) {
-		uintptr_t sp = a->sp[++d];
-		while (d < a->depth && a->sp[d + 1] == sp) d++;
+	if (inner && d < a->depth && p < a->top[d + 1]) {
+		uintptr_t top = a->top[++d];
+		while (d < a->depth && a->top[d + 1] == top) d++;
 	}
 	return d;
 }
 static int addr_region(uintptr_t a);
 /* in(dest) e: e allocates in the arena dest's memory is in. The depth stays: a block e opens nests
  * inside the current one. A local is in the block its frame runs in; other memory outside the image
- * (a global, a literal) lives as long as depth 0 does. Returns what rt_in_end puts back. */
-i64 rt_in_begin(const void *dest, const char *file, i64 line) {
+ * (a global, a literal) lives as long as depth 0 does. buf: a container's buffer, which says where it
+ * is better than its header, unless it is a literal, empty or C memory. Returns what rt_in_end puts back. */
+i64 rt_in_begin(const void *dest, const void *buf, const char *file, i64 line) {
 	Arenas *a = A;
+	if (buf && (addr_region((uintptr_t)buf) >= 0 || stack_depth(a, (uintptr_t)buf, 0) >= 0)) dest = buf;
 	int r = addr_region((uintptr_t)dest), d;
 	if (r >= 0) {
 		if (r / MAX_DEPTH != a->slot) rt_panic("in(...) of another thread's memory: allocate in your own arena and send a clone", 79, file, line);
@@ -2093,7 +2097,7 @@ static struct { double ms; i64 bytes, allocs; } web_last;   /* web::frame(): the
 static u8 web_call(WebFrame f, double dt) {
 	i64 allocs0 = A->allocs;
 	double t0 = rt_now();
-	rt_arena_push();
+	rt_arena_push(0);
 	u8 go = f(web_state, dt);
 	web_last.bytes = rt_mem_used();
 	rt_arena_pop();
@@ -2188,7 +2192,7 @@ void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i
 	t->thunk = (void (*)(RtThread *))thunk; t->tab = tab; t->roff = roff;
 	Arenas *a = A;
 	int base = a->depth;
-	rt_arena_push();
+	rt_arena_push(0);
 	t->thunk(t);
 	a->depth = base;   /* the result goes to the spawner's arena, then the thread's goes */
 	thr_relocate(t, (uintptr_t)region_of(a, base + 1), UINTPTR_MAX, file, line);

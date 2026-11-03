@@ -310,7 +310,8 @@ let glyphs = arena { parse(read_file(path)) }     // the block's value moves out
 
 Without `in(...)` such a store of memory the function just allocated is an error: `fresh memory stored
 through app, whose arena this function cannot see: write in(app) fmt(dt)`. A local is in the block its
-function was called in; a local of the function that opens a block counts as one block up.
+function was called in; a local of the function that opens a block counts as one block up. A container,
+or a pointer to one, goes by its buffer; only a literal or empty one goes by where the container itself is.
 A parameter, a value read through a pointer and a literal are not fresh; `clone(x)` is, it allocates in the current arena. `in(dest)` takes a pointer, a global, or an
 `Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and lasts for its expression; a block the call opens
 nests inside the current one. Globals and literals count as depth 0.
