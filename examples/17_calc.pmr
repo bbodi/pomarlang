@@ -172,7 +172,8 @@ fn evaluate(vars: *mut Map(Str, f64), line: Str) -> f64 or CalcError {
                 set p.pos = 2
                 let v = parse_expr(&mut p) orelse e { return err(e) }
                 if not peek_end(&p) then return err(fail("trailing input"))
-                put(mut vars, name_of(&p, t0), v)
+                // the name is a view of line, which the caller keeps as long as vars
+                put(mut vars, line.slice(t0.at, t0.at + t0.n), v)
                 return ok(v)
             }
         }

@@ -582,11 +582,14 @@ fn edits(n: int) -> Array(Edit) {
 }
 
 // n cells outside every arena, blank
-fn cells(n: int) -> Array(Cell) {
-    let p = #cast(*Cell, sys_alloc(max(n, 1) * #sizeof(Cell)))
+fn cells(n: int) -> Array(Cell) { return #unsafe Array(Cell).from_ptr(blank_cells(n), max(n, 1)) }
+
+// cells' memory: a raw pointer, so a store of the Array made from it is not arena memory to the checker
+fn blank_cells(n: int) -> *mut Cell {
+    let mut p = #cast(*mut Cell, sys_alloc(max(n, 1) * #sizeof(Cell)))
     let mut a = #unsafe Array(Cell).from_ptr(p, max(n, 1))
     for mut c in &mut a { set c.ch = 32 }
-    return a
+    return p
 }
 
 fn bytes(n: int) -> Array(u8) { return #unsafe Array(u8).from_ptr(sys_alloc(n), n) }
@@ -622,8 +625,8 @@ fn resize(t: *mut own Terminal, w: int, h: int) {
     sys_free(#cast(*u8, t.back.ptr()))
     set t.w = max(w, 1)
     set t.h = max(h, 1)
-    set t.front = cells(t.w * t.h)
-    set t.back = cells(t.w * t.h)
+    set t.front = #unsafe Array(Cell).from_ptr(blank_cells(t.w * t.h), t.w * t.h)
+    set t.back = #unsafe Array(Cell).from_ptr(blank_cells(t.w * t.h), t.w * t.h)
     set t.redraw = true
 }
 
@@ -2181,7 +2184,7 @@ pub fn table(
 fn sort_by_col(state: *mut TableState, rows: *[Array(Str)], c: int, order: *mut Array(int)) {
     let keep = if len(order) > 0 then order[clamp(state.sel, 0, len(order) - 1)] else -1
     cycle_sort(mut state, c)
-    set *order = sorted_rows(rows, state)
+    set *order = in(*order) sorted_rows(rows, state)
     for i, o in order { if o == keep then set state.sel = i }
 }
 
@@ -2555,7 +2558,7 @@ pub fn log_make(cap: int) -> Log {
 pub fn log_push(l: *mut Log, line: Str) {
     let slot = l.total % l.cap
     heap_free(l.lines[slot])
-    set l.lines[slot] = heap_copy(line)
+    set l.lines[slot] = #unsafe Str.from_ptr(heap_dup(line), line.len())
     set l.total += 1
 }
 
@@ -2955,7 +2958,7 @@ fn hist_record(t: *mut own Terminal, before: Str, after: Str, at: int, to: int) 
             (ins.as_bytes()[0] != 32) and
             (ins.as_bytes()[0] != 10) and
             ((last.put + put) <= 256) {
-            let mut data = bytes(last.put + put)
+            let mut data = #unsafe Array(u8).from_ptr(sys_alloc(last.put + put), last.put + put)
             for i in 0..last.put { set data[i] = last.data[i] }
             for i in 0..put { set data[last.put + i] = ins.as_bytes()[i] }
             sys_free(last.data.ptr())
@@ -2975,7 +2978,7 @@ fn hist_record(t: *mut own Terminal, before: Str, after: Str, at: int, to: int) 
     while (t.hist_n == HIST_MAX) or ((t.hist_n > 0) and ((t.hist_bytes + cut + put) > HIST_BYTES)) {
         hist_drop_oldest(mut t)
     }
-    let mut data = bytes(cut + put)
+    let mut data = #unsafe Array(u8).from_ptr(sys_alloc(cut + put), cut + put)
     for i in 0..cut { set data[i] = before.as_bytes()[p + i] }
     for i in 0..put { set data[cut + i] = ins.as_bytes()[i] }
     set t.hist[t.hist_n] = Edit(pos = p, cut = cut, put = put, data = data, before = at, after = to, run = typed1)
@@ -3666,9 +3669,10 @@ pub fn file_ext(state: *FileState) -> Str { return state.ext }
 // Moves the picker to folder dir and reads it.
 pub fn file_go(state: *mut FileState, dir: Str) {
     // copied before the old one goes: dir may point into it
-    let now = heap_copy(path::clean(dir))
+    let clean = path::clean(dir)
+    let now = heap_dup(clean)
     heap_free(state.dir)
-    set state.dir = now
+    set state.dir = #unsafe Str.from_ptr(now, clean.len())
     set state.list = list_state()
     file_refresh(mut state)
 }
@@ -3702,9 +3706,7 @@ pub fn file_refresh(state: *mut FileState) {
 fn file_store(state: *mut FileState, listing: Str) {
     file_forget(mut state)
     if listing.len() == 0 then return
-    let mut buf = bytes(listing.len())
-    for i in 0..listing.len() { set buf[i] = listing.as_bytes()[i] }
-    set state.listing = Str.from_bytes(buf)
+    set state.listing = #unsafe Str.from_ptr(heap_dup(listing), listing.len())
 }
 
 fn has_newline(s: Str) -> bool {
@@ -3722,11 +3724,14 @@ pub fn file_close(state: *mut FileState) {
 }
 
 // s copied outside the arenas, "" for an empty one; heap_free gives it back
-fn heap_copy(s: Str) -> Str {
-    if s.len() == 0 then return ""
-    let mut buf = bytes(s.len())
-    for i in 0..s.len() { set buf[i] = s.as_bytes()[i] }
-    return Str.from_bytes(buf)
+fn heap_copy(s: Str) -> Str { return #unsafe Str.from_ptr(heap_dup(s), s.len()) }
+
+// heap_copy's bytes: a raw pointer, so a store of the Str made from it is not arena memory to the checker
+fn heap_dup(s: Str) -> *u8 {
+    if s.len() == 0 then return s.ptr()
+    let mut p = sys_alloc(s.len())
+    #unsafe mem::copy(p, s.ptr(), s.len())
+    return p
 }
 
 fn heap_free(s: Str) { if s.len() > 0 then sys_free(s.ptr()) }

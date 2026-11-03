@@ -250,7 +250,7 @@ fn title(f: *mut Frame, x: int, y: int, s: Str, filter: Str, color: u32) {
     }
 }
 
-// the note lives in the outer arena: copy, since the frame's arena goes at its end
+// the note is copied to app's arena, since the frame's arena goes at its end
 fn say(app: *mut App, text: Str, color: u32) {
-    set app.note = some(Note(text = clone(text), color = color, at = os::now()))
+    set app.note = in(app) some(Note(text = clone(text), color = color, at = os::now()))
 }
