@@ -5671,7 +5671,7 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 	u32 na = NB(n);
 	TypeId t = NONE;
 	if (exp != NONE && types.v[exp].kind == TY_STRUCT && types.v[exp].name == NONE) t = exp;
-	u32 rec = extra.n;
+	u32 rec;
 	if (t == NONE) {
 		t = type_new(TY_STRUCT, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = na;
@@ -5692,6 +5692,7 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 			if (same) { types.n--; tfields.n -= na; t = o; break; }
 		}
 		type_layout(t, NT(n));
+		rec = extra.n;   /* after the field values: checking a call adds to extra */
 		for (u32 i = 0; i < na; i++) vpush(extra, NA(extra.v[NA(n) + i]));
 	} else {
 		u32 nf = types.v[t].count;
@@ -5705,6 +5706,7 @@ static TypeId check_anonlit(u32 n, TypeId exp) {
 			res[idx] = NA(a);
 			check_value(NA(a), tfields.v[types.v[t].fields + idx].type, MV_MOVE);
 		}
+		rec = extra.n;
 		for (u32 i = 0; i < nf; i++) { if (res[i] == NONE) error_at(NT(n), "missing field %s", str_of(tfields.v[types.v[t].fields + i].name)); vpush(extra, res[i]); }
 		if (res != res_small) free(res);
 	}
