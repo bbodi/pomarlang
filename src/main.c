@@ -24,6 +24,9 @@ extern int gen_trace, gen_shadow, gen_trace_slots;
 extern int gen_arch, gen_os, gen_dwarf;
 
 static char exe_dir[4096];
+/* snprintf into a fixed buffer, false when it did not fit: a cut path or command points somewhere else */
+#define FITS(buf, cap, ...) (snprintf(buf, cap, __VA_ARGS__) < (int)(cap))
+static int too_long(const char *s) { fprintf(stderr, "pomar: path too long: %.200s...\n", s); return 1; }
 
 static u32 total_lines(void) {
 	u32 n = 0;
@@ -254,12 +257,12 @@ static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 	h = fnv64(tc->cc, strlen(tc->cc), h); h = fnv64(flags, strlen(flags), h);
 	free(text);
 	char cache[PATH_MAX]; c_cache_dir(cache, sizeof cache);
-	snprintf(obj, cap, "%s/rt-%016llx.o", cache, (unsigned long long)h);
+	if (!FITS(obj, cap, "%s/rt-%016llx.o", cache, (unsigned long long)h)) return too_long(cache);
 	struct stat sb;
 	if (stat(obj, &sb) == 0) return 0;
 	char cmd[16384];
 	/* the temp name carries the pid: two builds of the same source at once (test jobs in parallel) must not share it */
-	snprintf(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, flags, src, obj, (int)getpid(), obj, (int)getpid(), obj);
+	if (!FITS(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, flags, src, obj, (int)getpid(), obj, (int)getpid(), obj)) return too_long(obj);
 	if (system(cmd) != 0) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
 	return 0;
 }
@@ -354,7 +357,7 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				h = hash_includes(src, len, fdir, idirs, nid, h, 0);
 				free(fdir); free(src);
 				char obj[PATH_MAX];
-				snprintf(obj, sizeof obj, "%s/%016llx.o", cache, (unsigned long long)h);
+				if (!FITS(obj, sizeof obj, "%s/%016llx.o", cache, (unsigned long long)h)) { error_at(NT(d), "path too long: %s", cache); continue; }
 				size_t l = strlen(objs);
 				snprintf(objs + l, cap - l, " %s", obj);
 				struct stat sb;
@@ -456,15 +459,17 @@ static void json_str(char *out, size_t cap, const char *s) {
 static int write_web(const char *outdir, const char *name, char **preloads, int npre) {
 	char src[PATH_MAX], dst[PATH_MAX];
 	u32 n1, n2;
-	snprintf(src, sizeof src, "%s/../rt/wasm/core.mjs", exe_dir); char *core = read_file(src, &n1);
-	snprintf(src, sizeof src, "%s/../rt/wasm/web.mjs", exe_dir); char *web = read_file(src, &n2);
+	if (!FITS(src, sizeof src, "%s/../rt/wasm/core.mjs", exe_dir)) return too_long(exe_dir);
+	char *core = read_file(src, &n1);
+	if (!FITS(src, sizeof src, "%s/../rt/wasm/web.mjs", exe_dir)) return too_long(exe_dir);
+	char *web = read_file(src, &n2);
 	if (!core || !web) { fprintf(stderr, "pomar: cannot read the web runtime in %s/../rt/wasm\n", exe_dir); return 1; }
 	char *js = xrealloc(NULL, (size_t)n1 + n2 + 1);
 	memcpy(js, core, n1); memcpy(js + n1, web, n2);
 	snprintf(dst, sizeof dst, "%s/pomar.js", outdir);
 	if (write_all(dst, js, (size_t)n1 + n2)) return 1;
 	/* libs.js, and every relative module it imports */
-	snprintf(src, sizeof src, "%s/../rt/wasm/libs.js", exe_dir);
+	if (!FITS(src, sizeof src, "%s/../rt/wasm/libs.js", exe_dir)) return too_long(exe_dir);
 	u32 nl; char *libs = read_file(src, &nl);
 	if (!libs) { fprintf(stderr, "pomar: cannot read %s\n", src); return 1; }
 	snprintf(dst, sizeof dst, "%s/libs.js", outdir);
@@ -475,7 +480,7 @@ static int write_web(const char *outdir, const char *name, char **preloads, int 
 		char *e = strchr(p, q);
 		if (!e || e - p > 200 || memchr(p, '\n', (size_t)(e - p))) continue;
 		char mod[256]; snprintf(mod, sizeof mod, "%.*s", (int)(e - p), p);
-		snprintf(src, sizeof src, "%s/../rt/wasm/%s", exe_dir, mod + 2);
+		if (!FITS(src, sizeof src, "%s/../rt/wasm/%s", exe_dir, mod + 2)) return too_long(exe_dir);
 		snprintf(dst, sizeof dst, "%s/%s", outdir, mod + 2);
 		if (copy_to(src, dst)) return 1;
 	}
@@ -1006,7 +1011,7 @@ int main(int argc, char **argv) {
 		return 0;
 	}
 
-	char exe[4096], obj[4096];
+	char exe[4096];
 	const char *ext = wasm ? ".wasm" : !strcmp(target_os, "windows") ? ".exe" : "";
 	if (out) snprintf(exe, sizeof exe, "%s", out);
 	else if (is_testcmd) {
@@ -1075,7 +1080,7 @@ int main(int argc, char **argv) {
 	if (cross && !release && cross_runtime(&tc, rt_obj, sizeof rt_obj)) return 1;
 	double tc1 = now_ms();
 	/* the module's C objects link before the libraries they may need */
-	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); snprintf(libs, sizeof libs, "%s", both); }
+	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); if (!FITS(libs, sizeof libs, "%s", both)) { fprintf(stderr, "pomar: too many C objects and libraries to link\n"); return 1; } }
 
 	/* the generated files, one per code generator thread */
 	char *gfiles[16]; int ngf = 0;

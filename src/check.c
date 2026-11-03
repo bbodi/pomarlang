@@ -1137,7 +1137,7 @@ static u32 instantiate_fn(u32 d, const TypeId *args, u32 n, u32 tok) {
 	Inst *have = inst_find(&fn_insts, d, args, n);
 	if (have) return have->result;
 	if (fn_insts.n > 20000) { error_at(tok, "too many instances of generic functions: one that calls itself with growing type arguments?"); return NONE; }
-	u32 ft, prec = decl_tparams(d, &ft);
+	u32 ft = NONE, prec = decl_tparams(d, &ft);
 	u32 first = nodes.n;
 	u32 node = reparse_decl(ft);
 	sema_tables_grow();
@@ -4723,7 +4723,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			cn = fn_; memcpy(local, flat, cn * sizeof *local);
 		}
 	}
-	A = local; call_args = local;
+	A = local;
 	TypeId r = T_NOTHING_ID;
 	cont_more = cn > 1;
 	switch (bi) {
@@ -6406,6 +6406,7 @@ static void check_for(u32 n) {
 		if (!user) {
 			gather_args(iter, is_dot ? NA(iter) : NONE);
 			u32 args[4]; u32 na = call_nargs; for (u32 i = 0; i < na && i < 4; i++) args[i] = call_args[i];
+			if (!na) { error_at(NT(iter), "%s needs an argument", nm); set_type(iter, T_BAD_ID); return; }
 			node_cfl[iter] |= C_BUILTIN;
 			if (kind == FK_POOL_FREE) {
 				/* for x in pool::free(own p): the pool is consumed, every live element handed out */

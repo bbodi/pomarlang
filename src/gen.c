@@ -922,7 +922,7 @@ static void gen_field_inits(TypeId t, tyg_addr a, u32 rec) {
 	u32 small[2 * 64], *args = small, *order = small + 64;
 	if (cnt > 64) { args = xrealloc(NULL, 2 * cnt * sizeof *args); order = args + cnt; }
 	for (u32 i = 0; i < cnt; i++) args[i] = extra.v[rec + i];
-	source_order(args, cnt, NULL, order);
+	if (cnt) source_order(args, cnt, NULL, order);
 	for (u32 k = 0; k < cnt; k++) {
 		u32 i = order[k];
 		if (args[i] == NONE) continue;
@@ -1398,7 +1398,7 @@ static GV gen_call(u32 n) {
 	u32 an[64], order[64]; u8 isdef[64]; GV vals[64];
 	u32 np = s->np > 64 ? 64 : s->np;
 	for (u32 i = 0; i < np; i++) { an[i] = extra.v[rec + i]; isdef[i] = an[i] == sparams.v[s->pstart + i].def; }
-	source_order(an, np, isdef, order);
+	if (np) source_order(an, np, isdef, order);
 	for (u32 k = 0; k < np; k++) {
 		u32 i = order[k];
 		TypeId pt = sparams.v[s->pstart + i].type;
@@ -1432,16 +1432,16 @@ static GV gen_inline(u32 call, u32 for_node) {
 	u32 d = node_ref[call];
 	Sig *s = &sigs.v[decls.v[d].aux];
 	u32 rec = node_aux[call];
-	u32 np = s->np;
+	u32 np = s->np > 64 ? 64 : s->np;
 	/* evaluate the arguments in the caller's bindings first */
 	Store vals[64]; int isblock[64];
 	u32 an[64], order[64]; u8 isdef[64];
-	for (u32 i = 0; i < np && i < 64; i++) {
+	for (u32 i = 0; i < np; i++) {
 		isblock[i] = types.v[sparams.v[s->pstart + i].type].kind == TY_BLOCK;
 		an[i] = isblock[i] ? NONE : extra.v[rec + i];
 		isdef[i] = !isblock[i] && an[i] == sparams.v[s->pstart + i].def;
 	}
-	source_order(an, np, isdef, order);
+	if (np) source_order(an, np, isdef, order);
 	for (u32 k = 0; k < np; k++) {
 		u32 i = order[k];
 		TypeId pt = sparams.v[s->pstart + i].type;
