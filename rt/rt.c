@@ -108,6 +108,7 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <sys/resource.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/wait.h>
 #endif
 #ifdef __linux__
 #include <elf.h>
@@ -2021,6 +2022,10 @@ char **rt_environ(void) {
 	return environ;
 #endif
 }
+/* signal and waitpid as shims, because stdlib.h on macOS declares them and a pmr extern of the
+   same name with other types would not compile through the C compiler (--release) */
+void rt_ignore_sigpipe(void) { signal(SIGPIPE, SIG_IGN); }
+i64 rt_waitpid(i64 pid, int *status, i64 options) { return waitpid((pid_t)pid, status, (int)options); }
 #endif
 /* -1 when the variable is not set */
 i64 rt_getenv(const u8 *name, u8 *buf, i64 cap) {

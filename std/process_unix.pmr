@@ -26,8 +26,8 @@
 #link("posix_spawnattr_setsigdefault") extern fn c_attr_sigdefault(attr: *mut int, sigs: *int) -> i32
 #link("sigemptyset") extern fn c_sigemptyset(sigs: *mut int) -> i32
 #link("sigaddset") extern fn c_sigaddset(sigs: *mut int, sig: i32) -> i32
-#link("signal") extern fn c_signal(sig: i32, handler: int) -> int
-#link("waitpid") extern fn c_waitpid(pid: i32, status: *mut i32, options: i32) -> i32
+#link("rt_ignore_sigpipe") extern fn rt_ignore_sigpipe()
+#link("rt_waitpid") extern fn rt_waitpid(pid: int, status: *mut i32, options: int) -> int
 #link("kill") extern fn c_kill(pid: i32, sig: i32) -> i32
 #link("close") extern fn c_close(fd: i32) -> i32
 #link("access") extern fn c_access(path: *u8, mode: i32) -> i32
@@ -148,7 +148,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
         push(&mut bufs, db)
         #unsafe c_fa_chdir(&mut fa[0], bufs[bufs.len() - 1].ptr())   // glibc copies the path, macos may not
     }
-    if piped then #unsafe c_signal(SIGPIPE, SIG_IGN)
+    if piped then #unsafe rt_ignore_sigpipe()
 
     let mut pid: i32 = 0
     if failed == 0 {
@@ -175,7 +175,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
 fn reap(pid: int, handle: int, block: bool) -> ?Status {
     let mut raw: i32 = 0
     loop {
-        let r = #unsafe c_waitpid(i32(pid), &mut raw, if block then 0 else WNOHANG)
+        let r = #unsafe rt_waitpid(pid, &mut raw, if block then 0 else int(WNOHANG))
         if r == 0 then return none
         if r > 0 then break
         if errno() != EINTR then return none
