@@ -8,7 +8,7 @@ enum {
 	N_NONE,
 	/* declarations */
 	N_FN,        /* tok=name; a=extra[params_start, params_n, ret_type, body]; aux 1: #builtin, body is NONE */
-	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN */
+	N_PARAM,     /* tok=name; a=type, b=default expr; flags: F_OWN (own x: own T), F_MUT (mut x: T, a writable copy) */
 	N_STRUCT,    /* tok=name; a,b = fields list; flags F_OWN, F_PACKED; aux 1: #builtin, no fields */
 	N_FIELD,     /* tok=name; a=type */
 	N_UNION,     /* tok=name; a,b = variants list; flags F_OWN */

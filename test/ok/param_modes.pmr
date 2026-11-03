@@ -1,36 +1,38 @@
-// A parameter declared own is the callee's to write, whatever its type; the caller always writes own.
+// A mut parameter is the callee's writable copy of a plain value. An own parameter takes an own
+// value the caller hands over with own. The mark at a call follows the type: own values only.
 import "std/thread"
 
 struct Band { y0: int, y1: int, px: *mut Array(int) }
 struct Acc { n: int, items: Array(int) }
 
 // writes through the *mut it was handed, and to its own copy
-fn fill(own b: Band) {
+fn fill(mut b: Band) {
     for y in b.y0..b.y1 { set b.px[y] = y * 10 }
     set b.y0 = -1
 }
 
 // grows the array it holds and gives the result back
-fn add(own a: Acc, x: int) -> Acc {
+fn add(mut a: Acc, x: int) -> Acc {
     set a.n += 1
     push(&mut a.items, x)
     return a
 }
 
-// builder steps: they take own Div and give it back, so a temporary needs no own mark
+// builder steps: each takes a copy, writes it and gives it back
 struct Div { pad: int, col: bool, log: *mut Array(int) }
 fn div(log: *mut Array(int)) -> Div { return Div(pad = 0, col = false, log = log) }
-fn column(own d: Div) -> Div {
+fn column(mut d: Div) -> Div {
     set d.col = true
     push(mut d.log, 1)
     return d
 }
-fn p(own d: Div, n: int) -> Div {
+fn p(mut d: Div, n: int) -> Div {
     set d.pad = n
     push(mut d.log, n)
     return d
 }
 
+// own x: T stays: T may turn out own; the call writes own only when it does
 fn bump[T](own x: T, f: T) -> T {
     set x = f
     return x
@@ -48,39 +50,43 @@ fn punch(own t: own Ticket) -> int {
     return 1
 }
 
-fn render(own b: Band) -> int {
+fn render(mut b: Band) -> int {
     for y in b.y0..b.y1 { set b.px[y] = y * y }
     return b.y1 - b.y0
 }
 
 fn main() {
     let mut fb = Array(int).with_len(8)
-    let mut b = Band(y0 = 0, y1 = 4, px = &mut fb)   // let mut: a plain let is read-only, and own hands over the right to write
-    fill(own b)
-    fill(own Band(y0 = 4, y1 = 8, px = &mut fb))
+    let mut b = Band(y0 = 0, y1 = 4, px = &mut fb)   // let mut: a plain let is read-only and cannot lend its *mut to a mut parameter
+    fill(b)
+    fill(Band(y0 = 4, y1 = 8, px = &mut fb))
     println(fb[1], " ", fb[7], " ", b.y0)
 
     let mut a = Acc(n = 0, items = Array(int).with_cap(4))
-    for i in 0..3 { set a = add(own a, i) }
+    for i in 0..3 { set a = add(a, i) }
     println(a.n, " ", a.items.len())
 
-    println(bump(own 1, 2))
+    println(bump(1, 2))
     let own t = keep(own Ticket(id = 5))
     set t.id += 1   // an own binding is writable
-    println(keep(own 3), " ", t.id, " ", punch(own t))
+    println(keep(3), " ", t.id, " ", punch(own t))
 
     let mut log = Array(int).with_cap(8)
     let d = div(&mut log).column().p(16)
     let e = p(column(div(&mut log)), 8)
     let mut base = div(&mut log)
-    let f = column(own base)
+    let f = column(base)
     println(d.pad, " ", d.col, " ", e.pad, " ", f.col, " ", log.len())
 
     // a worker per band, each writing its rows of one framebuffer
     let mut img = Array(int).with_len(12)
-    let own t0 = thread::spawn(render, own Band(y0 = 0, y1 = 4, px = &mut img))
-    let own t1 = thread::spawn(render, own Band(y0 = 4, y1 = 8, px = &mut img))
-    let own t2 = thread::spawn(render, own Band(y0 = 8, y1 = 12, px = &mut img))
+    let own t0 = thread::spawn(render, Band(y0 = 0, y1 = 4, px = &mut img))
+    let own t1 = thread::spawn(render, Band(y0 = 4, y1 = 8, px = &mut img))
+    let own t2 = thread::spawn(render, Band(y0 = 8, y1 = 12, px = &mut img))
     let rows = thread::join(own t0) + thread::join(own t1) + thread::join(own t2)
     println(rows, " rows, ", img[3], " ", img[11])
+
+    // mut is part of a *fn type, like own: the function writes its copy
+    let r: *fn(mut Band) -> int = render
+    println(r(Band(y0 = 0, y1 = 2, px = &mut img)), " ", img[1])
 }

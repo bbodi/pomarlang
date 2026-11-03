@@ -130,9 +130,10 @@ call functions: `let TABLE = build_table()`. A function it calls that reads a gl
 it too early; a debug build panics there and names the global, so move that one up.
 
 Parameters are read-only. A `*mut T` parameter lets the function write through
-it; an `own` parameter belongs to the function and is writable, whatever its type,
-and the caller writes `own` when the value is own: `close(own f)`; a plain `Band` is copied, `render(b)`. A builder step
-that takes `own d: Div` and returns `Div` chains without marks: `div::div(mut c).column().p(16.0)`.
+it. A `mut` parameter is the function's own writable copy of a plain value: `fn render(mut b: Band)`,
+called `render(b)`. An `own` parameter takes an own value, writable too, and the caller hands it
+over with `own`: `close(own f)`. A builder step
+that takes `mut d: Div` and returns `Div` chains plainly: `div::div(mut c).column().p(16.0)`.
 
 Pattern bindings are read-only like `let`. Write `mut` to write through them:
 `if let mut p = get_ptr(&mut m, k)`, `for mut p in &mut arr`, `{ mut a => ... }`.
@@ -265,7 +266,9 @@ of an own value is written `let own f = open(p)`, and is writable. Wherever a ty
 written, an own one carries the word: `log: own File`, `fn close(own f: own File)`,
 `-> own File`, `*own File`; a container is own by what it holds, `Array(own File)`,
 `Map(Str, own File)`, `Pool(own Conn)`, and a bare type parameter `T` stays bare.
-`File` alone is the error `File is own, write own File`; `own int` is `int is plain, write int`. A leaf own value
+`File` alone is the error `File is own, write own File`; `own int` is `int is plain, write int`. A parameter's
+mode follows its type the same way: `own b: Band` is `Band is plain: write mut b: Band for a writable copy, or b: Band`,
+and `own x: T` stays, since `T` may turn out own. A leaf own value
 ends with `#unsafe forget(own x)` inside the function that releases it, right
 after the extern call that does the releasing.
 

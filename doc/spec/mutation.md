@@ -35,11 +35,11 @@ and struct literals is a syntax error.
 
 Every writable root has `mut` or `own` written at it: `let mut x`, `let own
 x` (section 1 of the ownership chapter), a parameter of type `*mut T` (the caller wrote `&mut` or
-`mut`), or an own by-value parameter (the caller wrote `own`).
+`mut`), a `mut` by-value parameter (the callee's copy), or an own parameter (the caller wrote `own`).
 
 ## 2. Parameters
 
-A by-value parameter of a plain type is read-only unless it is declared `own`. `set` on it is an error,
+A by-value parameter of a plain type is read-only unless it is declared `mut`. `set` on it is an error,
 `&mut` of it is an error, and every `*mut` reached through it reads as `*`
 (section 5). The caller passed it without a mark, so nothing reachable from
 it may change, through any depth.
@@ -81,39 +81,46 @@ pointer into the subject's place: if that is a local, it cannot be returned or
 stored past the function, like `&mut local`. A Result behind a pointer is not
 supported: `if let through a pointer needs an optional`.
 
-A parameter declared `own` belongs to the callee, whatever its type. It is a
-writable root, as if declared `let mut`: `set` works, `&mut` may be taken of
-it, and its `*mut` fields keep `mut`. The caller marked it `own`, so it gave
-up everything reachable from it. An own type's parameter must be declared
-`own`; a plain one may be. A pointer or `#block` parameter cannot be `own`.
+A parameter declared `mut` is the callee's writable copy of a plain value. It
+is a writable root, as if declared `let mut`: `set` works, `&mut` may be taken
+of it, and its `*mut` fields keep `mut`. The caller passes it without a mark,
+and nothing of the caller's changes but what the copy's `*mut` fields reach. A
+parameter declared `own` takes an own value and is writable the same way: the
+caller marked it `own`, so it gave up everything reachable from it. The mode
+follows the type. An own type's parameter must be declared `own`, and `own` on a
+plain type is the error `Band is plain: write mut b: Band for a writable copy,
+or b: Band`. A generic `own x: T` is allowed, since `T` may turn out own. A
+pointer or `#block` parameter can be neither `own` nor `mut`.
 
 ```
 struct Band { y0: int, y1: int, px: *mut Array(u32) }
 
-fn render(own b: Band) {
-    for y in b.y0..b.y1 { set b.px[y] = shade(y) }    // ok: b was handed over
+fn render(mut b: Band) {
+    for y in b.y0..b.y1 { set b.px[y] = shade(y) }    // ok: b is render's copy
 }
 render(Band(y0 = 0, y1 = 8, px = &mut img))
 ```
 
 The caller writes `own` when the value is of an own type, even for a temporary:
 `close(open(p))` is the error `close takes f by own, write close(own ...)`. A plain
-value such as `Band` is copied into the parameter, so `render(b)` needs no mark;
-one reached through a read-only binding that holds a `*mut` cannot be handed over.
+value such as `Band` is copied into the parameter, so `render(b)` needs no mark, and
+`render(own b)` is the error `Band is plain, nothing changes hands: write render(b)`.
+One reached through a read-only binding that holds a `*mut` cannot be given to a
+`mut` parameter: the copy could write through it.
 A temporary given to the first parameter `own x: T` of a function that returns
 `T` comes back as the result, so no mark is needed either.
 That is what makes a builder chain read plainly, in either call form:
 
 ```
-let d = div::div(mut c).column().p(16.0)           // column and p take own Div, return Div
+let d = div::div(mut c).column().p(16.0)           // column and p take mut Div, return Div
 let d = div::p(div::column(div::div(mut c)), 16.0) // the same
-make_band().render()     // error: render returns int, the Band is gone; write render(own make_band())
-base.column()            // error: base is a binding, write div::column(own base)
+open(p).close()          // error: close takes f by own, write close(own ...): close gives no File back
 ```
 
-A spawned function's argument always needs the mark: it goes to the thread. The argument must be
-writable when its type holds a `*mut`, exactly like `mut p` (section 4): a
-plain `let` or a read-only parameter cannot be handed on with `own`, or the
+A spawned function's argument is checked like a call through the pointer: an own value
+needs the mark, a plain one is copied to the thread. The argument must be
+writable when its type holds a `*mut` and the parameter is `own` or `mut`, exactly like
+`mut p` (section 4): a plain `let` or a read-only parameter cannot be handed on, or the
 callee would write through a pointer its caller only lent read-only.
 
 A parameter of type `*mut T` is a writable root too: the
@@ -297,7 +304,7 @@ bit, computed when the type is built, exactly like own-ness.
 
 The checker carries one `readonly` bit on each value it types. The bit
 starts set for a `let` binding and a read-only parameter, clear for `let
-mut`, a `*mut` parameter, and an own parameter. It is set
+mut`, a `*mut` parameter, and a `mut` or `own` parameter. It is set
 when a `*T` is dereferenced. It is
 copied through field access, indexing, and `let`. With the bit set,
 pointer-typed results lose `mut`. `set` and `&mut` check the bit. Storing,

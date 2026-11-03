@@ -351,6 +351,7 @@ static TypeId resolve_type(u32 n);
  * ====================================================================== */
 typedef struct { StrId names[16]; TypeId types[16]; u32 n; } TEnv;
 static TEnv tenv;
+static int saw_tparam;   /* set when resolving a type met a type parameter: own x: T may turn out plain, own x: Band cannot */
 static TypeId generic_hint = NONE;   /* an instance a bare generic name may stand for */
 
 /* binds the type parameters of record prec ([n, StrId...]) to args */
@@ -486,6 +487,7 @@ static TypeId resolve_type_name(u32 n, int allow_variant) {
 		/* a type parameter */
 		if (na) error_at(tok, "%s is a type parameter and takes no type arguments", str_of(first));
 		if (nn > 1) error_at(tok, "%s is a type parameter, it has no nested types", str_of(first));
+		saw_tparam = 1;
 		return tenv.types[k];
 	}
 	if (NA(n) != NONE) {
@@ -693,6 +695,7 @@ static i64 fixed_len(u32 m, u32 n) {
 
 /* *fn types are structural: one TypeId per parameter list and result, so equal spellings are one type */
 static VecU32 fnptr_types;
+/* own[k]: the parameter's mode, 1 own, 2 mut (a writable copy), 0 read-only; part of the type, kept in the field's offset */
 static TypeId fnptr_intern(u32 np, const TypeId *pt, const u8 *own, TypeId ret) {
 	for (u32 i = 0; i < fnptr_types.n; i++) {
 		TypeId t = fnptr_types.v[i];
@@ -813,10 +816,13 @@ static TypeId resolve_type(u32 n) {
 		if (np > 64) np = 64;
 		for (u32 i = 0; i < np; i++) {
 			u32 p = extra.v[ps + i];
+			saw_tparam = 0;
 			pt[i] = resolve_type(NA(p));
-			own[i] = (NF(p) & F_OWN) ? 1 : 0;
+			own[i] = (NF(p) & F_OWN) ? 1 : (NF(p) & F_MUT) ? 2 : 0;
 			if (types.v[pt[i]].kind == TY_BLOCK) { error_at(NT(p), "a *fn cannot take a #block: a function with one is inline and has no address"); pt[i] = T_BAD_ID; }
-			if (own[i] && types.v[pt[i]].kind == TY_PTR) error_at(NT(p), "a pointer parameter cannot be own");
+			if (own[i] && types.v[pt[i]].kind == TY_PTR) error_at(NT(p), "a pointer parameter cannot be %s", own[i] == 1 ? "own" : "mut");
+			else if (own[i] == 1 && !type_is_own(pt[i]) && !saw_tparam && types.v[pt[i]].kind != TY_BAD) error_at(NT(p), "%s is plain, write %s", type_str(pt[i]), type_str(pt[i]));
+			else if (own[i] == 2 && type_is_own(pt[i])) error_at(NT(p), "%s is own: write %s, not mut", type_str_bare(pt[i]), type_str(pt[i]));
 		}
 		TypeId rty = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
 		return fnptr_intern(np, pt, own, rty);
@@ -827,7 +833,14 @@ static TypeId resolve_type(u32 n) {
 		TypeId t = type_new(TY_BLOCK, NONE);
 		types.v[t].fields = tfields.n; types.v[t].count = np;
 		for (u32 i = 0; i < np; i++) { u32 p = extra.v[ps + i]; TField f = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1u : 0u, NT(p), 0}; vpush(tfields, f); }
-		for (u32 i = 0; i < np; i++) { TypeId pty = resolve_type(NA(extra.v[ps + i])); tfields.v[types.v[t].fields + i].type = pty; }
+		for (u32 i = 0; i < np; i++) {
+			u32 p = extra.v[ps + i];
+			saw_tparam = 0;
+			TypeId pty = resolve_type(NA(p));
+			tfields.v[types.v[t].fields + i].type = pty;
+			if ((NF(p) & F_OWN) && !type_is_own(pty) && !saw_tparam && types.v[pty].kind != TY_BAD)
+				error_at(NT(p), "%s is plain: write %s: %s", type_str(pty), str_of(TOKSTR(NT(p))), type_str(pty));
+		}
 		TypeId rty = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
 		types.v[t].b = rty;
 		types.v[t].flags |= TF_DONE;
@@ -1111,21 +1124,27 @@ static void sig_from(u32 d, u32 ps, u32 np, u32 ret, int is_extern) {
 	s.local_first = s.local_end = NONE; s.link = NONE;
 	for (u32 i = 0; i < np; i++) {
 		u32 p = extra.v[ps + i];
-		SigParam sp = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE};
+		SigParam sp = {TOKSTR(NT(p)), T_BAD_ID, (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE, 0};
+		sp.mut = (NF(p) & F_MUT) ? 1 : 0;
 		for (u32 j = 0; j < i; j++) if (sparams.v[s.pstart + j].name == sp.name) error_at(NT(p), "parameter %s declared twice", str_of(sp.name));
 		vpush(sparams, sp);
 	}
 	for (u32 i = 0; i < np; i++) {
+		saw_tparam = 0;
 		TypeId pt = resolve_type(NA(extra.v[ps + i]));
 		sparams.v[s.pstart + i].type = pt;
+		SigParam *sp = &sparams.v[s.pstart + i];
+		const char *nm = str_of(sp->name);
 		if (types.v[pt].kind == TY_BLOCK) {
 			s.is_inline = 1;
-			if (is_extern) error_at(sparams.v[s.pstart + i].tok, "an extern cannot take a #block");
+			if (is_extern) error_at(sp->tok, "an extern cannot take a #block");
 		}
-		if (sparams.v[s.pstart + i].own && (types.v[pt].kind == TY_PTR || types.v[pt].kind == TY_BLOCK))
-			error_at(sparams.v[s.pstart + i].tok, "%s cannot be own: a %s parameter only borrows", str_of(sparams.v[s.pstart + i].name), types.v[pt].kind == TY_PTR ? "pointer" : "#block");
-		if (type_is_own(pt) && !sparams.v[s.pstart + i].own && types.v[pt].kind != TY_PTR)
-			error_at(sparams.v[s.pstart + i].tok, "%s is own: write own %s: %s", type_str_bare(pt), str_of(sparams.v[s.pstart + i].name), type_str(pt));
+		if ((sp->own || sp->mut) && (types.v[pt].kind == TY_PTR || types.v[pt].kind == TY_BLOCK))
+			error_at(sp->tok, "%s cannot be %s: a %s parameter only borrows", nm, sp->own ? "own" : "mut", types.v[pt].kind == TY_PTR ? "pointer" : "#block");
+		else if (type_is_own(pt) && !sp->own && types.v[pt].kind != TY_PTR)
+			error_at(sp->tok, "%s is own: write own %s: %s", type_str_bare(pt), nm, type_str(pt));
+		else if (sp->own && !type_is_own(pt) && !saw_tparam && types.v[pt].kind != TY_BAD)   /* own x: T stays: T may turn out own */
+			error_at(sp->tok, "%s is plain: write mut %s: %s for a writable copy, or %s: %s", type_str(pt), nm, type_str(pt), nm, type_str(pt));
 	}
 	s.ret = ret == NONE ? T_NOTHING_ID : resolve_type(ret);
 	vpush(sigs, s);
@@ -2744,7 +2763,7 @@ static TypeId fnptr_of_fn(u32 d) {
 	Sig *s = &sigs.v[decls.v[d].aux];
 	TypeId pt[64]; u8 own[64];
 	u32 np = s->np > 64 ? 64 : s->np;
-	for (u32 i = 0; i < np; i++) { pt[i] = sparams.v[s->pstart + i].type; own[i] = sparams.v[s->pstart + i].own ? 1 : 0; }
+	for (u32 i = 0; i < np; i++) { pt[i] = sparams.v[s->pstart + i].type; own[i] = sparams.v[s->pstart + i].own ? 1 : sparams.v[s->pstart + i].mut ? 2 : 0; }
 	return fnptr_intern(np, pt, own, s->ret);
 }
 
@@ -3314,18 +3333,20 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 		if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); continue; }
 		if (NK(a) == N_ADDR) { error_at(NT(a), "%s takes %s by value, write %s", fname, type_str(pt), arg_text(a)); check_expr(NA(a), NONE); set_type(a, T_BAD_ID); continue; }
 		if (j < np && a == sp->def) continue; /* defaults are checked with the signature */
-		/* an own parameter is the callee's to write, so the caller always marks it, like &mut */
+		/* the caller marks an own value it hands over, like &mut; a plain value is copied and takes no mark */
 		int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
 		/* a temporary given to own x: T of a function returning T comes back, so nothing is given up: x.a().b() */
 		int returns = j == 0 && pt == s.ret && !is_place(a);
-		if (sp->own && !marked && !returns && type_is_own(pt) && !is_place(a) && !(decls.v[s.decl].flags & DF_BUILTIN))   /* the mark is for an own value: a plain one is copied, nothing changes hands */
+		if (sp->own && !marked && !returns && type_is_own(pt) && !is_place(a) && !(decls.v[s.decl].flags & DF_BUILTIN))
 			error_at(NT(a), "%s takes %s by own, write %s(own %s)", fname, str_of(sp->name), fname, NK(a) == N_IDENT ? str_of(NA(a)) : "...");
+		else if (marked && !type_is_own(pt) && inst_ctx == NONE && types.v[pt].kind != TY_BAD && !(decls.v[s.decl].flags & DF_BUILTIN))   /* in a generic body the mark follows T */
+			error_at(NT(a), "%s is plain, nothing changes hands: write %s(%s)", type_str(pt), fname, NK(NA(a)) == N_IDENT ? str_of(NA(NA(a))) : "...");
 		/* no escape check: where the callee puts the value is not visible here, the debug depth check sees the store */
 		TypeId t = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
 		sp = &sparams.v[s.pstart + j];   /* checking it may have grown sparams */
-		u32 av = marked ? NA(a) : a;   /* a plain value handed to own x is a writable copy: not one that reaches through a read-only *mut */
-		if (sp->own && (node_cfl[av] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(av))
-			error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut that %s could write through", type_str(t), fname);
+		u32 av = marked ? NA(a) : a;   /* a copy given to mut x is writable: not one that reaches through a read-only *mut */
+		if ((sp->own || sp->mut) && (node_cfl[av] & C_RO) && (types.v[t].flags & TF_HAS_MUT) && is_place(av))
+			error_at(NT(a), "read-only value cannot be passed %s: %s holds a *mut that %s could write through", sp->own ? "by own" : "to a mut parameter", type_str(t), fname);
 	}
 	/* the block runs while the other arguments live: a pointer among them may reach a narrowed local */
 	if (np && types.v[sparams.v[s.pstart + np - 1].type].kind == TY_BLOCK)
@@ -3795,7 +3816,8 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 	s.is_unsafe = (NF(node) & F_UNSAFEFN) != 0;
 	for (u32 i = 0; i < np; i++) {
 		u32 p = extra.v[ps + i];
-		SigParam sp = {TOKSTR(NT(p)), resolve_type(NA(p)), (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE};
+		SigParam sp = {TOKSTR(NT(p)), resolve_type(NA(p)), (NF(p) & F_OWN) ? 1 : 0, NB(p), NT(p), NONE, 0};
+		sp.mut = (NF(p) & F_MUT) ? 1 : 0;
 		vpush(sparams, sp);
 	}
 	u32 ret = extra.v[rec + 2];
@@ -4014,11 +4036,14 @@ static void check_fnptr_arg(u32 a, TField f) {
 	if (NK(a) == N_MARK && NX(a) == MARK_MUT) { error_at(NT(a), "nothing to mutate"); check_expr(NA(a), NONE); return; }
 	if (NK(a) == N_ADDR) { error_at(NT(a), "the function takes %s by value, write %s", type_str(pt), arg_text(a)); check_expr(NA(a), NONE); set_type(a, T_BAD_ID); return; }
 	int marked = NK(a) == N_MARK && NX(a) == MARK_OWN;
-	if (f.offset && !marked && type_is_own(pt) && !is_place(a))
+	if (f.offset == 1 && !marked && type_is_own(pt) && !is_place(a))
 		error_at(NT(a), "the function takes this argument by own, write own %s", NK(a) == N_IDENT ? str_of(NA(a)) : "...");
+	else if (marked && !type_is_own(pt) && inst_ctx == NONE && types.v[pt].kind != TY_BAD)
+		error_at(NT(a), "%s is plain, nothing changes hands: drop the own", type_str(pt));
 	TypeId vt = check_value(a, pt, type_is_own(pt) ? MV_MOVE : MV_BORROW);
-	if (f.offset && marked && (node_cfl[NA(a)] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(NA(a)))
-		error_at(NT(a), "read-only value cannot be passed by own: %s holds a *mut the function could write through", type_str(vt));
+	u32 av = marked ? NA(a) : a;   /* own or mut: the function writes its copy, so a read-only *mut must not reach it */
+	if (f.offset && (node_cfl[av] & C_RO) && (types.v[vt].flags & TF_HAS_MUT) && is_place(av))
+		error_at(NT(a), "read-only value cannot be passed %s: %s holds a *mut the function could write through", f.offset == 1 ? "by own" : "to a mut parameter", type_str(vt));
 }
 
 static TypeId check_fnptr_call(u32 n, u32 callee, TypeId exp) {
@@ -7112,7 +7137,7 @@ static void check_fn(u32 d) {
 		if (types.v[pt].kind == TY_BLOCK) fl = 0;
 		else if (type_is_own(pt)) fl = DF_MUT | DF_OWNPARAM;
 		else if (types.v[pt].kind == TY_PTR) fl = 0;
-		else if (sp->own) fl = DF_MUT;   /* the caller wrote own: it handed the value over */
+		else if (sp->own || sp->mut) fl = DF_MUT;   /* mut x: T is the callee's writable copy (own on a plain type is an error, treated as mut) */
 		else fl = DF_RO;
 		u32 pd = declare_local(D_PARAM, sp->name, pt, sp->tok, fl);
 		sparams.v[fsig->pstart + i].decl = pd;

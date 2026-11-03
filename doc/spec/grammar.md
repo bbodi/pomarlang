@@ -65,7 +65,7 @@ decl        = [ "pub" ] ( fn_decl | struct_decl | union_decl | error_decl
 fn_decl     = [ "#unsafe" ] "fn" snake [ tparams ] "(" [ params ] ")" [ "->" type ] block
             | "#builtin" "fn" snake [ tparams ] "(" [ params ] ")" [ "->" type ]   (* std prelude only, no body *)
 params      = param { "," param } [ "," ]
-param       = [ "own" ] snake ":" type [ "=" expr ]
+param       = [ "own" | "mut" ] snake ":" type [ "=" expr ]   (* mut: a writable copy; not in a #block type *)
 struct_decl = [ "own" ] "struct" Camel "{" NL { [ "pub" ] field NL } "}"
 field       = snake ":" type          (* "pub" only on a struct declaration's fields *)
 union_decl  = [ "own" ] "enum" Camel "{" NL { variant NL } "}"
@@ -85,7 +85,7 @@ type        = type_one [ "or" type_one ]          // T or E is Result(T, E)
 type_one    = ptr_type | fixed_type | named_type | numeric | "struct" "{" NL { field NL } "}"
 ptr_type    = "*" [ "mut" ] ( slice_type | type_one ) | "?" type_one | fn_type
 fn_type     = "*" "fn" "(" [ fn_param { "," fn_param } ] ")" [ "->" type ]   // the address of a plain function
-fn_param    = [ "own" ] [ snake ":" ] type          // the name is documentation
+fn_param    = [ "own" | "mut" ] [ snake ":" ] type  // the name is documentation
 slice_type  = "[" type "]"                          // *[int] is *Slice(int), *mut [u8] is *mut Slice(u8)
 fixed_type  = "[" count "]" type_one                // [64]int, [8][8]Cell, *[32]u8
 count       = integer | ALL_CAPS | snake "::" ALL_CAPS   // the constant may be a global let made of literals and arithmetic

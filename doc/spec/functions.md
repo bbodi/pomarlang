@@ -351,9 +351,10 @@ apply(square, 7)
 for op in TABLE { println(op.name, " -> ", op.run(5)) }
 ```
 
-- A parameter is `[own] [name:] type`; the name is documentation, two types
-  with the same parameter types and result are the same type. An `own`
-  parameter is part of the type, and the call writes `own` as for any call.
+- A parameter is `[own|mut] [name:] type`; the name is documentation, two types
+  with the same parameter types and result are the same type. An `own` or `mut`
+  parameter is part of the type, and the call writes `own` as for any call:
+  `*fn(mut Band)` is the type of `fn render(mut b: Band)`, not `*fn(Band)`.
 - A call through a pointer takes positional arguments only, as many as the
   type has, each checked as a call of a function with that signature: `&mut`
   and `mut` marks included.

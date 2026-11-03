@@ -25,9 +25,10 @@ It cannot be stored, returned, compared, or passed where a value is
 expected. A function with a `#block` parameter is an **inline function**:
 it has no address and no runtime body of its own.
 
-Block parameters use the normal parameter modes. `#block(own x: T)` means
+A block type's parameter is plain or `own`: `#block(own x: T)` means
 each call hands the block an own value, which the block must consume on
-every path.
+every path. `mut` is not written in the type; a block that writes its copy
+of a plain parameter marks it at the block, `{ mut x => ... }`.
 
 ## 2. Calling with a block
 

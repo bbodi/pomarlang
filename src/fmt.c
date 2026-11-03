@@ -476,13 +476,13 @@ static u32 f_type_one(void) {
 	return NONE;
 }
 
-/* the parameters of a *fn type: ( [own] [name:] type, ... ) */
+/* the parameters of a *fn type: ( [own|mut] [name:] type, ... ) */
 static u32 f_fn_params(void) {
 	u32 open = eatk(T_LPAREN);
 	u32 m = beg();
 	while (!at(T_RPAREN)) {
 		u32 k = beg();
-		if (at(T_OWN)) { put(eat()); put(sp()); }
+		if (at(T_OWN) || at(T_MUT)) { put(eat()); put(sp()); }
 		if (at(T_IDENT) && K(P + 1) == T_COLON) { put(eat()); put(eat()); put(sp()); }
 		put(f_type());
 		int c = comma_after();
@@ -492,13 +492,13 @@ static u32 f_fn_params(void) {
 	return list_doc(open, m, T_RPAREN, 1, 0, 0, 0);
 }
 
-/* ( [own] name: type [= default], ... ) */
+/* ( [own|mut] name: type [= default], ... ) */
 static u32 f_params(void) {
 	u32 open = eatk(T_LPAREN);
 	u32 m = beg();
 	while (!at(T_RPAREN)) {
 		u32 k = beg();
-		if (at(T_OWN)) { put(eat()); put(sp()); }
+		if (at(T_OWN) || at(T_MUT)) { put(eat()); put(sp()); }
 		put(eatk(T_IDENT));
 		put(eatk(T_COLON));
 		put(sp());

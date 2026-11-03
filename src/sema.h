@@ -122,7 +122,7 @@ typedef VEC(Decl) VecDecl;
 extern VecDecl decls;
 
 #define BIL_PENDING 0x80000000u   /* Sig.block_in_loop not yet found from the body */
-typedef struct { StrId name; TypeId type; u8 own; u32 def; u32 tok; u32 decl; } SigParam;
+typedef struct { StrId name; TypeId type; u8 own; u32 def; u32 tok; u32 decl; u8 mut; } SigParam;   /* mut: a writable copy of a plain value */
 typedef struct {
 	u32 pstart, np;
 	TypeId ret;

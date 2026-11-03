@@ -89,8 +89,8 @@ A value is consumed by exactly these actions:
 
 The marker `own` is required at the call site when the argument's type is own,
 for a binding, a field or a temporary; a plain value is copied, so it needs none. A
-parameter of an own type must be declared `own`; a plain one may be, and is
-then writable in the callee (mutation chapter, section 2). A missing marker is
+parameter of an own type must be declared `own`; a plain one cannot be, it is
+copied, and is writable in the callee when declared `mut` (mutation chapter, section 2). A missing marker is
 an error that names the fix: `File is own, write own f`, or `close takes f by
 own, write close(own ...)` for a temporary. A temporary given to the first
 parameter `own x: T` of a function returning `T` needs no mark: it comes back

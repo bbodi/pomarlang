@@ -1,8 +1,8 @@
-// Passing a value by own to a function inside an arena block is not leaving the block:
-// the callee consumes it there. Through a *fn too, and for an own value built from a literal.
+// Passing a value holding arena memory to a function inside an arena block is not leaving the block:
+// the callee uses it there. Through a *fn too, and for a value built from a literal.
 struct Job { name: String, items: Array(int) }
 
-fn run(own j: Job) -> int {
+fn run(j: Job) -> int {
     let mut sum = 0
     for x in j.items { set sum += x }
     println(j.name, " ", j.items.len(), " ", sum)
@@ -11,22 +11,22 @@ fn run(own j: Job) -> int {
 
 fn main() {
     let mut total = 0
-    let r: *fn(own Job) -> int = run
+    let r: *fn(Job) -> int = run
     for round in 0..3 {
         arena {
             let mut items = Array(int).with_cap(4)
             for i in 0..(round + 1) { push(&mut items, i * 10) }
             let j = Job(name = fmt("job ", round), items = items)
             if round == 2 {
-                set total += r(own j)
+                set total += r(j)
             } else {
-                set total += run(own j)
+                set total += run(j)
             }
             let s = String.with_cap(4)
-            set total += take(own s)
+            set total += take(s)
         }
     }
     println("total ", total)
 }
 
-fn take(own s: String) -> int { return s.len() }
+fn take(s: String) -> int { return s.len() }

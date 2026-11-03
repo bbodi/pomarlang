@@ -2,49 +2,61 @@ import "std/thread"
 own struct File { fd: int }
 struct Band { y0: int, px: *mut Array(int) }
 
-fn fill(own b: Band) { set b.px[0] = 1 }
+fn fill(mut b: Band) { set b.px[0] = 1 }
 fn close(own f: own File) { #unsafe forget(own f) }
 fn open() -> own File { return File(fd = 1) }
 fn look(b: Band) {
     set b.px[0] = 1   // error: read-only, reached through a read-only value
 }
 fn pass_on(b: Band) {
-    fill(own b)   // error: read-only value cannot be passed by own: Band holds a *mut that fill could write through
+    fill(b)   // error: read-only value cannot be passed to a mut parameter: Band holds a *mut that fill could write through
 }
-fn by_ptr(own p: *mut Band) {}             // error: p cannot be own: a pointer parameter only borrows
-fn by_block(own body: #block(x: int)) {}   // error: body cannot be own: a #block parameter only borrows
+fn by_ptr(own p: *mut Band) {}                          // error: p cannot be own: a pointer parameter only borrows
+fn by_mut_ptr(mut p: *mut Band) {}                      // error: p cannot be mut: a pointer parameter only borrows
+fn by_block(own body: #block(x: int)) {}                // error: body cannot be own: a #block parameter only borrows
+fn plain_own(own b: Band) {}                            // error: Band is plain: write mut b: Band for a writable copy, or b: Band
+fn own_mut(mut f: own File) { #unsafe forget(own f) }   // error: File is own: write own f: own File
+fn block_own(body: #block(own x: Band)) {}              // error: Band is plain: write x: Band
+fn ptr_own(f: *fn(own Band)) {}                         // error: Band is plain, write Band
+fn ptr_mut(f: *fn(mut own File)) {}                     // error: File is own: write own File, not mut
 
 struct Div { pad: int }
 fn div() -> Div { return Div(pad = 0) }
-fn column(own d: Div) -> Div { return d }
-fn merge(own a: Div, own b: Div) -> Div { return a }
-fn width(own d: Div) -> int { return d.pad }
-fn maybe(own d: Div) -> ?Div { return d }
-fn render(own b: Band) -> Band { return b }
+fn column(mut d: Div) -> Div { return d }
+fn merge(mut a: Div, mut b: Div) -> Div { return a }
+fn width(mut d: Div) -> int { return d.pad }
+fn maybe(mut d: Div) -> ?Div { return d }
+fn render(mut b: Band) -> Band { return b }
 
 fn chains() {
     let x = div().column()
     let base = div()
-    let y = base.column()         // Div is plain: a copy, no mark
+    let y = base.column()      // Div is plain: a copy, no mark
     let z = merge(div(), div())
     let w = div().width()
     let m = div().maybe()
+    let v = column(own base)   // error: Div is plain, nothing changes hands: write column(base)
 }
 fn spawned() {
     let mut fb = Array(int).with_len(2)
-    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb))   // Band is plain: no mark
+    let own t = thread::spawn(render, Band(y0 = 0, px = &mut fb))       // Band is plain: no mark
+    let own u = thread::spawn(render, own Band(y0 = 0, px = &mut fb))   // error: Band is plain, nothing changes hands: drop the own
     let b = thread::join(own t)
+    let c = thread::join(own u)
 }
 
 fn main() {
     let mut fb = Array(int).with_len(2)
     let mut b = Band(y0 = 0, px = &mut fb)
-    fill(b)                            // Band is plain: a copy, no mark
+    fill(b)                    // Band is plain: a copy, no mark
     fill(Band(y0 = 1, px = &mut fb))
-    close(open())                      // error: close takes f by own, write close(own ...)
+    fill(own b)                // error: Band is plain, nothing changes hands: write fill(b)
+    close(open())              // error: close takes f by own, write close(own ...)
     let ro = Band(y0 = 0, px = &mut fb)
-    fill(own ro)                       // error: read-only value cannot be passed by own
-    fill(ro)                           // error: read-only value cannot be passed by own
+    fill(ro)                   // error: read-only value cannot be passed to a mut parameter
+    let fp: *fn(mut Band) = fill
+    fp(ro)                     // error: read-only value cannot be passed to a mut parameter: Band holds a *mut the function could write through
+    let fq: *fn(Band) = fill   // error: expected *fn(Band), found *fn(mut Band)
 }
 
 fn lets() {

@@ -134,7 +134,10 @@ static u32 parse_params(u32 *count, int allow_default, u32 max) {
 	expect(T_LPAREN, "(");
 	u32 mark = list_begin();
 	while (!at(T_RPAREN) && !at(T_EOF)) {
-		int fl = accept(T_OWN) ? F_OWN : 0;
+		u32 mt = P;
+		int fl = accept(T_OWN) ? F_OWN : accept(T_MUT) ? F_MUT : 0;
+		if (fl == F_MUT && max != MAX_PARAMS) error_at(mt, "a #block parameter cannot be mut: write { mut x => ... } at the block");
+		if (fl && (at(T_OWN) || at(T_MUT))) { error_at(P, "a parameter is own or mut, not both"); adv(); }
 		u32 name = expect(T_IDENT, "parameter name");
 		expect(T_COLON, ":");
 		u32 ty = parse_type();
@@ -230,7 +233,7 @@ __attribute__((noinline)) static u32 parse_slice_ptr(u32 t, int m) {
 	return mkf(N_TY_PTR, t, sl, 0, m, 0);
 }
 
-/* *fn(params) -> R: a pointer to a plain function. A parameter is `[own] [name:] type`; the names are
+/* *fn(params) -> R: a pointer to a plain function. A parameter is `[own|mut] [name:] type`; the names are
    documentation only. */
 static u32 parse_fn_type(u32 t, int m) {
 	if (m) error_at(t, "a function pointer is never mut: write *fn(...)");
@@ -238,7 +241,7 @@ static u32 parse_fn_type(u32 t, int m) {
 	expect(T_LPAREN, "(");
 	u32 mark = list_begin();
 	while (!at(T_RPAREN) && !at(T_EOF)) {
-		int fl = accept(T_OWN) ? F_OWN : 0;
+		int fl = accept(T_OWN) ? F_OWN : accept(T_MUT) ? F_MUT : 0;
 		u32 name = NONE;
 		if (at(T_IDENT) && K(P + 1) == T_COLON) { name = adv(); adv(); }
 		u32 first = P;

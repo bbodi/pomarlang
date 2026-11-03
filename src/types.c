@@ -376,7 +376,7 @@ static const char *type_str_in(TypeId id, int prefix) {
 		int l = snprintf(b, 256, "*fn(");
 		for (u32 i = 0; i < t->count && l < 200; i++) {
 			TField f = tfields.v[t->fields + i];
-			l += snprintf(b + l, 256 - (size_t)l, "%s%s%s", i ? ", " : "", f.offset ? "own " : "", type_str(f.type));
+			l += snprintf(b + l, 256 - (size_t)l, "%s%s%s", i ? ", " : "", f.offset == 1 ? "own " : f.offset == 2 ? "mut " : "", type_str(f.type));
 		}
 		if (t->b != T_NOTHING_ID) snprintf(b + l, 256 - (size_t)l, ") -> %s", type_str(t->b));
 		else snprintf(b + l, 256 - (size_t)l, ")");
