@@ -288,7 +288,7 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 		}
 	}
 	DIR *dir = opendir(std_dir); if (!dir) return out;
-	char found[3][256]; int nf = 0;
+	char found[3][256]; int nf = 0, prelude = 0;
 	struct dirent *e;
 	while ((e = readdir(dir))) {
 		size_t len = strlen(e->d_name);
@@ -301,6 +301,8 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 		char path[8192]; snprintf(path, sizeof path, "%s/%s", std_dir, e->d_name);
 		u32 sl; char *src = read_file(path, &sl); if (!src) continue;
 		int has = source_has_public_fn(src, nm, receiver); free(src); if (!has) continue;
+		/* the prelude's functions need no import: reaching here, the name is one called on a value */
+		if (!strcmp(module, "str") || !strcmp(module, "core") || !strcmp(module, "array") || !strcmp(module, "map") || !strcmp(module, "string")) { prelude = 1; continue; }
 		int pos = 0; while (pos < nf && strcmp(found[pos], module) < 0) pos++;
 		if (pos < nf && !strcmp(found[pos], module)) continue;
 		if (pos >= 3) continue;
@@ -312,17 +314,15 @@ static COLD const char *module_function_hint(StrId name, TypeId receiver) {
 	size_t at = 0;
 	for (int i = 0; i < nf; i++) {
 		/* A colliding local module name needs an explicit fresh alias. */
-		char alias[280]; snprintf(alias, sizeof alias, "%s", found[i]);
+		char alias[280]; snprintf(alias, sizeof alias, "%.255s", found[i]);
 		int d = module_lookup(cur_mod, intern_c(alias));
-		if (d >= 0) snprintf(alias, sizeof alias, "%s_std", found[i]);
-		int written;
-		if (!strcmp(found[i], "str") || !strcmp(found[i], "core") || !strcmp(found[i], "array") || !strcmp(found[i], "map") || !strcmp(found[i], "string"))
-			written = snprintf(out + at, sizeof out - at, "%swrite %s(%s)", i ? "; or " : "; ", nm, dot ? "receiver, ..." : "...");   /* the prelude: no import */
-		else written = snprintf(out + at, sizeof out - at, "%simport \"std/%s\"%s%s and write %s::%s(%s)",
+		if (d >= 0) snprintf(alias, sizeof alias, "%.255s_std", found[i]);
+		int written = snprintf(out + at, sizeof out - at, "%simport \"std/%s\"%s%s and write %s::%s(%s)",
 			i ? "; or " : "; ", found[i], d >= 0 ? " as " : "", d >= 0 ? alias : "", alias, nm, dot ? "receiver, ..." : "...");
 		if (written < 0 || (size_t)written >= sizeof out - at) break;
 		at += (size_t)written;
 	}
+	if (!nf && prelude && !dot) snprintf(out, sizeof out, "; %s is called on a value: x.%s(...)", nm, nm);
 	return out;
 }
 
@@ -3163,6 +3163,10 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 		u32 m = decls.v[types.v[t].decl].mod;
 		int d = module_lookup(m, name);
 		if (d >= 0 && (decls.v[d].kind == D_FN || decls.v[d].kind == D_EXTERN) && (decls.v[d].flags & DF_PUB)) return (u32)d;
+	}
+	if (local < 0 && !op && types.v[t].kind == TY_FIXED && prelude_array_mod != NONE) {   /* a [N]T passes as a slice: e.ptr(), e.contains(x) */
+		int d = module_lookup(prelude_array_mod, name);
+		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
 	if (local < 0 && !op && types.v[t].kind == TY_STRING && types.v[T_STR_ID].decl != NONE) {   /* a String passes as a Str: t.trim(), t.byte(i) */
 		int d = module_lookup(decls.v[types.v[T_STR_ID].decl].mod, name);

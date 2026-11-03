@@ -501,6 +501,7 @@ s.push(9)                           // error: Slice has no push
 - **`ptr` and `len` are public fields**: read and `set` them like a struct's. Writing `len` can break the bounds checks
   of that slice, which is the only thing it can break. No `#unsafe`.
 - **Conversions** at a `*[T]` parameter: an `Array(T)`, a `[N]T` or a slice; also a `Str` or a `String` when `T` is `u8`.
+  So `e.ptr()`, `e.size()`, `e.as_bytes()` and `e.contains(x)` work on a `[N]T` as on an `Array`.
   At `*mut [T]`: a writable source with the mark `&mut a` or `mut p`, a writable `String`, never a `Str`. The callee gets
   its own header, so writing `len` there leaves the source alone; element writes reach the shared buffer.
   By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
