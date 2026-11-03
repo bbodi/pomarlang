@@ -1231,6 +1231,7 @@ static int ffi_walk(TypeId t, char *path, size_t cap, TypeId *bad, const char **
 static int ffi_check(TypeId t, u32 tok) {
 	char path[512];
 	TypeId bad = NONE; const char *why = "";
+	if (type_cycle) return 1;   /* the walk would not end, and the program has its error */
 	snprintf(path, sizeof path, "%s", type_str(t));
 	/* a [N]T alone has no C form: C passes arrays as pointers */
 	if (types.v[t].kind != TY_FIXED && ffi_walk(t, path, sizeof path, &bad, &why)) return 1;
@@ -1325,7 +1326,7 @@ static u32 add_path(u32 parent, TypeId type, StrId name, u32 decl) {
 	u32 id = paths.n - 1;
 	while (st.n * 64 < 2 * paths.n) vpush(st, 0);
 	setbit(id, 0);
-	if (types.v[type].kind == TY_STRUCT) {
+	if (types.v[type].kind == TY_STRUCT && !type_cycle) {   /* a struct holding itself has no end */
 		Type *t = &types.v[type];
 		for (u32 i = 0; i < t->count; i++) {
 			TField f = tfields.v[types.v[type].fields + i];
@@ -1529,6 +1530,12 @@ static COLD const char *arg_text(u32 n) {
 	if (NK(n) == N_MARK || NK(n) == N_ADDR) n = NA(n);
 	StrId t = node_text(n, 0);
 	return t == NONE ? "x" : str_of(t);
+}
+
+/* node_text as a C string, or dflt when the node has no source text (broken code) */
+static COLD const char *node_str(u32 n, int whole, const char *dflt) {
+	StrId t = node_text(n, whole);
+	return t == NONE ? dflt : str_of(t);
 }
 
 /* "did you mean": the closest name in scope of the wanted kind, for an unknown-name error */
@@ -3041,7 +3048,7 @@ static void gather_args(u32 n, u32 recv) {
    arguments of a nested call into argbuf (and move it), so work from a copy. */
 static void check_args_loose(u32 from, int skip_blocks) {
 	u32 n = call_nargs, *c = xrealloc(NULL, (n + 1) * sizeof *c);
-	memcpy(c, call_args, n * sizeof *c);
+	if (n) memcpy(c, call_args, n * sizeof *c);
 	for (u32 i = from; i < n; i++) {
 		u32 a = NK(c[i]) == N_NAMED ? NA(c[i]) : c[i];   /* x = v of a broken call: the value, not a second error */
 		if (!skip_blocks || NK(a) != N_BLOCKEXPR) check_expr(a, NONE);
@@ -3746,14 +3753,20 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 	}
 	u32 second_def = np > 1 ? sparams.v[s.pstart + 1].def : NONE;
 	sparams.n = sp0; sigs.n = sg0;
+	/* a missing argument is NONE in res, and was reported: no record then, and none of the rules below,
+	   as everything that walks a builtin's arguments expects each one there */
+	int have_all = 1;
+	for (u32 j = 0; j < np; j++) if (extra.v[res + j] == NONE) have_all = 0;
 	/* gen reads the arguments as a builtin call's: a count, then one node per parameter */
-	u32 arec = extra.n;
-	vpush(extra, np);
-	for (u32 j = 0; j < np; j++) vpush(extra, extra.v[res + j]);
-	node_aux[n] = arec;
+	if (have_all) {
+		u32 arec = extra.n;
+		vpush(extra, np);
+		for (u32 j = 0; j < np; j++) vpush(extra, extra.v[res + j]);
+		node_aux[n] = arec;
+	}
 	node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi;
-	if (bi >= BI_THREAD_JOIN && bi <= BI_CHAN_EACH) thread_rules(bi, n, res, rt, second_def);
-	if (bi == BI_POOL_INSERT && np == 2) {
+	if (have_all && bi >= BI_THREAD_JOIN && bi <= BI_CHAN_EACH) thread_rules(bi, n, res, rt, second_def);
+	if (have_all && bi == BI_POOL_INSERT && np == 2) {
 		u32 pa = extra.v[res], va = extra.v[res + 1];
 		TypeId vt = node_type[va];
 		int e1 = n_errors;
@@ -3761,7 +3774,7 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 		check_escape(va, vt, NK(pa) == N_ADDR ? place_root_depth(NA(pa)) : 0, NT(va));
 		if (n_errors == e1) check_fresh_push(extra.v[res], va, vt);
 	}
-	if (bi == BI_POOL_CLEAR && np == 1 && types.v[rt].kind == TY_NOTHING) {
+	if (have_all && bi == BI_POOL_CLEAR && np == 1 && types.v[rt].kind == TY_NOTHING) {
 		TypeId pt = node_type[extra.v[res]];
 		if (types.v[pt].kind == TY_PTR) pt = types.v[pt].a;
 		if (types.v[pt].kind == TY_POOL && type_is_own(types.v[pt].a)) error_at(NT(n), "no clear for %s: elements are own, use pool::free", type_str(pt));
@@ -5758,9 +5771,9 @@ static COLD void orelse_misuse(u32 n, TypeId lt, u32 kind, u32 rhs) {
 	TypeId bt = NK(l) == N_INDEX ? node_type[NA(l)] : NONE;
 	if (bt != NONE && types.v[bt].kind == TY_PTR) bt = types.v[bt].a;
 	if (bt != NONE && types.v[bt].kind == TY_MAP) {
-		const char *fb = kind == ORELSE_EXPR && !is_stmt_kind(rhs) ? str_of(node_text(rhs, 1)) : "...";
+		const char *fb = kind == ORELSE_EXPR && !is_stmt_kind(rhs) ? node_str(rhs, 1, "...") : "...";
 		error_at(NT(l), "%s panics when the key is missing, so it takes no orelse: get(%s, %s) orelse %s is the read that may miss",
-			str_of(node_text(l, 0)), arg_text(NA(l)), str_of(node_text(NB(l), 0)), fb);
+			node_str(l, 0, "m[k]"), arg_text(NA(l)), node_str(NB(l), 0, "k"), fb);
 	} else error_at(NT(n), "orelse needs an optional or a Result, not %s", type_str(lt));
 }
 
@@ -6959,7 +6972,7 @@ static void check_fn(u32 d) {
 		else {
 			u32 last = NB(body) ? extra.v[NA(body) + NB(body) - 1] : NONE;
 			if (last != NONE && NK(last) == N_EXPRSTMT && NK(NA(last)) != N_CALL && NK(NA(last)) != N_DOTCALL)
-				error_at(NT(last), "missing return at the end of %s: the last expression is not returned, write return %s", str_of(decls.v[d].name), str_of(node_text(NA(last), 1)));
+				error_at(NT(last), "missing return at the end of %s: the last expression is not returned, write return %s", str_of(decls.v[d].name), node_str(NA(last), 1, "it"));
 			else error_at(NT(body), "missing return at the end of %s", str_of(decls.v[d].name));
 		}
 	}
