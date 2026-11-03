@@ -1,0 +1,8 @@
+// a module-qualified global: the hint names it with its module, and in() takes that name; a function does not
+import "lib/in_global_lib"
+
+fn main() {
+    #unsafe set in_global_lib::pause.title = fmt("a")   // error: fresh memory stored into the global in_global_lib::pause, which outlives every arena block: write in(in_global_lib::pause) fmt("a")
+    #unsafe set in_global_lib::pause.title = in(in_global_lib::pause) fmt("b")   // no error: in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not Pause
+    #unsafe set in_global_lib::pause.title = in(in_global_lib::helper) fmt("c")   // error: in takes a pointer, a global
+}

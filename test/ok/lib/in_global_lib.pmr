@@ -1,0 +1,13 @@
+// globals another module allocates into with in(mod::name), test/ok/in_module_global.pmr
+pub struct Pause { pub names: Array(Str), pub title: Str }
+#unsafe pub let mut pause: Pause = Pause(names = Array(Str).with_cap(4), title = "")
+#unsafe pub let mut LOG: Array(Str) = Array(Str).with_cap(4)
+
+// the same globals, unqualified inside their own module
+pub fn fill_here(n: int) {
+    arena {
+        #unsafe set pause.title = in(pause) fmt("here ", n)
+        push(#unsafe &mut LOG, in(LOG) fmt("log ", n))
+        push(#unsafe &mut pause.names, in(pause.names) fmt("name ", n))
+    }
+}

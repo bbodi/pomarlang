@@ -2233,6 +2233,10 @@ static int place_outside(u32 n) {
 	return 0;
 }
 /* the pointer, buffer or global a store into this place lands in: what in(...) should name */
+/* n is a global's name, plain or module-qualified */
+static int names_global(u32 n) {
+	return (NK(n) == N_IDENT || NK(n) == N_QUAL) && node_ref[n] != NONE && !(node_cfl[n] & C_BUILTIN) && decls.v[node_ref[n]].kind == D_STATIC;
+}
 static u32 store_dest(u32 n) {
 	switch (NK(n)) {
 	case N_MARK: return store_dest(NA(n));
@@ -2249,7 +2253,7 @@ static u32 store_dest(u32 n) {
 static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM) || !fresh_value(val)) return;
 	while (NK(dest) == N_MARK || NK(dest) == N_ADDR) dest = NA(dest);
-	int global = NK(dest) == N_IDENT && node_ref[dest] != NONE && decls.v[node_ref[dest]].kind == D_STATIC;
+	int global = names_global(dest);
 	if (node_text(dest, 0) == NONE || node_text(val, 0) == NONE) {   /* no source text to show the fix on */
 		error_at(tok, global ? "fresh memory stored into a global, which outlives every arena block: allocate it with in(the global)"
 			: "fresh memory stored through a pointer or a buffer whose arena this function cannot see: allocate it with in(that pointer or buffer)");
@@ -4509,6 +4513,7 @@ static void span_of(u32 n, u32 *lo, u32 *hi) {
 	if (n == NONE) return;
 	span_tok(NT(n), lo, hi);
 	switch (NK(n)) {
+	case N_QUAL: span_tok(NT(n) - 2, lo, hi); break;   /* NT is the name after mod:: */
 	case N_FIELDX: case N_UN: case N_MARK: case N_ADDR: case N_DEREF: case N_NAMED: case N_UNSAFE: span_of(NA(n), lo, hi); break;
 	case N_ORELSE: span_of(NA(n), lo, hi); if (extra.v[NB(n)] == ORELSE_EXPR) span_of(extra.v[NB(n) + 2], lo, hi); break;
 	case N_INDEX: case N_BIN: span_of(NA(n), lo, hi); span_of(NB(n), lo, hi); break;
@@ -5989,8 +5994,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		u32 d = NA(n);
 		TypeId dt = check_expr(d, NONE);
 		int dk = types.v[dt].kind;
-		int global = NK(d) == N_IDENT && node_ref[d] != NONE && decls.v[node_ref[d]].kind == D_STATIC;
-		if (!global && dk != TY_BAD && dk != TY_PTR && dk != TY_ARRAY && dk != TY_SLICE && dk != TY_STR && dk != TY_STRING && dk != TY_MAP && dk != TY_POOL && dk != TY_CHANNEL)
+		if (!names_global(d) && dk != TY_BAD && dk != TY_PTR && dk != TY_ARRAY && dk != TY_SLICE && dk != TY_STR && dk != TY_STRING && dk != TY_MAP && dk != TY_POOL && dk != TY_CHANNEL)
 			error_at(NT(d), "in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not %s", type_str(dt));
 		t = set_type(n, check_expr(NB(n), exp));
 		break;

@@ -1,0 +1,19 @@
+// in(mod::global): a global of another module, by the name the fresh-store hint prints
+import "lib/in_global_lib"
+
+fn main() {
+    in_global_lib::fill_here(1)
+    println(in_global_lib::pause.title)
+    arena {
+        #unsafe set in_global_lib::pause.title = in(in_global_lib::pause) fmt("there ", 2)
+        push(#unsafe &mut in_global_lib::LOG, in(in_global_lib::LOG) fmt("log ", 2))
+        push(#unsafe &mut in_global_lib::pause.names, in(in_global_lib::pause.names) fmt("name ", 2))
+    }
+    println(in_global_lib::pause.title)
+    arena {
+        #unsafe set in_global_lib::pause.title = in(&in_global_lib::pause) fmt("ptr ", 3)
+    }
+    println(in_global_lib::pause.title)
+    for s in in_global_lib::LOG { println(s) }
+    for s in in_global_lib::pause.names { println(s) }
+}
