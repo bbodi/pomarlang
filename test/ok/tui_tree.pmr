@@ -127,7 +127,6 @@ fn pick(label: Str, t: *mut own tui::Terminal, keys: Str, p: *mut tui::FileState
 }
 
 fn reopen(state: *mut tui::FileState) {
-    tui::file_close(mut state)
     set *state = in(state) tui::file_state(fmt("pomar_tui_tree_test", "/alpha"), ext = fmt(".", "pmr"))
 }
 
@@ -159,14 +158,11 @@ fn files() {
     pick("a file made later is not there yet", &mut t2, "", &mut all)
     tui::file_refresh(&mut all)
     pick("after file_refresh it is", &mut t2, "", &mut all)
-    tui::file_close(&mut all)
-    tui::file_close(&mut p)
     // a state set from inside an inner arena keeps working after it: it holds nothing of that arena
     let mut kept = tui::file_state(root)
     arena { reopen(&mut kept) }
     pick("made in an inner arena", &mut t2, "", &mut kept)
     println("dir ", tui::file_dir(&kept), ", ext ", tui::file_ext(&kept))
-    tui::file_close(&mut kept)
     tui::close(own t2)
     os::remove_all(root) orelse e {}
 }

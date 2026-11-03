@@ -30,7 +30,8 @@
 // and use_colors overrides it.
 //
 // A frame allocates in the current arena (rows, cols, wrapped text), so a long-running loop puts its body in an
-// `arena { }`. The cell buffers are outside every arena, so frames and resizes cost no arena memory.
+// `arena { }`. The terminal's buffers are in the arena it was made in and reused in place: only a screen bigger than
+// any before makes new cells there, twice as many, so make the terminal where it lasts, in main or the program's state.
 //
 // While the UI is up stderr goes to a held file, shown after close, a panic's message included: exit, panics
 // too, restores the terminal. On Windows a panic ends the process without that, and the console keeps its mode.
@@ -50,7 +51,7 @@
 // bar_chart, group_chart and line_chart for data; big_text; pad and place for layout.
 //
 // headless(w, h) is a terminal with no screen, for tests: feed(t, bytes) queues input, dump(t) is the screen's
-// text, and output(t) is what the last show would have written.
+// text, output(t) is what the last show would have written, and set_size(t, w, h) resizes it.
 
 import "std/os"
 import "std/path"
@@ -473,18 +474,20 @@ pub own struct Terminal {
     // a focused input showed a suggestion: tab is its to accept, not the focus's to move; and which match it shows
     keep_tab: bool,
     edit_sug: int,
-    // the focused text area's undo history, in memory outside the arenas: its edits (hist_at of hist_n can be undone,
-    // the rest redone), the bytes they hold, and a sum of the text as the area left it, to see another hand in it
+    // the focused text area's undo history: its edits (hist_at of hist_n can be undone, the rest redone), the bytes
+    // they hold in order in hist_bytes[hist[0].at..hist_used], and a sum of the text as the area left it, to see
+    // another hand in it
     hist:       Array(Edit),
     hist_n:     int,
     hist_at:    int,
-    hist_bytes: int,
+    hist_bytes: Array(u8),
+    hist_used:  int,
     hist_sum:   int,
 }
 
-// One edit of a text area: at pos, cut bytes became put bytes. data holds the cut text, then the put text. run: it is
-// typing, which the next characters typed join.
-struct Edit { pos: int, cut: int, put: int, data: Array(u8), before: int, after: int, run: bool }
+// One edit of a text area: at pos, cut bytes became put bytes. hist_bytes[at..] holds the cut text, then the put text.
+// run: it is typing, which the next characters typed join.
+struct Edit { pos: int, cut: int, put: int, at: int, before: int, after: int, run: bool }
 
 let HIST_MAX   = 128
 let HIST_BYTES = 262144
@@ -514,7 +517,7 @@ pub struct Frame {
 
 // Takes over the terminal: raw input, the alternate screen, no cursor, bracketed paste, and with mouse the mouse.
 // Fails when stdin or stdout is not a terminal, and always under wasm.
-// cost: the screen's cells twice and 128 KB of I/O buffers, outside the arenas (the C heap)
+// cost: the screen's cells twice, 128 KB of I/O buffers and 256 KB of undo history, in the current arena
 pub fn open(mouse: bool = true) -> own Terminal or NoTerminal {
     if let why = sys_open(mouse) { return err(NoTerminal(why = why)) }
     let s = sys_size()
@@ -524,19 +527,13 @@ pub fn open(mouse: bool = true) -> own Terminal or NoTerminal {
 }
 
 // A terminal with no screen, w by h cells (at least 1 by 1): frames never wait, input comes from feed.
-// cost: the cells twice and 128 KB of I/O buffers, outside the arenas (the C heap; the current arena under wasm)
+// cost: the cells twice, 128 KB of I/O buffers and 256 KB of undo history, in the current arena
 pub fn headless(w: int, h: int) -> own Terminal { return make(max(w, 1), max(h, 1), false) }
 
 // Gives the terminal back: the screen as it was, the cursor, cooked input, what stderr held meanwhile.
-// It frees the terminal's memory too.
+// Its memory stays in its arena.
 pub fn close(own t: own Terminal) {
     if t.real then sys_close()
-    sys_free(#cast(*u8, t.front.ptr()))
-    sys_free(#cast(*u8, t.back.ptr()))
-    sys_free(t.out.ptr())
-    sys_free(t.input.ptr())
-    hist_clear(&mut t)
-    sys_free(#cast(*u8, t.hist.ptr()))
     #unsafe forget(own t)
 }
 
@@ -547,9 +544,9 @@ fn make(w: int, h: int, real: bool) -> own Terminal {
         h          = h,
         front      = cells(w * h),
         back       = cells(w * h),
-        out        = bytes(OUT_CAP),
+        out        = Array(u8).with_len(OUT_CAP),
         out_n      = 0,
-        input      = bytes(IN_CAP),
+        input      = Array(u8).with_len(IN_CAP),
         in_at      = 0,
         in_end     = 0,
         colors     = Colors.Rgb,
@@ -569,30 +566,26 @@ fn make(w: int, h: int, real: bool) -> own Terminal {
         modal      = false,
         keep_tab   = false,
         edit_sug   = 0,
-        hist       = edits(HIST_MAX),
+        hist       = Array(Edit).with_len(HIST_MAX),
         hist_n     = 0,
         hist_at    = 0,
-        hist_bytes = 0,
+        hist_bytes = Array(u8).with_len(HIST_BYTES),
+        hist_used  = 0,
         hist_sum   = 0,
     )
 }
 
-fn edits(n: int) -> Array(Edit) {
-    return #unsafe Array(Edit).from_ptr(#cast(*Edit, sys_alloc(n * #sizeof(Edit))), n)
-}
-
-// n cells outside every arena, blank
-fn cells(n: int) -> Array(Cell) { return #unsafe Array(Cell).from_ptr(blank_cells(n), max(n, 1)) }
-
-// cells' memory: a raw pointer, so a store of the Array made from it is not arena memory to the checker
-fn blank_cells(n: int) -> *mut Cell {
-    let mut p = #cast(*mut Cell, sys_alloc(max(n, 1) * #sizeof(Cell)))
-    let mut a = #unsafe Array(Cell).from_ptr(p, max(n, 1))
+// n blank cells in the current arena
+fn cells(n: int) -> Array(Cell) {
+    let mut a = Array(Cell).with_len(n)
     for mut c in &mut a { set c.ch = 32 }
-    return p
+    return a
 }
 
-fn bytes(n: int) -> Array(u8) { return #unsafe Array(u8).from_ptr(sys_alloc(n), n) }
+// a's elements from..from+n moved to the front, in place
+fn shift_down(a: *mut Array(u8), from: int, n: int) {
+    for i in 0..n { set a[i] = a[from + i] }
+}
 
 // Colors the terminal shows: open's guess, or what use_colors set.
 pub fn colors(t: *own Terminal) -> Colors { return t.colors }
@@ -620,14 +613,23 @@ fn guess_colors() -> Colors {
     return Colors.Ansi16
 }
 
+// Resizes a headless terminal, as a window resize would: the next frame has the new size. A real one follows its window.
+// cost: none while w * h fits the cells it ever had; else twice the cells, in the arena the terminal was made in
+pub fn set_size(t: *mut own Terminal, w: int, h: int) { resize(mut t, w, h) }
+
 fn resize(t: *mut own Terminal, w: int, h: int) {
-    sys_free(#cast(*u8, t.front.ptr()))
-    sys_free(#cast(*u8, t.back.ptr()))
     set t.w = max(w, 1)
     set t.h = max(h, 1)
-    set t.front = #unsafe Array(Cell).from_ptr(blank_cells(t.w * t.h), t.w * t.h)
-    set t.back = #unsafe Array(Cell).from_ptr(blank_cells(t.w * t.h), t.w * t.h)
+    regrid(&mut t.front, t.w * t.h)
+    regrid(&mut t.back, t.w * t.h)
     set t.redraw = true
+}
+
+// cells to n blank ones, in place while they fit, else in a buffer twice as big where the old one is
+fn regrid(cs: *mut Array(Cell), n: int) {
+    if n > cs.cap() then set *cs = in(*cs) Array(Cell).with_len(max(n, 2 * cs.cap()))
+    mut cs.resize(n)
+    for i in 0..n { set cs[i] = Cell(ch = 32, fg = 0, bg = 0, attrs = 0) }
 }
 
 // The next frame, blank, with the event that woke it.
@@ -899,7 +901,7 @@ pub fn feed(t: *mut own Terminal, b: Str) {
 fn compact(t: *mut own Terminal) {
     if t.in_at == 0 then return
     let n = t.in_end - t.in_at
-    if n > 0 then #unsafe mem::copy(&mut t.input[0], &t.input[t.in_at], n)
+    shift_down(&mut t.input, t.in_at, n)
     set t.in_at = 0
     set t.in_end = n
 }
@@ -2538,61 +2540,77 @@ pub fn wheel(f: *mut Frame, r: Rect) -> int {
 
 // ---- a log ----
 
-// The last cap lines of a log, kept in memory outside the arenas.
-// Lines pushed from any arena are copied in, the oldest dropped when it is full. Make it with log_make, end it with
-// log_close. Keep it in the program's state, not in a frame's arena.
-pub struct Log { cap: int, total: int, lines: Array(Str) }
+// The last lines of a log, at most cap of them, in one byte buffer made with it.
+// Lines pushed from any arena are copied in; the oldest are dropped when cap lines or the bytes are full. Make it
+// with log_make where it lasts, in the program's state, not in a frame's arena.
+pub struct Log {
+    cap: int,
+    // lines pushed ever, and the first one still kept: line k is in slot k % cap
+    total: int,
+    first: int,
+    // the kept lines, oldest first, in bytes[starts[first % cap]..used]
+    bytes:  Array(u8),
+    used:   int,
+    starts: Array(int),
+    lens:   Array(int),
+}
 
-// An empty log for the last cap lines (at least 1).
-// cost: cap slots outside the arenas (the C heap)
-pub fn log_make(cap: int) -> Log {
+// An empty log for the last cap lines (at least 1), in room bytes (0: cap * 128).
+// cost: room bytes and two ints a line, once, in the current arena
+pub fn log_make(cap: int, room: int = 0) -> Log {
     let n = max(cap, 1)
-    let p = #cast(*Str, sys_alloc(n * #sizeof(Str)))
-    let mut lines = #unsafe Array(Str).from_ptr(p, n)
-    for i in 0..n { set lines[i] = "" }
-    return Log(cap = n, total = 0, lines = lines)
+    return Log(
+        cap    = n,
+        total  = 0,
+        first  = 0,
+        bytes  = Array(u8).with_len(if room > 0 then room else n * 128),
+        used   = 0,
+        starts = Array(int).with_len(n),
+        lens   = Array(int).with_len(n),
+    )
 }
 
 // Adds a line (a copy of it) at the end, dropping the oldest when the log is full.
-// cost: the copy outside the arenas (the C heap); the dropped line is freed
+// A line longer than the log's bytes is cut to fit. Not a line of the log itself (log_get): clone that first.
+// cost: no allocation; when the line does not fit after the others, the kept bytes move to the front, O(room)
 pub fn log_push(l: *mut Log, line: Str) {
-    let slot = l.total % l.cap
-    heap_free(l.lines[slot])
-    set l.lines[slot] = #unsafe Str.from_ptr(heap_dup(line), line.len())
+    let room = l.bytes.len()
+    let s = if line.len() > room then line.slice(0, utf8::floor_boundary(line, room)) else line
+    if (l.total - l.first) == l.cap then set l.first += 1
+    if (l.used + s.len()) > room {
+        while (l.first < l.total) and (((l.used - l.starts[l.first % l.cap]) + s.len()) > room) { set l.first += 1 }
+        let from = if l.first < l.total then l.starts[l.first % l.cap] else l.used
+        shift_down(&mut l.bytes, from, l.used - from)
+        set l.used -= from
+        for k in l.first..l.total { set l.starts[k % l.cap] -= from }
+    }
+    for i in 0..s.len() { set l.bytes[l.used + i] = s.as_bytes()[i] }
+    set l.starts[l.total % l.cap] = l.used
+    set l.lens[l.total % l.cap] = s.len()
+    set l.used += s.len()
     set l.total += 1
 }
 
 // How many lines it holds.
-pub fn log_len(l: *Log) -> int { return min(l.total, l.cap) }
+pub fn log_len(l: *Log) -> int { return l.total - l.first }
 
-// Line i, the oldest being 0.
-// Valid until the log is pushed to or closed.
+// Line i, the oldest being 0: a view into the log's bytes.
+// Valid until the log is pushed to or cleared.
 // panics: i is below 0 or not below log_len(l)
 pub fn log_get(l: *Log, i: int) -> Str {
     if (i < 0) or (i >= log_len(l)) then panic("log_get: index ", i, " out of range for ", log_len(l), " lines")
-    return l.lines[((l.total - log_len(l)) + i) % l.cap]
+    let k = (l.first + i) % l.cap
+    return Str.from_bytes(l.bytes.slice(l.starts[k], l.starts[k] + l.lens[k]))
 }
 
 // Drops every line.
 pub fn log_clear(l: *mut Log) {
-    for i in 0..l.cap {
-        if l.lines[i].len() > 0 then sys_free(l.lines[i].ptr())
-        set l.lines[i] = ""
-    }
     set l.total = 0
+    set l.first = 0
+    set l.used = 0
 }
 
-// Gives its memory back.
-// The log is empty after it, with room for one line.
-pub fn log_close(l: *mut Log) {
-    log_clear(mut l)
-    sys_free(#cast(*u8, l.lines.ptr()))
-    set l.lines = #unsafe Array(Str).from_ptr(#cast(*Str, sys_alloc(#sizeof(Str))), 1)
-    set l.lines[0] = ""
-    set l.cap = 1
-}
-
-// Where a log view is: its first line shown, whether it follows the end, how many lines the log had last time.
+// Where a log view is: its first line shown, whether it follows the end, the log's first line kept last time.
 // Start with log_state().
 pub struct LogState { pub top: int, pub follow: bool, seen: int }
 
@@ -2606,9 +2624,9 @@ pub fn log_view(f: *mut Frame, r: Rect, l: *Log, state: *mut LogState, st: Style
     let n = log_len(l)
     if not state.follow {
         // lines dropped off the front since the last frame move the others up
-        set state.top = max(state.top - (max(l.total - l.cap, 0) - max(state.seen - l.cap, 0)), 0)
+        set state.top = max(state.top - max(l.first - state.seen, 0), 0)
     }
-    set state.seen = l.total
+    set state.seen = l.first
     if state.follow then set state.top = max(n - r.h, 0)
     let mut sc = ScrollState(top = state.top)
     let inner = viewport(mut f, r, n, &mut sc)
@@ -2632,7 +2650,7 @@ struct Row { from: int, to: int, first: bool }
 // numbers adds a gutter with the line numbers (a wrapped line has its number on its first row). words wraps
 // at spaces instead of anywhere. The undo history is kept for the focused area only (the last 128 edits, 256KB),
 // and starts again when another widget has the focus, or when s was changed by something else.
-// cost: the wrapped rows in the current arena; the undo history outside the arenas (the C heap)
+// cost: the wrapped rows in the current arena; the undo history in the terminal's own buffer
 pub fn textarea(
     f: *mut Frame,
     r: Rect,
@@ -2901,19 +2919,30 @@ fn text_sum(s: Str) -> int {
 
 // forgets every edit
 fn hist_clear(t: *mut own Terminal) {
-    for i in 0..t.hist_n { sys_free(t.hist[i].data.ptr()) }
     set t.hist_n = 0
     set t.hist_at = 0
-    set t.hist_bytes = 0
+    set t.hist_used = 0
 }
 
-// forgets the oldest edit
+// the bytes the edits hold
+fn hist_live(t: *own Terminal) -> int { return if t.hist_n == 0 then 0 else t.hist_used - t.hist[0].at }
+
+// forgets the oldest edit; its bytes stay until hist_room needs them
 fn hist_drop_oldest(t: *mut own Terminal) {
-    sys_free(t.hist[0].data.ptr())
-    set t.hist_bytes -= t.hist[0].data.len()
     for i in 1..t.hist_n { set t.hist[i - 1] = t.hist[i] }
     set t.hist_n -= 1
     set t.hist_at = max(t.hist_at - 1, 0)
+    if t.hist_n == 0 then set t.hist_used = 0
+}
+
+// whether n more bytes fit after hist_used, moving the edits' bytes to the front if that makes them fit
+fn hist_room(t: *mut own Terminal, n: int) -> bool {
+    if (t.hist_used + n) <= HIST_BYTES then return true
+    let from = t.hist_used - hist_live(t)
+    shift_down(&mut t.hist_bytes, from, t.hist_used - from)
+    for i in 0..t.hist_n { set t.hist[i].at -= from }
+    set t.hist_used -= from
+    return (t.hist_used + n) <= HIST_BYTES
 }
 
 // Notes that before became after, the cursor moving from at to to. The change is cut to what differs: the common
@@ -2938,8 +2967,7 @@ fn hist_record(t: *mut own Terminal, before: Str, after: Str, at: int, to: int) 
     // nothing to redo any more
     while t.hist_n > t.hist_at {
         set t.hist_n -= 1
-        sys_free(t.hist[t.hist_n].data.ptr())
-        set t.hist_bytes -= t.hist[t.hist_n].data.len()
+        set t.hist_used = t.hist[t.hist_n].at
     }
     let ins = after.slice(p, p + put)
     // one character typed, not a space or a line break
@@ -2950,41 +2978,34 @@ fn hist_record(t: *mut own Terminal, before: Str, after: Str, at: int, to: int) 
         (ins.as_bytes()[0] != 10)
     if (t.hist_n > 0) and typed1 {
         let last = t.hist[t.hist_n - 1]
-        let tail = last.data[(last.cut + last.put) - 1]
+        let tail = t.hist_bytes[(last.at + last.cut + last.put) - 1]
         if last.run and
             (p == (last.pos + last.put)) and
             (tail != 32) and
             (tail != 10) and
             (ins.as_bytes()[0] != 32) and
             (ins.as_bytes()[0] != 10) and
-            ((last.put + put) <= 256) {
-            let mut data = #unsafe Array(u8).from_ptr(sys_alloc(last.put + put), last.put + put)
-            for i in 0..last.put { set data[i] = last.data[i] }
-            for i in 0..put { set data[last.put + i] = ins.as_bytes()[i] }
-            sys_free(last.data.ptr())
-            set t.hist_bytes += put
-            set t.hist[t.hist_n - 1] = Edit(
-                pos    = last.pos,
-                cut    = 0,
-                put    = last.put + put,
-                data   = data,
-                before = last.before,
-                after  = to,
-                run    = true,
-            )
+            ((last.put + put) <= 256) and
+            hist_room(mut t, put) {
+            // a run has no cut text and its bytes are the last ones: the new ones join them
+            for i in 0..put { set t.hist_bytes[t.hist_used + i] = ins.as_bytes()[i] }
+            set t.hist_used += put
+            set t.hist[t.hist_n - 1].put += put
+            set t.hist[t.hist_n - 1].after = to
             return
         }
     }
-    while (t.hist_n == HIST_MAX) or ((t.hist_n > 0) and ((t.hist_bytes + cut + put) > HIST_BYTES)) {
+    while (t.hist_n == HIST_MAX) or ((t.hist_n > 0) and ((hist_live(t) + cut + put) > HIST_BYTES)) {
         hist_drop_oldest(mut t)
     }
-    let mut data = #unsafe Array(u8).from_ptr(sys_alloc(cut + put), cut + put)
-    for i in 0..cut { set data[i] = before.as_bytes()[p + i] }
-    for i in 0..put { set data[cut + i] = ins.as_bytes()[i] }
-    set t.hist[t.hist_n] = Edit(pos = p, cut = cut, put = put, data = data, before = at, after = to, run = typed1)
+    hist_room(mut t, cut + put)
+    let o = t.hist_used
+    for i in 0..cut { set t.hist_bytes[o + i] = before.as_bytes()[p + i] }
+    for i in 0..put { set t.hist_bytes[o + cut + i] = ins.as_bytes()[i] }
+    set t.hist[t.hist_n] = Edit(pos = p, cut = cut, put = put, at = o, before = at, after = to, run = typed1)
     set t.hist_n += 1
     set t.hist_at = t.hist_n
-    set t.hist_bytes += cut + put
+    set t.hist_used += cut + put
 }
 
 // Takes back the last edit of s: where the cursor goes (at if there is none).
@@ -2995,7 +3016,7 @@ fn hist_undo(t: *mut own Terminal, s: *mut String, at: int) -> int {
         hist_clear(mut t)
         return at
     }
-    splice(mut s, e.pos, e.pos + e.put, Str.from_bytes(e.data.slice(0, e.cut)))
+    splice(mut s, e.pos, e.pos + e.put, Str.from_bytes(t.hist_bytes.slice(e.at, e.at + e.cut)))
     set t.hist_at -= 1
     return e.before
 }
@@ -3008,7 +3029,7 @@ fn hist_redo(t: *mut own Terminal, s: *mut String, at: int) -> int {
         hist_clear(mut t)
         return at
     }
-    splice(mut s, e.pos, e.pos + e.cut, Str.from_bytes(e.data.slice(e.cut, e.cut + e.put)))
+    splice(mut s, e.pos, e.pos + e.cut, Str.from_bytes(t.hist_bytes.slice(e.at + e.cut, e.at + e.cut + e.put)))
     set t.hist_at += 1
     return e.after
 }
@@ -3638,41 +3659,47 @@ fn parent_of(nodes: *[Node], i: int) -> int {
 // ---- file picker ----
 
 // A folder being browsed: where it is, the selection in it, and the extension files must have.
-// Make one with file_state(). The folder and its listing are kept in the state itself, so a frame's strings are
-// fine to pass in; the listing is read when the folder changes (or file_refresh), and file_close gives its memory
-// back.
+// Make one with file_state() where it lasts, in the program's state. The folder and its listing are copied into the
+// state's own buffers, so a frame's strings are fine to pass in; the listing is read when the folder changes (or
+// file_refresh).
 pub struct FileState {
     // the folder, the extension and the entries (one a line: "../", then folders with a trailing "/", then files),
-    // all outside the arenas, so the state may outlive the arena it was made in
-    dir:        Str,
-    ext:        Str,
-    listing:    Str,
+    // overwritten in place, in buffers that double where they are when a longer one comes
+    dir:        String,
+    ext:        String,
+    listing:    String,
     pub list:   ListState,
     pub hidden: bool,
 }
 
 // A picker in folder dir showing the files that end in ext (".pmr"; "" shows all).
 // Names that start with a dot are hidden unless hidden is set. dir and ext are copied: a frame's strings are fine.
-// cost: the path, ext and listing outside the arenas (the C heap), until file_close
+// cost: buffers for the path, ext and listing in the current arena, doubled there for a longer one
 pub fn file_state(dir: Str, ext: Str = "", hidden: bool = false) -> FileState {
-    let mut state = FileState(dir = "", ext = heap_copy(ext), listing = "", list = list_state(), hidden = hidden)
+    let mut state = FileState(
+        dir     = String.with_cap(256),
+        ext     = String.with_cap(max(ext.len(), 16)),
+        listing = String.with_cap(4096),
+        list    = list_state(),
+        hidden  = hidden,
+    )
+    mut state.ext.push_str(ext)
     file_go(&mut state, dir)
     return state
 }
 
 // The folder the picker is in.
-pub fn file_dir(state: *FileState) -> Str { return state.dir }
+// Valid until the picker moves.
+pub fn file_dir(state: *FileState) -> Str { return state.dir.as_str() }
 
 // The extension files must have, "" for any.
-pub fn file_ext(state: *FileState) -> Str { return state.ext }
+pub fn file_ext(state: *FileState) -> Str { return state.ext.as_str() }
 
 // Moves the picker to folder dir and reads it.
 pub fn file_go(state: *mut FileState, dir: Str) {
-    // copied before the old one goes: dir may point into it
-    let clean = path::clean(dir)
-    let now = heap_dup(clean)
-    heap_free(state.dir)
-    set state.dir = #unsafe Str.from_ptr(now, clean.len())
+    // a copy first: dir may point into state.dir
+    let clean = clone(path::clean(dir))
+    set_text(&mut state.dir, clean, clean.len())
     set state.list = list_state()
     file_refresh(mut state)
 }
@@ -3680,65 +3707,42 @@ pub fn file_go(state: *mut FileState, dir: Str) {
 // Reads the folder again, for a program that knows files came or went.
 // The selection stays where it is.
 pub fn file_refresh(state: *mut FileState) {
-    let dir = state.dir
-    let mut out = String.with_cap(256)
-    if path::clean(dir) != "/" then mut out.push_str("../\n")
+    let dir = state.dir.as_str()
+    let up = path::clean(dir) != "/"
     // a folder that cannot be read still lets the picker go up
     let list = os::read_dir(dir) orelse e {
-        file_store(mut state, "../\n")
+        set_text(&mut state.listing, "../\n", 4)
         return
     }
+    let mut n = if up then 4 else 0
+    for d in list { if shown_entry(state, d) then set n += d.name.len() + (if d.is_dir then 2 else 1) }
+    set_text(&mut state.listing, if up then "../\n" else "", n)
     for pass in 0..2 {
         for d in list {
-            if d.is_dir != (pass == 0) then continue
-            if (not state.hidden) and d.name.starts_with(".") then continue
-            if (not d.is_dir) and (len(state.ext) > 0) and (path::ext(d.name) != state.ext) then continue
-            // a name with a line break would split in two
-            if has_newline(d.name) then continue
-            mut out.push_str(d.name)
-            mut out.push_str(if d.is_dir then "/\n" else "\n")
+            if (d.is_dir != (pass == 0)) or (not shown_entry(state, d)) then continue
+            mut state.listing.push_str(d.name)
+            mut state.listing.push_str(if d.is_dir then "/\n" else "\n")
         }
     }
-    file_store(mut state, out.as_str())
 }
 
-// the listing copied to memory outside the arenas, the old one freed
-fn file_store(state: *mut FileState, listing: Str) {
-    file_forget(mut state)
-    if listing.len() == 0 then return
-    set state.listing = #unsafe Str.from_ptr(heap_dup(listing), listing.len())
+fn shown_entry(state: *FileState, d: os::DirEntry) -> bool {
+    if (not state.hidden) and d.name.starts_with(".") then return false
+    if (not d.is_dir) and (state.ext.len() > 0) and (path::ext(d.name) != state.ext.as_str()) then return false
+    // a name with a line break would split in two
+    return not has_newline(d.name)
+}
+
+// s set to v, with room for n bytes: in place when they fit, else in a buffer twice as big where the old one is
+fn set_text(s: *mut String, v: Str, n: int) {
+    if max(n, v.len()) > s.cap() then set *s = in(*s) String.with_cap(max(max(n, v.len()), 2 * s.cap()))
+    mut s.clear()
+    mut s.push_str(v)
 }
 
 fn has_newline(s: Str) -> bool {
     for b in s.as_bytes() { if b == c'\n' then return true }
     return false
-}
-
-// Gives the listing's memory back.
-pub fn file_close(state: *mut FileState) {
-    file_forget(mut state)
-    heap_free(state.dir)
-    heap_free(state.ext)
-    set state.dir = ""
-    set state.ext = ""
-}
-
-// s copied outside the arenas, "" for an empty one; heap_free gives it back
-fn heap_copy(s: Str) -> Str { return #unsafe Str.from_ptr(heap_dup(s), s.len()) }
-
-// heap_copy's bytes: a raw pointer, so a store of the Str made from it is not arena memory to the checker
-fn heap_dup(s: Str) -> *u8 {
-    if s.len() == 0 then return s.ptr()
-    let mut p = sys_alloc(s.len())
-    #unsafe mem::copy(p, s.ptr(), s.len())
-    return p
-}
-
-fn heap_free(s: Str) { if s.len() > 0 then sys_free(s.ptr()) }
-
-fn file_forget(state: *mut FileState) {
-    if state.listing.len() > 0 then sys_free(state.listing.ptr())
-    set state.listing = ""
 }
 
 // the folder above dir: "a/b" is "a", "/" stays "/", "a" is "."
@@ -3751,7 +3755,7 @@ fn file_above(dir: Str) -> Str { return path::clean(path::join(dir, "..")) }
 pub fn file_picker(f: *mut Frame, r: Rect, state: *mut FileState) -> ?Str {
     if (r.h < 2) or (r.w <= 0) then return none
     let parts = rows(r, [Size.Len(1), Size.Fill(1)])
-    text(mut f, parts[0], state.dir, st = style().bold())
+    text(mut f, parts[0], state.dir.as_str(), st = style().bold())
     let mut n = 0
     for part in split_byte(state.listing, c'\n') { if part.len() > 0 then set n += 1 }
     let mut names = Array(Str).with_cap(max(n, 1))

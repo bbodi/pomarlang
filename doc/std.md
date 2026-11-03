@@ -324,7 +324,7 @@ tui::table(&mut f, r, header, rows, widths, &mut ts, cells = true, sortable = tr
 tui::textarea(&mut f, r, &mut s, numbers = true, words = true)   // line numbers, wrap at words; ctrl+z / ctrl+y undo and redo
 tui::spans(&mut f, r, [tui::span("a "), tui::span("b", st = bold)])  spans_height(items, w)   // styled text wrapped across spans
 if let yes = tui::confirm(&mut f, "Quit?", "Sure?", &mut asking) { }   // dialog(...) -> Reply.Picked(i) | Cancelled for your own buttons
-let mut log = tui::log_make(500); tui::log_push(&mut log, line)  tui::log_view(&mut f, r, &log, &mut state)  log_close(&mut log)
+let mut log = tui::log_make(500); tui::log_push(&mut log, line)  tui::log_view(&mut f, r, &log, &mut state)   // log_make(500, room = 65536): one buffer, made once
 tui::pad(r, left = 2, top = 1)  place(r, w, h, horizontal = tui::Align.Right, vertical = tui::VAlign.Bottom)   // place alone centers
 tui::spinner(&mut f, x, y, tui::Spinner.Dot, os::now())  // tui::SPINNERS lists them all; spinner_frame(kind, t) is the text
 tui::help(&mut f, r, ["q", "quit", "?", "more"])  paginator(&mut f, r, page, count, dots = false)   // cut to fit with "…"; dots or "n/m"
@@ -337,7 +337,7 @@ tui::bar_chart(&mut f, r, [tui::Bar(label = "a", value = 3.0, st = s)])  group_c
 tui::big_text(&mut f, r, "12:45", st = s, to = other, scale = 2, align = tui::Align.Center)  // 4 rows high (BIG_TEXT_H); big_text_width(s)
 tui::taken(&f)  wheel(&mut f, r)    // for widgets of your own: was the event used; the wheel over r, -1 / 0 / 1
 tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  contains(r, x, y)  width(cp)  str_width(s)
-let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)   // tests: no screen, the text, the bytes
+let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)  set_size(&mut h, 80, 24)   // tests: no screen, the text, the bytes
 ```
 
 Keys are `tui::Key` values: the named ones (`Enter`, `Tab`, `Up`, `PageDown`, `F5`), the letters (`Key.J` is j,

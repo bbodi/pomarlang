@@ -30,9 +30,6 @@ static const char MOUSE_ON[] = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 static const char MOUSE_OFF[] = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 static const char LEAVE[] = "\x1b[0m\x1b[<u\x1b[?2004l\x1b[?25h\x1b[?1049l";
 
-void *pmr_tui_alloc(int64_t n) { return calloc(1, (size_t)n); }
-void pmr_tui_free(void *p) { free(p); }
-
 #ifdef _WIN32
 static HANDLE hin, hout;
 static DWORD in_mode, out_mode;

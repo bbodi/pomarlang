@@ -1,0 +1,70 @@
+// std/tui state made at depth 0 and used from frame arenas: log lines, edits, resizes and folder changes keep the
+// depth-0 arena from growing once each buffer has met its biggest size
+import "std/os"
+import "std/path"
+import "std/tui"
+
+fn frames(t: *mut own tui::Terminal, text: *mut String, keys: Str) {
+    tui::feed(mut t, keys)
+    let mut n = 0
+    loop {
+        arena {
+            let mut f = tui::frame(mut t)
+            if n > 0 {
+                if let ev = f.event {} else {
+                    break
+                }
+            }
+            tui::textarea(&mut f, f.area, mut text)
+            tui::show(&mut f)
+        }
+        set n += 1
+    }
+}
+
+fn round(i: int, t: *mut own tui::Terminal, text: *mut String, log: *mut tui::Log, fs: *mut tui::FileState, root: Str) {
+    // lines of 0 to 299 bytes, and now and then one longer than the whole log
+    tui::log_push(mut log, fmt("line ", i, " ", "x".repeat(i % 290)))
+    if (i % 37) == 0 then tui::log_push(mut log, "y".repeat(5000))
+    let sizes = [10, 5, 80, 24, 40, 40, 200, 60, 1, 1]
+    let k = (i % 5) * 2
+    tui::set_size(mut t, sizes[k], sizes[k + 1])
+    // a paste, then ctrl+u cuts it: 20000 bytes of history a round
+    frames(mut t, mut text, fmt("\x1b[200~", "z".repeat(10000), "\x1b[201~\x15"))
+    tui::file_go(mut fs, path::join(root, if (i % 2) == 0 then "a" else "b/a_folder_with_a_much_longer_name"))
+}
+
+fn main() {
+    os::chdir(os::temp_dir()) orelse e { panic("chdir") }
+    let root = "pomar_tui_memory_test"
+    os::remove_all(root) orelse e {}
+    os::make_dir_all(path::join(root, "a")) orelse e { panic("mkdir") }
+    os::make_dir_all(path::join(root, "b/a_folder_with_a_much_longer_name")) orelse e { panic("mkdir") }
+    for j in 0..300 {
+        os::write_file(path::join(root, fmt("b/a_folder_with_a_much_longer_name/file_", j, ".txt")), "x") orelse e {
+            panic("write")
+        }
+    }
+    let own t = tui::headless(20, 10)
+    let mut text = String.with_cap(20000)
+    let mut log = tui::log_make(50, room = 4096)
+    let mut fs = tui::file_state(root)
+    let mut warm = 0
+    for i in 0..400 {
+        arena { round(i, &mut t, &mut text, &mut log, &mut fs, root) }
+        if i == 49 then set warm = mem::used()
+    }
+    println("depth-0 arena the same after round 50 and round 400: ", mem::used() == warm)
+    println("log: ", tui::log_len(&log), " lines, last [", tui::log_get(&log, tui::log_len(&log) - 1).slice(0, 8), "]")
+    println("folder ", tui::file_dir(&fs))
+    println("text ", text.len(), " bytes")
+    // the history still works: undo the cut, then the paste
+    frames(&mut t, &mut text, "\x1a")
+    println("undo: ", text.len(), " bytes")
+    frames(&mut t, &mut text, "\x1a")
+    println("undo: ", text.len(), " bytes")
+    frames(&mut t, &mut text, "\x19")
+    println("redo: ", text.len(), " bytes")
+    tui::close(own t)
+    os::remove_all(root) orelse e {}
+}
