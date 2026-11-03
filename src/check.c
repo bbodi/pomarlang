@@ -1747,6 +1747,9 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value);
 static TypeId check_iflet_v(u32 n, TypeId exp, int as_value);
 static TypeId check_call(u32 n, TypeId exp);
 static void check_block_body(u32 *ptoks, u32 np, u32 body, TypeId bt, int kind_block, int own_block, int breakable, u32 tok, u32 rec_out);
+/* what the next block's parameters may hold, from the values the call was given: DF_FRESH, DF_FOREIGN */
+static int block_src_flags = DF_FOREIGN;
+static int args_fresh_flags(const u32 *args, u32 n);
 
 static TypeId set_type(u32 n, TypeId t) { node_type[n] = t; return t; }
 /* a variant value used where no type is expected is a value of its enum */
@@ -2147,6 +2150,8 @@ static u32 fresh_root(u32 n) {
 	}
 }
 static int fresh_value(u32 n);
+/* inside in(...): what is allocated there goes to dest, but a fresh value read from a local stays fresh */
+static int fresh_in;
 static int fresh_branch(u32 b) {
 	if (b == NONE) return 0;
 	if (NK(b) != N_BLOCK) return fresh_value(b);
@@ -2162,11 +2167,11 @@ static int fresh_value(u32 n) {
 	switch (NK(n)) {
 	case N_MARK: case N_UNSAFE: case N_NAMED: case N_ADDR: return fresh_value(NA(n));
 	case N_CAST: return fresh_value(NB(n));
-	case N_IN: return 0;   /* it says where it goes */
+	case N_IN: { int save = fresh_in; fresh_in = 1; int r = fresh_value(NB(n)); fresh_in = save; return r; }
 	case N_ARRAYLIT:   /* an Array is a new buffer; a [N]T literal is inline and holds what its elements hold */
-		if (types.v[t].kind == TY_FIXED) { for (u32 i = 0; i < NB(n); i++) if (fresh_value(extra.v[NA(n) + i])) return 1; return 0; }
+		if (types.v[t].kind == TY_FIXED || fresh_in) { for (u32 i = 0; i < NB(n); i++) if (fresh_value(extra.v[NA(n) + i])) return 1; return 0; }
 		return 1;
-	case N_ARENA: case N_BIN: return 1;
+	case N_ARENA: case N_BIN: return !fresh_in;
 	case N_IDENT: case N_FIELDX: case N_INDEX: {
 		u32 r = fresh_root(n);
 		return r != NONE && decls.v[r].kind == D_LOCAL && (decls.v[r].flags & DF_FRESH);
@@ -2199,7 +2204,8 @@ static int fresh_value(u32 n) {
 		if (node_cfl[n] & C_BUILTIN) {
 			u32 b = node_ref[n], rec = node_aux[n];
 			switch (b) {
-			case BI_CLONE: case BI_FMT: case BI_WITH_CAP: case BI_WITH_LEN: case BI_POOL_MAKE: case BI_CHAN_MAKE: case BI_THREAD_JOIN: return 1;
+			case BI_CLONE: case BI_FMT: case BI_WITH_CAP: case BI_WITH_LEN: case BI_POOL_MAKE: case BI_CHAN_MAKE: case BI_THREAD_JOIN:
+			case BI_CHAN_RECV: case BI_CHAN_TRY_RECV: case BI_MEM_ALLOC: case BI_MEM_ALLOC_ZEROED: return !fresh_in;
 			}
 			/* the rest wrap, or hand back a view of, what they are given */
 			if (NK(n) == N_DOTCALL && fresh_value(NA(n))) return 1;
@@ -2207,10 +2213,109 @@ static int fresh_value(u32 n) {
 			return 0;
 		}
 		/* a function that returns memory may have allocated it; a raw *T points at memory that was there */
-		return types.v[t].kind != TY_PTR;
+		return !fresh_in && types.v[t].kind != TY_PTR;
 	}
 	}
 	return 0;
+}
+/* does a value of t hold a buffer that can be written into: an Array, Slice, Map, String or Pool, by value */
+static int type_has_buf(TypeId t) {
+	if (type_cycle || t == NONE) return 0;
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_ARRAY: case TY_SLICE: case TY_MAP: case TY_STRING: case TY_POOL: return 1;
+	case TY_OPT: case TY_FIXED: return type_has_buf(ty->a);
+	case TY_RESULT: return type_has_buf(ty->a) || type_has_buf(ty->b);
+	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (type_has_buf(tfields.v[ty->fields + i].type)) return 1;
+		return 0;
+	}
+	return 0;
+}
+static int foreign_value(u32 n);
+/* a part of a value: only a buffer someone could push into makes the whole foreign */
+static int foreign_part(u32 n) { return n != NONE && type_has_buf(node_type[n]) && foreign_value(n); }
+static int foreign_branch(u32 b) {
+	if (b == NONE) return 0;
+	if (NK(b) != N_BLOCK) return foreign_value(b);
+	if (!NB(b)) return 0;
+	u32 last = extra.v[NA(b) + NB(b) - 1];
+	return NK(last) == N_EXPRSTMT && foreign_value(NA(last));
+}
+/* may this value hold memory from elsewhere: a parameter's, a global's, one behind a pointer? A value
+   can be both this and fresh: names orelse Array(Str).with_cap(4) */
+static int foreign_value(u32 n) {
+	if (n == NONE) return 0;
+	TypeId t = node_type[n];
+	if (t == NONE || t >= types.n || !(types.v[t].flags & TF_HOLDS_MEM)) return 0;
+	if (!fresh_value(n)) return 1;
+	switch (NK(n)) {
+	case N_MARK: case N_UNSAFE: case N_NAMED: case N_ADDR: return foreign_value(NA(n));
+	case N_CAST: return foreign_value(NB(n));
+	case N_IN: return 1;
+	case N_ARRAYLIT:
+		if (types.v[t].kind == TY_FIXED) { for (u32 i = 0; i < NB(n); i++) if (foreign_part(extra.v[NA(n) + i])) return 1; }
+		return 0;
+	case N_IDENT: case N_FIELDX: case N_INDEX: {
+		u32 r = fresh_root(n);
+		return r == NONE || decls.v[r].kind != D_LOCAL || (decls.v[r].flags & DF_FOREIGN);
+	}
+	case N_IF: return NB(n) != NONE && (foreign_branch(extra.v[NB(n)]) || foreign_branch(extra.v[NB(n) + 1]));
+	case N_IFAS: return foreign_branch(extra.v[NB(n) + 1]) || foreign_branch(extra.v[NB(n) + 2]);
+	case N_IFLET: return foreign_branch(extra.v[NA(n) + 1]) || foreign_branch(extra.v[NA(n) + 2]);
+	case N_ORELSE: return foreign_value(NA(n)) || foreign_branch(extra.v[NB(n) + 2]);
+	case N_MATCH: {
+		u32 rec = NB(n), na = extra.v[rec + 1];
+		for (u32 i = 0; i < na; i++) if (foreign_branch(NA(extra.v[rec + 2 + i]))) return 1;
+		return 0;
+	}
+	case N_ANONLIT: { for (u32 i = 0; i < NB(n); i++) if (foreign_part(extra.v[NA(n) + i])) return 1; return 0; }
+	case N_FIXEDLIT: {
+		u32 rec = NB(n), cnt = extra.v[rec + 1];
+		for (u32 i = 0; i < cnt; i++) if (foreign_part(extra.v[rec + 2 + i])) return 1;
+		return 0;
+	}
+	case N_CALL: case N_DOTCALL: {
+		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && types.v[t].kind == TY_STRUCT) {
+			for (u32 i = 0; i < types.v[t].count; i++) {
+				u32 a = extra.v[node_aux[n] + i];
+				if (a != NONE && (types.v[tfields.v[types.v[t].fields + i].type].flags & TF_HOLDS_MEM) && foreign_part(a)) return 1;
+			}
+			return 0;
+		}
+		if (node_cfl[n] & C_BUILTIN) {
+			u32 b = node_ref[n], rec = node_aux[n];
+			switch (b) {
+			case BI_CLONE: case BI_FMT: case BI_WITH_CAP: case BI_WITH_LEN: case BI_POOL_MAKE: case BI_CHAN_MAKE: case BI_THREAD_JOIN:
+			case BI_CHAN_RECV: case BI_CHAN_TRY_RECV: case BI_MEM_ALLOC: case BI_MEM_ALLOC_ZEROED: return 0;
+			}
+			if (NK(n) == N_DOTCALL && foreign_part(NA(n))) return 1;
+			if (rec != NONE) for (u32 i = 0; i < extra.v[rec]; i++) if (foreign_part(extra.v[rec + 1 + i])) return 1;
+			return 0;
+		}
+		return 0;
+	}
+	}
+	return 0;
+}
+/* the flags a local bound to val takes: fresh, foreign, or both */
+static int fresh_flags(u32 val) {
+	return (fresh_value(val) ? DF_FRESH : 0) | (foreign_value(val) ? DF_FOREIGN : 0);
+}
+/* a pattern binding d takes its freshness from val, what it binds from */
+static void bind_fresh(u32 d, u32 val) {
+	if (d != NONE && (types.v[decls.v[d].type].flags & TF_HOLDS_MEM)) decls.v[d].flags |= fresh_flags(val);
+}
+/* a block's parameters hold what its call was given, or what the callee made of it */
+static int args_fresh_flags(const u32 *args, u32 n) {
+	int f = 0, g = 0;
+	for (u32 i = 0; i < n; i++) {
+		u32 a = args[i];
+		if (a == NONE) continue;
+		while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);   /* &mut a: what a holds */
+		f |= fresh_value(a); g |= foreign_value(a);
+	}
+	return (f ? DF_FRESH : 0) | (g || !f ? DF_FOREIGN : 0);
 }
 /* is the buffer of this container (an Array, Map, String, Pool, or a pointer to one) one this function was handed? */
 static int place_outside(u32 n);
@@ -2270,9 +2375,12 @@ static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 			: "fresh memory stored through a pointer or a buffer whose arena this function cannot see: allocate it with in(that pointer or buffer)");
 		return;
 	}
-	const char *d = arg_text(dest), *v = arg_text(val);
-	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s", d, d, v);
-	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s", d, d, v);
+	const char *d = arg_text(dest), *v = arg_text(NK(val) == N_IN ? NB(val) : val);
+	/* memory already made, read from a local: in(...) alone allocates nothing, the value must be copied there */
+	fresh_in = 1; int made = fresh_value(val); fresh_in = 0;
+	const char *cl = made ? "clone(" : "", *cr = made ? ")" : "";
+	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s%s%s", d, d, cl, v, cr);
+	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s%s%s", d, d, cl, v, cr);
 }
 /* a store into a container's buffer: push, insert_at, put, pool::insert */
 static void check_fresh_push(u32 cont, u32 val, TypeId t) {
@@ -2283,7 +2391,7 @@ static void taint_local(u32 place, u32 val, TypeId t) {
 	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM)) return;
 	u32 r = fresh_root(place);
 	if (r == NONE || decls.v[r].kind != D_LOCAL) return;
-	decls.v[r].flags |= fresh_value(val) ? DF_FRESH : DF_FOREIGN;
+	decls.v[r].flags |= fresh_flags(val);
 }
 
 static int widen_ok(TypeId from, TypeId to) {
@@ -3127,6 +3235,7 @@ static u32 check_args(u32 n, u32 sig_id, const char *fname, int block_from_for) 
 			int breakable = (sig_block_loops(sig_id) >> j) & 1;
 			u32 drec = extra.n;
 			for (u32 k = 0; k < bnp; k++) vpush(extra, NONE);
+			block_src_flags = args_fresh_flags(res, j);
 			check_block_body(&extra.v[rec + 1], bnp < types.v[pt].count ? bnp : types.v[pt].count, extra.v[rec + 1 + bnp], pt, 1, own_block, breakable, NT(a), drec);
 			node_aux[a] = drec;
 			set_type(a, pt);
@@ -5021,6 +5130,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		check_value(A[1], t, MV_MOVE);
 		if (NK(A[0]) == N_ADDR && place_outside(NA(A[0]))) check_fresh_store(A[1], t, store_dest(NA(A[0])), NT(A[1]));
+		else if (NK(A[0]) == N_ADDR) taint_local(NA(A[0]), A[1], t);
 		r = t; break;
 	}
 	case BI_TAKE: {
@@ -5080,7 +5190,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
 			check_launder(A[1], vt, NT(A[1]));
 			check_escape(A[1], vt, 0, NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
-			check_fresh_store(A[1], vt, A[0], NT(A[1]));
+			if (NK(A[0]) == N_ADDR && !place_outside(NA(A[0]))) taint_local(NA(A[0]), A[1], vt);
+			else check_fresh_store(A[1], vt, A[0], NT(A[1]));
 		} else {
 			/* n elements from src to dst, overlapping or not */
 			if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
@@ -5226,6 +5337,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (bnp != 2) error_at(NT(blk), "the comparator takes two parameters: { a, b => ... }");
 		u32 ptoks[2] = { bnp > 0 ? extra.v[rec + 1] : NT(blk), bnp > 1 ? extra.v[rec + 2] : NT(blk) };
 		u32 drec = extra.n; vpush(extra, NONE); vpush(extra, NONE);
+		block_src_flags = args_fresh_flags(A, 1);
 		check_block_body(ptoks, 2, extra.v[rec + 1 + bnp], bt, 1, 0, 0, NT(blk), drec);
 		node_aux[blk] = drec;
 		set_type(blk, bt);
@@ -5480,6 +5592,7 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 			if (own) {
 				if (NK(scrut) == N_IDENT) {
 					u32 d = declare_local(D_LOCAL, NA(scrut), vt, NT(arm), DF_MUT);
+					bind_fresh(d, scrut);
 					node_ref[arm] = d;
 				} else node_ref[arm] = NONE;
 			} else if (is_place(scrut) || via_ptr) {
@@ -5545,7 +5658,7 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 	node_ref[n] = NONE;
 	if (idx >= 0) {
 		if (own) {
-			if (NK(scrut) == N_IDENT) node_ref[n] = declare_local(D_LOCAL, NA(scrut), vt, NT(n), DF_MUT);
+			if (NK(scrut) == N_IDENT) { node_ref[n] = declare_local(D_LOCAL, NA(scrut), vt, NT(n), DF_MUT); bind_fresh(node_ref[n], scrut); }
 		} else if (is_place(scrut)) {
 			Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut};
 			vpush(narrows, w);
@@ -5565,6 +5678,7 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 			/* the rest is still the whole value */
 			scope_push();
 			u32 d = declare_local(D_LOCAL, NA(scrut), u, NT(els), DF_MUT);
+			bind_fresh(d, scrut);
 			node_aux[els] = d;
 			te = check_branch(els, exp, as_value);
 			scope_pop(NT(els));
@@ -5607,6 +5721,7 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	/* like let: read-only unless written `if let mut x` or handed over with own */
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
+	bind_fresh(node_ref[n], val);
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	u32 guard = extra.v[rec + 4];
@@ -5624,7 +5739,7 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	if (ebind != NONE) {
 		if (E == NONE && types.v[t].kind == TY_BAD) node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), T_BAD_ID, ebind, DF_RO);   /* the subject failed already */
 		else if (E == NONE) error_at(ebind, "none has nothing to bind");
-		else node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), E, ebind, consumed ? DF_MUT : (DF_RO | (type_is_own(E) ? DF_BORROW : 0)));
+		else { node_aux[n] = declare_local(D_LOCAL, TOKSTR(ebind), E, ebind, consumed ? DF_MUT : (DF_RO | (type_is_own(E) ? DF_BORROW : 0))); bind_fresh(node_aux[n], val); }
 	} else if (E != NONE && consumed && type_is_own(E)) error_at(NT(n), "the error is own and not consumed, bind it: else e { ... }");
 	if (els != NONE) te = check_branch(els, exp, as_value);
 	scope_pop(els != NONE ? NT(els) : NT(n));
@@ -5671,7 +5786,7 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 		if (bind != NONE) {
 			if (E == NONE && types.v[T].kind == TY_BAD) node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), T_BAD_ID, bind, DF_RO);   /* the subject failed already */
 			else if (E == NONE) error_at(bind, "none has nothing to bind");
-			else node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), E, bind, type_is_own(E) ? DF_MUT : DF_RO);
+			else { node_aux[n] = declare_local(D_LOCAL, TOKSTR(bind), E, bind, type_is_own(E) ? DF_MUT : DF_RO); bind_fresh(node_aux[n], NA(n)); }
 		} else if (E != NONE && type_is_own(E)) error_at(NT(n), "e not consumed, bind it: orelse e { ... }");
 		check_block_value(rhs, T);
 		scope_pop(NT(rhs));
@@ -6168,7 +6283,7 @@ static void check_let(u32 n) {
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKPTR;
 	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM) && stack_view(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
-	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= fresh_value(NA(n)) ? DF_FRESH : DF_FOREIGN;
+	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= fresh_flags(NA(n));
 	node_type[n] = dt;
 }
 
@@ -6296,6 +6411,8 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 	/* ptoks_in may point into extra, which grows below */
 	u32 ptoks[16];
 	for (u32 i = 0; i < np && i < 16; i++) ptoks[i] = ptoks_in[i];
+	int src_flags = block_src_flags;
+	block_src_flags = DF_FOREIGN;
 	push_loop(kind_block ? LK_BLOCK : LK_LOOP, NONE, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	l->own_block = own_block; l->block_breakable = breakable;
@@ -6309,6 +6426,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 		u32 tk = ptoks[i] & ~MUT_BIT;
 		int fl = (own || (ptoks[i] & MUT_BIT)) ? DF_MUT : DF_RO;
 		u32 d = declare_local(D_LOCAL, TOKSTR(tk), f.type, tk, fl);
+		if (types.v[f.type].flags & TF_HOLDS_MEM) decls.v[d].flags |= src_flags;
 		if (rec_out != NONE) extra.v[rec_out + i] = d;
 	}
 	if (ret != T_NOTHING_ID && ret != NONE) check_block_value(body, ret);
@@ -6588,6 +6706,7 @@ static void check_for(u32 n) {
 			vpush(extra, (u32)FK_INLINE); vpush(extra, nv);
 			for (u32 k = 0; k < nv; k++) vpush(extra, NONE);
 			push_loop(LK_LOOP, label, 1); /* a labelled break may leave the whole for */
+			if (node_aux[iter] != NONE) block_src_flags = args_fresh_flags(&extra.v[node_aux[iter]], s->np - 1);
 			check_block_body(vtoks, nv, body, bt, 1, own_block, breakable, NT(n), drec + 2);
 			pop_loop(NT(n), 1);
 			node_aux[n] = drec;
@@ -6693,6 +6812,9 @@ static void check_for(u32 n) {
 		u32 tk = vtoks[k] & ~MUT_BIT;
 		int fl = (vtoks[k] & MUT_BIT) ? DF_MUT : vflags[k];
 		u32 d = declare_local(D_LOCAL, TOKSTR(tk), vtypes[k], tk, fl);
+		/* a message is copied into the current arena; anything else is as fresh as its container */
+		if (kind == FK_CHAN) { if (types.v[vtypes[k]].flags & TF_HOLDS_MEM) decls.v[d].flags |= DF_FRESH; }
+		else if (kind != FK_RANGE) bind_fresh(d, cont);
 		extra.v[drec + 2 + k] = d;
 	}
 	check_block(body);
@@ -7114,9 +7236,33 @@ static int frame_place(u32 p) {
    far out, so in(&local) would allocate there and keep it too long. So a function that takes the address
    of a local of its own and may reach an in(...) while it runs is not inlined. An inline function's
    locals are its caller's, so the caller is the one marked. */
+/* an edge to a function the compiler calls itself; a default printer k is node nd + k of the graph */
+static void op_edge(VecU32 *edges, u32 from, u32 d, u32 nd) {
+	if (d == NONE) return;
+	if ((d & PR_DEF) && !(d & (PR_BI | PR_NAME))) { vpush(*edges, from); vpush(*edges, nd + (d & ~PR_DEF)); vpush(*edges, 0); return; }
+	if (d < nd && decls.v[d].kind == D_FN) { vpush(*edges, from); vpush(*edges, d); vpush(*edges, (decls.v[d].flags & DF_INLINE) ? 1 : 0); }
+}
+/* the op_fmt each value of a print reaches, and the op_cmp a sort orders by: see reach_print */
+static void implicit_edges(VecU32 *edges, u32 from, u32 k, u32 nd) {
+	u32 bi = node_ref[k];
+	if (bi == BI_ASSERT) {
+		u32 rec = node_aux[k], a = rec + 1 + extra.v[rec], nc = extra.v[a + 1];
+		for (u32 i = 0; i < nc; i++) op_edge(edges, from, extra.v[a + 2 + 4 * i + 1], nd);
+	} else if (bi == BI_PRINT || bi == BI_PRINTLN || bi == BI_EPRINTLN || bi == BI_FMT || bi == BI_PANIC || bi == BI_WRITE) {
+		u32 rec = node_aux[k], cn = extra.v[rec];
+		for (u32 i = 0; i < cn; i++) op_edge(edges, from, extra.v[rec + 1 + cn + i], nd);
+	} else if (bi == BI_SORT) {
+		for (u32 i = 0; i + 1 < sort_cmps.n; i += 2) if (sort_cmps.v[i] == k) op_edge(edges, from, sort_cmps.v[i + 1], nd);
+	}
+}
 static void stack_locals_in(u32 nd, const u8 *live, const u8 *dead, const u32 *iv_head, const Iv *ivs) {
-	u8 *addr = xcalloc(nd + 1), *in = xcalloc(nd + 1);
+	u32 ng = nd + deffmt_types.n;
+	u8 *addr = xcalloc(ng + 1), *in = xcalloc(ng + 1);
 	VecU32 edges = {0};   /* caller, callee, 1 for an inline callee */
+	for (u32 k = 0; k < deffmt_types.n; k++) {
+		u32 first = deffmt_first.v[k], n = deffmt_nparts(deffmt_types.v[k]);
+		for (u32 i = 0; i < n; i++) op_edge(&edges, nd + k, deffmt_ops.v[first + i], nd);
+	}
 	for (u32 d = 0; d < nd; d++) {
 		if (!live[d] || decls.v[d].kind != D_FN) continue;
 		for (u32 j = iv_head[d]; j; j = ivs[j - 1].next)
@@ -7128,7 +7274,8 @@ static void stack_locals_in(u32 nd, const u8 *live, const u8 *dead, const u32 *i
 				if (NK(k) != N_CALL && NK(k) != N_DOTCALL) continue;
 				if (node_cfl[k] & C_FNCALL) { in[d] = 1; continue; }   /* an unknown callee may */
 				u32 r = node_ref[k];
-				if ((node_cfl[k] & C_BUILTIN) || r >= nd || decls.v[r].kind != D_FN) continue;
+				if (node_cfl[k] & C_BUILTIN) { implicit_edges(&edges, d, k, nd); continue; }
+				if (r >= nd || decls.v[r].kind != D_FN) continue;
 				vpush(edges, d); vpush(edges, r); vpush(edges, (node_cfl[k] & C_INLINE) ? 1 : 0);
 			}
 	}

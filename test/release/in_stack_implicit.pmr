@@ -1,0 +1,51 @@
+// in(o) for o pointing at a local, reached through calls the compiler makes itself: an op_fmt a print
+// runs, a default printer of a struct, and the op_cmp a sort orders by. The caller must not be inlined.
+import "std/mem"
+
+struct Out { name: Str }
+
+struct Fill { o: *Out, n: int }
+pub fn op_fmt(f: Fill, w: *mut Writer) {
+    let s = in(f.o) fmt("item ", f.n)
+    put_str(mut w, s.slice(0, 0))
+}
+
+// printed by a default printer, which prints the Fill with its op_fmt
+struct W { f: Fill }
+
+struct Key { o: *Out, n: int }
+pub fn op_cmp(a: Key, b: Key) -> int {
+    let s = in(a.o) fmt("item ", a.n)
+    return a.n - b.n + s.len() - s.len()
+}
+
+fn by_print(n: int) -> int {
+    let mut o = Out(name = "")
+    print(Fill(o = &o, n = n))
+    return o.name.len() + n
+}
+fn by_default(n: int) -> int {
+    let mut o = Out(name = "")
+    print(W(f = Fill(o = &o, n = n)))
+    return o.name.len() + n
+}
+fn by_sort(n: int) -> int {
+    let mut o = Out(name = "")
+    let mut keys = [Key(o = &o, n = n), Key(o = &o, n = n + 1)]
+    mut keys.sort()
+    return o.name.len() + n
+}
+
+fn main() {
+    let mut total = 0
+    let b0 = mem::used()
+    for i in 0..100 { arena { set total += by_print(i) } }
+    println("op_fmt flat ", mem::used() == b0)
+    let b1 = mem::used()
+    for i in 0..100 { arena { set total += by_default(i) } }
+    println("default printer flat ", mem::used() == b1)
+    let b2 = mem::used()
+    for i in 0..100 { arena { set total += by_sort(i) } }
+    println("op_cmp flat ", mem::used() == b2)
+    println(total)
+}

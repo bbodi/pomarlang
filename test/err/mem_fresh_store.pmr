@@ -15,8 +15,8 @@ fn through_pointer(app: *mut App, dt: f64) {
     set app.title = fmt("dt ", dt)                                  // error: fresh memory stored through app, whose arena this function cannot see: write in(app) fmt("dt ", dt)
     set app.font = load_font("mono.ttf")                            // error: write in(app) load_font("mono.ttf")
     let sizes = [1, 2, 3]
-    set app.font.sizes = sizes                                      // error: write in(app) sizes
-    set app.font = Font(name = "x", sizes = sizes)                  // error: write in(app) Font(name = "x", sizes = sizes)
+    set app.font.sizes = sizes                                      // error: write in(app) clone(sizes)
+    set app.font = Font(name = "x", sizes = sizes)                  // error: write in(app) clone(Font(name = "x", sizes = sizes))
     set app.cfg.path = fmt("p")                                     // error: fresh memory stored through app.cfg, whose arena this function cannot see: write in(app.cfg) fmt("p")
     set app.title = if dt > 1.0 then fmt("slow") else fmt("fast")   // error: write in(app) if dt > 1.0
 }
@@ -44,7 +44,7 @@ fn through_buffer_pointer(o: *mut Array(int), s: *mut String, b: *mut Box) {
 
 fn into_global() {
     let f = load_font("serif.ttf")
-    #unsafe set current = f   // error: fresh memory stored into the global current, which outlives every arena block: write in(current) f
+    #unsafe set current = f   // error: fresh memory stored into the global current, which outlives every arena block: write in(current) clone(f)
 }
 
 fn by_value_param(own names: Array(Str)) {

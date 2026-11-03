@@ -1,0 +1,35 @@
+// A local that may hold a buffer it was handed as well as one it made counts as handed: a push of
+// fresh memory into it must say where the memory goes.
+struct Holder { items: Array(Str), tag: Str }
+
+fn by_orelse(names: ?Array(Str), n: int) -> int {
+    let mut a = names orelse Array(Str).with_cap(4)
+    push(&mut a, fmt("name ", n))   // error: fresh memory stored through a, whose arena this function cannot see: write in(a) fmt("name ", n)
+    return len(a)
+}
+
+fn by_if(names: Array(Str), c: bool) {
+    let mut b = if c then names else Array(Str).with_cap(2)
+    push(&mut b, fmt("b"))   // error: write in(b) fmt("b")
+}
+
+fn by_set(names: Array(Str)) {
+    let mut d = Array(Str).with_cap(2)
+    set d = names
+    push(&mut d, fmt("d"))   // error: write in(d) fmt("d")
+}
+
+fn own_buffers() {
+    let mut e = Array(Str).with_cap(4)
+    push(&mut e, fmt("e"))             // no error: write in(e) fmt("e")
+    let mut h = Holder(items = Array(Str).with_cap(2), tag = "literal")
+    push(&mut h.items, fmt("h"))       // no error: write in(h.items) fmt("h")
+}
+
+// mem::write into a local is a store into the local, not through a pointer
+fn write_local() {
+    let mut x: Str = ""
+    #unsafe mem::write(&mut x, fmt("a ", 1))   // no error: write in(x) fmt("a ", 1)
+}
+
+fn main() {}

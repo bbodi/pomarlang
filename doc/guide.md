@@ -323,8 +323,8 @@ an import; `mem::depth_of(p)` is the depth of the arena `p` points into, -1 outs
 
 Debug builds also check, at run time, every store of memory into a global or
 an outer place: a function that puts an inner arena's `Array` into a global
-panics with `value from arena depth 1 stored into depth 0 (a global), use
-copy`. They fill freed arena memory with `0xDD`. `--release` does neither.
+panics with `value from arena depth 1 stored into depth 0 (a global), allocate
+it with in(...)`. They fill freed arena memory with `0xDD`. `--release` does neither.
 
 A pointer into a local, like `&x` or `&x.field`, can be passed to calls and
 kept in other locals, but returning it or storing it anywhere longer-lived is

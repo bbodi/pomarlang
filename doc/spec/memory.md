@@ -84,9 +84,8 @@ current arena, or where `in(...)` sends allocations. Its result shares no memory
 It is an error for types holding a `*mut` or an own value: the former would alias, the
 latter would duplicate a resource.
 
-Str, String, Array and Map are duplicated, with whatever their elements hold, and so are the
-fields of structs, enums and Maybe. A plain `*T` is copied as the pointer, and a `Pool` is not
-duplicated.
+Str, String, Array, Map and Pool are duplicated, with whatever their elements hold, and so are the
+fields of structs, enums and Maybe. A plain `*T` is copied as the pointer.
 
 Own values follow the ownership chapter: they must be consumed before the
 block ends, whatever arena they live in.
@@ -115,10 +114,11 @@ above it. A local of the function that opens a block counts as one block up,
 even when declared inside it, and so does a local of an inline function called
 in it. The C compiler (`--release`, wasm) never inlines a function that takes
 the address of a local of its own and may reach an `in(...)`: its locals keep
-a frame of their own, below the block's pointer. Other
+a frame of their own, below the block's pointer. Calls the compiler makes itself count too: the
+`op_fmt` a print runs, the default printer of a struct, the `op_cmp` a sort orders by. Other
 memory outside the image (a global, a literal) counts as depth 0. Leaving `e` early by `return`
-or `break` ends the redirect too. `clone(x)` inside `in(...)` copies to `dest`'s
-arena instead of one block up. At depth 0 `in(...)` changes nothing.
+or `break` ends the redirect too. `clone(x)` allocates in the current arena, so inside `in(...)`
+it copies to `dest`'s arena. At depth 0 `in(...)` changes nothing.
 
 ```
 fn load_assets(app: *mut App, list: *mut Array(Str)) {
@@ -132,12 +132,15 @@ thread's memory, and for a global or literal in a thread other than main. A
 thread's own locals have a depth like main's.
 
 **Fresh memory.** A value is fresh when this function may have allocated it in
-the current arena: the result of `fmt`, `with_cap`, `with_len`, `clone`, an `Array`
-literal, an operator on memory, an `arena { }` expression, or a call of a
-function returning memory other than a raw `*T`; a constructor, `some`, `ok`,
-`err` or a builtin view (`slice`, `trim`, `as_str`) of a fresh value; a local
-`let` or `set` from one. A parameter, a value read through a pointer, a literal
-and `in(...)` are not fresh. Storing a fresh value through a pointer,
+the current arena: the result of `fmt`, `with_cap`, `with_len`, `clone`, `thread::recv`,
+`thread::try_recv`, `mem::alloc`, an `Array` literal, an operator on memory, an `arena { }`
+expression, or a call of a function returning memory other than a raw `*T`; a constructor,
+`some`, `ok`, `err` or a builtin view (`slice`, `trim`, `as_str`) of a fresh value; a local
+`let` or `set` from one; a binding of `if let`, `if x as V`, `match`, `orelse e`, `for` or a
+block's parameters from one, and every message `for` takes from a channel. A parameter, a value
+read through a pointer and a literal are not fresh, and neither is what `in(...)` allocates.
+A fresh local read inside `in(...)` stays fresh: `in(p) s` allocates nothing, `in(p) clone(s)`
+copies. Storing a fresh value through a pointer,
 into a global, or into a buffer the function was handed (`set`, `push`,
 `insert_at`, `put`, `pool::insert`, `replace`, `mem::write`) is the error
 `fresh memory stored through app, whose arena this function cannot see: write
@@ -146,7 +149,8 @@ p.f`, `set *p` and `mem::write(p, v)`, the container for `push`, `put`, `set
 a[i]`, the global for a global. It never names a buffer behind a pointer: `in(app)`
 goes where `*app` lives, while `in(app.names)` goes by a buffer that may be older
 than `*app` and keep the value longer. A buffer the function made itself is its own arena's, so
-`push(&mut local, fmt(x))` is fine. Like the stack taints the check is lexical
+`push(&mut local, fmt(x))` is fine; a local that may hold a buffer from elsewhere too, like
+`names orelse Array(Str).with_cap(4)`, counts as one it was handed. Like the stack taints the check is lexical
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
 

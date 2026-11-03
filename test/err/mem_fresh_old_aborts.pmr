@@ -16,13 +16,13 @@ struct State { last: Str }
 fn into_static() {
     let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 7)
-    #unsafe set cache = tmp   // error: fresh memory stored into the global cache, which outlives every arena block: write in(cache) tmp
+    #unsafe set cache = tmp   // error: fresh memory stored into the global cache, which outlives every arena block: write in(cache) clone(tmp)
 }
 
 fn nested_field() {
     let names = Array(Str).with_cap(2)
     let o = Outer(id = 1, inner = Inner(tag = 2, names = names))
-    #unsafe set current = o   // error: write in(current) o
+    #unsafe set current = o   // error: write in(current) clone(o)
 }
 
 fn fixed_holder() {
@@ -31,7 +31,7 @@ fn fixed_holder() {
 
 fn thread_work(o: *mut Out) {
     let s = fmt("from the thread")
-    push(mut o.names, s)   // error: fresh memory stored through o.names, whose arena this function cannot see: write in(o.names) s
+    push(mut o.names, s)   // error: fresh memory stored through o.names, whose arena this function cannot see: write in(o.names) clone(s)
 }
 
 fn frame(s: *mut State, dt: f64) -> bool {

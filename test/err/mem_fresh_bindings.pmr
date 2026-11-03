@@ -1,0 +1,90 @@
+// A pattern binding is as fresh as what it binds from: if let, if x as V, match, orelse e, for, a
+// block's parameters. A message from a channel is copied into the current arena, so it is fresh too.
+import "std/thread"
+
+struct App { title: Str }
+error Fail { msg: Str }
+enum Shape { Named: Str, Blank }
+own struct Conn { name: Str }
+own enum Link { Open: own Conn, Shut }
+
+fn close(own c: own Conn) { #unsafe forget(own c) }
+
+fn via_iflet(a1: *mut App, n: int) {
+    if let s = some(fmt("t ", n)) { set a1.title = s }   // error: fresh memory stored through a1, whose arena this function cannot see: write in(a1) clone(s)
+}
+
+fn fails(n: int) -> Result(int, Fail) { return err(Fail(msg = fmt("e ", n))) }
+
+fn via_iflet_err(a2: *mut App, own r: Result(int, Fail)) {
+    if let v = fails(1) { } else e { set a2.title = e.msg }   // error: fresh memory stored through a2, whose arena this function cannot see: write in(a2) clone(e.msg)
+    if let v = own r { } else e { set a2.title = e.msg }      // a parameter's: not fresh
+}
+
+fn via_ifas(a3: *mut App, n: int) {
+    let sh = Shape.Named(fmt("n ", n))
+    if sh as Shape.Named { set a3.title = sh.value }   // error: fresh memory stored through a3, whose arena this function cannot see: write in(a3) clone(sh.value)
+    let own l = Link.Open(Conn(name = fmt("c ", n)))
+    if own l as Link.Open { set a3.title = l.value.name; close(own l.value) } else { #unsafe forget(own l) }   // error: write in(a3) clone(l.value.name)
+}
+
+fn via_match(a4: *mut App, n: int) {
+    let own l = Link.Open(Conn(name = fmt("m ", n)))
+    if own l as Link.{
+        Open { set a4.title = l.value.name; close(own l.value) }   // error: fresh memory stored through a4, whose arena this function cannot see: write in(a4) clone(l.value.name)
+        Shut {}
+    }
+}
+
+fn via_orelse(a5: *mut App) -> int {
+    let v = fails(2) orelse e {
+        set a5.title = e.msg   // error: fresh memory stored through a5, whose arena this function cannot see: write in(a5) clone(e.msg)
+        0
+    }
+    return v
+}
+
+fn via_for(a6: *mut App, names: Array(Str), n: int) {
+    for s in [fmt("a ", n)] { set a6.title = s }   // error: fresh memory stored through a6, whose arena this function cannot see: write in(a6) clone(s)
+    for s in names { set a6.title = s }            // a parameter's elements: not fresh
+    for i, s in [fmt("b ", n)] { set a6.title = s }   // error: fresh memory stored through a6, whose arena this function cannot see: write in(a6) clone(s)
+}
+
+fn via_block(a7: *mut App, n: int) {
+    let mut parts = [fmt("x ", n)]
+    mut parts.sort_by({ x, y =>
+        set a7.title = x   // error: fresh memory stored through a7, whose arena this function cannot see: write in(a7) clone(x)
+        true
+    })   // error: fresh memory stored through a7, whose arena this function cannot see: write in(a7) clone(x)
+}
+
+fn each_str(xs: Array(Str), body: #block(s: Str)) {
+    for x in xs { body(x) }
+}
+
+fn via_inline(b3: *mut App, names: Array(Str), n: int) {
+    for s in each_str([fmt("i ", n)]) { set b3.title = s }   // error: fresh memory stored through b3, whose arena this function cannot see: write in(b3) clone(s)
+    each_str([fmt("j ", n)], { s => set b3.title = s })     // error: write in(b3) clone(s)
+    for s in each_str(names) { set b3.title = s }            // a parameter's elements: not fresh
+}
+
+fn via_recv(a8: *mut App, ch: thread::Channel(Str)) {
+    set a8.title = thread::recv(ch) orelse ""   // error: fresh memory stored through a8, whose arena this function cannot see: write in(a8) thread::recv(ch) orelse ""
+}
+
+fn via_try_recv(a9: *mut App, ch: thread::Channel(Str)) {
+    if let m = thread::try_recv(ch) { set a9.title = m }   // error: fresh memory stored through a9, whose arena this function cannot see: write in(a9) clone(m)
+}
+
+fn via_chan_for(b1: *mut App, ch: thread::Channel(Str)) {
+    for m in ch { set b1.title = m }   // error: fresh memory stored through b1, whose arena this function cannot see: write in(b1) clone(m)
+}
+
+// in(...) allocates nothing for a value made before it
+fn in_of_local(b2: *mut App, n: int) {
+    let s = fmt("l ", n)
+    set b2.title = in(b2) s           // error: fresh memory stored through b2, whose arena this function cannot see: write in(b2) clone(s)
+    set b2.title = in(b2) clone(s)    // no error: write in(b2) clone(clone(s))
+}
+
+fn main() {}
