@@ -315,7 +315,7 @@ nests inside the current one. Memory outside the arenas, main's locals and globa
 
 `mem::used()`, `mem::peak()`, `mem::allocs()` and `mem::depth()` read the arena counters (bytes in the
 current block, the most it held, allocations so far on this thread, the depth), on every build and without
-an import; `web::frame()` gives the last frame's `ms`, `bytes` and `allocs`. For time per function use
+an import; `mem::depth_of(p)` is the depth of the arena `p` points into, -1 outside the arenas; `web::frame()` gives the last frame's `ms`, `bytes` and `allocs`. For time per function use
 `perf record -g` on the native binary, which keeps frame pointers and symbols.
 
 Debug builds also check, at run time, every store of memory into a global or

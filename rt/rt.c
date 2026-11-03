@@ -408,6 +408,8 @@ i64 rt_mem_peak(void) {
 }
 i64 rt_mem_allocs(void) { return A->allocs; }
 i64 rt_mem_depth(void) { return A->depth; }
+/* the depth of the arena p points into; -1 outside the arenas (a literal, C memory, the stack) */
+i64 rt_mem_depth_of(const void *p) { int r = addr_region((uintptr_t)p); return r < 0 ? -1 : r % MAX_DEPTH; }
 
 /* ======================================================================
  * Output and formatting

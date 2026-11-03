@@ -3129,6 +3129,7 @@ static GV gen_builtin(u32 n, int bi) {
 	case BI_MEM_USED: return gv_val(rtcall("rt_mem_used", 'l', ""));
 	case BI_MEM_PEAK: return gv_val(rtcall("rt_mem_peak", 'l', ""));
 	case BI_MEM_ALLOCS: return gv_val(rtcall("rt_mem_allocs", 'l', ""));
+	case BI_MEM_DEPTH_OF: return gv_val(rtcall("rt_mem_depth_of", 'l', "p", gen_value(A[0]).v));
 	case BI_MEM_DEPTH: return gv_val(rtcall("rt_mem_depth", 'l', ""));
 	case BI_BUILD_FLAG: return gv_val(tyg_iconst(P, TYG_I8, build_flag_call(n)));
 	case BI_MOVE_OUT: {

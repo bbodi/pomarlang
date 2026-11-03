@@ -44,7 +44,7 @@ const char *bi_names[] = {
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
-	"mem::used", "mem::peak", "mem::allocs", "mem::depth",
+	"mem::used", "mem::peak", "mem::allocs", "mem::depth", "mem::depth_of",
 	"#web_run",
 	"#thread_spawn", "#thread_join", "#chan_make", "#chan_send", "#chan_recv", "#chan_try_recv", "#chan_close", "#chan_len", "#chan_each",
 	"#build_flag",
@@ -58,7 +58,7 @@ static int mem_builtin(StrId name) {
 	const char *s = str_of(name);
 	if (!strcmp(s, "move_out")) return BI_MOVE_OUT;
 	if (!strcmp(s, "replace")) return BI_REPLACE;
-	for (int b = BI_MEM_AT; b <= BI_MEM_DEPTH; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
+	for (int b = BI_MEM_AT; b <= BI_MEM_DEPTH_OF; b++) if (!strcmp(s, bi_names[b] + 5)) return b;
 	return 0;
 }
 /* the builtins whose call carries #unsafe */
@@ -5092,6 +5092,14 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			if (k == build_flags_asked.n) vpush(build_flags_asked, f);
 		}
 		r = T_BOOL_ID;
+		break;
+	}
+	case BI_MEM_DEPTH_OF: {
+		/* where p's memory lives: a read of its address, no mark */
+		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
+		TypeId pt = check_value(A[0], NONE, MV_BORROW);
+		if (types.v[pt].kind != TY_PTR && types.v[pt].kind != TY_BAD) error_at(NT(A[0]), "mem::depth_of takes a pointer, not %s", type_str(pt));
+		r = T_INT_ID;
 		break;
 	}
 	case BI_MEM_USED: case BI_MEM_PEAK: case BI_MEM_ALLOCS: case BI_MEM_DEPTH: {

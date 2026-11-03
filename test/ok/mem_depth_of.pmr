@@ -1,0 +1,26 @@
+// mem::depth_of: where a value's memory lives, to keep a frame's text in a buffer that outlives it.
+struct Ui { text: String }
+
+// Copies s into ui.text only when it would die before ui does.
+fn keep(ui: *mut Ui, s: Str) -> Str {
+    if mem::depth_of(s.ptr()) <= mem::depth_of(ui.text.ptr()) then return s
+    let at = ui.text.len()
+    push_str(&mut ui.text, s)
+    return ui.text.as_str().slice(at, at + s.len())
+}
+
+fn main() {
+    let mut ui = Ui(text = String.with_cap(64))
+    let lit = "literal"
+    println("literal ", mem::depth_of(lit.ptr()), ", main's ", mem::depth_of(ui.text.ptr()))
+    arena {
+        let s = fmt("count=", 5)
+        println("in a block ", mem::depth_of(s.ptr()), ", at depth ", mem::depth())
+        arena { println("two deep ", mem::depth_of(fmt("x").ptr())) }
+        let k = keep(&mut ui, s)
+        println("copied: ", k.ptr() != s.ptr(), ", now at ", mem::depth_of(k.ptr()))
+        println("a literal is not copied: ", keep(&mut ui, lit).ptr() == lit.ptr())
+    }
+    arena { let junk = Array(u8).with_len(100) }
+    println("kept [", ui.text, "] after the block")
+}
