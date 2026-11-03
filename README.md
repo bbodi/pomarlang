@@ -40,6 +40,7 @@ build/pomar check file.pmr
 build/pomar check . --watch                     # check again on every save; Ctrl-C ends it
 build/pomar test .                              # the tests: x_test.pmr beside x.pmr, fn test_name(); one process each, like go test
 build/pomar test file.pmr --run name -v         # one module, tests matching name, with their output
+build/pomar test core cameras/cam.pmr          # several folders or files, one summary
 build/pomar check file.pmr --os windows         # the files for another OS: sys_windows.pmr instead of sys_linux.pmr
 build/pomar build file.pmr --release            # optimised, through the C compiler at -O2; overflow and conversion checks stay
 build/pomar build file.pmr --release --unchecked   # no overflow or conversion checks: + - * wrap, u8(x) truncates

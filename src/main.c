@@ -596,6 +596,9 @@ static long parse_duration_ms(const char *s) {
 	return -1;
 }
 
+/* pomar test with several paths: each runs in a child, which sends "passed failed" down this pipe instead of its summary */
+static int test_counts_fd = -1;
+
 /* Runs each test in a process of its own, output captured. Go-style report; returns the exit code. */
 static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, const char *filter, int verbose, long timeout_ms) {
 	u32 passed = 0, failed = 0;
@@ -653,7 +656,8 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 		else if (!ok && WEXITSTATUS(status) != 101) printf("    exit status %d\n", WEXITSTATUS(status));   /* 101 is a panic, which printed itself */
 		free(out);
 	}
-	printf("%u passed, %u failed\n", passed, failed);
+	if (test_counts_fd >= 0) { fflush(stdout); dprintf(test_counts_fd, "%u %u\n", passed, failed); }
+	else printf("%u passed, %u failed\n", passed, failed);
 	return failed ? 1 : 0;
 }
 
@@ -822,7 +826,8 @@ static void usage(void) {
 		"         --preload p    with --target web: the page fetches file or folder p before main, for std/os\n"
 		"         --flag name    build::flag(\"name\") is true (std/build); repeatable\n"
 		"       pomar run file.pmr [-- args...]\n"
-		"       pomar test dir|file.pmr [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files\n"
+		"       pomar test dir|file.pmr ... [--run substr] [-v] [--list] [--timeout 10s] [build flags]   run the test_ fns of the _test files\n"
+		"         several paths  each is built and run on its own; one summary at the end\n"
 		"         --timeout d    a test running longer is killed and fails (default 10s; ms, s or m; 0 is no limit)\n"
 		"       pomar check file.pmr|dir [--os linux|macos|windows|wasm] [--watch]   --os checks the files of another OS\n"
 		"         --watch        check again whenever a loaded file or its folder changes; Ctrl-C ends it\n"
@@ -871,6 +876,8 @@ int main(int argc, char **argv) {
 	int verbose = 0, list_only = 0, watch = 0;
 	long timeout_ms = -2;   /* -2: not given */
 	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
+	char **test_paths = xcalloc(sizeof(char *) * (size_t)argc); int ntest_paths = 0;
+	test_paths[ntest_paths++] = (char *)file;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
 		else if (!strcmp(argv[i], "--emit-c")) emit_c = 1;
@@ -909,6 +916,7 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--list")) list_only = 1;
 		else if (!strcmp(argv[i], "--watch")) watch = 1;
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
+		else if (!strcmp(cmd, "test") && argv[i][0] != '-') test_paths[ntest_paths++] = argv[i];
 		else usage();
 	}
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check"), is_testcmd = !strcmp(cmd, "test");
@@ -919,6 +927,33 @@ int main(int argc, char **argv) {
 	if (!is_testcmd && (run_filter || verbose || list_only || timeout_ms != -2)) { fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n"); return 2; }
 	if (timeout_ms == -2) timeout_ms = 10000;
 	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
+	if (ntest_paths > 1) {
+		/* one child per path; a child that sends no counts and fails did not build, and its errors are on stderr */
+		u32 passed = 0, failed = 0, broken = 0;
+		for (int k = 0; k < ntest_paths; k++) {
+			int fds[2];
+			if (pipe(fds)) { perror("pomar: pipe"); return 1; }
+			fflush(stdout); fflush(stderr);
+			pid_t pid = fork();
+			if (pid < 0) { perror("pomar: fork"); return 1; }
+			if (pid == 0) { close(fds[0]); test_counts_fd = fds[1]; file = test_paths[k]; break; }
+			close(fds[1]);
+			char buf[64] = ""; ssize_t got = 0, r;
+			while (got < (ssize_t)sizeof buf - 1 && (r = read(fds[0], buf + got, sizeof buf - 1 - (size_t)got)) > 0) got += r;
+			close(fds[0]);
+			int st = 0;
+			while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+			unsigned p = 0, f = 0;
+			if (got > 0 && sscanf(buf, "%u %u", &p, &f) == 2) { passed += p; failed += f; }
+			else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { broken++; printf("FAIL  %s  (does not build)\n", test_paths[k]); }
+		}
+		if (test_counts_fd < 0) {
+			if (list_only) return broken ? 1 : 0;
+			if (broken) printf("%u passed, %u failed, %u did not build\n", passed, failed, broken);
+			else printf("%u passed, %u failed\n", passed, failed);
+			return failed || broken ? 1 : 0;
+		}
+	}
 	test_build = is_testcmd;
 	parse_lazy_std = !is_testcmd;   /* std function bodies are parsed when first used; a test build checks every std body */
 	/* the phase timings: on a terminal, never in a pipe; for pomar test the report is the output. --time and --quiet decide */

@@ -632,8 +632,9 @@ fn test_blank() {                     // in words_test.pmr, for module words
 ```
 
 With a folder, every module under it that has a `_test` file is tested (the main module too, whose `fn main` is not
-run); with a file (`foo.pmr` or `foo_test.pmr`), that module. One test binary is built; each test then runs in a
-process of its own, so a panic or failed `assert` fails that test and the rest still run. Flags: `--run substr` (only
+run); with a file (`foo.pmr` or `foo_test.pmr`), that module. Several paths (`pomar test a b/c.pmr`) are each built
+and run on their own, with one summary at the end; a path that does not build counts as `did not build`. One test
+binary is built per path; each test then runs in a process of its own, so a panic or failed `assert` fails that test and the rest still run. Flags: `--run substr` (only
 tests whose name contains it; a name is `module.test_x`), `-v` (show the output of passing tests too), `--list`
 (print the names, run nothing), `--timeout 30s` (a test running longer is killed and fails with what it printed;
 default 10s, `ms`, `s` or `m`, 0 for no limit), and the build flags (`--release`, `--target wasm` runs each test under node,

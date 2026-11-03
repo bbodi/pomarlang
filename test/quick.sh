@@ -45,6 +45,11 @@ d=test/project_test
 { cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t.want"
 if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test $d"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
 
+# several paths: each built and run on its own, one summary; a path that does not build is counted
+{ $POMAR test $d/lib $d/missing $d/main.pmr $FLAGS 2>&1; echo "exit $?"; } | sed 's/  ([0-9.]*s)$//' | grep -v '^      at ' > "$tmp/t.got"
+{ cat $d/expected_multi.out; echo "exit 1"; } > "$tmp/t.want"
+if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test with several paths"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
+
 # pomar api: a module's surface, one name's whole doc
 { $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
 if cmp -s test/lint/api_sample.expected "$tmp/api.got"; then pass=$((pass+1)); else echo "FAIL pomar api test/lint/api_sample"; diff test/lint/api_sample.expected "$tmp/api.got" | head -20; fail=$((fail+1)); fi
