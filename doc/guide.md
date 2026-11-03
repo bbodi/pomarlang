@@ -578,7 +578,9 @@ or `sys_unix.pmr` (linux and macos), whichever exist for the build's `--target` 
 names and imports, so `sys.pmr` calls a private `fn family()` that each OS file declares.
 `import "lib/sys_windows"` is an error; `pomar check file.pmr --os windows` checks another OS's files. Use names as `geom::length(v)`; declarations are
 private unless `pub`. `v.length()` finds `length` in the current module or in
-the module that declares the type of `v`.
+the module that declares the type of `v`. An import takes its last path segment as a name, like a declaration;
+`import "scenes/scene" as sc` names it `sc` instead (`sc::new()`, `sc::Scene`, `use sc`), so the file may declare
+its own `fn scene`.
 
 ## Build constants
 

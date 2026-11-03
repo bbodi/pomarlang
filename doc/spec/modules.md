@@ -21,6 +21,14 @@ from `tools/` name the same file, and it loads once. `vendor/` holds bindings to
 (`vendor/sdl`, `vendor/gl`, `vendor/sdl3`, `vendor/stb/image`, ...) that ship with the compiler but are not its
 standard library, as Odin's `vendor:` collection.
 The module is referred to by its last path segment, or the `as` name.
+That name is a top-level name of the importing module like a function's or a
+type's, so `import "scenes/scene"` and `fn scene()` in one module are
+`scene already declared`; `import "scenes/scene" as sc` frees `scene` and the
+module is `sc::new()`, `sc::Scene`, `use sc`. The old name is gone:
+`scene::new()` is `scene is imported as sc`. `as` works the same on `std/`
+and `vendor/` imports (`import "std/json" as j`). One module imported twice
+under two names is the same module under both, as two files of a module that
+import it are.
 The prelude (`std/str`, `std/array`, `std/map`, `std/string`, `std/core`) is in every program
 and is never imported: `str::len(s)` and `array::len(a)` work as written, and an import of one is an error.
 Imports are not transitive, and cycles are an error:
@@ -266,6 +274,8 @@ Only the globals such a function reaches are checked, so the check costs nothing
 | Message                                    | Section |
 |--------------------------------------------|---------|
 | `import cycle: net/pool -> net/conn -> net/pool` | 1 |
+| `scene already declared: it names an import, give the import another name with as` | 1 |
+| `scene is imported as sc: write sc::`      | 1       |
 | `sys_windows is the windows file of module lib/sys, import "lib/sys"` | 1b |
 | `module lib/sys has no file for linux: no sys.pmr, sys_unix.pmr or sys_linux.pmr` | 1b |
 | `family already declared in lib/sys.pmr` | 1b |

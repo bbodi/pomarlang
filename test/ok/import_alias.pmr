@@ -1,0 +1,26 @@
+// import ... as gives a module another name: this file declares its own scene, and calls the module sc::.
+// A type, a method call on the module's type, use, and a std module by another name work as usual.
+import "lib/scenes/scene" as sc
+import "lib/scenes/scene" as sc2
+import "std/json" as j
+
+fn scene() -> sc::Scene { return sc::new() }
+
+fn twice() -> int {
+    use sc
+    let mut s = new()
+    bump(&mut s)
+    bump(&mut s)
+    return count(&s)
+}
+
+fn main() {
+    let mut s: sc::Scene = scene()
+    mut s.bump()
+    println(s.count(), " ", sc::count(&s), " ", sc2::new().n, " ", twice())
+    if let v = own j::parse("[1, 2]") {
+        println(v.len())
+    } else e {
+        println("bad json")
+    }
+}

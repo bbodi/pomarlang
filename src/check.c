@@ -191,6 +191,11 @@ static u32 qual_module(u32 mod, StrId name) {
 static u32 lookup_import(u32 mod, StrId name, u32 tok) {
 	u32 m = qual_module(mod, name);
 	if (m == NONE) {
+		for (u32 d = 0; d < decls.n; d++)   /* import "scenes/scene" as sc, then scene::new() */
+			if (decls.v[d].kind == D_IMPORT && decls.v[d].mod == mod && mods.v[decls.v[d].aux].name == name) {
+				error_at(tok, "%s is imported as %s: write %s::", str_of(name), str_of(decls.v[d].name), str_of(decls.v[d].name));
+				return m;
+			}
 		char path[8192]; snprintf(path, sizeof path, "%s/%s.pmr", std_dir, str_of(name));
 		u32 len; char *src = read_file(path, &len);
 		if (src) { free(src); error_at(tok, "%s is not imported: write import \"std/%s\"", str_of(name), str_of(name)); }
@@ -964,7 +969,7 @@ static void collect_module(u32 fi) {
 			if (prev >= 0 && decls.v[prev].kind == D_IMPORT && decls.v[prev].aux == target && toks.v[decls.v[prev].tok].mod != fi) continue;
 			u32 d = new_decl(D_IMPORT, mi, alias, n, NT(n));
 			decls.v[d].aux = target;
-			if (prev >= 0) error_at(NT(n), "%s already declared%s", str_of(alias), other_file(prev, NT(n)));
+			if (prev >= 0) error_at(NT(n), "%s already declared%s%s", str_of(alias), other_file(prev, NT(n)), NB(n) == NONE ? ": import it under another name with as" : "");
 			mtab_put(mi, alias, d);
 			continue;
 		}
@@ -972,7 +977,9 @@ static void collect_module(u32 fi) {
 		int prev = module_lookup(mi, key);
 		if (prev >= 0) {
 			int both_fn = kind == D_FN && decls.v[prev].kind == D_FN;
-			error_at(NT(n), "%s already declared%s%s", str_of(name), other_file(prev, NT(n)), both_fn ? ": there is no overloading, give each its own name" : "");
+			int plain_import = decls.v[prev].kind == D_IMPORT && NB(decls.v[prev].node) == NONE;
+			error_at(NT(n), "%s already declared%s%s", str_of(name), other_file(prev, NT(n)), both_fn ? ": there is no overloading, give each its own name" :
+				plain_import ? ": it names an import, give the import another name with as" : "");
 			continue;
 		}
 		int sk = std_kind(mi);

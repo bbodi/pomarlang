@@ -1540,7 +1540,8 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
             } else if m.starts_with("fresh memory stored ") {
                 in_fix(mut w, h, i, m)
             } else if m.starts_with("unknown name ") or m.starts_with("unknown function ") {
-                let name = m.trim_prefix("unknown name ").trim_prefix("unknown function ")
+                let mut name = m.trim_prefix("unknown name ").trim_prefix("unknown function ")
+                if let k = name.find(";") { set name = name.slice(0, k) }   // dir; write path::dir(...)
                 name_fixes(mut w, s, h, i, name)
             }
         }
@@ -1966,16 +1967,19 @@ fn std_fixes(w: *mut json::Writer, s: *Server, h: *Here, di: int, name: Str, pre
         }
         if not has then continue
         set n += 1
-        let mut imported = false
+        // already imported, maybe under another name: import "std/json" as j gives j::name
+        let mut q = ""
+        let file = path::join(s.std, fmt(m, ".pmr"))
         for x in pomarc::module_decls(pomarc::file_module(h.f)) {
-            if (pomarc::decl_kind(x) == pomarc::D_IMPORT) and (pomarc::decl_name(x) == m) then set imported = true
+            if pomarc::decl_kind(x) != pomarc::D_IMPORT then continue
+            let t = pomarc::decl_import(x)
+            if (t >= 0) and (pomarc::file_path(t) == file) then set q = pomarc::decl_name(x)
         }
-        let use = Edit(off = d.off, len = name.len(), text = fmt(m, "::", name))
-        if imported {
-            let edits = [use]
-            put_action(mut w, h, fmt("Write ", m, "::", name), &edits, preferred and (n == 1), di)
+        if q.len() > 0 {
+            let edits = [Edit(off = d.off, len = name.len(), text = fmt(q, "::", name))]
+            put_action(mut w, h, fmt("Write ", q, "::", name), &edits, preferred and (n == 1), di)
         } else {
-            let edits = [import_edit(text, m), use]
+            let edits = [import_edit(text, m), Edit(off = d.off, len = name.len(), text = fmt(m, "::", name))]
             put_action(
                 mut w,
                 h,
