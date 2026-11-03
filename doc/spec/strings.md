@@ -42,7 +42,7 @@ U+10FFFF is an error. In `c'…'` they must stay below 128, since it holds one b
 let s = "hello ${name}, ${n + 1} left"      // String: fmt("hello ", name, ", ", n + 1, " left")
 log::warn("retry ${i} of ${max}")            // anywhere a Str or String is wanted
 assert(ok, "got ${n} for ${name}")           // built only when the assertion fails
-println("took ${fixed(ms, 1)}ms")            // a print splices the pieces in: no String is built
+println("took ${with_decimals(ms, 1)}ms")            // a print splices the pieces in: no String is built
 ```
 
 `${expr}` in a `"..."` literal holds any expression, nested strings included; the literal is then
@@ -80,15 +80,15 @@ points. Ordering, search and concatenation are functions, so a line that does st
 s.len()                       // int, bytes
 s.as_bytes()                  // Slice(u8), no copy: s.as_bytes()[i], for b in s.as_bytes(); clone(s.as_bytes()) is an Array(u8)
 for cp in s.chars() { }       // u32 code points; for at, cp in s.chars_indexed() gives the byte offset too
-s.eq(t)                       // bool, contents
+s.equal(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy
-s.starts_with(t)              // and find, trim, split, parse_int, ...: every text function is on Str, see doc/std.md
+s.starts_with(t)              // and index_of, trim, split, parse_int, ...: every text function is on Str, see doc/std.md
 mut buf.push_str(s)        // String
 mut buf.push(c'x')
 string::concat(a, b)          // a new String in the current arena
 ```
 
-`s == t` is `eq`: the prelude declares `op_eq` for `Str` (functions chapter,
+`s == t` is `equal`: the prelude declares `op_eq` for `Str` (functions chapter,
 3c), and a `String` passes as a `Str`. `Str` ordering (`<`, `<=`, `>`, `>=`) compares
 bytes lexicographically, as sorting does. A shorter equal prefix sorts first;
 embedded zero bytes are ordinary bytes. A module may override ordering with `op_cmp`.
@@ -125,8 +125,8 @@ a payload-less enum or error (its tag's name), or a struct or enum whose module 
 
 ```
 println("x = ", x, " of ", n)              // x = 3 of 10
-let s = fmt("took ", fixed(ms, 1), "ms")    // one digit after the point
-println(hex(id), " ", p)                    // 0xff 0x7ffd...: hex(n) for any integer, a pointer by itself
+let s = fmt("took ", with_decimals(ms, 1), "ms")    // one digit after the point
+println(as_hex(id), " ", p)                    // 0xff 0x7ffd...: as_hex(n) for any integer, a pointer by itself
 
 struct V2 { x: f64, y: f64 }
 pub fn op_fmt(v: V2, w: *mut Writer) {      // how a V2 prints
@@ -138,7 +138,7 @@ pub fn op_fmt(v: V2, w: *mut Writer) {      // how a V2 prints
 }
 ```
 
-`Writer`, `put_str`, `write`, `fixed` and `hex` are the prelude's, visible everywhere. A `Writer` is where
+`Writer`, `put_str`, `write`, `with_decimals` and `as_hex` are the prelude's, visible everywhere. A `Writer` is where
 text goes: a `String` being built by `fmt`, growing as needed in the current arena, or stdout or stderr.
 An `op_fmt` writes into it with `put_str` and `write`, and may allocate or call `fmt` itself. `std/time`'s
 `Duration` prints itself as `1.52ms` so. A call takes at most 32 values.
@@ -146,7 +146,7 @@ An `op_fmt` writes into it with `put_str` and `write`, and may allocate or call 
 A float prints with the fewest digits that read back as the same value, an `f32` with its own
 (`0.1`, not the `0.100000001490116` of the `f64` it widens to). A whole number ends in `.0`. The
 notation is decimal while the first digit's exponent is in -4..15 and `1.5e-07` or `1e+22` beyond, as
-Python prints. `fixed(x, 3)` gives fixed digits after the point instead.
+Python prints. `with_decimals(x, 3)` gives fixed digits after the point instead.
 
 ## 6. Errors
 

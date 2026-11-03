@@ -17,7 +17,7 @@ fn cursor_of(t: *own tui::Terminal) -> Str {
     }
     if k < 0 then return "none"
     let rest = out.slice(k + 2, out.len())
-    return rest.slice(0, rest.find("H") orelse 0)
+    return rest.slice(0, rest.index_of("H") orelse 0)
 }
 
 // the events in keys: an escape sequence, a character or a byte of its own
@@ -35,7 +35,7 @@ fn events(keys: Str) -> Array(Str) {
                 set end += 1
                 // a paste is one event, up to its end
                 if keys.slice(at, end) == "\x1b[200~" {
-                    set end = (at + ((keys.slice(at, keys.len())).find("\x1b[201~") orelse (keys.len() - at))) + 6
+                    set end = (at + ((keys.slice(at, keys.len())).index_of("\x1b[201~") orelse (keys.len() - at))) + 6
                 }
             }
         } else if keys.as_bytes()[at] >= 0xC0 {

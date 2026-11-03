@@ -15,7 +15,7 @@ fn each_line(f: *own File, body: #block(line: Str)) {
 }
 
 fn sort_by(xs: *mut [T], less: #block(a: T, b: T) -> bool)
-fn free(own arr: Array(T), body: #block(own x: T))    where own T
+fn consume(own arr: Array(T), body: #block(own x: T))    where own T
 fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T
 ```
 
@@ -46,7 +46,7 @@ variables are the block's parameters.
 ```
 for line in each_line(f) { set count += 1 }
 for n in each_node(&mut world) { set n.visited = false }
-for f in free(own files) { close(own f) }
+for f in consume(own files) { close(own f) }
 ```
 
 Arrays, maps, `Str`, and ranges are builtin inline functions, so the plain
@@ -70,7 +70,7 @@ is `for mut p in &mut a`: `for mut p in a` is the error `for mut needs &mut a`,
 `&a is read-only: write &mut a`.
 
 `for x in arr` on an `Array(own File)` is the error `elements are own, use
-&arr, &mut arr, or free`.
+&arr, &mut arr, or consume`.
 
 ## 3. The block sees its surroundings
 
@@ -90,7 +90,7 @@ There is no capture and nothing to think about.
 - Labels work across the boundary: `outer: for … { for … { break outer } }`.
 
 Ownership is checked on the expanded code, so no extra rule is needed:
-`return` inside `free(own files) { … }` is the usual `files not consumed`.
+`return` inside `consume(own files) { … }` is the usual `files not consumed`.
 
 ## 5. Other loops
 
@@ -115,7 +115,7 @@ Both take labels.
 | Message                                          | Section |
 |--------------------------------------------------|---------|
 | `body is a #block and cannot be stored`          | 1       |
-| `elements are own, use &arr, &mut arr, or free`  | 2       |
+| `elements are own, use &arr, &mut arr, or consume`  | 2       |
 | `nothing to break`                               | 4       |
 | `unexpected =>`                                  | 2       |
 | `inline function each_line calls itself`         | 6       |

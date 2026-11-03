@@ -2,7 +2,7 @@
 // Part of the prelude, like std/str.pmr: it is in every program with no import. Every Array(X) is the compiler's
 // builtin array type of X; its layout (a pointer, a length and a capacity, all private) is the compiler's too. Nothing
 // here is compiled from source: each #builtin fn is code the compiler supplies for the call, so these declarations are
-// the reference and carry no cost. They are called as a(...) or a.f(...); push, pop, len, cap, clear, get, at, slice
+// the reference and carry no cost. They are called as a(...) or a.f(...); push, pop, len, cap, clear, get, ptr_at, slice
 // and the rest are checked as the declarations say. Indexing a[i] and for-loops over an Array are part of the language,
 // not functions.
 //
@@ -58,7 +58,7 @@ pub #builtin fn push[T](a: *mut Array(T), own x: T)
 // cost: O(1)
 pub #builtin fn pop[T](a: *mut Array(T)) -> ?T
 
-// The last element, or none when empty; for plain elements (own ones: use at).
+// The last element, or none when empty; for plain elements (own ones: use ptr_at).
 // cost: O(1)
 pub #builtin fn last[T](a: *[T]) -> ?T
 
@@ -70,12 +70,12 @@ pub #builtin fn get[T](a: *[T], i: int) -> T
 // A read-only pointer to the element at i.
 // panics: i is out of range
 // cost: O(1)
-pub #builtin fn at[T](a: *[T], i: int) -> *T
+pub #builtin fn ptr_at[T](a: *[T], i: int) -> *T
 
 // A writable pointer to the element at i.
 // panics: i is out of range
 // cost: O(1)
-pub #builtin fn at_mut[T](a: *mut [T], i: int) -> *mut T
+pub #builtin fn ptr_at_mut[T](a: *mut [T], i: int) -> *mut T
 
 // Sets len to 0. For plain elements only: own elements go through drain.
 // cost: O(1)
@@ -133,9 +133,9 @@ pub #builtin fn as_str(a: *[u8]) -> Str
 // cost: O(1), no allocation
 pub #builtin fn slice[T](a: *[T], from: int, to: int) -> Slice(T)
 
-// The for-loop sources that hand every own element out: free ends the Array, drain leaves it empty.
-// `for x in free(own a) { }`, `for x in drain(&mut a) { }`. Only for loops call them.
-pub #builtin fn free[T](own a: Array(T), body: #block(own x: T))
+// The for-loop sources that hand every own element out: consume ends the Array, drain leaves it empty.
+// `for x in consume(own a) { }`, `for x in drain(&mut a) { }`. Only for loops call them.
+pub #builtin fn consume[T](own a: Array(T), body: #block(own x: T))
 pub #builtin fn drain[T](a: *mut Array(T), body: #block(own x: T))
 
 // The for-loop sources each and each_indexed, the long forms of `for x in a` and `for i, x in a`.
@@ -144,14 +144,14 @@ pub #builtin fn each[T](a: *[T], body: #block(x: T))
 pub #builtin fn each_indexed[T](a: *[T], body: #block(i: int, x: T))
 
 // The buffer's address as read-only bytes, for C calls that take any data (GL buffers and textures).
-// Pair it with size().
+// Pair it with byte_size().
 pub #builtin fn as_bytes[T](a: *[T]) -> *u8
 
 // The buffer's address as writable bytes, for C that fills the Array (glReadPixels).
 pub #builtin fn as_bytes_mut[T](a: *mut [T]) -> *mut u8
 
 // The elements' size in bytes: len times the element's size.
-pub #builtin fn size[T](a: *[T]) -> int
+pub #builtin fn byte_size[T](a: *[T]) -> int
 
 // Helpers over Array(T), [N]T and slices. Each is checked per element type, so the ones that use `==` or `<` work
 // for numbers (and bools) but not for Str or structs: for those use the `_where` variants, which take a block
@@ -159,7 +159,7 @@ pub #builtin fn size[T](a: *[T]) -> int
 
 // The index of the first element equal to x, or none.
 // cost: O(n)
-pub fn index[T](a: *[T], x: T) -> ?int {
+pub fn index_of[T](a: *[T], x: T) -> ?int {
     for i in 0..a.len() { if a[i] == x then return i }
     return none
 }
@@ -171,7 +171,7 @@ pub fn contains[T](a: *[T], x: T) -> bool {
 }
 
 // The index of the first element for which the block is true, or none.
-pub fn index_where[T](a: *[T], pred: #block(x: T) -> bool) -> ?int {
+pub fn index_of_where[T](a: *[T], pred: #block(x: T) -> bool) -> ?int {
     for i in 0..a.len() { if pred(a[i]) then return i }
     return none
 }
@@ -209,7 +209,7 @@ pub fn equal[T](a: *[T], b: *[T]) -> bool {
     return true
 }
 
-// Like equal, with the block deciding when two elements match (for Str: { x, y => x.eq(y) }).
+// Like equal, with the block deciding when two elements match (for Str: { x, y => x == y }).
 pub fn equal_where[T](a: *[T], b: *[T], same: #block(x: T, y: T) -> bool) -> bool {
     if a.len() != b.len() then return false
     for i in 0..a.len() { if not same(a[i], b[i]) then return false }
@@ -287,23 +287,10 @@ pub fn max_by[T](a: *[T], less: #block(x: T, y: T) -> bool) -> ?T {
     return some(m)
 }
 
-// The smallest i in 0..n for which the block is true, or n when it never is (Go's sort.Search).
-// The block must be false up to some point and true from there on.
-// cost: O(log n) calls of the block
-pub fn search(n: int, pred: #block(i: int) -> bool) -> int {
-    let mut lo = 0
-    let mut hi = n
-    while lo < hi {
-        let mid = lo + ((hi - lo) / 2)
-        if pred(mid) then set hi = mid else set lo = mid + 1
-    }
-    return lo
-}
-
 // The index of the first element equal to x in an Array sorted ascending, or none.
 // cost: O(log n)
 pub fn binary_search[T](a: *[T], x: T) -> ?int {
-    let i = search(a.len(), { k => not (a[k] < x) })
+    let i = core::binary_search(a.len(), { k => not (a[k] < x) })
     if (i < a.len()) and (a[i] == x) then return some(i)
     return none
 }

@@ -1,0 +1,32 @@
+// Shared prelude names select the same operation for bare, method and qualified calls.
+// Nested argument calls must survive the first-argument type lookup.
+fn numbers() -> Array(int) { return [2, 4, 6] }
+fn text() -> Str { return "abcd" }
+
+fn main() {
+    let xs = numbers()
+    let fixed_xs = [3]int[2, 4, 6]
+    let view = xs.slice(0, 3)
+    assert(equal(numbers(), numbers()))
+    assert(xs.equal(&fixed_xs))
+    assert(array::equal(&view, &xs))
+    assert(equal(&fixed_xs, &view))
+    assert(equal(text(), "abcd"))
+    assert(text().equal("abcd"))
+    assert(str::equal(text(), "abcd"))
+
+    assert((index_of(numbers(), 4) orelse -1) == 1)
+    assert((xs.index_of(6) orelse -1) == 2)
+    assert((array::index_of(&view, 2) orelse -1) == 0)
+    assert((index_of(&fixed_xs, 6) orelse -1) == 2)
+    assert((index_of(text(), "bc") orelse -1) == 1)
+    assert((text().index_of("cd") orelse -1) == 2)
+    assert((str::index_of(text(), "ab") orelse -1) == 0)
+
+    assert(binary_search(10, { i => i >= 6 }) == 6)
+    assert(core::binary_search(10, { i => i >= 10 }) == 10)
+    assert((binary_search(numbers(), 4) orelse -1) == 1)
+    assert((xs.binary_search(6) orelse -1) == 2)
+    assert((array::binary_search(&fixed_xs, 2) orelse -1) == 0)
+    println("prelude dispatch ok")
+}

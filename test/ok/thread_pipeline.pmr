@@ -28,12 +28,12 @@ fn main() {
     let mut got = Array(Str).with_len(8)
     for k in 0..8 {
         let s = done.recv() orelse panic("short")
-        let colon = s.find(":") orelse panic("no colon")
+        let colon = s.index_of(":") orelse panic("no colon")
         let i = s.slice(0, colon).parse_int() orelse panic("no id")
         set got[i] = s.slice(colon + 1, s.len())
     }
     let mut total = 0
-    for t in free(own ts) { set total += thread::join(own t) }
+    for t in consume(own ts) { set total += thread::join(own t) }
     for g in got { println(g) }
     println("jobs done: ", total)
 }

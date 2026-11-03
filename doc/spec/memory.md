@@ -98,7 +98,10 @@ function that allocates and stores the result through a pointer, into a global,
 or into a buffer it was handed puts memory where it cannot see the arena.
 
 `in(dest) e` evaluates `e` with its allocations going to the arena that `dest`'s
-memory is in: a pointer's target, the buffer of an `Array`, `Slice`, `Map`,
+memory is in. It covers the full following expression: `in(dest) a orelse b`
+redirects allocations in both `a` and `b`, just like `in(dest) (a orelse b)`.
+Write `(in(dest) a) orelse b` to redirect only `a`.
+The destination is a pointer's target, the buffer of an `Array`, `Slice`, `Map`,
 `String`, `Str` or `Pool`, or a global. For a container, or a pointer to one, the
 buffer decides when it is in an arena or on the stack; a literal, empty or C
 buffer has no arena, and then the container's own place does: the field, the
@@ -134,7 +137,8 @@ thread's own locals have a depth like main's.
 **Fresh memory.** A value is fresh when this function may have allocated it in
 the current arena: the result of `fmt`, `with_cap`, `with_len`, `clone`, `thread::recv`,
 `thread::try_recv`, `mem::alloc`, an `Array` literal, an operator on memory, an `arena { }`
-expression, or a call of a function returning memory other than a raw `*T`; a constructor,
+expression, or a call of a function returning memory other than a raw `*T` or a
+Maybe wrapping a raw pointer (`?*T`, including `?*mut T`); a constructor,
 `some`, `ok`, `err` or a builtin view (`slice`, `trim`, `as_str`) of a fresh value; a local
 `let` or `set` from one; a binding of `if let`, `if x as V`, `match`, `orelse e`, `for` or a
 block's parameters from one, and every message `for` takes from a channel. A parameter, a value
@@ -153,6 +157,10 @@ than `*app` and keep the value longer. A buffer the function made itself is its 
 `names orelse Array(Str).with_cap(4)`, counts as one it was handed. Like the stack taints the check is lexical
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
+
+When a fresh local cannot be cloned because it holds a `*mut` or an own value,
+allocate it with `in(dest)` at its creation instead. The diagnostic points to this
+allocation site requirement rather than suggesting an invalid `clone`.
 
 ## 3b. Arena expressions
 
@@ -235,7 +243,7 @@ itself, whose first two words are a slice.) A `[N]T` has no header, so it always
 A slice of own elements does not exist: `no slice of own elements`.
 
 **Operations.** `len` (function and field), `s[i]`, `for x in s`, `for i, x in s`, `for p in &s`,
-`for mut p in &mut s` (writable source only), `at`, `at_mut`, `get`, `last`, `ptr`, `size`, `as_bytes`,
+`for mut p in &mut s` (writable source only), `ptr_at`, `ptr_at_mut`, `get`, `last`, `ptr`, `byte_size`, `as_bytes`,
 `as_str` for `Slice(u8)`, `sort`, `sort_by` and `slice` work as they do on an `Array`. `clone(s)` is a new `Array(T)` of its
 own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
 `Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` does not print.

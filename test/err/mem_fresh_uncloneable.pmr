@@ -1,0 +1,26 @@
+// An optional raw pointer returned by a user function is exempt, but allocations are not.
+struct State { pointer: ?*mut int, items: ?Array(int) }
+
+#unsafe let mut saved: ?*mut int = none
+
+fn array_value() -> ?Array(int) { return some([1, 2]) }
+
+fn raw_allocation(dest: *mut State) {
+    let mut p = #unsafe mem::alloc[int](1)
+    set dest.pointer = some(p)   // error: allocate it with in(dest) where it is created; ?*mut int cannot be cloned
+    // no error: write in(dest) clone(some(p))
+}
+
+fn global_allocation() {
+    let mut p = #unsafe mem::alloc[int](1)
+    #unsafe set saved = some(p)   // error: allocate it with in(saved) where it is created; ?*mut int cannot be cloned
+    // no error: write in(saved) clone(some(p))
+}
+
+fn optional_buffer(dest: *mut State) {
+    set dest.items = array_value()   // error: write in(dest) array_value()
+    let items = array_value()
+    set dest.items = items           // error: write in(dest) clone(items)
+}
+
+fn main() {}

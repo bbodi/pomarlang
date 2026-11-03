@@ -37,11 +37,11 @@ import. ASCII, byte based, UTF-8 passes through. A part of the input is a slice 
 new text allocates in the current arena.
 
 ```
-s.starts_with(p)  s.ends_with(p)  s.find(sub) -> ?int  s.contains(sub)  s.contains_byte(b)  s.find_byte(b)  s.find_last(sub)  s.count(sub)
-if let c = s.cut("=") { c.before; c.after }                            // ?Cut, both slices of s
+s.starts_with(p)  s.ends_with(p)  s.index_of(sub) -> ?int  s.contains(sub)  s.contains_byte(b)  s.find_byte(b)  s.find_last(sub)  s.count_matches(sub)
+if let c = s.split_once("=") { c.before; c.after }                            // ?Cut, both slices of s
 s.trim()  s.trim_prefix(p)  s.trim_suffix(p)  s.trim_left(cutset)  s.trim_right(cutset)  s.trim_chars(cutset)   // slices
 s.trim_space_left()  s.trim_space_right()
-s.fields()  s.split(sep)  s.lines()  -> Array(Str) of slices (an empty sep panics)
+s.split_whitespace()  s.split(sep)  s.lines()  -> Array(Str) of slices (an empty sep panics)
 for part in split_byte(s, c',') { }   for part in split_each(s, ",") { }   // the pieces, no Array
 join(parts, sep)  s.repeat(n)  s.pad_left(w)  s.pad_right(w, fill = c'.')  s.chars_count()  s.replace(old, new)  s.replace_n(old, new, n)   // new text
 s.to_upper_ascii()  s.to_lower_ascii()  a.equal_fold_ascii(b)   // ASCII only; unicode::to_upper(s) is the real one
@@ -175,7 +175,7 @@ bin::varint  put_uvarint put_varint append_uvarint append_varint uvarint_len   /
 `str::len(s)` or `array::len(a)` name them as written, for when a function of your own module has the same name.
 `m[k]` on a Map reads a value that must be there and panics otherwise; `set m[k] = v` puts it, new or not; `set m[k] += 1`,
 `&mut m[k]` and a write to a field of `m[k]` need the key; `get(m, k)` is the read that may miss. A Map of own values is filled with
-`set m[k] = own v` (a new key, else a panic), swapped with `mem::replace(&mut m[k], own v)`, and emptied with `for k, v in free(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`, `read_text(path) -> Str or IoError`,
+`set m[k] = own v` (a new key, else a panic), swapped with `mem::replace(&mut m[k], own v)`, and emptied with `for k, v in consume(own m)`. `std/os`: `args() -> Array(Str)`, `read_file(path) -> Array(u8) or IoError`, `read_text(path) -> Str or IoError`,
 `write_file(path, data: Str)`, `remove_file(path) -> Nothing or FsError`, `file_size(path) -> int`, `file_mtime(path) -> f64`
 (seconds since 1970), `read_file_at(path, offset, n) -> Array(u8)` (fewer bytes at the end), `make_dir(path) -> Nothing or DirFailed`
 (one folder; one already there is fine), `read_stdin() -> Str`,
@@ -363,10 +363,10 @@ rand::shuffle(&mut r, &mut xs)  rand::pick(&mut r, xs)  rand::next_u64(&mut r)
 math::PI TAU EULER SQRT2 LN2 LN10 INF NEG_INF NAN MAX_INT MIN_INT MAX_I32 MIN_I32 MAX_U32 MAX_U64 MAX_F64 EPSILON_F64 ...
 math::is_nan is_inf is_finite trunc sign lerp inv_lerp remap log10 cbrt deg_to_rad rad_to_deg approx_eq(a, b, eps)
 math::wrap wrap_angle smoothstep gcd lcm ipow(overflow panics) is_pow2 next_pow2 div_floor mod_floor div_euclid mod_euclid
-xs.index(x)  contains  reverse  equal  fill  extend(src)  compact  min_of  max_of  binary_search  is_sorted  sum   // use == and <
+xs.index_of(x)  contains  reverse  equal  fill  extend(src)  compact  min_of  max_of  binary_search  is_sorted  sum   // use == and <
                                          // read: *[T]; reverse fill stable_sort: *mut [T]; extend compact: *mut Array(T)
-xs.index_where({ x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
-search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
+xs.index_of_where({ x => x > 3 })  contains_where count_where equal_where compact_where min_by max_by is_sorted_by
+binary_search(n, { i => a[i] >= x })   // Go's sort.Search: first i for which the block holds, else n
 stable_sort(&mut a, { x, y => x.k < y.k })   // merge sort; sort and sort_by are not stable
 m.keys()  m.values()    // new Arrays, in the map's (unsorted) order
 ```

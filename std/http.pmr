@@ -189,7 +189,7 @@ let HEX = "0123456789ABCDEF"
 // The decoded value of name in a query ("a=1&b=two"), or none when it is missing or badly encoded.
 pub fn query_value(query: Str, name: Str) -> ?Str {
     for part in split_each(query, "&") {
-        if let c = part.cut("=") {
+        if let c = part.split_once("=") {
             if c.before == name then return decode(c.after)
         } else if part == name {
             return some("")
@@ -293,7 +293,7 @@ fn reader() -> Reader { return Reader(data = Array(u8).with_len(HEAD_MAX), at = 
 fn fill(c: *mut own Stream, r: *mut Reader) -> int or HttpError {
     if r.at > 0 {
         let n = r.end - r.at
-        if n > 0 then #unsafe mem::copy(&mut r.data[0], r.data.at(r.at), n)
+        if n > 0 then #unsafe mem::copy(&mut r.data[0], r.data.ptr_at(r.at), n)
         set r.end = n
         set r.at = 0
     }
@@ -361,7 +361,7 @@ fn read_line(c: *mut own Stream, r: *mut Reader) -> Str or HttpError {
 fn read_exact(c: *mut own Stream, r: *mut Reader, n: int) -> Array(u8) or HttpError {
     let mut out = Array(u8).with_len(n)
     let have = min(n, r.end - r.at)
-    if have > 0 then #unsafe mem::copy(&mut out[0], r.data.at(r.at), have)
+    if have > 0 then #unsafe mem::copy(&mut out[0], r.data.ptr_at(r.at), have)
     set r.at += have
     let mut got = have
     while got < n {
@@ -393,7 +393,7 @@ fn read_chunked(c: *mut own Stream, r: *mut Reader) -> Array(u8) or HttpError {
     loop {
         let line = read_line(mut c, mut r) orelse e { return e }
         let mut size_text = line
-        if let cut = line.cut(";") { set size_text = cut.before }   // chunk extensions
+        if let cut = line.split_once(";") { set size_text = cut.before }   // chunk extensions
         let n = size_text.trim().parse_int_base(16) orelse -1
         if n < 0 then return BadMessage(why = "bad chunk size")
         if n > (BODY_MAX - out.len()) then return BadMessage(why = "body too large")
@@ -437,7 +437,7 @@ fn parse_head(head: Str) -> Head or BadMessage {
         let line = raw.trim_suffix("\r")
         if (i == 0) or (line.len() == 0) then continue
         if (line.as_bytes()[0] == 32) or (line.as_bytes()[0] == 9) then return BadMessage(why = "folded header line")
-        if let c = line.cut(":") {
+        if let c = line.split_once(":") {
             if (c.before.len() == 0) or c.before.contains_byte(32) or c.before.contains_byte(9) {
                 return BadMessage(why = "bad header name")
             }
@@ -466,7 +466,7 @@ fn read_request(c: *mut own Stream, r: *mut Reader) -> ?Request or HttpError {
     if (version != "HTTP/1.1") and (version != "HTTP/1.0") then return BadMessage(why = "not HTTP/1.0 or 1.1")
     let mut path = parts[1]
     let mut query = ""
-    if let q = parts[1].cut("?") {
+    if let q = parts[1].split_once("?") {
         set path = q.before
         set query = q.after
     }
@@ -494,9 +494,9 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
         let h = parse_head(text) orelse e { return e }
         // HTTP/1.1 200 OK
         if not h.first.starts_with("HTTP/1.") then return BadMessage(why = "not an HTTP/1.x response")
-        let rest = h.first.cut(" ") orelse return BadMessage(why = "bad status line")
+        let rest = h.first.split_once(" ") orelse return BadMessage(why = "bad status line")
         let mut code_text = rest.after
-        if let cc = rest.after.cut(" ") { set code_text = cc.before }
+        if let cc = rest.after.split_once(" ") { set code_text = cc.before }
         let status = code_text.parse_int() orelse -1
         if (code_text.len() != 3) or (status < 100) then return BadMessage(why = "bad status code")
         // 100 Continue and the other interim answers come before the real one
@@ -512,7 +512,9 @@ fn read_response(c: *mut own Stream, r: *mut Reader, head_only: bool) -> Respons
 // ---- Writing
 
 fn ours(name: Str) -> bool {
-    return name.equal_fold_ascii("content-length") or name.equal_fold_ascii("transfer-encoding") or name.equal_fold_ascii("connection")
+    return name.equal_fold_ascii("content-length") or
+        name.equal_fold_ascii("transfer-encoding") or
+        name.equal_fold_ascii("connection")
 }
 
 fn breaks_line(s: Str) -> bool { return s.contains_byte(13) or s.contains_byte(10) }
@@ -589,7 +591,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
     }
     let authority = rest.slice(0, k)
     let mut target = rest.slice(k, rest.len())
-    if let f = target.cut("#") { set target = f.before }
+    if let f = target.split_once("#") { set target = f.before }
     if target.len() == 0 then set target = "/" else if target.as_bytes()[0] == 63 then set target = fmt("/", target)
     if authority.contains_byte(64) then return BadUrl(url = url, why = "user names in the URL are not supported")
     let mut host = authority
@@ -603,7 +605,7 @@ fn parse_url(url: Str) -> Url or BadUrl {
             if after.as_bytes()[0] != 58 then return BadUrl(url = url, why = "bad port")
             set port_text = after.slice(1, after.len())
         }
-    } else if let c = authority.cut(":") {
+    } else if let c = authority.split_once(":") {
         set host = c.before
         set port_text = c.after
     }
@@ -674,7 +676,7 @@ fn resolve(base: *Url, loc: Str) -> Str {
     if loc.starts_with("/") then return fmt(scheme, "//", base.authority, loc)
     // relative to the directory of the base's path
     let mut path = base.target
-    if let c = path.cut("?") { set path = c.before }
+    if let c = path.split_once("?") { set path = c.before }
     let mut dir = 0
     for i, b in path.as_bytes() {
         if b == 47 then set dir = i + 1   // /
@@ -799,7 +801,7 @@ pub fn serve_on(
     let own ts = Array(own thread::Thread(int)).with_cap(n)
     for i in 1..n { push(&mut ts, own thread::spawn(work, w)) }
     work(w)
-    for t in free(own ts) { thread::join(own t) }
+    for t in consume(own ts) { thread::join(own t) }
     panic("http::serve_on: the workers stopped")
 }
 

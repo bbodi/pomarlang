@@ -1,7 +1,7 @@
 // The functions every program has, with no import: print, panic, ok, clone, min, the math and the bit counts.
-// Part of the prelude like std/str.pmr; its names are visible unqualified in every module. Nothing here is compiled
-// from source: each #builtin fn is code the compiler supplies for the call, so this file is the reference (the
-// signatures, the panics, the cost) and costs nothing. The functions that belong to one type are in its module:
+// Part of the prelude like std/str.pmr; its names are visible unqualified in every module. Each #builtin fn is code
+// the compiler supplies for the call; ordinary helpers are compiled from source. The functions that belong to
+// one type are in its module:
 // std/array.pmr, std/map.pmr, std/str.pmr, std/string.pmr and std/pool.pmr; the mem:: functions are in std/mem.pmr.
 //
 // Two notations exist only in #builtin fn declarations in std:
@@ -64,8 +64,8 @@ pub #builtin fn clone[T](x: T) -> T
 pub #unsafe #builtin fn forget[T](own x: T)
 
 // Empties an optional place and gives back what was in it.
-// Written take(&mut place).
-pub #builtin fn take[T](p: *mut ?T) -> ?T
+// Written take_value(&mut place).
+pub #builtin fn take_value[T](p: *mut ?T) -> ?T
 
 // The smaller and the larger of two numbers of one type.
 pub #builtin fn min[T](a: T, b: T) -> T
@@ -108,3 +108,16 @@ pub #builtin fn wrapping_mul[T](a: T, b: T) -> T
 pub #builtin fn popcount[T](x: T) -> int
 pub #builtin fn ctz[T](x: T) -> int
 pub #builtin fn clz[T](x: T) -> int
+
+// The smallest i in 0..n for which the block is true, or n when it never is (Go's sort.Search).
+// The block must be false up to some point and true from there on.
+// cost: O(log n) calls of the block
+pub fn binary_search(n: int, pred: #block(i: int) -> bool) -> int {
+    let mut lo = 0
+    let mut hi = n
+    while lo < hi {
+        let mid = lo + ((hi - lo) / 2)
+        if pred(mid) then set hi = mid else set lo = mid + 1
+    }
+    return lo
+}

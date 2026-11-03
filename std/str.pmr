@@ -13,7 +13,7 @@
 //
 //     for b in s.as_bytes() { }      s.as_bytes()[i]      clone(s.as_bytes())   // an Array(u8) of its own
 //     for cp in s.chars() { }        for at, cp in s.chars_indexed() { }        // at: the byte offset
-//     s.trim()  s.find(sub)  s.starts_with(p)  s.split(",")  s.contains(sub)  s.parse_int()  s.to_upper_ascii()
+//     s.trim()  s.index_of(sub)  s.starts_with(p)  s.split(",")  s.contains(sub)  s.parse_int()  s.to_upper_ascii()
 
 // Read-only UTF-8 text: a pointer and a length, sharing bytes it does not own.
 pub #builtin struct Str
@@ -55,10 +55,10 @@ pub #builtin fn slice(s: Str, from: int, to: int) -> Str
 
 // Whether a and b hold the same bytes.
 // cost: O(n)
-pub #builtin fn eq(a: Str, b: Str) -> bool
+pub #builtin fn equal(a: Str, b: Str) -> bool
 
-// a == b and a != b on two Str (or a String, which passes as a Str): the same as eq.
-pub fn op_eq(a: Str, b: Str) -> bool { return a.eq(b) }
+// a == b and a != b on two Str (or a String, which passes as a Str): the same as equal.
+pub fn op_eq(a: Str, b: Str) -> bool { return a.equal(b) }
 
 // The bytes of s as a read-only Slice(u8) sharing them: no copy, the same pointer and length.
 // A String passes too. clone(s.as_bytes()) is an Array(u8) of its own, in the current arena.
@@ -68,7 +68,7 @@ pub #builtin fn as_bytes(s: Str) -> Slice(u8)
 // The byte at i, as s.as_bytes()[i]: a Str is UTF-8, so a byte is not a character.
 // panics: i out of range
 // cost: O(1)
-pub fn byte(s: Str, i: int) -> u8 { return s.as_bytes()[i] }
+pub fn byte_at(s: Str, i: int) -> u8 { return s.as_bytes()[i] }
 
 // The code point that starts at byte at of b, packed as (bytes taken << 21) | code point. Strict, as Go's decoder: an
 // overlong form, a surrogate, a value past U+10FFFF or a cut sequence gives U+FFFD with 1 byte
@@ -173,13 +173,13 @@ pub #builtin fn ends_with(s: Str, suffix: Str) -> bool
 
 // The index of the first occurrence of needle in s, or none.
 // cost: O(n * m)
-pub #builtin fn find(s: Str, needle: Str) -> ?int
+pub #builtin fn index_of(s: Str, needle: Str) -> ?int
 
 // Whether sub is in s.
 // The empty sub is in every s.
 // cost: O(n * m), no allocation
 pub fn contains(s: Str, sub: Str) -> bool {
-    return (s.find(sub) orelse -1) >= 0
+    return (s.index_of(sub) orelse -1) >= 0
 }
 
 // Whether the byte b is in s.
@@ -205,7 +205,7 @@ pub fn find_last(s: Str, sub: Str) -> ?int {
     if m > n then return none
     let mut i = n - m
     loop {
-        if s.slice(i, i + m).eq(sub) then return some(i)
+        if s.slice(i, i + m) == sub then return some(i)
         if i == 0 then break
         set i -= 1
     }
@@ -214,14 +214,14 @@ pub fn find_last(s: Str, sub: Str) -> ?int {
 
 // The index of the first occurrence of sub in s at or after from; none when there is none.
 fn find_from(s: Str, sub: Str, from: int) -> ?int {
-    let at = s.slice(from, s.len()).find(sub) orelse { return none }
+    let at = s.slice(from, s.len()).index_of(sub) orelse { return none }
     return some(from + at)
 }
 
 // How many times sub occurs in s without overlapping.
 // The empty sub counts len(s) + 1 (the gaps between bytes and both ends).
 // cost: O(n * m), no allocation
-pub fn count(s: Str, sub: Str) -> int {
+pub fn count_matches(s: Str, sub: Str) -> int {
     let m = sub.len()
     if m == 0 then return s.len() + 1
     let mut n = 0
@@ -237,8 +237,8 @@ pub fn count(s: Str, sub: Str) -> int {
 // s cut around the first sep: the part before and the part after, both slices of s.
 // none when sep is not in s. The empty sep cuts at the start: before is "" and after is s.
 // cost: no allocation
-pub fn cut(s: Str, sep: Str) -> ?Cut {
-    let at = s.find(sep) orelse { return none }
+pub fn split_once(s: Str, sep: Str) -> ?Cut {
+    let at = s.index_of(sep) orelse { return none }
     return some(Cut(before = s.slice(0, at), after = s.slice(at + sep.len(), s.len())))
 }
 
@@ -298,7 +298,7 @@ pub fn trim_space_right(s: Str) -> Str {
 // The runs of non-whitespace in s, as slices of s.
 // Empty for an empty or all-space s.
 // cost: one Array in the current arena; the pieces share s's bytes
-pub fn fields(s: Str) -> Array(Str) {
+pub fn split_whitespace(s: Str) -> Array(Str) {
     let n = s.len()
     let mut k = 0
     let mut inside = false
@@ -353,7 +353,7 @@ pub #builtin fn split_byte(s: Str, sep: u8, body: #block(part: Str))
 // cost: one Array in the current arena; the pieces share s's bytes
 pub fn split(s: Str, sep: Str) -> Array(Str) {
     if sep.len() == 0 then panic("split: empty separator")
-    let mut out = Array(Str).with_cap(count(s, sep) + 1)
+    let mut out = Array(Str).with_cap(count_matches(s, sep) + 1)
     for part in split_each(s, sep) { push(&mut out, part) }
     return out
 }
@@ -364,7 +364,7 @@ pub fn split(s: Str, sep: Str) -> Array(Str) {
 // cost: one Array in the current arena; the lines share s's bytes
 pub fn lines(s: Str) -> Array(Str) {
     let n = s.len()
-    let mut k = count(s, "\n")
+    let mut k = count_matches(s, "\n")
     if (n > 0) and (s.as_bytes()[n - 1] != 10) then set k += 1
     let mut out = Array(Str).with_cap(k)
     let mut from = 0
@@ -451,7 +451,7 @@ pub fn repeat(s: Str, n: int) -> Str {
 pub fn replace_n(s: Str, old: Str, new: Str, n: int) -> Str {
     let m = old.len()
     if m == 0 then panic("replace: empty old")
-    let mut hits = count(s, old)
+    let mut hits = count_matches(s, old)
     if (n >= 0) and (n < hits) then set hits = n
     if hits == 0 then return s
     let mut out = String.with_cap((s.len() - (hits * m)) + (hits * new.len()))
@@ -629,7 +629,9 @@ fn format_digits(n: u64, base: int, neg: bool) -> Str {
 
 // The bool s spells: true for 1 t T true TRUE True, false for 0 f F false FALSE False, none otherwise.
 pub fn parse_bool(s: Str) -> ?bool {
-    if s.eq("1") or s.eq("t") or s.eq("T") or s.eq("true") or s.eq("TRUE") or s.eq("True") then return some(true)
-    if s.eq("0") or s.eq("f") or s.eq("F") or s.eq("false") or s.eq("FALSE") or s.eq("False") then return some(false)
+    if (s == "1") or (s == "t") or (s == "T") or (s == "true") or (s == "TRUE") or (s == "True") then return some(true)
+    if (s == "0") or (s == "f") or (s == "F") or (s == "false") or (s == "FALSE") or (s == "False") then return some(
+        false,
+    )
     return none
 }

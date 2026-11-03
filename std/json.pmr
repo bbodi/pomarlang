@@ -512,7 +512,7 @@ pub fn pointer(v: *Value, ptr: Str) -> ?Value {
 }
 
 fn unescape_pointer(s: Str) -> Str {
-    if (s.find("~") orelse -1) < 0 then return s
+    if (s.index_of("~") orelse -1) < 0 then return s
     let mut out = Array(u8).with_cap(s.len())
     let mut i = 0
     while i < s.len() {
@@ -1100,7 +1100,7 @@ pub fn op_from_json[T](v: *Value) -> Array(T) or Mismatch {
         let n = val.value.len()
         let mut a = Array(T).with_cap(n)
         for i in 0..n {
-            let x = from_value[T](val.value.at(i)) orelse e {
+            let x = from_value[T](val.value.ptr_at(i)) orelse e {
                 return err(Mismatch(path = join_path(fmt("[", i, "]"), e.path), why = e.why))
             }
             mut a.push(x)
@@ -1117,7 +1117,7 @@ pub fn op_from_json[V](v: *Value) -> Map(Str, V) or Mismatch {
     if val as Value.Obj {
         let mut m = Map(Str, V).with_cap(val.keys.len())
         for i in 0..val.keys.len() {
-            let x = from_value[V](val.vals.at(i)) orelse e {
+            let x = from_value[V](val.vals.ptr_at(i)) orelse e {
                 return err(Mismatch(path = join_path(val.keys[i], e.path), why = e.why))
             }
             mut m.put(val.keys[i], x)

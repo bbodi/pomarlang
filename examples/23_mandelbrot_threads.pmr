@@ -85,7 +85,7 @@ fn main() {
         for x in 0..WIDTH { set arrived[(done * WIDTH) + x] = r.pixels[x] }
     }
     let mut rendered = 0
-    for t in free(own workers) { set rendered += thread::join(own t) }
+    for t in consume(own workers) { set rendered += thread::join(own t) }
     let t2 = os::now()
 
     // Print them in order.
@@ -102,9 +102,9 @@ fn main() {
     println("rows match the serial render: ", same)
     eprintln(
         "serial ",
-        fixed((t1 - t0) * 1000.0, 1),
+        with_decimals((t1 - t0) * 1000.0, 1),
         " ms, threaded ",
-        fixed((t2 - t1) * 1000.0, 1),
+        with_decimals((t2 - t1) * 1000.0, 1),
         " ms, workers: ",
         nw,
     )

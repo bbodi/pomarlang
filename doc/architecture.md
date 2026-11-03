@@ -430,7 +430,7 @@ The first implementation follows this plan with these differences:
     (nothing is instantiated), and `check_args` checks the arguments with the modes, marks and messages of any
     call. The call then goes to gen with its arguments in parameter order.
   - a #builtin fn is also callable through its module (`pool::insert(...)`, `array::len(a)`), except the constructors
-    and `slice`, which are called on a type or a value. `each`, `each_mut` and `free` exist only as a for loop's source.
+    and `slice`, which are called on a type or a value. `each`, `each_mut` and `consume` exist only as a for loop's source.
 - `...` and `#any` are types (`N_TY_ANY`) that only a `#builtin fn` declaration may use (the parser refuses them
   elsewhere): `values: ...` is any number of printable values, `#any` a type the builtin decides itself (the result of `ok` and `err`).
 - A call of a builtin maps to its declaration for documentation and jump to definition: `builtin_decl_of_call`

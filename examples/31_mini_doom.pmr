@@ -100,7 +100,7 @@ fn find_lump(wad: *Wad, name: Str) -> int {
     let mut i = wad.lumps.len()
     while i > 0 {
         set i -= 1
-        if wad.lumps[i].name.eq(name) then return i
+        if wad.lumps[i].name == name then return i
     }
     return -1
 }
@@ -121,7 +121,7 @@ fn load_wad(path: Str) -> Wad {
     let signature = as_str(bytes).slice(0, 4)
     let count = u32le(bytes, 4)
     let directory = u32le(bytes, 8)
-    require(signature.eq("IWAD") or signature.eq("PWAD"), "expected a Doom WAD")
+    require((signature == "IWAD") or (signature == "PWAD"), "expected a Doom WAD")
     require((count <= 100000) and range_ok(bytes, directory, count * 16), "bad WAD directory")
     let mut lumps = Array(Lump).with_cap(count)
     for i in 0..count {
@@ -179,7 +179,7 @@ fn new_atlas() -> Atlas {
 
 fn find_picture(atlas: *Atlas, name: Str, kind: int) -> int {
     for i in 0..atlas.pictures.len() {
-        if (atlas.pictures[i].kind == kind) and atlas.pictures[i].name.eq(name) then return i
+        if (atlas.pictures[i].kind == kind) and (atlas.pictures[i].name == name) then return i
     }
     return -1
 }
@@ -245,7 +245,7 @@ fn patch(atlas: *mut Atlas, wad: *Wad, name: Str) -> int {
     return id
 }
 fn flat(atlas: *mut Atlas, wad: *Wad, name: Str) -> int {
-    if name.eq("F_SKY1") then return -1
+    if name == "F_SKY1" then return -1
     let cached = find_picture(atlas, name, 2)
     if cached >= 0 then return cached
     let data = lump(wad, name).as_bytes()
@@ -255,7 +255,7 @@ fn flat(atlas: *mut Atlas, wad: *Wad, name: Str) -> int {
     return id
 }
 fn wall_texture(atlas: *Atlas, name: Str) -> int {
-    if name.eq("-") then return -1
+    if name == "-" then return -1
     let id = find_picture(atlas, name, 1)
     if id < 0 then panic("mini doom: missing wall texture ", name)
     return id
@@ -1367,10 +1367,10 @@ fn lighting(w: *World, sector: int) -> f32 {
 fn animated_flat(w: *World, id: int) -> int {
     if id < 0 then return w.atlas.sky_picture
     let name = w.atlas.pictures[id].name
-    if name.eq("NUKAGE1") or name.eq("NUKAGE2") or name.eq("NUKAGE3") {
+    if (name == "NUKAGE1") or (name == "NUKAGE2") or (name == "NUKAGE3") {
         return find_picture(w.atlas, fmt("NUKAGE", 1 + (#cast(int, w.game_time * 4.0) % 3)), 2)
     }
-    if name.eq("FWATER1") or name.eq("FWATER2") or name.eq("FWATER3") or name.eq("FWATER4") {
+    if (name == "FWATER1") or (name == "FWATER2") or (name == "FWATER3") or (name == "FWATER4") {
         return find_picture(w.atlas, fmt("FWATER", 1 + (#cast(int, w.game_time * 4.0) % 4)), 2)
     }
     return id
@@ -1378,7 +1378,7 @@ fn animated_flat(w: *World, id: int) -> int {
 fn switch_texture(atlas: *Atlas, id: int, activated: bool) -> int {
     if (id < 0) or (not activated) then return id
     let name = atlas.pictures[id].name
-    if (name.len() >= 3) and name.slice(0, 3).eq("SW1") {
+    if (name.len() >= 3) and (name.slice(0, 3) == "SW1") {
         let on = find_picture(atlas, fmt("SW2", name.slice(3, name.len())), 1)
         if on >= 0 then return on
     }
@@ -2015,16 +2015,16 @@ fn main() {
     let mut argument = 0
     while argument < argv.len() {
         let option = argv[argument]
-        if option.eq("--silent") {
+        if option == "--silent" {
 
             // accepted, as in the Goose sample: there is no sound to silence
-        } else if option.eq("--frames") {
+        } else if option == "--frames" {
             set argument += 1
             require(argument < argv.len(), "--frames needs a positive count")
             let n = argv[argument].parse_int() orelse 0
             require(n > 0, "--frames needs a positive count")
             set frames = n
-        } else if option.eq("--wad") {
+        } else if option == "--wad" {
             set argument += 1
             require(argument < argv.len(), "--wad needs one path")
             set path = argv[argument]
@@ -2055,7 +2055,7 @@ fn main() {
         " pictures, ",
         w.floor_triangles.len(),
         " floor triangles in ",
-        fixed((os::now() - t_load) * 1000.0, 1),
+        with_decimals((os::now() - t_load) * 1000.0, 1),
         " ms",
     )
 
@@ -2175,7 +2175,7 @@ fn main() {
     if mouse_relative then sdl::capture_mouse(&mut win, false)
     if frames > 0 {
         let t_end = os::now()
-        eprintln(fixed(((t_end - t_frames) * 1000.0) / fl(drawn), 2), " ms per frame over ", drawn, " frames")
+        eprintln(with_decimals(((t_end - t_frames) * 1000.0) / fl(drawn), 2), " ms per frame over ", drawn, " frames")
         let saved = screenshot("mini_doom.png", WINDOW_W, WINDOW_H)
         println("drew ", drawn, " frames; saved mini_doom.png: ", saved)
     }

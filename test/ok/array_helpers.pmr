@@ -21,29 +21,29 @@ fn main() {
     push(&mut one, 7)
     let mut same = [4, 4, 4, 4]
 
-    // index, contains
+    // index_of, contains
     println(
         "index ",
-        index(&xs, 3) orelse -1,
+        index_of(&xs, 3) orelse -1,
         " ",
-        index(&xs, 1) orelse -1,
+        index_of(&xs, 1) orelse -1,
         " ",
-        index(&xs, 9) orelse -1,
+        index_of(&xs, 9) orelse -1,
         " ",
-        index(&e, 1) orelse -1,
+        index_of(&e, 1) orelse -1,
     )
     println("contains ", contains(&xs, 8), " ", contains(&xs, 2), " ", contains(&e, 0), " ", contains(&one, 7))
     let fs = [1.5, 2.5, 0.5]
-    println("f64 index ", index(&fs, 2.5) orelse -1, " contains ", contains(&fs, 0.5), " ", contains(&fs, 0.6))
+    println("f64 index ", index_of(&fs, 2.5) orelse -1, " contains ", contains(&fs, 0.5), " ", contains(&fs, 0.6))
     let nans = [1.0, math::NAN]
-    println("nan ", contains(&nans, math::NAN), " ", index(&nans, math::NAN) orelse -1, " ", math::is_nan(sum(&nans)))
+    println("nan ", contains(&nans, math::NAN), " ", index_of(&nans, math::NAN) orelse -1, " ", math::is_nan(sum(&nans)))
 
     // the _where family, with ints, structs and Str
     println(
         "where ",
-        index_where(&xs, { x => x > 4 }) orelse -1,
+        index_of_where(&xs, { x => x > 4 }) orelse -1,
         " ",
-        index_where(&xs, { x => x > 40 }) orelse -1,
+        index_of_where(&xs, { x => x > 40 }) orelse -1,
         " ",
         contains_where(&xs, { x => (x % 2) == 0 }),
         " ",
@@ -60,11 +60,11 @@ fn main() {
     let words = ["pear", "fig", "apple", "fig"]
     println(
         "str index ",
-        index_where(&words, { s => s.eq("apple") }) orelse -1,
+        index_of_where(&words, { s => s == "apple" }) orelse -1,
         " contains ",
-        contains_where(&words, { s => s.eq("kiwi") }),
+        contains_where(&words, { s => s == "kiwi" }),
         " count ",
-        count_where(&words, { s => s.eq("fig") }),
+        count_where(&words, { s => s == "fig" }),
     )
     let mut ps = Array(P).with_cap(8)
     push(&mut ps, P(k = 2, tag = 0))
@@ -73,7 +73,7 @@ fn main() {
     push(&mut ps, P(k = 1, tag = 3))
     println(
         "struct index ",
-        index_where(&ps, { p => p.k == 1 }) orelse -1,
+        index_of_where(&ps, { p => p.k == 1 }) orelse -1,
         " count ",
         count_where(&ps, { p => p.k == 2 }),
     )
@@ -114,9 +114,9 @@ fn main() {
     let w3 = ["x", "z"]
     println(
         "equal_where ",
-        equal_where(&w1, &w2, { a, b => a.eq(b) }),
+        equal_where(&w1, &w2, { a, b => a == b }),
         " ",
-        equal_where(&w1, &w3, { a, b => a.eq(b) }),
+        equal_where(&w1, &w3, { a, b => a == b }),
         " ",
         equal_where(&e, &e, { a, b => false }),
     )
@@ -156,7 +156,7 @@ fn main() {
     println("compact empty ", e.len(), " one ", one.len(), " all equal ", cs.len(), " ", cs[0])
     let mut cw = Array(Str).with_cap(6)
     for s in ["a", "a", "b", "a", "a", "c"] { push(&mut cw, s) }
-    compact_where(&mut cw, { x, y => x.eq(y) })
+    compact_where(&mut cw, { x, y => x == y })
     println("compact_where ", cw.len(), " ", cw[0], " ", cw[1], " ", cw[2])
 
     // min_of, max_of, min_by, max_by
@@ -181,17 +181,17 @@ fn main() {
     let shortest = min_by(&words, { x, y => x.len() < y.len() }) orelse "?"
     println(longest, " ", shortest)
 
-    // search, binary_search
+    // binary_search by predicate and by value
     let sorted = [1, 3, 3, 3, 7, 9]
     println(
         "search ",
-        search(sorted.len(), { i => sorted[i] >= 3 }),
+        binary_search(sorted.len(), { i => sorted[i] >= 3 }),
         " ",
-        search(sorted.len(), { i => sorted[i] >= 100 }),
+        binary_search(sorted.len(), { i => sorted[i] >= 100 }),
         " ",
-        search(sorted.len(), { i => sorted[i] >= 0 }),
+        binary_search(sorted.len(), { i => sorted[i] >= 0 }),
     )
-    println("search 0 ", search(0, { i => true }))
+    println("search 0 ", binary_search(0, { i => true }))
     println(
         "bsearch ",
         binary_search(&sorted, 3) orelse -1,
@@ -217,8 +217,8 @@ fn main() {
     let sf = [0.5, 1.5, 2.5]
     println("bsearch f64 ", binary_search(&sf, 1.5) orelse -1, " ", binary_search(&sf, 1.0) orelse -1)
     let sw = ["ant", "bee", "cat", "dog"]
-    println("search str ", search(sw.len(), { i => not (sw[i].len() < 4) }))
-    println("search str lex ", search(sw.len(), { i => sw[i].eq("cat") or sw[i].eq("dog") }))
+    println("search str ", binary_search(sw.len(), { i => not (sw[i].len() < 4) }))
+    println("search str lex ", binary_search(sw.len(), { i => (sw[i] == "cat") or (sw[i] == "dog") }))
 
     // is_sorted
     println(

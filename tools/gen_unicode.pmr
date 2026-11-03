@@ -40,13 +40,13 @@ struct Line { lo: int, hi: int, f1: Str, f2: Str }
 // Calls body with each data line of a UCD property file ("lo..hi ; value ; value # comment").
 fn data_lines(text: Str, body: #block(l: Line)) {
     for raw in split_byte(text, 10) {
-        let line = ((raw.cut("#") orelse Cut(before = raw, after = "")).before).trim()
+        let line = ((raw.split_once("#") orelse Cut(before = raw, after = "")).before).trim()
         if line.len() == 0 then continue
         let f = line.split(";")
         let r = f[0].trim()
         let mut lo = 0
         let mut hi = 0
-        if let c = r.cut("..") {
+        if let c = r.split_once("..") {
             set lo = parse_hex(c.before)
             set hi = parse_hex(c.after)
         } else {
@@ -331,7 +331,7 @@ fn main() {
     if args.len() != 2 then fail("usage: pomar run tools/gen_unicode.pmr -- <ucd folder> std/unicode.pmr")
     let target = args[1]
     let old = read(".", target)
-    let keep = (old.cut(MARKER) orelse { fail(fmt(target, " has no line ", MARKER)) }).before
+    let keep = (old.split_once(MARKER) orelse { fail(fmt(target, " has no line ", MARKER)) }).before
     let u = load(args[0])
     check(&u)
     let digits = runs({ c => u.digit[c] >= 0 })

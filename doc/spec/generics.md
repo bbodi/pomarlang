@@ -83,7 +83,7 @@ note: in get[File], instantiated here
 
 This is how own-ness works across generics: `fn get[T](xs: *Array(T), i: int)
 -> T` copies an element, which is fine for `get[int]` and an error for
-`get[File]`. Separate functions cover the two cases where it matters (`free`
+`get[File]`. Separate functions cover the two cases where it matters (`consume`
 and a version that hands out own elements).
 
 ## 5. Compilation

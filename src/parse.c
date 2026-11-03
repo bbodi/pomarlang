@@ -515,7 +515,7 @@ static u32 parse_primary(void) {
 			vpush(scratch, parse_expr());
 			if (!at(T_STR_MID) && !at(T_STR_TAIL)) {
 				if (at(T_COLON)) {   /* the suffix is reported and skipped, the string goes on */
-					error_at(P, "interpolation has no format suffix: write ${fixed(x, 2)} instead of ${x:.2}");
+					error_at(P, "interpolation has no format suffix: write ${with_decimals(x, 2)} instead of ${x:.2}");
 					while (!at(T_STR_MID) && !at(T_STR_TAIL) && !at(T_NL) && !at(T_EOF)) adv();
 					if (at(T_STR_MID) || at(T_STR_TAIL)) continue;
 				} else error_at(P, "expected } to close the ${ in the string");
@@ -728,12 +728,12 @@ static u32 parse_unary(void) {
 		if (P > 0 && K(P - 1) == T_STAR) error_at(t - 1, "there is no **: write pow(a, b)");
 		adv(); return mk(N_DEREF, t, parse_unary(), 0);
 	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
-	case T_IN: {   /* in(dest) e */
+	case T_IN: {   /* in(dest) covers the whole following expression, including an orelse fallback */
 		adv();
 		expect(T_LPAREN, "(");
 		u32 d = parse_expr();
 		expect(T_RPAREN, ")");
-		return mk(N_IN, t, d, parse_unary());
+		return mk(N_IN, t, d, parse_expr());
 	}
 	case T_OWN: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_OWN);
 	case T_MUT: adv(); return mut_mark(t, parse_unary());

@@ -49,7 +49,7 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             push(&mut p.tokens, Token.Name(at = start, n = i - start))
             continue
         }
-        if ("+-*/()=^".find(line.slice(i, i + 1)) orelse -1) < 0 {
+        if ("+-*/()=^".index_of(line.slice(i, i + 1)) orelse -1) < 0 {
             return err(fail(fmt("unexpected character '", line.slice(i, i + 1), "'")))
         }
         push(&mut p.tokens, Token.Op(c))
@@ -193,10 +193,10 @@ fn main() {
         print("> ")
         let t = line.trim()
         if t.len() == 0 then continue
-        if t.eq("quit") then break
+        if t == "quit" then break
         if let v = evaluate(&mut vars, line) {
             // Trim trailing zeros and a dangling point, so 3 prints as 3.
-            let s = fmt(fixed(v, 6))
+            let s = fmt(with_decimals(v, 6))
             let mut end = s.len()
             while (end > 1) and (s.as_bytes()[end - 1] == c'0') { set end -= 1 }
             if s.as_bytes()[end - 1] == c'.' then set end -= 1

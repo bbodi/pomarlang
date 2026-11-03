@@ -1,4 +1,4 @@
-// A Map of own values: set m[k] = own v fills a new key, replace swaps, for k, v in free(own m) empties it.
+// A Map of own values: set m[k] = own v fills a new key, replace swaps, for k, v in consume(own m) empties it.
 own struct Conn { fd: int }
 fn close(own c: own Conn) {
     println("close ", c.fd)
@@ -11,7 +11,7 @@ fn main() {
     let own old = mem::replace(&mut m["a"], own Conn(fd = 3))
     close(own old)
     println(m["a"].fd, " ", m["b"].fd, " ", len(m))
-    for k, c in free(own m) {
+    for k, c in consume(own m) {
         print(k, ": ")
         close(own c)
     }

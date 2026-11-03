@@ -212,7 +212,7 @@ written in one place.
   `*p` or string literal); any other argument gets its type only from the
   callee, so the two first parameters are compared instead: an error when
   both could take one type, else this module's. A type parameter first takes
-  anything, but the prelude's `min`, `max`, `clamp`, `abs`, `hex` and the like
+  anything, but the prelude's `min`, `max`, `clamp`, `abs`, `as_hex` and the like
   take numbers; `*[T]`, `Array(T)` and `[N]T` count as one kind, as do `Str`
   and `String`. Only calls are checked, not the declaration: `fn split(p:
   Str)` is fine while nothing in its module calls it bare, and other modules

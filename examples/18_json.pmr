@@ -131,7 +131,7 @@ fn parse_number(p: *mut Parser) -> f64 or ParseError {
 }
 
 fn parse_word(p: *mut Parser, w: Str) -> Nothing or ParseError {
-    if ((p.pos + w.len()) > p.text.len()) or (not p.text.slice(p.pos, p.pos + w.len()).eq(w)) {
+    if ((p.pos + w.len()) > p.text.len()) or (p.text.slice(p.pos, p.pos + w.len()) != w) {
         return err(fail(p, "unexpected token"))
     }
     set p.pos += w.len()
@@ -300,7 +300,7 @@ fn member(pool: *[Node], at: int, key: Str) -> int {
     if v as Json.Obj {
         let mut c = v.first
         while c >= 0 {
-            if pool[c].key.eq(key) then return c
+            if pool[c].key == key then return c
             set c = pool[c].next
         }
     }

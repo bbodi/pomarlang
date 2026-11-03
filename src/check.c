@@ -29,19 +29,19 @@ void sema_tables_grow(void) {
 }
 
 const char *bi_names[] = {
-	"", "push", "pop", "len", "cap", "clear", "at", "at_mut", "get", "swap_remove", "slice",
-	"last", "free", "drain", "resize", "insert_at", "remove_at",
+	"", "push", "pop", "len", "cap", "clear", "ptr_at", "ptr_at_mut", "get", "swap_remove", "slice",
+	"last", "consume", "drain", "resize", "insert_at", "remove_at",
 	"put", "has", "remove", "get_ptr",
-	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "write", "parse_int", "parse_float",
+	"equal", "starts_with", "ends_with", "index_of", "push_str", "as_str", "write", "parse_int", "parse_float",
 	"trim", "#str_as_bytes",
 	"print", "println", "eprintln", "fmt", "panic", "assert", "clone", "forget",
-	"some", "none", "ok", "err", "#replace", "take", "move_out",   /* #replace: mem::replace, like move_out */
+	"some", "none", "ok", "err", "#replace", "take_value", "move_out",   /* #replace: mem::replace, like move_out */
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
 	"asin", "acos", "atan", "log2", "hypot", "fmod", "sort", "sort_by",
 	"wrapping_add", "wrapping_sub", "wrapping_mul", "popcount", "ctz", "clz",
 	"each", "each_indexed", "range", "split_byte",
-	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#size",   /* not identifiers: only a #builtin fn declaration reaches them */
+	"#with_cap", "#with_len", "#ptr", "#from_ptr", "#as_bytes", "#as_bytes_mut", "#byte_size",   /* not identifiers: only a #builtin fn declaration reaches them */
 	"#pool_make", "#pool_insert", "#pool_remove", "#pool_has", "#pool_len", "#pool_cap", "#pool_clear", "#pool_slot",
 	"#pool_eq", "#pool_index", "#pool_index_mut", "#pool_each", "#pool_each_mut", "#pool_free",
 	"mem::at", "mem::alloc", "mem::alloc_zeroed", "mem::write", "mem::copy", "mem::is_null",
@@ -272,6 +272,7 @@ static int prelude_fn(StrId name);
 static COLD int prelude_or_own(StrId name, int own, u32 tok);
 static int is_prelude_mod(u32 m) { return m == prelude_mod || m == prelude_array_mod || m == prelude_map_mod || m == prelude_string_mod || m == prelude_core_mod; }
 static int prelude_by_arg(StrId name, int d);
+static TypeId peek_first_arg(void);
 static COLD int prelude_or_use(StrId name, int d);
 
 /* Cold path, imported names first, then at most three std alternatives in stable
@@ -916,7 +917,7 @@ static int builtin_for(int sk, StrId name) {
 	if (!strcmp(nm, "from_ptr")) return BI_FROM_PTR;
 	if (!strcmp(nm, "as_bytes")) return (sk == SK_STR || sk == SK_STRING) ? BI_STR_AS_BYTES : BI_AS_BYTES;   /* Str.as_bytes is a view, Array.as_bytes a *u8 for C */
 	if (!strcmp(nm, "as_bytes_mut")) return BI_AS_BYTES_MUT;
-	if (!strcmp(nm, "size")) return BI_SIZE;
+	if (!strcmp(nm, "byte_size")) return BI_BYTE_SIZE;
 	for (int b = 1; b < BI_WITH_CAP; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT) return b;
 	return 0;
 }
@@ -1429,7 +1430,7 @@ static void list_consumers(TypeId t, u32 tok) {
 	for (u32 i = 0; i < 5; i++) if (pre[i] < mods.n && !sees[pre[i]]) sees[pre[i]] = 1;
 	int shown = add_consumers(t, sees, 0, buf, &l, sizeof buf, &more);
 	int k = types.v[t].kind;
-	if (k == TY_ARRAY && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in free(own ...)", shown++ ? ", " : "");
+	if (k == TY_ARRAY && shown < 6) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sfor x in consume(own ...)", shown++ ? ", " : "");
 	if (k == TY_RESULT || k == TY_OPT) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sif let x = own ... or orelse", shown++ ? ", " : "");
 	if (k == TY_THREAD) l += (size_t)snprintf(buf + l, sizeof buf - l, "%sthread::join(own ...)", shown++ ? ", " : "");
 	int hidden = 0;
@@ -2252,7 +2253,9 @@ static int fresh_value(u32 n) {
 			if (rec != NONE) for (u32 i = 0; i < extra.v[rec]; i++) if (fresh_value(extra.v[rec + 1 + i])) return 1;
 			return 0;
 		}
-		/* a function that returns memory may have allocated it; a raw *T points at memory that was there */
+		/* a function that returns memory may have allocated it; a raw *T, optionally wrapped
+		   in Maybe, points at memory that was there */
+		while (types.v[t].kind == TY_OPT) t = types.v[t].a;
 		return !fresh_in && types.v[t].kind != TY_PTR;
 	}
 	}
@@ -2418,6 +2421,11 @@ static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 	const char *d = arg_text(dest), *v = arg_text(NK(val) == N_IN ? NB(val) : val);
 	/* memory already made, read from a local: in(...) alone allocates nothing, the value must be copied there */
 	fresh_in = 1; int made = fresh_value(val); fresh_in = 0;
+	if (made && (type_is_own(t) || ((types.v[t].flags & TF_HAS_MUT) && types.v[t].kind != TY_SLICE))) {
+		if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: allocate it with in(%s) where it is created; %s cannot be cloned", d, d, type_str(t));
+		else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: allocate it with in(%s) where it is created; %s cannot be cloned", d, d, type_str(t));
+		return;
+	}
 	const char *cl = made ? "clone(" : "", *cr = made ? ")" : "";
 	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s%s%s", d, d, cl, v, cr);
 	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s%s%s", d, d, cl, v, cr);
@@ -2996,7 +3004,7 @@ static TypeId check_index(u32 n) {
 		break;
 	case TY_STR: case TY_STRING:
 		/* a Str is UTF-8, so a byte is asked for by name */
-		error_at(NT(n), "a Str is not indexed: s.byte(i) for a byte, for c in s.chars() for the code points");
+		error_at(NT(n), "a Str is not indexed: s.byte_at(i) for a byte, for c in s.chars() for the code points");
 		et = T_U8_ID; break;
 	case TY_BAD: return set_type(n, T_BAD_ID);
 	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
@@ -3177,7 +3185,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 	}
 	if (types.v[t].kind == TY_PTR) {
 		if (m) {
-			if (types.v[t].b && chain_marked(a)) coerce(a, t, pt, NT(a));   /* bump(mut a.at_mut(0)): the mut covers the pointer the chain gives */
+			if (types.v[t].b && chain_marked(a)) coerce(a, t, pt, NT(a));   /* bump(mut a.ptr_at_mut(0)): the mut covers the pointer the chain gives */
 			else if (types.v[t].b) error_at(NT(a), "%s takes *mut %s, %s", fname, ptee(P), mark_hint(a, fname, "mut", a == dot_recv));
 			else if (node_cfl[a] & C_RO) {
 				u32 r = place_root(a);
@@ -3333,8 +3341,8 @@ static TypeId check_constructor(u32 n, u32 tyref, TypeId exp);
 
 static int fn_takes_type(u32 d, TypeId t);
 
-/* a function of this module wins a dot-call only if it takes the receiver's type: regex::find(*Regex)
-   does not hide str::find(Str). The receiver type's own module is next; a local function taking
+/* a function of this module wins a dot-call only if it takes the receiver's type: index_of(*Regex)
+   does not hide str::index_of(Str). The receiver type's own module is next; a local function taking
    something else is still the last resort, so its argument error names it. */
 /* An op_ function the keyed lookup missed, for a call written as op_x(a) or a.op_x(): the one taking a slice
    when a converts to one, else the module's only function of that name, whose arguments are then checked as
@@ -3376,7 +3384,7 @@ static u32 lookup_fn_for_dot(StrId name, TypeId recv_t) {
 		int d = module_lookup(prelude_array_mod, name);
 		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
-	if (local < 0 && !op && types.v[t].kind == TY_STRING && types.v[T_STR_ID].decl != NONE) {   /* a String passes as a Str: t.trim(), t.byte(i) */
+	if (local < 0 && !op && types.v[t].kind == TY_STRING && types.v[T_STR_ID].decl != NONE) {   /* a String passes as a Str: t.trim(), t.byte_at(i) */
 		int d = module_lookup(decls.v[types.v[T_STR_ID].decl].mod, name);
 		if (d >= 0 && decls.v[d].kind == D_FN && (decls.v[d].flags & DF_PUB)) return (u32)d;
 	}
@@ -3726,7 +3734,7 @@ static TypeId finish_user_call(u32 n, u32 d, TypeId exp) {
 }
 
 /* the builtins whose declaration carries a real signature, and whose calls are checked against it */
-static int bi_has_sig(int b) { return b == BI_PTR || b == BI_WEB_RUN || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE) || (b >= BI_THREAD_JOIN && b <= BI_CHAN_EACH); }
+static int bi_has_sig(int b) { return b == BI_PTR || b == BI_WEB_RUN || b == BI_FROM_PTR || b == BI_AS_BYTES || b == BI_AS_BYTES_MUT || b == BI_BYTE_SIZE || (b >= BI_POOL_MAKE && b <= BI_POOL_FREE) || (b >= BI_THREAD_JOIN && b <= BI_CHAN_EACH); }
 
 static void check_stack_escape(u32 val, TypeId t, u32 place, u32 tok);
 static void check_launder(u32 n, TypeId t, u32 tok);
@@ -4108,7 +4116,7 @@ static COLD void dot_call_missing(u32 n, StrId name, TypeId rt) {
 	if (types.v[t].kind == TY_BAD) return;   /* the receiver failed already */
 	int k = types.v[t].kind;
 	if (k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
-		static const char *alt[][2] = {{"find", "index_where"}, {"any", "contains_where"}, {"count", "count_where"}, {"sort_by_key", "sort_by"}, {"extend_from_slice", "extend"}, {"append", "extend"}, {"position", "index_where"}, {"index_of", "index"}};
+		static const char *alt[][2] = {{"find", "index_of_where"}, {"any", "contains_where"}, {"count_matches", "count_where"}, {"sort_by_key", "sort_by"}, {"extend_from_slice", "extend"}, {"append", "extend"}, {"position", "index_of_where"}, {"index", "index_of"}};
 		static const char *loop[] = {"map", "filter", "reduce", "fold", "first", "reversed", "all", "for_each", "each"};
 		for (u32 i = 0; i < 8; i++) if (!strcmp(nm, alt[i][0])) { error_at(NT(n), "no %s on %s: write xs.%s(...)", nm, type_str(t), alt[i][1]); return; }
 		for (u32 i = 0; i < 9; i++) if (!strcmp(nm, loop[i])) { error_at(NT(n), "there is no %s on %s: write a for loop", nm, type_str(t)); return; }
@@ -4433,7 +4441,7 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			if (d >= 0 && call_nargs && decls.v[d].kind == D_FN && !(decls.v[d].flags & DF_BUILTIN) && !is_op_name(name) && !is_prelude_mod(cur_mod)) d = prelude_or_own(name, d, NT(callee));
 			if (d == -2) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 		}
-		if (d < 0 && (d = module_lookup(prelude_string_mod, name)) >= 0 && (decls.v[d].flags & DF_BUILTIN)) d = -1;   /* the prelude's free functions: fixed, hex */
+		if (d < 0 && (d = module_lookup(prelude_string_mod, name)) >= 0 && (decls.v[d].flags & DF_BUILTIN)) d = -1;   /* the prelude's free functions: with_decimals, as_hex */
 		if (d < 0 && is_op_name(name) && call_nargs > 0) {
 			/* peeking checks the argument, and a call inside it gathers its own into argbuf: keep ours */
 			u32 cn0 = call_nargs, *keep = xrealloc(NULL, (cn0 + 1) * sizeof *keep);
@@ -4454,6 +4462,20 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 			error_at(NT(callee), "%s is not a function", str_of(name));
 			check_args_loose(0, 0);
 			return set_type(n, T_BAD_ID);
+		}
+		/* equal and index_of name both a Str builtin and an Array helper. A bare call picks by its
+		   first argument, just as the dot form does, before the builtin fallback claims the name. */
+		if (call_nargs && (name == bi_ids[BI_EQUAL] || name == bi_ids[BI_INDEX_OF])) {
+			TypeId t = peek_first_arg();
+			if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+			int k = types.v[t].kind;
+			if (k == TY_ARRAY || k == TY_SLICE || k == TY_FIXED) {
+				d = module_lookup(prelude_array_mod, name);
+				if (d >= 0) {
+					if (parsed_use) d = prelude_or_use(name, d);
+					node_ref[callee] = (u32)d; in_unsafe = mark; return finish_user_call(n, (u32)d, exp);
+				}
+			}
 		}
 		for (int b = 1; b < BI_COUNT; b++) if (bi_ids[b] == name && b != BI_MOVE_OUT && b != BI_SLICE) { node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)b; in_unsafe = mark; return check_builtin(n, b, exp); }
 		if ((d = prelude_fn(name)) >= 0) {
@@ -5008,9 +5030,9 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		else if (k != TY_ARRAY && k != TY_STRING && k != TY_MAP && k != TY_BAD) error_at(NT(n), "clear of %s", type_str(c));
 		break;
 	}
-	case BI_AT: case BI_AT_MUT: case BI_GET: {
+	case BI_PTR_AT: case BI_PTR_AT_MUT: case BI_GET: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
-		TypeId c = check_container_arg(A[0], bi == BI_AT_MUT, nm);
+		TypeId c = check_container_arg(A[0], bi == BI_PTR_AT_MUT, nm);
 		int k = types.v[c].kind;
 		if (k == TY_MAP && bi == BI_GET) {
 			check_value(A[1], types.v[c].a, MV_BORROW);
@@ -5021,8 +5043,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (k != TY_ARRAY && k != TY_SLICE) { if (k != TY_BAD) error_at(NT(n), "%s needs an Array or a Slice, not %s", nm, type_str(c)); check_value(A[1], T_INT_ID, MV_BORROW); r = T_BAD_ID; break; }
 		check_value(A[1], T_INT_ID, MV_BORROW);
 		TypeId et = types.v[c].a;
-		if (bi == BI_GET && type_is_own(et)) error_at(NT(n), "no get for %s: elements are own, use at or pop", type_str(c));
-		r = bi == BI_GET ? et : type_ptr(et, bi == BI_AT_MUT);
+		if (bi == BI_GET && type_is_own(et)) error_at(NT(n), "no get for %s: elements are own, use ptr_at or pop", type_str(c));
+		r = bi == BI_GET ? et : type_ptr(et, bi == BI_PTR_AT_MUT);
 		break;
 	}
 	case BI_SWAP_REMOVE: case BI_REMOVE_AT: {
@@ -5072,11 +5094,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId c = check_container_arg(A[0], 0, nm);
 		if (types.v[c].kind != TY_ARRAY && types.v[c].kind != TY_SLICE) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "last needs an Array or a Slice"); r = T_BAD_ID; break; }
-		if (type_is_own(types.v[c].a)) error_at(NT(n), "no last for own elements, use at");
+		if (type_is_own(types.v[c].a)) error_at(NT(n), "no last for own elements, use ptr_at");
 		r = type_opt(types.v[c].a);
 		break;
 	}
-	case BI_FREE: case BI_DRAIN: {
+	case BI_CONSUME: case BI_DRAIN: {
 		error_at(NT(n), "%s hands out each element: write for x in %s(...) { ... }", nm, nm);
 		for (u32 i = 0; i < cn; i++) check_expr(A[i], NONE);
 		r = T_BAD_ID; break;
@@ -5103,7 +5125,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		r = bi == BI_HAS ? T_BOOL_ID : bi == BI_REMOVE ? type_opt(types.v[c].b) : type_opt(type_ptr(types.v[c].b, 1));
 		break;
 	}
-	case BI_EQ: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_FIND: {
+	case BI_EQUAL: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_INDEX_OF: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
 		for (int i = 0; i < 2; i++) {
 			TypeId t = check_value(A[i], NONE, MV_BORROW);
@@ -5111,7 +5133,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			else if (types.v[t].kind == TY_PTR && (types.v[types.v[t].a].kind == TY_STR)) { /* *Str is fine */ }
 			else if (types.v[t].kind != TY_STR && types.v[t].kind != TY_BAD) error_at(NT(A[i]), "%s needs Str arguments, not %s", nm, type_str(t));
 		}
-		r = bi == BI_FIND ? type_opt(T_INT_ID) : T_BOOL_ID;
+		r = bi == BI_INDEX_OF ? type_opt(T_INT_ID) : T_BOOL_ID;
 		break;
 	}
 	case BI_PUSH_STR: {
@@ -5205,12 +5227,12 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		else if (NK(A[0]) == N_ADDR) taint_local(NA(A[0]), A[1], t);
 		r = t; break;
 	}
-	case BI_TAKE: {
+	case BI_TAKE_VALUE: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
-		if (!(NK(A[0]) == N_ADDR && (NF(A[0]) & F_MUT))) error_at(NT(A[0]), "take takes the place as &mut place");
+		if (!(NK(A[0]) == N_ADDR && (NF(A[0]) & F_MUT))) error_at(NT(A[0]), "take_value takes the place as &mut place");
 		TypeId pt = check_expr(A[0], NONE);
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
-		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take needs an optional place, not %s", type_str(t));
+		if (types.v[t].kind != TY_OPT && types.v[t].kind != TY_BAD) error_at(NT(n), "take_value needs an optional place, not %s", type_str(t));
 		r = t; break;
 	}
 	case BI_WITH_CAP: case BI_WITH_LEN: {
@@ -6522,7 +6544,7 @@ static void check_block_body(u32 *ptoks_in, u32 np, u32 body, TypeId bt, int kin
 enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK_DRAIN, FK_INLINE, FK_SPLIT };
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: read-only slots, writable slots, a consumed pool */
 enum { FK_CHAN = 105 };   /* for over a Channel: every message until it is closed and empty */
-enum { FK_MAP_FREE = 106 };   /* for k, v in free(own m): the map consumed, each own value handed over */
+enum { FK_MAP_FREE = 106 };   /* for k, v in consume(own m): the map consumed, each own value handed over */
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 
 /* is the for's iterator a builtin iteration or a call of an inline function? */
@@ -6582,7 +6604,7 @@ static StrId fn_first_kind(u32 d) {
 	if (first == S_Str || first == S_String) return FIRST_TEXT;
 	return first;
 }
-/* the prelude's min[T], clamp[T], hex[T] and the like need numbers; clone, some, ok and forget take anything */
+/* the prelude's min[T], clamp[T], as_hex[T] and the like need numbers; clone, some, ok and forget take anything */
 static StrId prelude_first_kind(u32 p) {
 	StrId k = fn_first_kind(p);
 	int bi = (decls.v[p].flags & DF_BUILTIN) ? decls.v[p].aux2 : BI_NONE;
@@ -6686,7 +6708,7 @@ static int iter_is_special(u32 call, StrId *name, int *is_dot) {
 	if (decls.v[d].flags & DF_BUILTIN) {
 		/* a for-loop source the compiler runs: free, split, each. Any other builtin's result is a value to loop over, as a.slice(i, j) or s.as_bytes() */
 		u32 b = decls.v[d].aux2;
-		return b == BI_EACH || b == BI_EACH_INDEXED || b == BI_SPLIT || b == BI_FREE || b == BI_DRAIN || b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE || b == BI_CHAN_EACH;
+		return b == BI_EACH || b == BI_EACH_INDEXED || b == BI_SPLIT || b == BI_CONSUME || b == BI_DRAIN || b == BI_POOL_EACH || b == BI_POOL_EACH_MUT || b == BI_POOL_FREE || b == BI_CHAN_EACH;
 	}
 	return decls.v[d].kind == D_FN && (decls.v[d].flags & DF_INLINE);
 }
@@ -6751,7 +6773,7 @@ static void check_for(u32 n) {
 		if (nv != 1) error_at(NT(n), "a range gives one variable");
 	} else if ((NK(iter) == N_CALL || NK(iter) == N_DOTCALL) && iter_is_special(iter, &bname, &is_dot)) {
 		const char *nm = str_of(bname);
-		int is_free = !strcmp(nm, "free"), is_drain = !strcmp(nm, "drain"), is_split = !strcmp(nm, "split_byte");
+		int is_free = !strcmp(nm, "consume"), is_drain = !strcmp(nm, "drain"), is_split = !strcmp(nm, "split_byte");
 		int is_each = !strcmp(nm, "each"), is_eachi = !strcmp(nm, "each_indexed");
 		int builtin_name = is_free || is_drain || is_split || is_each || is_eachi;
 		int user = 0;
@@ -6759,7 +6781,7 @@ static void check_for(u32 n) {
 		u32 bdecl = NONE;
 		/* a bare name a use brings in: the declaration of the used module */
 		int used = -1;
-		if (builtin_name && parsed_use && !is_dot && NK(NA(iter)) == N_IDENT && lookup_local(bname) < 0 && module_lookup(cur_mod, bname) < 0) used = use_lookup(cur_mod, bname, NONE);
+		if (parsed_use && !is_dot && NK(NA(iter)) == N_IDENT && lookup_local(bname) < 0 && module_lookup(cur_mod, bname) < 0) used = use_lookup(cur_mod, bname, NONE);
 		if (is_dot) { TypeId rt = recv_type_peek(NA(iter)); u32 fd = lookup_for_call(iter, bname, rt); if (fd != NONE && (decls.v[fd].flags & DF_BUILTIN)) bdecl = fd; }
 		else if (used >= 0) { if (decls.v[used].kind == D_FN && (decls.v[used].flags & DF_BUILTIN)) bdecl = (u32)used; }
 		else if (NK(NA(iter)) == N_QUAL) {
@@ -6790,11 +6812,11 @@ static void check_for(u32 n) {
 				if (nv != 1) error_at(NT(n), "free gives one variable");
 			} else if (is_free || is_drain) {
 				kind = is_free ? FK_FREE : FK_DRAIN;
-				node_ref[iter] = is_free ? BI_FREE : BI_DRAIN;
+				node_ref[iter] = is_free ? BI_CONSUME : BI_DRAIN;
 				if (na != 1) error_at(NT(iter), "%s takes the array", nm);
 				TypeId c;
 				if (is_free) {
-					if (NK(args[0]) != N_MARK || NX(args[0]) != MARK_OWN) error_at(NT(args[0]), "free consumes the array: free(own x)");
+					if (NK(args[0]) != N_MARK || NX(args[0]) != MARK_OWN) error_at(NT(args[0]), "consume consumes the array: consume(own x)");
 					c = check_value(args[0], NONE, MV_MOVE);
 					node_cfl[args[0]] |= C_ADDR;
 					if (!is_place(NK(args[0]) == N_MARK ? NA(args[0]) : args[0])) node_cfl[args[0]] |= C_TEMP;
@@ -6804,11 +6826,11 @@ static void check_for(u32 n) {
 					vtypes[0] = types.v[c].a; vflags[0] = DF_MUT;
 					if (nv != 1) error_at(NT(n), "%s gives one variable", nm);
 				} else if (is_free && types.v[c].kind == TY_MAP) {
-					/* for k, v in free(own m): the key, and the own value handed over */
+					/* for k, v in consume(own m): the key, and the own value handed over */
 					kind = FK_MAP_FREE;
-					if (!type_is_own(types.v[c].b)) error_at(NT(iter), "%s is plain, nothing to free: its memory belongs to the arena", type_str(c));
+					if (!type_is_own(types.v[c].b)) error_at(NT(iter), "%s is plain, nothing to consume: its memory belongs to the arena", type_str(c));
 					vtypes[0] = types.v[c].a; vtypes[1] = types.v[c].b; vflags[1] = DF_MUT;
-					if (nv != 2) error_at(NT(n), "free of a Map gives two variables: for k, v in free(own m)");
+					if (nv != 2) error_at(NT(n), "consume of a Map gives two variables: for k, v in consume(own m)");
 				} else if (types.v[c].kind != TY_BAD) error_at(NT(iter), "%s needs an Array%s, not %s", nm, is_free ? " or a Map" : "", type_str(c));
 				cont = args[0];
 			} else if (is_split) {
@@ -6931,7 +6953,7 @@ static void check_for(u32 n) {
 			mutp = kind == FK_POOL_PTR;
 		} else if (kind == FK_ARRAY || kind == FK_ARRAY_PTR || kind == FK_STR || kind == FK_FIXED || kind == FK_FIXED_PTR) {
 			TypeId et = kind == FK_STR ? T_U8_ID : ct->a;
-			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in &mut arr, or free");
+			if (kind == FK_ARRAY && type_is_own(et)) error_at(NT(iter), "elements are own, use for x in &arr, for mut x in &mut arr, or consume");
 			TypeId vt = (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) ? type_ptr(et, mutp) : et;
 			if (nv == 2) { vtypes[0] = T_INT_ID; vtypes[1] = vt; }
 			else { vtypes[0] = vt; if (nv != 1) error_at(NT(n), "for gives one or two variables here"); }

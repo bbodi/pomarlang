@@ -1061,7 +1061,7 @@ fn skip_literal(text: Str, off: int) -> int {
     if c == c'"' {
         if (text.slice(off, text.len())).starts_with("\"\"\"") {
             let rest = text.slice(off + 3, text.len())
-            let end = rest.find("\"\"\"") orelse { return text.len() }
+            let end = rest.index_of("\"\"\"") orelse { return text.len() }
             return off + 3 + end + 3
         }
         let mut i = off + 1
@@ -1181,7 +1181,7 @@ fn signature_help(w: *mut json::Writer, h: *Here) {
 
 // The parameters of a function's header as written, "fn name[T](a: int, b: Str) -> R": where each is.
 fn params_in(label: Str, name: Str, starts: *mut Array(int), ends: *mut Array(int)) {
-    let at = label.find(fmt(name)) orelse { return }
+    let at = label.index_of(fmt(name)) orelse { return }
     let mut i = at + name.len()
     if (i < label.len()) and (label.as_bytes()[i] == c'[') {
         let mut depth = 0
@@ -1513,9 +1513,9 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
             if (d.file != h.f) or (d.kind != pomarc::ERROR) or ((d.off + d.len) < a) or (d.off > b) then continue
             let mut m = pomarc::diag_msg(i)
             // the suggestion and the fix hint at the end are not part of the shape matched below
-            if let k = m.find(", did you mean ") { set m = m.slice(0, k) }
-            if let k = m.find(": declare it let mut") { set m = m.slice(0, k) }
-            if let k = m.find("; declare it let mut") { set m = m.slice(0, k) }
+            if let k = m.index_of(", did you mean ") { set m = m.slice(0, k) }
+            if let k = m.index_of(": declare it let mut") { set m = m.slice(0, k) }
+            if let k = m.index_of("; declare it let mut") { set m = m.slice(0, k) }
             if m == "mixed operators need parentheses" {
                 paren_fixes(mut w, h, i)
             } else if m.ends_with(" is not let mut") {
@@ -1541,7 +1541,7 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
                 in_fix(mut w, h, i, m)
             } else if m.starts_with("unknown name ") or m.starts_with("unknown function ") {
                 let mut name = m.trim_prefix("unknown name ").trim_prefix("unknown function ")
-                if let k = name.find(";") { set name = name.slice(0, k) }   // dir; write path::dir(...)
+                if let k = name.index_of(";") { set name = name.slice(0, k) }   // dir; write path::dir(...)
                 name_fixes(mut w, s, h, i, name)
             }
         }
@@ -1550,7 +1550,7 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
 
 // fresh memory stored through x: write in(x) before the value the message shows
 fn in_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
-    let k = m.find(": write in(") orelse { return }
+    let k = m.index_of(": write in(") orelse { return }
     let fix = m.slice(k + 8, m.len())
     // the ) that closes in(, then the value's source text
     let mut depth = 0
@@ -1612,7 +1612,7 @@ fn import_edit(text: Str, m: Str) -> Edit {
     let mut in_header = true
     let mut i = 0
     while i < text.len() {
-        let nl = (text.slice(i, text.len())).find("\n") orelse (text.len() - i)
+        let nl = (text.slice(i, text.len())).index_of("\n") orelse (text.len() - i)
         let l = text.slice(i, i + nl)
         if l.starts_with("import ") {
             if (at < 0) and before(line.as_str(), fmt(l, "\n").as_str()) then set at = i
@@ -1779,13 +1779,13 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
     let text = pomarc::file_text(h.f)
     // the message shows the fix on the argument as written: "write &mut inv", "write add(&mut inv)", and on a
     // dot-call's receiver "write mut inv.add(...)", which a value and a pointer take alike
-    if m.contains(", write &mut ") and (text.byte(d.off) == c'&') {
+    if m.contains(", write &mut ") and (text.byte_at(d.off) == c'&') {
         let edits = [Edit(off = d.off + 1, len = 0, text = "mut ")]
         put_action(mut w, h, "Write &mut", &edits, true, di)
-    } else if let k = m.find(", write mut ") {
+    } else if let k = m.index_of(", write mut ") {
         // the receiver as the message writes it, up to the call: it starts at or before the error's offset
         let rest = m.slice(k + 12, m.len())
-        let open = rest.find("(") orelse return
+        let open = rest.index_of("(") orelse return
         let dot = (rest.slice(0, open)).find_last(".") orelse return
         let recv = rest.slice(0, dot)
         let from = max(0, d.off - recv.len())
@@ -1796,10 +1796,10 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
                 return
             }
         }
-    } else if let k = m.find(", write (mut ") {
+    } else if let k = m.index_of(", write (mut ") {
         // a call in a chain: (mut x.f()).g(), the parentheses around the receiver and its call
         let rest = m.slice(k + 13, m.len())
-        let open = rest.find("(") orelse return
+        let open = rest.index_of("(") orelse return
         let dot = (rest.slice(0, open)).find_last(".") orelse return
         let recv = rest.slice(0, dot)
         let name = rest.slice(dot, open + 1)   // ".f("
@@ -1812,7 +1812,7 @@ fn mark_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
             let mut j = e + name.len()
             let mut depth = 1
             while (j < text.len()) and (depth > 0) {
-                let b = text.byte(j)
+                let b = text.byte_at(j)
                 if (b == c'(') or (b == c'[') then set depth += 1
                 if (b == c')') or (b == c']') then set depth -= 1
                 set j += 1
@@ -1836,12 +1836,12 @@ fn paren_recv_fix(w: *mut json::Writer, h: *Here, di: int) {
     let d = pomarc::diag(di)
     let text = pomarc::file_text(h.f)
     let mut lp = d.off - 1
-    while (lp >= 0) and (text.byte(lp) != c'(') { set lp -= 1 }
+    while (lp >= 0) and (text.byte_at(lp) != c'(') { set lp -= 1 }
     if lp < 0 then return
     let mut rp = d.off
     let mut depth = 0
     while rp < text.len() {
-        let b = text.byte(rp)
+        let b = text.byte_at(rp)
         if (b == c'(') or (b == c'[') then set depth += 1
         if (b == c')') or (b == c']') {
             if depth == 0 then break

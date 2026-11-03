@@ -152,7 +152,7 @@ nothing to do.
 ```
 fn drop_packet(own p: Packet) {
     if own p as Packet.{
-        Data { free(own p.bytes) }
+        Data { consume(own p.bytes) }
         else {}
     }
 }

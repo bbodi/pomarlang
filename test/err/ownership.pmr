@@ -43,12 +43,12 @@ fn overwrite() {
 }
 
 fn partial(own p: own Pool) {
-    for c in free(own p.conns) { close(own c) }
+    for c in consume(own p.conns) { close(own c) }
     let n = read(&p)   // error: use of consumed path p
 }
 
 fn strand(own fs: Array(own File)) {
-    for f in free(own fs) {
+    for f in consume(own fs) {
         close(own f)
         break   // error: break would leave the remaining own values unconsumed
     }
@@ -62,7 +62,7 @@ fn through_ptr(p: *mut own Pool) {
 
 fn plain_free() {
     let xs = Array(int).with_cap(3)
-    for x in free(own xs) {}   // error: Array(int) is plain, nothing to free
+    for x in consume(own xs) {}   // error: Array(int) is plain, nothing to consume
 }
 
 fn read_after_close() -> int {

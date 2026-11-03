@@ -14,7 +14,7 @@ fn plain(n: own int, s: own Str, b: own Box(int)) {}                // error: in
 // error: Box(int) is plain, write Box(int)
 fn holder(own a: own Array(own File), own b: own Box(own File)) {   // error: Array(own File) is own by what it holds: write Array(own File)
     // error: Box(own File) is own by what it holds: write Box(own File)
-    for x in free(own a) { close(own x) }
+    for x in consume(own a) { close(own x) }
     close(own b.x)
 }
 fn generic[T](own t: own T) -> int { return 0 }   // error: T is a type parameter and may be plain: write T
@@ -26,5 +26,5 @@ fn main() {
     generic(1)
     close(own b.x)
     let k: own int = 1                       // error: int is plain, write int
-    for key, v in free(own m) { close(own v) }
+    for key, v in consume(own m) { close(own v) }
 }

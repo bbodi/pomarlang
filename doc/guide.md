@@ -270,8 +270,8 @@ ends with `#unsafe forget(own x)` inside the function that releases it, right
 after the extern call that does the releasing.
 
 ```
-for f in free(own files) { close(own f) }   // consume an Array of own values
-for k, c in free(own conns) { close(own c) } // a Map of own values the same way
+for f in consume(own files) { close(own f) }   // consume an Array of own values
+for k, c in consume(own conns) { close(own c) } // a Map of own values the same way
 for f in drain(&mut files) { close(own f) } // empty it, keep the array
 let old = mem::replace(&mut p.name, own new)     // take an own field out through a pointer
 ```
@@ -312,7 +312,7 @@ through app, whose arena this function cannot see: write in(app) fmt(dt)`. A loc
 function was called in; a local of the function that opens a block counts as one block up. A container,
 or a pointer to one, goes by its buffer; only a literal or empty one goes by where the container itself is.
 A parameter, a value read through a pointer and a literal are not fresh; `clone(x)` is, it allocates in the current arena. `in(dest)` takes a pointer, a global, or an
-`Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and lasts for its expression; a block the call opens
+`Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and covers the full expression, including an `orelse` fallback; a block the call opens
 nests inside the current one. Globals and literals count as depth 0.
 
 `mem::used()`, `mem::peak()`, `mem::allocs()` and `mem::depth()` read the arena counters (bytes in the
@@ -339,12 +339,12 @@ declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
 `len(a)` and `a.len()` both work, on every type that declares `len`. The table below is only a summary.
 
-| Containers | `push pop len cap clear get at at_mut last swap_remove insert_at remove_at resize`, `mut a.grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
+| Containers | `push pop len cap clear get ptr_at ptr_at_mut last swap_remove insert_at remove_at resize`, `mut a.grow(cap)`, `a.slice(i, j)` (a `Slice(T)`; `Slice` has no `push pop cap clear insert_at remove_at swap_remove resize`), `sort(&mut a)` for numbers, Str and types with an `op_cmp`, `sort_by(&mut a, { x, y => x < y })` by a block (heapsort, not stable); `xs.contains(x) index_of sum min_of max_of reverse extend` and the `_where` forms, `stable_sort`, `m.keys() m.values()` (see doc/std.md) |
 |---|---|
-| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
-| Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
-| Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
-| Values | `some none ok err clone forget replace take` |
+| Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in consume(own m)` empties |
+| Strings | on `Str`, no import: `trim starts_with ends_with index_of contains count_matches split_once split lines split_whitespace join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte_at`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `equal as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
+| Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `with_decimals(x, 3)` sets float digits, `as_hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
+| Values | `some none ok err clone forget replace take_value` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked, unless `--unchecked` |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
@@ -462,7 +462,7 @@ Literals, indexing and every builtin work as ever, and read the buffer with the 
 let p = a.ptr()              // *T, read-only: any Array, [N]T or slice, also an empty one; s.ptr() on a Str or String
 f(&mut a[0])                 // *mut T for C to write into: a let mut Array, not empty
 len(a)  a.len()  cap(a)      // a.ptr, a.len, a.cap as fields are private
-a.size()                     // len times the element's size, in bytes
+a.byte_size()                     // len times the element's size, in bytes
 a.as_bytes()                 // *u8 for C that takes any data (GL buffers, textures)
 mut a.as_bytes_mut()      // *mut u8 for C to fill, as glReadPixels into an Array(f32)
 let v = #unsafe Array(int).from_ptr(&xs[0], 3)   // C memory as an Array: len = cap = 3, nothing copied
@@ -492,7 +492,7 @@ println(sum(s))               // fn sum(xs: *[int]) -> int
 let mut w = mut a.slice(1, 3)    // marked: a writable view
 set w[0] = 7                        // a is now [1, 7, 3, 4, 5]
 s.len  s.ptr  len(s)  s[i]  for x in s  for i, x in s  for p in &s  for mut p in &mut w
-clone(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.size()
+clone(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.byte_size()
 s.push(9)                           // error: Slice has no push
 ```
 
@@ -502,7 +502,7 @@ s.push(9)                           // error: Slice has no push
 - **`ptr` and `len` are public fields**: read and `set` them like a struct's. Writing `len` can break the bounds checks
   of that slice, which is the only thing it can break. No `#unsafe`.
 - **Conversions** at a `*[T]` parameter: an `Array(T)`, a `[N]T` or a slice; also a `Str` or a `String` when `T` is `u8`.
-  So `e.ptr()`, `e.size()`, `e.as_bytes()` and `e.contains(x)` work on a `[N]T` as on an `Array`.
+  So `e.ptr()`, `e.byte_size()`, `e.as_bytes()` and `e.contains(x)` work on a `[N]T` as on an `Array`.
   At `*mut [T]`: a writable source with the mark `&mut a` or `mut p`, a writable `String`, never a `Str`. The callee gets
   its own header, so writing `len` there leaves the source alone; element writes reach the shared buffer.
   By value, an `Array(T)` converts to `Slice(T)` where one is expected (`let s: Slice(int) = a`).
@@ -521,7 +521,7 @@ for mut p in &mut arr { }    // p: *mut T into arr; arr is let mut; `for mut p i
 for p in &arr { }            // p: *T, read-only pointers
 for k, v in map { }          // for k, mut v in &mut map gives v: *mut V
 for h, s in pool { }         // a user type: its each (each_mut for `mut`: for h, mut s in &mut pool), see Pools and index overloading
-for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name, s.byte(i) for one; for c in s.chars() gives code points; for w in split_byte(s, c',')
+for b in s.as_bytes() { }    // a Str is UTF-8, so bytes are asked for by name, s.byte_at(i) for one; for c in s.chars() gives code points; for w in split_byte(s, c',')
 // the only writable loop is `for mut p in &mut a`; `for mut p in a`, `for p in &mut a` and `for mut p in &a` are errors
 outer: for ... { break outer }
 loop { } while c { }
@@ -759,7 +759,7 @@ struct Vec2 { x: f32, y: f32 }
 
 Own structs, `#packed` ones and anything holding a `Str`, `Array` or enum are rejected, and
 the error names the field. Under `--target wasm` a struct by value needs `#c_source` C in the same
-module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills), or as `a.as_bytes(), a.size()` to a C `void *`. C memory comes back as
+module and no pointer fields. Pass a `Str` as `s.ptr(), s.len()` and an `Array` as `a.ptr(), len(a)` (`&mut a[0]` for a buffer C fills), or as `a.as_bytes(), a.byte_size()` to a C `void *`. C memory comes back as
 `#unsafe Str.from_ptr(p, n)`, `#unsafe Str.from_cstr(p, maxlen)` or `#unsafe Array(T).from_ptr(p, n)`.
 
 ## Panics and the call chain

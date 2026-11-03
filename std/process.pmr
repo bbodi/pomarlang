@@ -137,21 +137,21 @@ fn pipe_file(fd: int, which: Str, program: Str) -> ?own os::File {
 // Close it to end the child's input.
 // panics: stdin was not Stdio.Pipe, or was taken already
 pub fn take_stdin(c: *mut own Child) -> own os::File {
-    let own f = take(&mut c.stdin) orelse { panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)") }
+    let own f = take_value(&mut c.stdin) orelse { panic("take_stdin: no stdin pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
 // The pipe from the child's standard output.
 // panics: stdout was not Stdio.Pipe, or was taken already
 pub fn take_stdout(c: *mut own Child) -> own os::File {
-    let own f = take(&mut c.stdout) orelse { panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)") }
+    let own f = take_value(&mut c.stdout) orelse { panic("take_stdout: no stdout pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
 // The pipe from the child's standard error.
 // panics: stderr was not Stdio.Pipe, or was taken already
 pub fn take_stderr(c: *mut own Child) -> own os::File {
-    let own f = take(&mut c.stderr) orelse { panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)") }
+    let own f = take_value(&mut c.stderr) orelse { panic("take_stderr: no stderr pipe (not Stdio.Pipe, or taken)") }
     return f
 }
 
@@ -180,9 +180,9 @@ pub fn poll(c: *mut own Child) -> ?Status {
 // panics: the OS lost the child
 pub fn wait(own c: own Child) -> Status {
     // closed first: a child blocked writing to a pipe nobody reads ends with a broken pipe, not a hang
-    if let f = take(&mut c.stdin) { os::close(own f) }
-    if let f = take(&mut c.stdout) { os::close(own f) }
-    if let f = take(&mut c.stderr) { os::close(own f) }
+    if let f = take_value(&mut c.stdin) { os::close(own f) }
+    if let f = take_value(&mut c.stdout) { os::close(own f) }
+    if let f = take_value(&mut c.stderr) { os::close(own f) }
     let mut st = c.status
     if not c.done {
         let s = reap(c.pid, c.handle, true) orelse { panic("process::wait: the OS lost the child") }

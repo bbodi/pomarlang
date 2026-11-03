@@ -79,15 +79,15 @@ pub enum Writer {
 // cost: O(len of s); a full Buffer allocates the new String in the current arena
 pub fn put_str(w: *mut Writer, s: Str) { #unsafe rt_w_bytes(mut #cast(*mut u8, w), s.ptr(), s.len()) }
 
-// A float that prints with digits after the point: println("took ", fixed(ms, 2), "ms"). At most 300 digits.
+// A float that prints with digits after the point: println("took ", with_decimals(ms, 2), "ms"). At most 300 digits.
 pub struct Fixed { v: f64, digits: int }
-pub fn fixed(v: f64, digits: int) -> Fixed { return Fixed(v = v, digits = digits) }
+pub fn with_decimals(v: f64, digits: int) -> Fixed { return Fixed(v = v, digits = digits) }
 pub fn op_fmt(x: Fixed, w: *mut Writer) {
     #unsafe rt_w_f64(mut #cast(*mut u8, w), x.v, if x.digits < 0 then 0 else x.digits)
 }
 
-// An integer of any type that prints in hex with a 0x: println("id ", hex(id)).
+// An integer of any type that prints in hex with a 0x: println("id ", as_hex(id)).
 // A pointer prints this way by itself.
 pub struct Hex { v: u64 }
-pub fn hex[T](v: T) -> Hex { return Hex(v = #cast(u64, v)) }
+pub fn as_hex[T](v: T) -> Hex { return Hex(v = #cast(u64, v)) }
 pub fn op_fmt(x: Hex, w: *mut Writer) { #unsafe rt_w_hex(mut #cast(*mut u8, w), x.v) }

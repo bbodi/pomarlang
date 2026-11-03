@@ -155,6 +155,7 @@ mul_expr    = unary { ( "*" | "/" | "%" ) unary }
 cmp_op      = "==" | "!=" | "<" | "<=" | ">" | ">="
 bitop       = "&" | "|" | "^" | "<<" | ">>"
 unary       = [ "-" | "not" | "~" | "*" | "&" [ "mut" ] | "mut" | "own" ] postfix
+            | "in" "(" expr ")" expr
 postfix     = primary { "." snake [ call_args ] | "." Camel | "[" expr "]" | call_args }
 call_args   = "(" [ arg { "," arg } [ "," ] ] ")"
 arg         = [ snake "=" ] [ "own" | "mut" | "&" "mut" ] expr
@@ -172,6 +173,9 @@ directive   = "#cast" "(" type "," expr ")" | "#bitcast" "(" type "," expr ")"
 binop       = "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | "<=" | ">" | ">="
             | "and" | "or" | "&" | "|" | "^" | "<<" | ">>" | ".." | "..=" | "orelse"
 ```
+
+`in(dest)` covers the whole following expression, including both sides of
+`orelse`. Parenthesise `(in(dest) a)` to end the redirect before a following operator.
 
 - `expr orelse expr` and `expr orelse snake block` are the two `orelse`
   forms. `orelse` is a binary operator for the chain rule, so

@@ -2072,7 +2072,7 @@ fn run(win: *mut own sdl::Window, w: *mut World, frames: int) {
         let saved = png::save("mini_minecraft.png", WIDTH_PX, HEIGHT_PX, &shot)
         println("drew ", drawn, " frames; saved mini_minecraft.png: ", saved)
         eprintln(
-            fixed((total * 1000.0) / #cast(f64, drawn), 3),
+            with_decimals((total * 1000.0) / #cast(f64, drawn), 3),
             " ms per frame (",
             drawn,
             " frames of ",
@@ -2098,20 +2098,20 @@ fn main() {
     let argv = os::args()
     let mut a = 0
     while a < argv.len() {
-        if argv[a].eq("--test") {
+        if argv[a] == "--test" {
             set test = true
             set a += 1
             continue
         }
-        if ((a + 1) >= argv.len()) or ((not argv[a].eq("--seed")) and (not argv[a].eq("--frames"))) {
+        if ((a + 1) >= argv.len()) or ((argv[a] != "--seed") and (argv[a] != "--frames")) {
             usage()
         }
         let n = argv[a + 1].parse_int() orelse -1
-        if (n < 0) or (n > 2147483647) or (argv[a].eq("--frames") and (n == 0)) {
+        if (n < 0) or (n > 2147483647) or ((argv[a] == "--frames") and (n == 0)) {
             eprintln("seed must be 0..2147483647; frames must be 1..2147483647")
             os::exit(1)
         }
-        if argv[a].eq("--seed") then set seed = n else set frames = n
+        if argv[a] == "--seed" then set seed = n else set frames = n
         set a += 2
     }
     if test {

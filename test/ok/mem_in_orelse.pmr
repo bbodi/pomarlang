@@ -1,0 +1,43 @@
+// The unparenthesised expression redirects the fallback too, so cached text survives a frame.
+struct State { title: ?Str, builds: int }
+
+fn missing() -> ?Str { return none }
+
+fn build_text(builds: *mut int) -> Str {
+    set *builds += 1
+    return fmt("title ", *builds)
+}
+
+fn refresh(st: *mut State) {
+    let title = in(st) st.title orelse build_text(&mut st.builds)
+    set st.title = some(title)
+}
+
+fn main() {
+    let mut st = State(title = none, builds = 0)
+    arena {
+        let used = mem::used()
+        refresh(&mut st)
+        assert(mem::used() == used)
+        let title = st.title orelse { panic("missing title") }
+        assert(mem::depth_of(title.ptr()) == 0)
+        let allocations = mem::allocs()
+        refresh(&mut st)
+        assert(mem::allocs() == allocations)
+        assert(st.builds == 1)
+
+        let block = in(&mut st) missing() orelse { fmt("block fallback") }
+        assert(mem::depth_of(block.ptr()) == 0)
+        let explicit = in(&mut st) (missing() orelse fmt("parenthesised"))
+        assert(mem::depth_of(explicit.ptr()) == 0)
+        let local = (in(&mut st) missing()) orelse fmt("local fallback")
+        assert(mem::depth_of(local.ptr()) == 1)
+        let answer = in(&mut st) 1 + 2 * 3
+        assert(answer == 7)
+        let after = fmt("after redirect")
+        assert(mem::depth_of(after.ptr()) == 1)
+    }
+    let title = st.title orelse { panic("missing cached title") }
+    assert(title == "title 1")
+    println("fallback survives the frame; cache hit allocates nothing")
+}

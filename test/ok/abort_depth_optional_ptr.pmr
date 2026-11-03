@@ -1,0 +1,13 @@
+// The raw-pointer exemption does not disable the runtime lifetime check.
+struct Holder { pointer: ?*mut int }
+
+fn allocate() -> ?*mut int { return some(#unsafe mem::alloc[int](1)) }
+
+fn save(h: *mut Holder) { set h.pointer = allocate() }
+
+fn main() {
+    println("start")
+    let mut holders = Array(Holder).with_len(1)
+    arena { save(&mut holders[0]) }
+    println("unreachable")
+}

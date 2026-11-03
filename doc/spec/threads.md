@@ -27,7 +27,7 @@ fn main() {
     let own ts = Array(own thread::Thread(int)).with_cap(8)
     for i in 0..8 { push(&mut ts, own thread::spawn(worker, Work(jobs = jobs, rows = rows))) }
     for k in 0..36 { let r = rows.recv() orelse panic("short") ... }
-    for t in free(own ts) { thread::join(own t) }
+    for t in consume(own ts) { thread::join(own t) }
 }
 ```
 

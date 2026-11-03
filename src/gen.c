@@ -1898,7 +1898,7 @@ enum { FK_RANGE, FK_ARRAY, FK_ARRAY_PTR, FK_MAP, FK_MAP_PTR, FK_STR, FK_FREE, FK
 enum { FK_FIXED = 100, FK_FIXED_PTR };   /* for over a [N]T */
 enum { FK_POOL = 102, FK_POOL_PTR, FK_POOL_FREE };   /* for over a Pool: pointers to the live slots; the last consumes it */
 enum { FK_CHAN = 105 };   /* for over a Channel: received into the variable until closed and empty */
-enum { FK_MAP_FREE = 106 };   /* for k, v in free(own m): the map consumed, each own value handed over */
+enum { FK_MAP_FREE = 106 };   /* for k, v in consume(own m): the map consumed, each own value handed over */
 
 /* address of a container header (Array, String, Str) or of a Map handle */
 static tyg_val container_ptr(u32 a);
@@ -2620,7 +2620,7 @@ static GV gen_builtin(u32 n, int bi) {
 		else tyg_store(P, TYG_I64, tyg_at_val(h, 8), ic(0), 0);
 		return gv_val(0);
 	}
-	case BI_AT: case BI_AT_MUT: case BI_GET: {
+	case BI_PTR_AT: case BI_PTR_AT_MUT: case BI_GET: {
 		tyg_val h = container_ptr(A[0]);
 		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;
 		tyg_local hl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(hl, 0), h, 0);
@@ -2802,14 +2802,14 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_block_set(P, done);
 		return gv_mem(r);
 	}
-	case BI_EQ: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_FIND: {
+	case BI_EQUAL: case BI_STARTS_WITH: case BI_ENDS_WITH: case BI_INDEX_OF: {
 		tyg_addr a = str_arg(A[0]);
 		tyg_local al = tyg_local_new(P, 16, 8); tyg_copy(P, tyg_at_local(al, 0), a, 16);
 		tyg_addr b = str_arg(A[1]);
 		tyg_val ap = tyg_load(P, TYG_I64, tyg_at_local(al, 0), 0), an = tyg_load(P, TYG_I64, tyg_at_local(al, 8), 0);
 		tyg_val bp = tyg_load(P, TYG_I64, b, 0), bn = tyg_load(P, TYG_I64, addr_off(b, 8), 0);
-		if (bi == BI_EQ) return gv_val(tyg_convert(P, TYG_TRUNC, TYG_I8, rtcall("rt_str_eq", 'l', "plpl", ap, an, bp, bn)));
-		if (bi == BI_FIND) {
+		if (bi == BI_EQUAL) return gv_val(tyg_convert(P, TYG_TRUNC, TYG_I8, rtcall("rt_str_eq", 'l', "plpl", ap, an, bp, bn)));
+		if (bi == BI_INDEX_OF) {
 			tyg_val pos = rtcall("rt_str_find", 'l', "plpl", ap, an, bp, bn);
 			tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), pos, 0);
 			tyg_addr r = temp(rt); tyg_zero(P, r, tsize(rt));
@@ -2934,12 +2934,12 @@ static GV gen_builtin(u32 n, int bi) {
 		}
 		return gv_mem(r);
 	}
-	case BI_REPLACE: case BI_TAKE: {
+	case BI_REPLACE: case BI_TAKE_VALUE: {
 		tyg_val p = gen_value(A[0]).v;
 		tyg_local pl = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(pl, 0), p, 0);
 		tyg_addr r = temp(rt);
 		tyg_copy(P, r, tyg_at_val(p, 0), tsize(rt));
-		if (bi == BI_TAKE) tyg_zero(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), tsize(rt));
+		if (bi == BI_TAKE_VALUE) tyg_zero(P, tyg_at_val(tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), 0), tsize(rt));
 		else {
 			GV v = gen_value(A[1]);
 			depth_check(v, rt, DEST_ADDR, tyg_load(P, TYG_I64, tyg_at_local(pl, 0), 0), tok);
@@ -3038,7 +3038,7 @@ static GV gen_builtin(u32 n, int bi) {
 		tyg_val base = hdr_field(tyg_load(P, TYG_I64, tyg_at_local(hl, 0), 0), 0);
 		return gv_val(tyg_bin(P, TYG_ADD, base, tyg_bin(P, TYG_MUL, idx, ic(tsize(et)))));
 	}
-	case BI_SIZE: {
+	case BI_BYTE_SIZE: {
 		/* len times the element's size */
 		tyg_val h = container_ptr(A[0]);
 		TypeId ct = vtype(A[0]); if (types.v[ct].kind == TY_PTR) ct = types.v[ct].a;

@@ -1235,7 +1235,7 @@ fn run(re: *Regex, s: Str, pc0: int, sp0: int, w: *mut Work) -> int {
             resize(&mut w.stack, base)
             return TOO_LONG
         }
-        let inst = re.prog.at(pc)
+        let inst = re.prog.ptr_at(pc)
         let mut fail = false
         if inst.op as Op.{
             Match {
@@ -1395,7 +1395,7 @@ fn search(re: *Regex, s: Str, from: int, caps: *mut [int]) -> ?Match {
         loop {
             if re.anchored and (at > 0) then break
             if re.prefix.len() > 0 {
-                let k = s.slice(at, n).find(re.prefix) orelse break
+                let k = s.slice(at, n).index_of(re.prefix) orelse break
                 set at += k
             }
             let end = run(re, s, 0, at, &mut w)

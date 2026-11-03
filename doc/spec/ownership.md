@@ -147,7 +147,7 @@ Each path is in state **live** or **consumed**.
    body: the callee must consume it. A `*T` or `*mut T` parameter
    is not a path: nothing behind it can be consumed. To take an own value out
    through `*mut`, use `mem::replace(&mut r.field, own new) -> old` or
-   `take(&mut r.maybe) -> ?T`.
+   `take_value(&mut r.maybe) -> ?T`.
 8. **A leaf own value ends with `forget`.** A type like `own struct File {
    fd: int }` has no own parts to consume, so the function that releases the
    resource ends with `#unsafe forget(own f)` after the extern call that
@@ -174,20 +174,20 @@ with generics; for now the compiler implements each rule directly.
 fn push(arr: *mut Array(T), own x: T)                      // both kinds
 fn pop(arr: *mut Array(T)) -> ?T                           // both kinds, caller owns the result
 fn swap_remove(arr: *mut Array(T), i: int) -> T            // both kinds
-fn at(arr: *Array(T), i: int) -> *T                        // both kinds
-fn at_mut(arr: *mut Array(T), i: int) -> *mut T            // both kinds
+fn ptr_at(arr: *Array(T), i: int) -> *T                        // both kinds
+fn ptr_at_mut(arr: *mut Array(T), i: int) -> *mut T            // both kinds
 fn len(arr: *Array(T)) -> int                              // both kinds
 fn get(arr: *Array(T), i: int) -> T          where plain T // copy out
 fn clear(arr: *mut Array(T))                 where plain T
-fn free(own arr: Array(T), body: #block(own x: T))    where own T   // consume, see section 7
+fn consume(own arr: Array(T), body: #block(own x: T))    where own T   // consume, see section 7
 fn drain(arr: *mut Array(T), body: #block(own x: T))  where own T   // empty it, keep using it
 ```
 
 Two declarations with mutually exclusive `where` clauses are one function
 with two cases, not an overload. When no case matches, the error says which
-operation to use instead: `no get for Array(own File): elements are own, use at or
-pop`. `free` on a plain container is the error `Array(int) is plain, nothing
-to free`: its memory belongs to the arena.
+operation to use instead: `no get for Array(own File): elements are own, use ptr_at or
+pop`. `consume` on a plain container is the error `Array(int) is plain, nothing
+to consume`: its memory belongs to the arena.
 
 `Map(K, V)` follows the same pattern. Keys must be plain.
 
@@ -214,13 +214,13 @@ nothing.
 
 ## 7. Draining
 
-A container of own elements is consumed by `free`, which hands every
+A container of own elements is consumed by `consume`, which hands every
 element to a block as an own value. `drain` does the same but leaves the
 container usable and empty. Both are ordinary inline functions (blocks
 chapter); nothing here is special to the checker.
 
 ```
-for f in free(own files) {
+for f in consume(own files) {
     if f.dirty then flush_and_close(own f)
     else close(own f)
 }
@@ -241,7 +241,7 @@ Nesting works with no extra rule: an `Array(Array(own File))` is consumed by a
 
 ```
 fn shutdown(own p: Pool) {
-    for c in free(own p.conns) { close(own c) }
+    for c in consume(own p.conns) { close(own c) }
     close(own p.log)
 }                                   // p consumed: all its own paths are
 ```
@@ -249,7 +249,7 @@ fn shutdown(own p: Pool) {
 ```
 fn bad(own p: Pool, cond: bool) {
     if cond { close(own p.log) }    // error: p.log consumed here but not in the else branch
-    for c in free(own p.conns) { close(own c) }
+    for c in consume(own p.conns) { close(own c) }
 }
 ```
 
@@ -275,7 +275,7 @@ fn rotate(p: *mut own Pool, own fresh: own File) {
 | `p.log consumed in then-branch but not in else` | 4.5 |
 | `loop body consumes outer path p.log`          | 4.6  |
 | `cannot consume through *mut, use replace`     | 4.7  |
-| `no get for Array(own File), use at or pop`    | 5    |
+| `no get for Array(own File), use ptr_at or pop`    | 5    |
 | `break inside a draining loop`                 | 7    |
 
 ## 10. Implementation

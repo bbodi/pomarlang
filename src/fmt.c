@@ -806,7 +806,7 @@ static u32 f_unary(void) {
 		return endc(m);
 	case T_IN:   /* in(dest) e */
 		put(eat()); put(eatk(T_LPAREN)); put(f_expr()); put(eatk(T_RPAREN)); put(sp());
-		put(f_unary());
+		put(f_expr());
 		return endc(m);
 	}
 	return f_postfix();
