@@ -696,8 +696,7 @@ struct LineCache { f: int, lines: Lines, utf8: bool }
 fn put_span(w: *mut json::Writer, c: *mut LineCache, sp: pomarc::Span) {
     if sp.file != c.f {
         set c.f = sp.file
-        // the arena the cache was made in; its own stack slot would mean depth 0, kept forever
-        set c.lines = in(c.lines.starts) lines_of(pomarc::file_text(sp.file), c.utf8)
+        set c.lines = in(c) lines_of(pomarc::file_text(sp.file), c.utf8)
     }
     put_location(mut w, &c.lines, sp.file, sp.off, sp.len)
 }

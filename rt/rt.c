@@ -313,8 +313,9 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 #endif
 /* peak[d]: the highest bump[d] since depth d was entered; allocs: allocations on this thread, ever (mem::)
  * tgt1: in(...) sends allocations to depth tgt1 - 1 instead of the current one; 0 when none does.
- * saved1[d]: tgt1 as it was when depth d was entered, put back when it ends. */
-typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; int saved1[MAX_DEPTH]; i64 allocs; int depth, slot, tgt1; } Arenas;
+ * saved1[d]: tgt1 as it was when depth d was entered, put back when it ends.
+ * sp[d]: the caller's stack pointer when depth d was entered; stack_top: above every frame of the thread's code. */
+typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; int saved1[MAX_DEPTH]; uintptr_t sp[MAX_DEPTH], stack_top; i64 allocs; int depth, slot, tgt1; } Arenas;
 static Arenas arenas[MAX_SLOTS];
 static TLS Arenas *A = &arenas[0];
 static u8 *region_of(Arenas *a, int d) { return slot_region(a->slot, d); }
@@ -359,10 +360,35 @@ void *rt_alloc(i64 size, i64 align) {
 	Arenas *a = A;
 	return bump_alloc(a, alloc_depth(a), size, align);
 }
-void rt_arena_push(void) {
+/* rt_arena_push hands rt_arena_push_at the caller's stack pointer at the call: the frames of what runs in
+ * the block start below it, the caller's locals are above it. */
+void rt_arena_push_at(uintptr_t sp);
+#if defined(__wasm__)
+/* the shadow stack holds no return addresses, and this function makes no frame: this is the caller's pointer */
+void rt_arena_push(void) { rt_arena_push_at((uintptr_t)__builtin_frame_address(0)); }
+#elif defined(__x86_64__) || defined(__aarch64__)
+#ifdef __APPLE__
+#define ASM_SYM(s) "_" s
+#else
+#define ASM_SYM(s) s
+#endif
+#if defined(__aarch64__)
+#define PUSH_BODY "mov x0, sp\n\tb " ASM_SYM("rt_arena_push_at")
+#elif defined(_WIN32)
+#define PUSH_BODY "lea 8(%rsp), %rcx\n\tjmp " ASM_SYM("rt_arena_push_at")
+#else
+#define PUSH_BODY "lea 8(%rsp), %rdi\n\tjmp " ASM_SYM("rt_arena_push_at")
+#endif
+__asm__(".text\n.globl " ASM_SYM("rt_arena_push") "\n.p2align 4\n" ASM_SYM("rt_arena_push") ":\n\t" PUSH_BODY "\n");
+void rt_arena_push(void);
+#else
+void rt_arena_push(void) { rt_arena_push_at((uintptr_t)__builtin_dwarf_cfa()); }
+#endif
+__attribute__((noinline)) void rt_arena_push_at(uintptr_t sp) {
 	Arenas *a = A;
 	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	a->depth++;
+	a->sp[a->depth] = sp;
 	a->saved1[a->depth] = a->tgt1;   /* a block inside in(...) allocates in itself, not where in(...) points */
 	a->tgt1 = 0;
 	a->bump[a->depth] = region_of(a, a->depth);
@@ -376,20 +402,35 @@ void rt_arena_pop(void) {
 	a->tgt1 = a->saved1[a->depth];
 	a->depth--;
 }
+/* The stack grows down, so a local lies in a frame called inside every block whose recorded
+ * stack pointer is above it: its depth is the deepest such block. -1: not on this thread's live stack.
+ * inner: also count the blocks the next frame down entered, as that may be the local's own function,
+ * which may have declared it inside them. */
+static int stack_depth(Arenas *a, uintptr_t p, int inner) {
+	char here;
+	if (p < (uintptr_t)&here || p >= a->stack_top) return -1;
+	int d = 0;
+	while (d < a->depth && a->sp[d + 1] > p) d++;
+	if (inner && d < a->depth) {
+		uintptr_t sp = a->sp[++d];
+		while (d < a->depth && a->sp[d + 1] == sp) d++;
+	}
+	return d;
+}
 static int addr_region(uintptr_t a);
 /* in(dest) e: e allocates in the arena dest's memory is in. The depth stays: a block e opens nests
- * inside the current one. Memory outside the image (main's stack, a global, a literal) lives as
- * long as depth 0 does. Returns what rt_in_end puts back. */
+ * inside the current one. A local is in the block its frame runs in; other memory outside the image
+ * (a global, a literal) lives as long as depth 0 does. Returns what rt_in_end puts back. */
 i64 rt_in_begin(const void *dest, const char *file, i64 line) {
 	Arenas *a = A;
 	int r = addr_region((uintptr_t)dest), d;
-	if (r < 0) {
-		if (a->slot != 0) rt_panic("in(...) of memory outside the arenas, in a thread: its arena is not known", 73, file, line);
-		d = 0;
-	} else {
+	if (r >= 0) {
 		if (r / MAX_DEPTH != a->slot) rt_panic("in(...) of another thread's memory: allocate in your own arena and send a clone", 79, file, line);
 		d = r % MAX_DEPTH;
 		if (d > a->depth) rt_panic("in(...) of memory whose arena block has ended", 45, file, line);
+	} else if ((d = stack_depth(a, (uintptr_t)dest, 0)) < 0) {
+		if (a->slot != 0) rt_panic("in(...) of memory outside the arenas, in a thread: its arena is not known", 73, file, line);
+		d = 0;
 	}
 	i64 old = a->tgt1;
 	a->tgt1 = d + 1;
@@ -1407,7 +1448,11 @@ void rt_depth_check(const void *v, const void *dest, const char *file, i64 line)
 	if (rv <= 0) return;
 	int rd = addr_region((uintptr_t)dest);
 	if (rd < 0 && (const u8 *)dest >= (u8 *)web_state && (const u8 *)dest < (u8 *)web_state + web_state_n) rd = 0;
-	if (rd < 0) return;
+	if (rd < 0) {   /* a local: fine up to the deepest block it may be in, reported at the shallowest */
+		int hi = stack_depth(A, (uintptr_t)dest, 1);
+		if (hi < 0 || rv / MAX_DEPTH != A->slot || rv % MAX_DEPTH <= hi) return;
+		depth_panic(rv % MAX_DEPTH, stack_depth(A, (uintptr_t)dest, 0), 0, file, line);
+	}
 	if (rv / MAX_DEPTH != rd / MAX_DEPTH) { if (rv / MAX_DEPTH == A->slot) thread_escape_panic(file, line); return; }
 	if (rv % MAX_DEPTH > rd % MAX_DEPTH) depth_panic(rv % MAX_DEPTH, rd % MAX_DEPTH, 0, file, line);
 }
@@ -2154,7 +2199,9 @@ static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
 static u8 slot_busy[MAX_SLOTS];
 static void *thr_main(void *p) {
 	RtThread *t = p;
+	char top;
 	A = &arenas[t->slot];
+	A->stack_top = (uintptr_t)&top;
 #ifdef PMR_HAS_TRACE
 	uw_main_fp = (uintptr_t)__builtin_frame_address(0);   /* a panic's chain ends at the thunk */
 #ifdef _WIN32
@@ -2392,7 +2439,9 @@ static void rt_init(void) {
 }
 #ifdef __wasm__
 __attribute__((export_name("pmr_start"))) void pmr_start(void) {
+	char top;
 	rt_init();
+	A->stack_top = (uintptr_t)&top;
 	pmr_entry();
 	oflush();
 }
@@ -2429,7 +2478,9 @@ int main(int argc, char **argv) {
 	uw_stop = (uintptr_t)&main;
 #endif
 #endif
+	char top;
 	rt_init();
+	A->stack_top = (uintptr_t)&top;
 	pmr_entry();
 	oflush();
 	fflush(stdout);

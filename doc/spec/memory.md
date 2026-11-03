@@ -13,8 +13,8 @@ on wasm32, where the image is the linear memory, and 64 bits on native,
 where the image is one large reservation committed on touch. The two targets
 share one model; only the pointer width differs.
 
-Locals whose address is taken live in a stack arena inside the image, so
-every pointer, including a pointer to a local, is an image offset.
+Locals live on the machine stack, outside the image; the runtime gives
+them the depth of the arena block their function runs in (3a).
 
 ## 2. Arenas
 
@@ -100,20 +100,26 @@ or into a buffer it was handed puts memory where it cannot see the arena.
 memory is in: a pointer's target, the buffer of an `Array`, `Slice`, `Map`,
 `String`, `Str` or `Pool`, or a global. Only allocations move: `mem::depth()`
 stays, and an `arena { }` block that `e` opens nests inside the current block,
-not inside `dest`'s. Memory outside the image (a global, a literal, a local of
-`main` on the machine stack) counts as depth 0. Leaving `e` early by `return`
+not inside `dest`'s. A local on the machine stack is in the block its function
+runs in: the runtime records the stack pointer at each `arena {`, and the stack
+grows down, so a local belongs to the deepest block whose recorded pointer is
+above it. A local of the function that opens a block counts as one block up,
+even when declared inside it, and so does a local of a function the C compiler
+inlined into it (`--release`): never too deep, at worst kept longer. Other
+memory outside the image (a global, a literal) counts as depth 0. Leaving `e` early by `return`
 or `break` ends the redirect too. `clone(x)` inside `in(...)` copies to `dest`'s
 arena instead of one block up. At depth 0 `in(...)` changes nothing.
 
 ```
-fn load_assets(app: *mut App) {
-    set app.font = in(app.font.sizes) load_font("mono.ttf")
-    set *list = in(*list) load_list("a.txt")
+fn load_assets(app: *mut App, list: *mut Array(Str)) {
+    set app.font = in(app) load_font("mono.ttf")
+    set *list = in(list) load_list("a.txt")
 }
 ```
 
 The runtime panics for a `dest` whose arena block has ended, for another
-thread's memory, and for memory outside the image in a thread other than main.
+thread's memory, and for a global or literal in a thread other than main. A
+thread's own locals have a depth like main's.
 
 **Fresh memory.** A value is fresh when this function may have allocated it in
 the current arena: the result of `fmt`, `with_cap`, `with_len`, `clone`, an `Array`
@@ -125,11 +131,11 @@ and `in(...)` are not fresh. Storing a fresh value through a pointer,
 into a global, or into a buffer the function was handed (`set`, `push`,
 `insert_at`, `put`, `pool::insert`, `replace`, `mem::write`) is the error
 `fresh memory stored through app, whose arena this function cannot see: write
-in(app.title) fmt(dt)`. The hint names the buffer the store replaces: `in(*p)`
-when `*p` is an `Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, `in(p.f)`
-for such a field, a buffer field of a struct being replaced, and `in(p)` only
-when there is none. The buffer lives where the caller's data lives; `p` itself
-may point at a struct on the caller's stack, which is in no arena. A buffer the function made itself is its own arena's, so
+in(app) fmt(dt)`. The hint names what the store lands in: the pointer for `set
+p.f`, `set *p` and `mem::write(p, v)`, the container for `push`, `put`, `set
+a[i]`, the global for a global. It never names a buffer behind a pointer: that
+may be a literal or empty, outside the arenas, while the struct a pointer points
+at has a depth wherever it lives. A buffer the function made itself is its own arena's, so
 `push(&mut local, fmt(x))` is fine. Like the stack taints the check is lexical
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
@@ -256,7 +262,7 @@ A frame loop is the same loop written for you: `web::run(&mut state, frame)` (`s
 of `frame` in an `arena` block of its own, natively, under node and in a browser, where the
 page calls it once per animation frame after `main` has handed over. A frame's allocations are
 gone before the next frame, and what lasts lives in the state, so the escape rule's runtime half,
-the depth check, catches a frame that keeps its own memory without `in(state.field)`. In a browser `main`
+the depth check, catches a frame that keeps its own memory without `in(state)`. In a browser `main`
 never resumes: its frames and its arena depth stay as they were at the call, so a frame sees the
 same depth as natively.
 
@@ -342,8 +348,9 @@ block. A debug build checks the store instead.
 The depth of any pointer is computable from its address. Native: `(addr -
 image) >> 34`, one subtraction and a shift. wasm32: region 0 is the first
 1 GB of the image and every other depth owns 192 MB, so one compare and a
-division by a constant. An address outside the image (a C pointer, a string
-literal, a local on the machine stack) has no depth and is ignored.
+division by a constant. A local on the machine stack has the depth of 3a. Any
+other address outside the image (a C pointer, a string literal) has no depth
+and is ignored.
 
 On every store of a value that holds memory (a pointer, `Array`, `String`,
 `Str`, `Map`, or a struct, enum, `?T`, `T or E` containing one, field by
@@ -353,8 +360,12 @@ depth 0, and so does the state `web::run` hands its frames. A value built from p
 checked. The stores checked are `set` to a place behind a pointer, a field
 of one, an index, or a global; `push`, `insert_at`, `put` (key and value),
 and `replace`. Stores into plain locals are not checked: the lexical rule
-covers them. So is a store through a pointer to a local, or through a
-pointer to a global, whose address is outside the image.
+covers them. A store through a pointer to a local is checked against the
+deepest block the local may be in: for a local of the function that opened
+blocks, the last of those, since the stack cannot tell whether it was declared
+inside them. So a local of `main` takes values from the blocks `main` opened,
+and a value from a block a callee opened panics (test/ok/abort_depth_stack). A store through a pointer to a
+global, whose address is outside the image, is not checked.
 
 ```
 #unsafe let mut cache = Array(int).with_cap(4)
@@ -391,7 +402,7 @@ the global arena.
 | Message                                          | Section |
 |--------------------------------------------------|---------|
 | `this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)` | 3 |
-| `fresh memory stored through app, whose arena this function cannot see: write in(app.title) fmt(dt)` | 3a |
+| `fresh memory stored through app, whose arena this function cannot see: write in(app) fmt(dt)` | 3a |
 | `fresh memory stored into the global current, which outlives every arena block: write in(current) f` | 3a |
 | `in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int` | 3a |
 | `in(...) of memory whose arena block has ended` (runtime panic) | 3a |
@@ -412,8 +423,8 @@ the global arena.
   the current-arena pointer. On wasm32 the image is the linear memory and
   growth is `memory.grow`. On native it is one `mmap` with no reservation of
   physical pages. The whole runtime is a few dozen lines, with no malloc.
-- `arena { }` compiles to: push the current bump pointer, run the block,
-  pop it.
+- `arena { }` compiles to: push the current bump pointer and the caller's
+  stack pointer, run the block, pop it.
 - "Holds memory" is one bit on every type, set when the type is built.
 - The depth check calls `rt_depth_check` (or `rt_depth_check_static`) once
   per pointer in a stored value. Debug builds call `rt_debug_on` at start, which

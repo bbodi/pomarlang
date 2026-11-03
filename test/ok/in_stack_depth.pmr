@@ -1,0 +1,62 @@
+// in(o) where o points at a struct on the stack: the allocation goes to the block the struct's
+// frame runs in, and is freed with it. Also in a thread.
+import "std/mem"
+import "std/thread"
+
+struct Out { name: Str, n: int }
+
+fn fill(o: *mut Out, n: int) {
+    set o.name = in(o) fmt("item ", n)
+}
+
+// o is a local of a function called inside the current block: fill allocates in this block
+fn local_here(n: int) -> bool {
+    let mut o = Out(name = "", n = 0)
+    let before = mem::used()
+    fill(&mut o, n)
+    return mem::used() > before
+}
+
+// keep is a local of the function that opens the block: fill allocates one block up
+fn opener(n: int) -> Str {
+    let mut keep = Out(name = "", n = 0)
+    let before = mem::used()
+    arena { fill(&mut keep, n) }
+    println("  outer depth ", mem::depth(), " grew ", mem::used() > before)
+    return keep.name
+}
+
+fn set_name(o: *mut Out, s: Str) {
+    set o.name = s
+}
+
+fn work(n: int) -> int {
+    let mut ok = 0
+    arena {
+        if local_here(n) then set ok += 1
+        let one = mem::used()
+        arena {
+            if local_here(n) then set ok += 1
+        }
+        if mem::used() == one then set ok += 1   // nothing of block 2 stayed in block 1
+    }
+    return ok
+}
+
+fn main() {
+    let base = mem::used()
+    println("main: ", work(1))
+    println("depth 0 unchanged ", mem::used() == base)
+    println(opener(2))
+    arena {
+        let before = mem::used()
+        println(opener(3), " in block ", mem::used() > before)
+    }
+    arena {
+        let mut inside = Out(name = "", n = 0)
+        set_name(&mut inside, fmt("declared in the block"))   // the depth check lets this pass
+        println(inside.name)
+    }
+    let own t = thread::spawn(work, 4)
+    println("thread: ", thread::join(own t))
+}

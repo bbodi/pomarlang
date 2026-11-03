@@ -299,19 +299,19 @@ the memory goes, because an arena block it was called in may end before that pla
 
 ```
 fn load_assets(app: *mut App, list: *mut Array(Str)) {
-    set app.sizes = in(app.sizes) [8, 12, 16]      // where the Array it replaces lives
+    set app.sizes = in(app) [8, 12, 16]           // where *app lives, on the caller's stack too
     push(&mut app.names, in(app.names) fmt("a"))  // where the list's buffer is
-    set *list = in(*list) load_list("a.txt")      // the whole call allocates there
+    set *list = in(list) load_list("a.txt")       // the whole call allocates there
 }
 let glyphs = arena { parse(read_file(path)) }     // the block's value moves out; its scratch is gone
 ```
 
 Without `in(...)` such a store of memory the function just allocated is an error: `fresh memory stored
-through app, whose arena this function cannot see: write in(app.title) fmt(dt)`. Name the buffer the store
-replaces, not the pointer: `app` may point at a struct on the caller's stack, which is in no arena.
+through app, whose arena this function cannot see: write in(app) fmt(dt)`. A local is in the block its
+function was called in; a local of the function that opens a block counts as one block up.
 A parameter, a value read through a pointer and a literal are not fresh; `clone(x)` is, it allocates in the current arena. `in(dest)` takes a pointer, a global, or an
 `Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and lasts for its expression; a block the call opens
-nests inside the current one. Memory outside the arenas, main's locals and globals, counts as depth 0.
+nests inside the current one. Globals and literals count as depth 0.
 
 `mem::used()`, `mem::peak()`, `mem::allocs()` and `mem::depth()` read the arena counters (bytes in the
 current block, the most it held, allocations so far on this thread, the depth), on every build and without
@@ -702,7 +702,7 @@ fn main() {
   returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
   false. Natively and under `--target wasm` it loops right there, back to back, and returns.
 - Every call of `frame` is its own `arena { }` block: what it allocates is gone before the next
-  frame. Lasting state lives in the state; allocate with `in(state.field)` to keep a value there (a debug
+  frame. Lasting state lives in the state; allocate with `in(state)` to keep a value there (a debug
   build panics with `allocate it with in(...)` otherwise). The browser keeps `main`'s frame, so a local of `main`
   is a fine state.
 - `web::poll_event() -> ?web::Event`, an enum: `Key { code, down, mods }` (the browser's keyCode,

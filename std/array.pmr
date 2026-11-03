@@ -103,10 +103,10 @@ pub #builtin fn resize[T](a: *mut Array(T), n: int)
 // Gives the Array room for cap elements: the one way an Array gets more room, written out.
 // A new buffer, the elements copied into it, len unchanged; nothing happens when cap is not above the
 // capacity. The old buffer belongs to its arena. Plain elements only.
-// cost: O(len), one buffer of cap elements in the arena of the old buffer (depth 0 for an empty one)
+// cost: O(len), one buffer of cap elements in the arena the Array is in
 pub fn grow[T](a: *mut Array(T), cap: int) {
     if cap <= a.cap() then return
-    let mut b = in(*a) Array(T).with_cap(cap)   // where the old buffer is: a block this runs in may end before the Array
+    let mut b = in(a) Array(T).with_cap(cap)   // where the Array is: a block this runs in may end before it
     for i in 0..a.len() { mut b.push(a[i]) }
     set *a = b
 }
