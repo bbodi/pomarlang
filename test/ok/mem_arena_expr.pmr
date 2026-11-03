@@ -1,0 +1,48 @@
+// arena { ... } as an expression: the block runs in an arena of its own, and its last value
+// moves out to the arena around it. Only what lives in the block's arena is copied: a literal
+// or memory from outside stays where it is. The rest of the block's memory is gone.
+
+struct Entry { key: Str, tags: Array(Str) }
+struct Index { entries: Array(Entry), count: int }
+
+fn build(words: *[Str]) -> Index {
+    let mut entries = Array(Entry).with_cap(words.len())
+    for w in words {
+        let mut tags = Array(Str).with_cap(2)
+        push(&mut tags, fmt("len", w.len()))
+        push(&mut tags, w)   // a literal from the caller: not copied
+        push(&mut entries, Entry(key = fmt(w, "!"), tags = tags))
+    }
+    let junk = Array(int).with_len(5000)   // scratch the result never points at
+    return Index(entries = entries, count = junk.len())
+}
+
+fn main() {
+    let words = ["ab", "cde", "f"]
+
+    let before = mem::used()
+    let ix = arena { build(words) }   // build's scratch is gone, the Index moved here
+    let kept = mem::used() - before
+    for e in ix.entries { println(e.key, " ", e.tags[0], " ", e.tags[1]) }
+    println("count ", ix.count, ", depth 0 kept less than 1000 bytes: ", kept < 1000)
+
+    // a value from outside the block is not copied: no allocation at all
+    let outer = fmt("hello world")
+    let a0 = mem::allocs()
+    let hello = arena { outer.slice(0, 5) }   // a view of outer's buffer, which is not in the block
+    println(hello, ", allocations for the move: ", mem::allocs() - a0)
+
+    // nested: the inner block's value moves into the outer block, the outer's into depth 0
+    let n = arena {
+        let inner = arena { fmt("in", mem::depth()) }
+        fmt(inner, "-out", mem::depth())
+    }
+    println(n, " at depth ", mem::depth())
+
+    // plain data needs nothing
+    let sum = arena {
+        let xs = Array(int).with_len(100)
+        xs.len() * 2
+    }
+    println("sum ", sum)
+}

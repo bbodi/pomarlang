@@ -1,5 +1,5 @@
 // Str fields are copied too: a struct built in an arena block holds Strs in that arena, and
-// copy() has to move them out. After the block, another arena reuses the memory, so a Str
+// clone() has to move them out. After the block, another arena reuses the memory, so a Str
 // that was left behind reads as something else.
 struct Name { first: Str, last: Str }
 struct Person { name: Name, nick: ?Str, tags: Array(Str), id: int }
@@ -36,19 +36,19 @@ fn show(p: *Person) {
 fn main() {
     // the struct itself, one level
     let mut n1 = Name(first = "", last = "")
-    arena { set n1 = copy(Name(first = fmt("a", 1), last = fmt("b", 2))) }
+    arena { set n1 = clone(Name(first = fmt("a", 1), last = fmt("b", 2))) }
     clobber()
     println("1 ", n1.first, " ", n1.last)
 
     // nested struct, Maybe(Str), Array(Str)
     let mut p = person(0)
-    arena { set p = copy(person(1)) }
+    arena { set p = clone(person(1)) }
     clobber()
     show(p)
     let mut p2 = person(0)
     arena {
         let q = person(2)
-        set p2 = copy(q)
+        set p2 = clone(q)
     }
     clobber()
     show(p2)
@@ -58,7 +58,7 @@ fn main() {
     arena {
         let mut q = person(3)
         set q.nick = none
-        set p3 = copy(q)
+        set p3 = clone(q)
     }
     clobber()
     show(p3)
@@ -69,10 +69,10 @@ fn main() {
     let mut m3 = Msg.Ping
     let mut m4 = Msg.Ping
     arena {
-        set m1 = copy(Msg.Text(fmt("hello", 1)))
-        set m2 = copy(Msg.Pair(a = fmt("pa", 1), b = fmt("pb", 2)))
-        set m3 = copy(Msg.Who(Name(first = fmt("wf", 1), last = fmt("wl", 1))))
-        set m4 = copy(Msg.Ping)
+        set m1 = clone(Msg.Text(fmt("hello", 1)))
+        set m2 = clone(Msg.Pair(a = fmt("pa", 1), b = fmt("pb", 2)))
+        set m3 = clone(Msg.Who(Name(first = fmt("wf", 1), last = fmt("wl", 1))))
+        set m4 = clone(Msg.Ping)
     }
     clobber()
     for m in [m1, m2, m3, m4] {
@@ -91,7 +91,7 @@ fn main() {
         push(&mut hist, Msg.Text(fmt("t", 1)))
         push(&mut hist, Msg.Pair(a = fmt("x", 1), b = fmt("y", 1)))
         push(&mut hist, Msg.Ping)
-        set mail = copy(Mail(msg = Msg.Text(fmt("top", 1)), history = hist, person = some(person(4))))
+        set mail = clone(Mail(msg = Msg.Text(fmt("top", 1)), history = hist, person = some(person(4))))
     }
     clobber()
     if mail.msg as Msg.Text { println("3 msg ", mail.msg.value) }
@@ -111,7 +111,7 @@ fn main() {
         let mut ms = Array(Person).with_cap(2)
         push(&mut ms, person(5))
         push(&mut ms, person(6))
-        set team = copy(Team(lead = person(7), members = ms, motto = fmt("go", 1)))
+        set team = clone(Team(lead = person(7), members = ms, motto = fmt("go", 1)))
     }
     clobber()
     show(team.lead)
@@ -121,13 +121,13 @@ fn main() {
     // out of two nested blocks, one copy per level
     let mut deep = Name(first = "", last = "")
     arena {
-        let mid = copy(Name(first = fmt("m", 1), last = fmt("n", 1)))
+        let mid = clone(Name(first = fmt("m", 1), last = fmt("n", 1)))
         let mut hop = Name(first = "", last = "")
         arena {
             let inner = Name(first = fmt("i", 1), last = mid.last)
-            set hop = copy(inner)
+            set hop = clone(inner)
         }
-        set deep = copy(hop)
+        set deep = clone(hop)
         println("5 mid ", mid.first, " ", mid.last)
     }
     clobber()

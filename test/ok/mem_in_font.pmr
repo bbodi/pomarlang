@@ -1,0 +1,63 @@
+// A deep function loads a font into state that main owns, from inside a frame's arena block.
+// in(app) makes the whole call allocate where app lives. The loader keeps its scratch in an
+// arena expression, so only the glyphs it returns reach app's arena, never the file bytes.
+
+struct Glyph { code: int, width: int }
+struct Font { name: Str, glyphs: Array(Glyph) }
+struct App { font: Font, title: Str, frames: int }
+
+fn main() {
+    let mut app = App(font = Font(name = "", glyphs = Array(Glyph).with_cap(0)), title = "", frames = 0)
+    let before = mem::used()
+    for i in 0..3 {
+        arena { frame(&mut app) }   // what web::run does for every frame
+    }
+    let grew = mem::used() - before
+    println(app.title, ", font ", app.font.name)
+    println("first glyph ", app.font.glyphs[0].code, " width ", app.font.glyphs[0].width)
+    println("last glyph ", app.font.glyphs[19].code)
+    println("depth 0 grew by less than 1000 bytes: ", grew < 1000)   // the 20000 scratch bytes never landed here
+
+    // the same loader called straight from main, at depth 0: in(...) changes nothing here
+    let mut other = App(font = Font(name = "", glyphs = Array(Glyph).with_cap(0)), title = "", frames = 0)
+    load_assets(&mut other)
+    println(other.title)
+}
+
+// stands in for reading a font file: 20000 bytes of scratch
+fn read_font_file(path: Str) -> Array(u8) {
+    let mut bytes = Array(u8).with_len(20000)
+    for i in 0..bytes.len() { set bytes[i] = #cast(u8, i) }
+    return bytes
+}
+
+// keeps every 1000th byte as a glyph: 20 of them
+fn parse_glyphs(bytes: *[u8]) -> Array(Glyph) {
+    let mut out = Array(Glyph).with_cap(bytes.len() / 1000)
+    let mut i = 0
+    while i < bytes.len() {
+        push(&mut out, Glyph(code = i, width = int(bytes[i]) % 7 + 4))
+        set i += 1000
+    }
+    return out
+}
+
+// knows nothing about arenas: it builds in the current one, whatever that is
+fn load_font(path: Str) -> Font {
+    let glyphs = arena { parse_glyphs(read_font_file(path)) }   // the bytes die here, the glyphs move out
+    return Font(name = fmt("font:", path), glyphs = glyphs)
+}
+
+// deep in the frame, it decides where the font must live: where app is
+fn load_assets(app: *mut App) {
+    set app.font = in(app) load_font("mono.ttf")
+    set app.title = in(app) fmt("loaded ", app.font.glyphs.len(), " glyphs")
+}
+
+fn frame(app: *mut App) {
+    if app.font.glyphs.len() == 0 then load_assets(mut app)
+    set app.frames += 1
+    let scratch = fmt("frame ", app.frames)   // per-frame garbage, gone at the end of the block
+    if app.frames == 3 then println(scratch, " at depth ", mem::depth())
+}
+

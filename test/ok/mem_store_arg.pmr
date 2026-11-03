@@ -1,0 +1,18 @@
+// What the compile-time rule cannot see: a callee that stores a value it was handed through a
+// pointer it was handed. Neither is fresh in the callee, so only the debug build's depth check
+// catches it, at the store.
+struct Holder { items: Array(int) }
+
+fn put_in(h: *mut Holder, a: Array(int)) {
+    set h.items = a
+}
+
+fn main() {
+    println("start")
+    let mut hs = Array(Holder).with_len(1)   // in arena memory: a store into main's stack is not checked
+    arena {
+        let tmp = Array(int).with_cap(2)
+        put_in(&mut hs[0], tmp)
+    }
+    println("unreachable")
+}

@@ -5,7 +5,7 @@ fn leak() -> Array(int) or Bad {
     arena {
         let mut t = Array(int).with_cap(2)
         push(&mut t, 1)
-        return ok(t)   // error: this value holds memory of an inner arena block and cannot leave it, use copy
+        return ok(t)   // error: this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)
     }
     return err(Bad)
 }
@@ -14,7 +14,7 @@ fn main() {
     let own keep: Array(int) or Bad = err(Bad)
     arena {
         let mut w = Array(int).with_cap(2)
-        set keep = ok(w)   // error: this value holds memory of an inner arena block and cannot leave it, use copy
+        set keep = ok(w)   // error: this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)
     }
     let a = own keep orelse e { return }
     println(a.len())

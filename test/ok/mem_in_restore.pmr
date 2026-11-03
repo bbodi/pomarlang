@@ -1,0 +1,51 @@
+// in(...) only lasts for its expression. Leaving the expression early, by a return or a
+// break out of an orelse, ends the redirect too. A call inside in(...) that opens its own
+// arena blocks nests them inside the current one and does not reset it.
+
+struct State { items: Array(Str) }
+
+fn lookup(k: int) -> ?Str {
+    if k < 0 then return none
+    return some(fmt("item ", k))
+}
+
+// returns from the middle of in(...)
+fn add(st: *mut State, k: int) -> bool {
+    let v = in(st) (lookup(k) orelse return false)
+    push(&mut st.items, v)
+    return true
+}
+
+// opens a block of its own while redirected
+fn heavy(n: int) -> Str {
+    let total = arena {
+        let big = Array(int).with_len(10000)
+        big.len() + n
+    }
+    return fmt("heavy ", total)
+}
+
+fn main() {
+    let mut st = State(items = Array(Str).with_cap(8))
+    arena {
+        let keep = fmt("kept at depth ", mem::depth())
+
+        let u0 = mem::used()
+        println("add -1: ", add(&mut st, -1))
+        let after = fmt("allocated after the return")
+        println("allocates in the block again: ", mem::used() > u0)
+
+        for k in [1, 2, -1, 3] {
+            let v = in(&mut st) (lookup(k) orelse break)
+            push(&mut st.items, v)
+        }
+        let u1 = mem::used()
+        let after2 = fmt("allocated after the break")
+        println("and after a break: ", mem::used() > u1)
+
+        let h = in(&mut st) heavy(1)
+        push(&mut st.items, h)
+        println(keep, ", still intact after heavy's block")
+    }
+    for s in st.items { println(s) }
+}

@@ -743,6 +743,7 @@ static u32 f_primary(void) {
 		{ u32 o = eat(); return f_array_items(o); }
 	case T_LBRACE: return f_block_expr();
 	case T_IF: return f_if(0);
+	case T_ARENA: put(eat()); put(sp()); put(f_block()); return endc(m);
 	case T_STRUCT:
 		put(eat()); put(f_args());
 		return endc(m);
@@ -801,6 +802,10 @@ static u32 f_unary(void) {
 	case T_AMP:
 		put(eat());
 		if (at(T_MUT)) { put(eat()); put(sp()); }
+		put(f_unary());
+		return endc(m);
+	case T_IN:   /* in(dest) e */
+		put(eat()); put(eatk(T_LPAREN)); put(f_expr()); put(eatk(T_RPAREN)); put(sp());
 		put(f_unary());
 		return endc(m);
 	}

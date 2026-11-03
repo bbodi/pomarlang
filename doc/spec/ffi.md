@@ -189,7 +189,7 @@ mem::is_null(p)             // any pointer: p is 0
 
 `alloc` takes its type in brackets, the size is `n` values (a negative `n` panics), and the memory is what
 `Array(T).with_cap(n)` gets: arena memory, so a debug build tracks its depth like any other. The arena hands out
-zeroed memory, so `alloc_zeroed` is a promise `alloc` does not make. `copy` refuses own elements (they would be
+zeroed memory, so `alloc_zeroed` is a promise `alloc` does not make. `clone` refuses own elements (they would be
 duplicated: move them with `move_out` and `write`) and a negative `n`. `write` is `set *p = x` without the
 read of the old value, so an own `x` needs `own`, and a `*T` that points into the stack cannot be written
 somewhere that outlives the function. `mem::at` of a pointer to a local is a pointer to a local, as for any call.

@@ -311,8 +311,10 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
 #else
 #define TLS __thread
 #endif
-/* peak[d]: the highest bump[d] since depth d was entered; allocs: allocations on this thread, ever (mem::) */
-typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; i64 allocs; int depth, slot; } Arenas;
+/* peak[d]: the highest bump[d] since depth d was entered; allocs: allocations on this thread, ever (mem::)
+ * tgt1: in(...) sends allocations to depth tgt1 - 1 instead of the current one; 0 when none does.
+ * saved1[d]: tgt1 as it was when depth d was entered, put back when it ends. */
+typedef struct { u8 *bump[MAX_DEPTH]; u8 *dirty[MAX_DEPTH]; u8 *peak[MAX_DEPTH]; int saved1[MAX_DEPTH]; i64 allocs; int depth, slot, tgt1; } Arenas;
 static Arenas arenas[MAX_SLOTS];
 static TLS Arenas *A = &arenas[0];
 static u8 *region_of(Arenas *a, int d) { return slot_region(a->slot, d); }
@@ -350,16 +352,19 @@ static void *bump_alloc(Arenas *a, int d, i64 size, i64 align) {
 	zero_dirty(a, d, p, size);
 	return p;  /* fresh memory is zero; reused memory is cleared on reset, or here when poisoned */
 }
+/* where allocations go: the current block, or where in(...) sent them */
+static int alloc_depth(Arenas *a) { return a->tgt1 ? a->tgt1 - 1 : a->depth; }
 void *rt_alloc(i64 size, i64 align) {
 	if (size < 0) rt_panic("negative allocation size", 24, "", 0);
 	Arenas *a = A;
-	return bump_alloc(a, a->depth, size, align);
+	return bump_alloc(a, alloc_depth(a), size, align);
 }
-void *rt_alloc_outer(i64 size, i64 align) { Arenas *a = A; return bump_alloc(a, a->depth > 0 ? a->depth - 1 : 0, size, align); }
 void rt_arena_push(void) {
 	Arenas *a = A;
 	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	a->depth++;
+	a->saved1[a->depth] = a->tgt1;   /* a block inside in(...) allocates in itself, not where in(...) points */
+	a->tgt1 = 0;
 	a->bump[a->depth] = region_of(a, a->depth);
 	a->peak[a->depth] = a->bump[a->depth];
 }
@@ -368,8 +373,29 @@ void rt_arena_pop(void) {
 	u8 *base = region_of(a, a->depth);
 	arena_free(a, a->depth, base, (size_t)(a->bump[a->depth] - base));
 	a->bump[a->depth] = base;
+	a->tgt1 = a->saved1[a->depth];
 	a->depth--;
 }
+static int addr_region(uintptr_t a);
+/* in(dest) e: e allocates in the arena dest's memory is in. The depth stays: a block e opens nests
+ * inside the current one. Memory outside the image (main's stack, a global, a literal) lives as
+ * long as depth 0 does. Returns what rt_in_end puts back. */
+i64 rt_in_begin(const void *dest, const char *file, i64 line) {
+	Arenas *a = A;
+	int r = addr_region((uintptr_t)dest), d;
+	if (r < 0) {
+		if (a->slot != 0) rt_panic("in(...) of memory outside the arenas, in a thread: its arena is not known", 72, file, line);
+		d = 0;
+	} else {
+		if (r / MAX_DEPTH != a->slot) rt_panic("in(...) of another thread's memory: allocate in your own arena and send a clone", 79, file, line);
+		d = r % MAX_DEPTH;
+		if (d > a->depth) rt_panic("in(...) of memory whose arena block has ended", 45, file, line);
+	}
+	i64 old = a->tgt1;
+	a->tgt1 = d + 1;
+	return old;
+}
+void rt_in_end(i64 old) { A->tgt1 = (int)old; }
 int rt_arena_depth(void) { return A->depth; }
 
 /* mem::used, mem::peak, mem::allocs, mem::depth: what the current arena block holds, the most it held
@@ -1362,7 +1388,7 @@ static void depth_panic(int dv, int dd, int is_static, const char *file, i64 lin
 	memcpy(b + n, " stored into depth ", 19); n += 19;
 	n += fmt_i64(dd, b + n);
 	if (is_static) { memcpy(b + n, " (a global)", 11); n += 11; }
-	memcpy(b + n, ", use copy", 10); n += 10;
+	memcpy(b + n, ", allocate it with in(...)", 26); n += 26;
 	rt_panic(b, n, file, line);
 }
 static void thread_escape_panic(const char *file, i64 line) {
@@ -1522,14 +1548,14 @@ void rt_pool_clear(RtPool *p) {
 	p->len = 0;
 }
 
-/* ---- copy(x): deep copy of what a value holds memory for ----
+/* ---- clone(x): deep copy of what a value holds memory for ----
    The compiler passes a table describing the type as u32 words, one node per type,
    nodes refer to each other by word index (so recursive types are fine):
      1 Str   2 String   3 Array es elem align   4 Map kstr vsize val
      5 struct n (offset node)*n   6 union poff n (tag node)*n   7 Maybe poff node
      8 [N]T n es elem   9 Pool es elem align   10 a pointer, kept (relocation tables only)
    elem/val/node are DC_NONE when that part holds no memory. rt_deep_copy fixes up the
-   bitwise copy at p in place, allocating in the enclosing arena.
+   bitwise copy at p in place, allocating where every allocation goes: the current arena or the in(...) target.
    The same walk moves a value between threads (relocation, with dcx set): only buffers inside
    [lo, hi), the memory that is going away, are copied, into the current arena or a channel's
    byte ring; the rest is kept. A sizing pass first counts what the copy will take and writes
@@ -1542,6 +1568,7 @@ typedef struct {
 	u8 *ring;              /* copy into ring + used instead of the current arena */
 	uintptr_t place;       /* where the value goes: a kept pointer must not outlive it */
 	const char *what;      /* the panic when it would */
+	int to1;               /* allocate at depth to1 - 1; 0: where allocations go now */
 	const char *file; i64 line;
 } DcCtx;
 static TLS DcCtx *dcx;
@@ -1552,12 +1579,12 @@ static u8 *dc_dup(u64 src, i64 keep, i64 size, i64 align) {
 		if (src < c->lo || src >= c->hi) return (u8 *)(uintptr_t)src;
 		c->used = (c->used + align - 1) & ~(align - 1);
 		if (c->sizing) { c->used += size; return (u8 *)(uintptr_t)src; }
-		u8 *d = c->ring ? c->ring + c->used : bump_alloc(A, A->depth, size, align);
+		u8 *d = c->ring ? c->ring + c->used : bump_alloc(A, c->to1 ? c->to1 - 1 : alloc_depth(A), size, align);
 		c->used += size;
 		if (keep > 0) memcpy(d, (const u8 *)(uintptr_t)src, (size_t)keep);
 		return d;
 	}
-	u8 *d = rt_alloc_outer(size, align);
+	u8 *d = bump_alloc(A, alloc_depth(A), size, align);
 	if (keep > 0) memcpy(d, (const u8 *)(uintptr_t)src, (size_t)keep);
 	return d;
 }
@@ -1572,7 +1599,7 @@ static void dc_keep(u64 v) {
 	if (rv >= 0 && rp >= 0 && rv / MAX_DEPTH == rp / MAX_DEPTH && rv % MAX_DEPTH <= rp % MAX_DEPTH) return;
 	rt_panic(c->what, (i64)strlen(c->what), c->file, c->line);
 }
-/* does a relocation move what src points to? (copy moves everything) A kept buffer is not walked into. */
+/* does a relocation move what src points to? (clone moves everything) A kept buffer is not walked into. */
 static int dc_moves(u64 src) { return !dcx || (src >= dcx->lo && src < dcx->hi); }
 static void dc_fix(u8 *p, const u8 *tab, u32 nd);
 static void dc_str(u8 *p) {   /* a Str or the Str key of a map */
@@ -1649,6 +1676,24 @@ static void dc_fix(u8 *p, const u8 *tab, u32 nd) {
 	}
 }
 void rt_deep_copy(u8 *p, const u8 *tab, i64 root) { dc_fix(p, tab, (u32)root); }
+
+/* the value of arena { ... } at p moves out of the block's region into the arena around the
+ * block, before the block ends: what in(...) pointed at when the block began, or one depth up.
+ * Memory from elsewhere is kept; a raw pointer into the block cannot be. */
+void rt_arena_yield(u8 *p, const u8 *tab, const char *file, i64 line) {
+	if (!tab) return;
+	Arenas *a = A;
+	int d = a->depth, to = a->saved1[d] ? a->saved1[d] - 1 : d - 1;
+	DcCtx c; memset(&c, 0, sizeof c);
+	c.lo = (uintptr_t)region_of(a, d); c.hi = c.lo + region_size(d);
+	c.place = (uintptr_t)region_of(a, to);
+	c.to1 = to + 1;
+	c.what = "the value of an arena block points into the block's own arena, which ends with it";
+	c.file = file; c.line = line;
+	dcx = &c;
+	dc_fix(p, tab, 0);
+	dcx = 0;
+}
 
 /* ---- strings ---- */
 i64 rt_str_find(const u8 *h, i64 hn, const u8 *n, i64 nn) {
@@ -2159,7 +2204,7 @@ u8 *rt_join(u8 *rec, const char *file, i64 line) {
 		if (w->bump[d] > base) arena_free(w, d, base, (size_t)(w->bump[d] - base));
 		w->bump[d] = base;
 	}
-	w->depth = 0;
+	w->depth = 0; w->tgt1 = 0;
 	pthread_mutex_lock(&slot_lock); slot_busy[s] = 0; pthread_mutex_unlock(&slot_lock);
 	__atomic_sub_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
 	return rec + t->roff;

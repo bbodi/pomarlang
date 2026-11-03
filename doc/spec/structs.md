@@ -24,7 +24,7 @@ own struct File { fd: int }
 - Only `struct` fields have this rule. Enum variant payloads (`Welcome { id:
   int, nick: Str }`), error fields and the fields of an anonymous struct are
   always public, and `pub` on them is an error. Compiler-internal walks
-  (`copy`, printing, the arena depth check) do not look at visibility.
+  (`clone`, printing, the arena depth check) do not look at visibility.
 - No embedding, no inheritance, no promotion. A shared part is a field:
   `struct Dog { animal: Animal, breed: Str }`, accessed as `dog.animal.name`.
   A function that works on the shared part takes `*Animal` and is called
@@ -44,7 +44,7 @@ own struct File { fd: int }
 ## 2. Copies
 
 Copying a plain struct is a memcpy, always, whatever it contains. Copying
-an own struct is impossible; it moves. `copy(x)` from the memory chapter is
+an own struct is impossible; it moves. `clone(x)` from the memory chapter is
 the deep copy, and is the only thing that looks inside.
 
 ## 3. Anonymous structs

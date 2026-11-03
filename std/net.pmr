@@ -59,7 +59,7 @@ fn cstr(s: Str) -> Array(u8) {
 
 fn reason() -> Str {
     let p = #unsafe c_error()
-    return copy(#unsafe Str.from_cstr(p, 256))
+    return clone(#unsafe Str.from_cstr(p, 256))
 }
 
 fn addr_of(host: Str, port: int) -> Str {
@@ -102,7 +102,7 @@ pub fn accept(l: *own Listener) -> own Conn or NetError {
     let mut peer = Array(u8).with_len(80)
     let s = #unsafe c_accept(l.h, &mut peer[0], peer.len())
     if s < 0 then return NetFailed(op = "accept", reason = reason())
-    return Conn(h = s, peer = copy(#unsafe Str.from_cstr(peer.ptr(), peer.len())))
+    return Conn(h = s, peer = clone(#unsafe Str.from_cstr(peer.ptr(), peer.len())))
 }
 
 // Reads what has arrived into buf, waiting for at least one byte, and gives the count.

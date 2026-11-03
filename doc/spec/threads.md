@@ -175,7 +175,7 @@ runs the same on both targets: `examples/23_mandelbrot_threads.pmr` is one.
   `*fn` type the checker saw spawned, written by the first gen worker) reads both from the record,
   calls through the pointer with the normal calling convention, and stores the result back.
   Threads get 64 MB stacks.
-- **Moving values.** `copy`'s type tables drive the moves, with one more node kind for a raw
+- **Moving values.** `clone`'s type tables drive the moves, with one more node kind for a raw
   pointer so it can be checked. A move copies only buffers inside a given address range: the
   thread's slot for `join` and `send`, the channel's ring for `recv`. A sizing pass first counts
   the bytes a `send` needs, so the message takes one contiguous span of the ring, and spans are

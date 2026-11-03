@@ -1,4 +1,4 @@
-// The functions every program has, with no import: print, panic, ok, copy, min, the math and the bit counts.
+// The functions every program has, with no import: print, panic, ok, clone, min, the math and the bit counts.
 // Part of the prelude like std/str.pmr; its names are visible unqualified in every module. Nothing here is compiled
 // from source: each #builtin fn is code the compiler supplies for the call, so this file is the reference (the
 // signatures, the panics, the cost) and costs nothing. The functions that belong to one type are in its module:
@@ -54,10 +54,10 @@ pub #builtin fn ok[T](x: T) -> #any
 // A Result that holds the error e; the value type comes from the context, as for ok.
 pub #builtin fn err[E](e: E) -> #any
 
-// A deep copy of x that holds no memory of an inner arena block, so it may leave the block.
-// For plain values only (not own, no *mut inside). The copy of a Slice(T) is an Array(T) of its own.
-// cost: O(size of x), allocated in the enclosing arena
-pub #builtin fn copy[T](x: T) -> T
+// A deep copy of x: every buffer x reaches is copied, so the clone shares no memory with x.
+// For plain values only (not own, no *mut inside). The clone of a Slice(T) is an Array(T) of its own.
+// cost: O(size of x), allocated in the current arena, or where in(...) sends it
+pub #builtin fn clone[T](x: T) -> T
 
 // Ends an own value without running anything: the value is gone and what it owned is leaked.
 // Written #unsafe forget(own x).

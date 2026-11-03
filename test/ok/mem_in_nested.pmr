@@ -1,0 +1,29 @@
+// A message handler two arena blocks deep keeps names in a server that main owns.
+// clone(...) lands one level up, at depth 1, which still ends before the server does.
+// in(s.names) allocates where the list's buffer is, at any depth.
+
+struct Server { names: Array(Str), log: Array(Str), handled: int }
+
+fn handle(s: *mut Server, msg: Str) {
+    arena {   // the handler's own scratch: depth 2 inside a frame
+        if msg.starts_with("open ") {
+            let file = msg.slice(5, msg.len())
+            let name = fmt("file:", file)                // scratch, at depth 2
+            push(&mut s.names, in(s.names) clone(name))   // the copy goes where the buffer is
+            push(&mut s.log, in(s.log) fmt("opened ", file, " at depth ", mem::depth()))
+        }
+        set s.handled += 1
+    }
+}
+
+fn main() {
+    let mut s = Server(names = Array(Str).with_cap(8), log = Array(Str).with_cap(8), handled = 0)
+    let msgs = ["open a.txt", "noise", "open b.txt", "open c.txt"]
+    for m in msgs {
+        arena { handle(&mut s, m) }   // the frame: depth 1
+    }
+    // the arenas the names came from are reset and poisoned; the names still read right
+    for n in s.names { println(n) }
+    for l in s.log { println(l) }
+    println("handled ", s.handled, ", back at depth ", mem::depth())
+}

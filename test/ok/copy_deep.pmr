@@ -1,4 +1,4 @@
-// copy() is deep: everything a value holds memory for (Str, String, Array, Map, and structs,
+// clone() is deep: everything a value holds memory for (Str, String, Array, Map, and structs,
 // enums and Maybe of those) is duplicated into the enclosing arena. Each case changes the
 // original after the copy, or lets the original's arena go, and checks the copy kept its values.
 struct Inner { tag: Str, nums: Array(int) }
@@ -35,7 +35,7 @@ fn copied_out(n: int) -> Outer {
             label = fmt("L", n),
             extra = some(make_inner(fmt("x", n), n * 10)),
         )
-        set result = copy(o)
+        set result = clone(o)
     }
     return result
 }
@@ -43,7 +43,7 @@ fn copied_out(n: int) -> Outer {
 fn main() {
     // 1. a struct holding an Array: mutate the original, the copy stays
     let mut a = Inner(tag = "one", nums = nums(1, 2))
-    let c1 = copy(a)
+    let c1 = clone(a)
     set a.nums[0] = 100
     push(&mut a.nums, 3)
     println("1 orig ", a.nums[0], " ", a.nums[1], " len ", len(a.nums))
@@ -55,7 +55,7 @@ fn main() {
     let mut lab = String.with_cap(16)
     push_str(&mut lab, "lab1")
     let mut o = Outer(id = 1, inner = make_inner("in", 5), label = lab, extra = some(make_inner("ex", 7)))
-    let c2 = copy(o)
+    let c2 = clone(o)
     set o.id = 2
     set o.inner.nums[1] = -1
     push_str(&mut o.label, "++")
@@ -64,7 +64,7 @@ fn main() {
     println("2 copy ", c2.id, " ", c2.inner.nums[0], " ", c2.inner.nums[1], " ", c2.label)
     if let e = c2.extra { println("2 extra ", e.tag, " ", e.nums[0], " ", e.nums[1]) }
     let none_o = Outer(id = 3, inner = make_inner("n", 0), label = fmt(0), extra = none)
-    let c2n = copy(none_o)
+    let c2n = clone(none_o)
     if let e = c2n.extra {
         println("2n wrong ", e.tag)
     } else {
@@ -75,14 +75,14 @@ fn main() {
     let mut names = Names(list = Array(Str).with_cap(3), best = some("top"))
     push(&mut names.list, "ann")
     push(&mut names.list, "bob")
-    let c3 = copy(names)
+    let c3 = clone(names)
     set names.list[0] = "zed"
     println("3 orig ", names.list[0], " copy ", c3.list[0], " ", c3.list[1], " ", len(c3.list))
     if let b = c3.best { println("3 best ", b) }
     let mut grid = Array(Array(int)).with_cap(2)
     push(&mut grid, nums(1, 2))
     push(&mut grid, nums(3, 4))
-    let cg = copy(grid)
+    let cg = clone(grid)
     set grid[1][0] = 33
     println("3 grid orig ", grid[1][0], " copy ", cg[1][0], " ", sum(cg[0]))
 
@@ -90,7 +90,7 @@ fn main() {
     let mut items = Array(Inner).with_cap(3)
     push(&mut items, make_inner("p", 1))
     push(&mut items, make_inner("q", 10))
-    let c4 = copy(items)
+    let c4 = clone(items)
     set items[0].nums[0] = 111
     set items[1].tag = "changed"
     println(
@@ -114,7 +114,7 @@ fn main() {
     push(&mut h.shapes, Shape.Circle(2.5))
     push(&mut h.shapes, Shape.Named("sq"))
     push(&mut h.shapes, Shape.Poly(points = nums(1, 1), name = "poly"))
-    let c5 = copy(h)
+    let c5 = clone(h)
     if h.shape as Shape.Poly { set h.shape.points[0] = 70 }
     let mut third = h.shapes[3]
     if third as Shape.Poly { set third.points[1] = 90 }
@@ -134,7 +134,7 @@ fn main() {
     put(&mut t.by_name, "b", nums(3, 4))
     put(&mut t.by_id, 1, "one")
     put(&mut t.by_id, 2, "two")
-    let c6 = copy(t)
+    let c6 = clone(t)
     if let mut p = get_ptr(&mut t.by_name, "a") { set p[0] = 1000 }
     put(&mut t.by_name, "c", nums(5, 6))
     put(&mut t.by_id, 1, "uno")
@@ -152,7 +152,7 @@ fn main() {
     let mm = Map(Str, int).with_cap(4)
     let mut m2 = mm
     put(&mut m2, "k", 1)
-    let cm = copy(m2)
+    let cm = clone(m2)
     put(&mut m2, "k", 2)
     put(&mut m2, "j", 3)
     if let v = get(cm, "k") { println("6 map copy k ", v, " len ", len(cm)) }
@@ -163,7 +163,7 @@ fn main() {
     push(&mut kid.kids, Node(label = "leaf", kids = Array(Node).with_cap(0)))
     push(&mut root.kids, kid)
     push(&mut root.kids, Node(label = "kid2", kids = Array(Node).with_cap(0)))
-    let c7 = copy(root)
+    let c7 = clone(root)
     set root.kids[0].kids[0].label = "LEAF"
     set root.kids[1].label = "KID2"
     println("7 orig ", root.kids[0].kids[0].label, " ", root.kids[1].label)
@@ -175,17 +175,17 @@ fn main() {
     let mut outer_kept = make_inner("", 0)
     arena {
         let mid = make_inner(fmt("mid", 1), 20)
-        let mut mid_kept = copy(mid)
+        let mut mid_kept = clone(mid)
         arena {
             let deep = Names(list = Array(Str).with_cap(2), best = some(fmt("deep", 1)))
             let mut d = deep
             push(&mut d.list, fmt("d", 1))
-            let in_mid = copy(d)
+            let in_mid = clone(d)
             println("8 in mid ", in_mid.list[0], " ", len(in_mid.list))
-            set mid_kept = copy(Inner(tag = in_mid.list[0], nums = mid_kept.nums))
+            set mid_kept = clone(Inner(tag = in_mid.list[0], nums = mid_kept.nums))
         }
         println("8 mid ", mid_kept.tag, " ", mid_kept.nums[0])
-        set outer_kept = copy(mid_kept)
+        set outer_kept = clone(mid_kept)
     }
     println("8 outer ", outer_kept.tag, " ", outer_kept.nums[0], " ", outer_kept.nums[1])
     // many iterations: every round's copy survives the round's arena
@@ -193,7 +193,7 @@ fn main() {
     for i in 0..5 {
         arena {
             let t = make_inner(fmt("r", i), i)
-            push(&mut acc, copy(t))
+            push(&mut acc, clone(t))
         }
     }
     for x in acc { print(x.tag, ":", x.nums[0], ":", x.nums[1], " ") }
@@ -201,11 +201,11 @@ fn main() {
 
     // 9. things with nothing to copy, and Str / String / scalars on their own
     let pl = Plain(a = 1, b = 2.5)
-    let cp = copy(pl)
-    println("9 ", cp.a, " ", fixed(cp.b, 1), " ", copy(41) + 1)
+    let cp = clone(pl)
+    println("9 ", cp.a, " ", fixed(cp.b, 1), " ", clone(41) + 1)
     let mut st = String.with_cap(8)
     push_str(&mut st, "ab")
-    let cs = copy(st)
+    let cs = clone(st)
     push_str(&mut st, "cd")
-    println("9 string ", st, " ", cs, " ", copy("lit"))
+    println("9 string ", st, " ", cs, " ", clone("lit"))
 }

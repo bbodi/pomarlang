@@ -24,7 +24,7 @@ struct enum error import pub extern arena and or not orelse
 true false
 int uint usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 bool
 ```
-`none`, `some`, `ok`, `err`, `copy`, `forget`, `panic`, `fmt` are
+`none`, `some`, `ok`, `err`, `clone`, `forget`, `panic`, `fmt` are
 builtin functions, not keywords. `use` is not a keyword either: it starts a
 `use` only when a module name follows it.
 

@@ -1,0 +1,71 @@
+// Fresh memory, allocated by this function in the current arena, cannot be stored where this
+// function cannot see the arena: through a pointer, into a global, into a container it was
+// handed. The store must say where the memory goes, with in(...).
+import "std/pool"
+
+struct Font { name: Str, sizes: Array(int) }
+struct App { font: Font, title: Str, names: Array(Str), cache: Map(Str, int), cfg: *mut Cfg }
+struct Cfg { path: Str }
+
+#unsafe let mut current = Font(name = "", sizes = Array(int).with_cap(0))
+
+fn load_font(path: Str) -> Font { return Font(name = path, sizes = [8, 12]) }
+
+fn through_pointer(app: *mut App, dt: f64) {
+    set app.title = fmt("dt ", dt)                                  // error: fresh memory stored through app, whose arena this function cannot see: write in(app) fmt("dt ", dt)
+    set app.font = load_font("mono.ttf")                            // error: write in(app) load_font("mono.ttf")
+    let sizes = [1, 2, 3]
+    set app.font.sizes = sizes                                      // error: write in(app) sizes
+    set app.font = Font(name = "x", sizes = sizes)                  // error: write in(app) Font(name = "x", sizes = sizes)
+    set app.cfg.path = fmt("p")                                     // error: fresh memory stored through app.cfg, whose arena this function cannot see: write in(app.cfg) fmt("p")
+    set app.title = if dt > 1.0 then fmt("slow") else fmt("fast")   // error: write in(app) if dt > 1.0
+}
+
+fn into_containers(app: *mut App, names: *mut Array(Str)) {
+    push(&mut app.names, fmt("a"))     // error: fresh memory stored through app.names, whose arena this function cannot see: write in(app.names) fmt("a")
+    push(mut names, fmt("b"))          // error: write in(names) fmt("b")
+    set app.names[0] = fmt("c")        // error: write in(app.names) fmt("c")
+    put(&mut app.cache, fmt("k"), 1)   // error: write in(app.cache) fmt("k")
+}
+
+fn into_global() {
+    let f = load_font("serif.ttf")
+    #unsafe set current = f   // error: fresh memory stored into the global current, which outlives every arena block: write in(current) f
+}
+
+fn by_value_param(own names: Array(Str)) {
+    set names[0] = fmt("x")   // error: write in(names) fmt("x")
+}
+
+fn fine(app: *mut App, name: Str, other: *App) {
+    set app.title = in(app) fmt("t")                   // no error: write in(app) fmt("t")
+    set app.font = in(app) load_font("a.ttf")          // no error: write in(app) load_font("a.ttf")
+    set app.title = name                               // a parameter: its arena is the caller's business
+    set app.title = other.title                        // read through a pointer: not fresh
+    set app.title = "literal"                          // no memory of this function
+    set app.title = name.slice(0, 1)                   // a view of a parameter
+    let t = in(app) fmt("u")
+    set app.title = t                                  // no error: write in(app) t
+    push(&mut app.names, in(app.names) fmt("n"))       // no error: write in(app.names) fmt("n")
+    #unsafe set current = in(current) load_font("b")   // no error: write in(current) load_font("b")
+    let mut local = Array(Str).with_cap(4)
+    push(&mut local, fmt("own buffer"))                // a buffer this function made: same arena
+    set local[0] = fmt("again")
+}
+
+fn arena_pool() {
+    let mut p: pool::Pool(Str) = pool::make(2)
+    arena {
+        let s = fmt("inner")
+        pool::insert(&mut p, s)   // error: this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)
+    }
+}
+
+fn bad_in(app: *mut App) {
+    let n = 5
+    let f = Font(name = "", sizes = Array(int).with_cap(0))
+    set app.title = in(n) fmt("x")   // error: in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int
+    set app.title = in(f) fmt("y")   // error: in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not Font
+}
+
+fn main() {}

@@ -105,6 +105,8 @@ enum {
 	DF_STACKPTR = 1024,   /* local: may hold the address of a local's stack memory */
 	DF_STACKVIEW = 4096,  /* local: may hold a view of stack bytes (a slice of a local fixed array), in any type */
 	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
+	DF_FRESH = 8192,      /* local: may hold memory this function allocated in the current arena */
+	DF_FOREIGN = 16384,   /* local: may hold memory from elsewhere, a buffer whose arena this function cannot see */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;
@@ -143,7 +145,7 @@ enum {
 	BI_PUT, BI_HAS, BI_REMOVE, BI_GET_PTR,
 	BI_EQ, BI_STARTS_WITH, BI_ENDS_WITH, BI_FIND, BI_PUSH_STR, BI_AS_STR, BI_WRITE, BI_PARSE_INT, BI_PARSE_FLOAT,
 	BI_TRIM, BI_STR_AS_BYTES,
-	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_COPY, BI_FORGET,
+	BI_PRINT, BI_PRINTLN, BI_EPRINTLN, BI_FMT, BI_PANIC, BI_ASSERT, BI_CLONE, BI_FORGET,
 	BI_SOME, BI_NONE_V, BI_OK, BI_ERR, BI_REPLACE, BI_TAKE, BI_MOVE_OUT,
 	BI_MIN, BI_MAX, BI_ABS, BI_CLAMP,
 	BI_SQRT, BI_SIN, BI_COS, BI_TAN, BI_ATAN2, BI_FLOOR, BI_CEIL, BI_ROUND, BI_POW, BI_EXP, BI_LOG,

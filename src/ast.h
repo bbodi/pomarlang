@@ -43,7 +43,7 @@ enum {
 	N_LOOP,      /* a=body; b=label StrId or NONE */
 	N_WHILE,     /* a=cond, b=extra[body, label] */
 	N_FOR,       /* a=extra[nvars, var toks..., iter, body, label] */
-	N_ARENA,     /* a=body */
+	N_ARENA,     /* a=body; aux 1: an expression, its block's last value moves out to the arena around it */
 	N_BREAK,     /* b=label StrId or NONE */
 	N_CONTINUE,  /* b=label StrId or NONE */
 	N_RETURN,    /* a=value or NONE */
@@ -80,6 +80,7 @@ enum {
 	N_FIXEDLIT,  /* [N]T(fill = x) or [N]T[a, b, c]: a=N_TY_FIXED node, b=extra[kind 0 fill/1 list, n, items...] */
 	N_USE,       /* use a, b: tok=use; a=extra start of the module name tokens, b=count. A declaration or a statement */
 	N_VSWITCH,   /* the { cases } of if x == { ... }, only until parse_if lowers it: a=extra[npat, pats..., body]*, b=else, aux=ncases */
+	N_IN,        /* in(dest) e: tok=in; a=dest, b=e. e allocates in the arena dest's memory is in */
 	N_COUNT
 };
 

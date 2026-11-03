@@ -53,7 +53,15 @@ static tyg_addr store_addr(Store s) {
 typedef struct { int is_inline; tyg_block exit; tyg_addr result; int has_result; TypeId ret; u32 arena; } Frame;
 static __thread VEC(Frame) frames;
 static __thread u32 cur_frame;
+/* the arena blocks and in(...) redirects open here, innermost last: a return or break undoes them in order */
 static __thread u32 cur_arena;
+#define MAX_SCOPES 1024
+static __thread u8 scope_in[MAX_SCOPES];           /* 1: an in(...), 0: an arena block */
+static __thread tyg_local scope_old[MAX_SCOPES];   /* an in(...)'s saved allocation target */
+static void scope_push(int in, tyg_local old) {
+	if (cur_arena >= MAX_SCOPES) { fprintf(stderr, "internal: arena blocks and in(...) nested too deep\n"); abort(); }
+	scope_in[cur_arena] = (u8)in; scope_old[cur_arena] = old; cur_arena++;
+}
 enum { GL_LOOP, GL_BLOCKRUN };
 typedef struct { int kind; StrId label; u32 frame; tyg_block brk, cont; u32 arena; int inline_for; } GLoop;
 static __thread VEC(GLoop) gloops;
@@ -971,6 +979,19 @@ static void cast_check(tyg_val v, TypeId from, TypeId to, u32 tok) {
 	check_or_panic(ok, tok, msg);
 }
 
+static int has_value_type(TypeId t);
+static tyg_val reloc_table(TypeId t);
+/* in(dest): an address in the memory dest stands for. A pointer's value, a buffer's first word;
+   a global of another type has no arena block, and 0, outside the image, means depth 0. */
+static tyg_val in_dest(u32 d) {
+	TypeId t = node_type[d];
+	switch (types.v[t].kind) {
+	case TY_PTR: case TY_MAP: case TY_CHANNEL: return gen_value(d).v;
+	case TY_ARRAY: case TY_SLICE: case TY_STR: case TY_STRING: case TY_POOL: return tyg_load(P, TYG_I64, to_mem(gen_value(d), t), 0);
+	}
+	return ic(0);
+}
+
 static GV gen_expr(u32 n) {
 	if (node_cfl[n] & (C_FOLD | C_CAPTURE)) {
 		if ((node_cfl[n] & C_CAPTURE) && n != acap_inside) return gen_expr_kept(n);
@@ -1130,13 +1151,43 @@ static GV gen_expr(u32 n) {
 	}
 	case N_SIZEOF: return gv_val(ic(node_aux[n]));
 	case N_UNSAFE: return gen_value(NA(n));
+	case N_IN: {
+		tyg_val dest = in_dest(NA(n));
+		tyg_val old = rtcall("rt_in_begin", 'l', "ppl", dest, str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+		tyg_local sl = tyg_local_new(P, 8, 8);
+		tyg_store(P, TYG_I64, tyg_at_local(sl, 0), old, 0);
+		scope_push(1, sl);
+		GV v = gen_value(NB(n));
+		cur_arena--;
+		if (!terminated()) rtcall("rt_in_end", 'v', "l", tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0));
+		return v;
+	}
+	case N_ARENA: {   /* arena { ... } as a value: moved out of the block's arena before the block ends */
+		TypeId t = node_type[n];
+		rtcall("rt_arena_push", 'v', "");
+		scope_push(0, scope_old[0]);
+		GV v = gen_block_value(NA(n));
+		GV r = gv_val(0);
+		if (!terminated()) {
+			if (has_value_type(t)) {
+				tyg_addr ra = temp(t);
+				if (tsize(t)) store(ra, v, t);
+				if (types.v[t].flags & TF_HOLDS_MEM)
+					rtcall("rt_arena_yield", 'v', "pppl", tyg_addr_of(P, ra), reloc_table(t), str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+				r = load(ra, t);
+			}
+			rtcall("rt_arena_pop", 'v', "");
+		}
+		cur_arena--;
+		return r;
+	}
 	}
 	fprintf(stderr, "internal: cannot generate node kind %d\n", NK(n));
 	abort();
 }
 
 /* ---- calls ---- */
-/* ---- copy(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
+/* ---- clone(x): a table describing the type for rt_deep_copy (format in rt/rt.c) ---- */
 enum { DC_NONE = 0xFFFFFFFFu, DC_STR = 1, DC_STRING, DC_ARRAY, DC_MAP, DC_STRUCT, DC_UNION, DC_MAYBE, DC_FIXED, DC_POOL, DC_PTR };
 
 /* building a relocation table (a value moving between threads): pointers are kept but get a node,
@@ -1725,7 +1776,12 @@ static GV gen_block_value(u32 b) {
  * Statements
  * ====================================================================== */
 
-static void pop_arenas(u32 to) { for (u32 i = cur_arena; i > to; i--) rtcall("rt_arena_pop", 'v', ""); }
+static void pop_arenas(u32 to) {
+	for (u32 i = cur_arena; i > to; i--) {
+		if (scope_in[i - 1]) rtcall("rt_in_end", 'v', "l", tyg_load(P, TYG_I64, tyg_at_local(scope_old[i - 1], 0), 0));
+		else rtcall("rt_arena_pop", 'v', "");
+	}
+}
 
 static void gen_return(u32 n) {
 	Frame *f = &frames.v[cur_frame];
@@ -2111,7 +2167,7 @@ static void gen_stmt(u32 n) {
 	case N_FOR: gen_for(n); break;
 	case N_ARENA:
 		rtcall("rt_arena_push", 'v', "");
-		cur_arena++;
+		scope_push(0, scope_old[0]);
 		gen_block(NA(n));
 		if (!terminated()) rtcall("rt_arena_pop", 'v', "");
 		cur_arena--;
@@ -2782,7 +2838,7 @@ static GV gen_builtin(u32 n, int bi) {
 		return gv_val(0);
 	}
 	case BI_ASSERT: return gen_assert(n, A, na, tok);
-	case BI_COPY: {
+	case BI_CLONE: {
 		GV v = gen_value(A[0]);
 		TypeId t = vtype(A[0]);
 		if (types.v[t].kind == TY_MAP) {

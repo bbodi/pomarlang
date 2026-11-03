@@ -2400,7 +2400,7 @@ fn splice(s: *mut String, from: int, to: int, b: Str) -> int {
     let old = s.as_str()
     let room = s.cap() - (old.len() - (to - from))
     let put = utf8::truncate(b, max(room, 0))
-    let tail = copy(old.slice(to, old.len()))
+    let tail = clone(old.slice(to, old.len()))
     mut s.resize(from)
     mut s.push_str(put)
     mut s.push_str(tail)
@@ -2665,7 +2665,7 @@ pub fn textarea(
     // the text changed behind the history's back: its edits no longer fit
     if text_sum(old) != t.hist_sum then hist_clear(mut t)
     // old is s's own bytes, which the edits change in place
-    let before = copy(old)
+    let before = clone(old)
     let tr = text_rect(r, old, numbers)
     let rows = wrap_rows(old, tr.w, words)
     let row = row_of(rows, t.edit_at)
@@ -4241,7 +4241,7 @@ fn any_named(data: *[Dataset]) -> bool {
 
 // the axis' labels, or its two ends
 fn axis_labels(a: *Axis) -> Array(Str) {
-    if len(a.labels) > 0 then return copy(a.labels)
+    if len(a.labels) > 0 then return clone(a.labels)
     return [number_text(a.min), number_text(a.max)]
 }
 

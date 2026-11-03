@@ -23,7 +23,7 @@ add and one compare. There is no per-value free.
 
 There is always a **current arena**, an implicit context value. Every
 allocating operation uses it: `Array(T).with_cap(n)`, `Map(K, V).with_cap(n)`,
-`String.with_cap(n)`, string concatenation, `copy`. A function allocates in
+`String.with_cap(n)`, string concatenation, `clone`. A function allocates in
 the arena of its caller, so returning an allocated value needs nothing
 written.
 
@@ -61,26 +61,25 @@ Passing a value to a function is not leaving the block, by own included:
 its own, and the depth check below catches one that keeps the value.
 
 Three kinds of value are outer, that is, they belong to the enclosing arena:
-the result of `copy`, a value declared outside the block, and plain data. A
-struct, enum, or `some`/`ok`/`err` constructor is outer when every field that
-holds memory is outer, so `Font(name = copy(s), size = 12)` may leave the
-block. An immutable `let` of an outer value stays outer, so
-`let name = copy(s)` followed by `Font(name = name, size = 12)` works too. A
+a value allocated with `in(...)` of an outer place, a value declared outside the block,
+and plain data. A struct, enum, or `some`/`ok`/`err` constructor is outer when every
+field that holds memory is outer. An immutable `let` of an outer value stays outer. A
 `let mut` binding is always inner: it could be set to an inner value later.
 
-To take a value out, copy it into the enclosing arena:
+To take a value out, make the block an expression (3b), or allocate it where it goes:
 
 ```
-let mut result = none
+let result = arena { parse(text) }       // the value moves out, the rest of the block ends
+let mut names: Array(Str) = Array(Str).with_cap(8)
 arena {
-    let parsed = parse(text)
-    set result = copy(parsed)           // allocated in the enclosing arena
+    let line = read_line()
+    push(&mut names, in(names) clone(line.trim()))   // allocated in the arena of names
 }
 ```
 
-`copy(x)` deep-copies `x` and everything it holds memory for, into the
-enclosing arena (the global arena when there is none). It is an error
-for types holding a `*mut` or an own value: the former would alias, the
+`clone(x)` deep-copies `x` and everything it holds memory for, into the
+current arena, or where `in(...)` sends allocations. Its result shares no memory with `x`.
+It is an error for types holding a `*mut` or an own value: the former would alias, the
 latter would duplicate a resource.
 
 Str, String, Array and Map are duplicated, with whatever their elements hold, and so are the
@@ -89,6 +88,63 @@ duplicated.
 
 Own values follow the ownership chapter: they must be consumed before the
 block ends, whatever arena they live in.
+
+## 3a. Where a store's memory goes: `in(dest)`
+
+The escape rule is lexical, so it cannot see through a call: a function that
+stores through a `*mut` does not know which arena block its caller opened. A
+function that allocates and stores the result through a pointer, into a global,
+or into a buffer it was handed puts memory where it cannot see the arena.
+
+`in(dest) e` evaluates `e` with its allocations going to the arena that `dest`'s
+memory is in: a pointer's target, the buffer of an `Array`, `Slice`, `Map`,
+`String`, `Str` or `Pool`, or a global. Only allocations move: `mem::depth()`
+stays, and an `arena { }` block that `e` opens nests inside the current block,
+not inside `dest`'s. Memory outside the image (a global, a literal, a local of
+`main` on the machine stack) counts as depth 0. Leaving `e` early by `return`
+or `break` ends the redirect too. `clone(x)` inside `in(...)` copies to `dest`'s
+arena instead of one block up. At depth 0 `in(...)` changes nothing.
+
+```
+fn load_assets(app: *mut App) {
+    set app.font = in(app) load_font("mono.ttf")
+}
+```
+
+The runtime panics for a `dest` whose arena block has ended, for another
+thread's memory, and for memory outside the image in a thread other than main.
+
+**Fresh memory.** A value is fresh when this function may have allocated it in
+the current arena: the result of `fmt`, `with_cap`, `with_len`, an `Array`
+literal, an operator on memory, an `arena { }` expression, or a call of a
+function returning memory other than a raw `*T`; a constructor, `some`, `ok`,
+`err` or a builtin view (`slice`, `trim`, `as_str`) of a fresh value; a local
+`let` or `set` from one. A parameter, a value read through a pointer, a literal,
+`clone(x)` and `in(...)` are not fresh. Storing a fresh value through a pointer,
+into a global, or into a buffer the function was handed (`set`, `push`,
+`insert_at`, `put`, `pool::insert`, `replace`, `mem::write`) is the error
+`fresh memory stored through app, whose arena this function cannot see: write
+in(app) fmt(dt)`. A buffer the function made itself is its own arena's, so
+`push(&mut local, fmt(x))` is fine. Like the stack taints the check is lexical
+and per function: a callee that stores a value it was handed through a pointer
+it was handed is left to the depth check below.
+
+## 3b. Arena expressions
+
+`arena { … }` in expression position is a value: the block runs in an arena of
+its own, and its last value moves out to the arena around it, which is where
+`in(...)` pointed when the block began, or one block up. The move is the one
+`thread::join` makes: buffers in the block's arena are copied with what their
+elements hold, everything else is kept. A raw `*T` into the block's arena
+cannot be kept: `the value of an arena block points into the block's own arena,
+which ends with it`.
+
+```
+fn load_font(path: Str) -> Font {
+    let glyphs = arena { parse_glyphs(read_font_file(path)) }   // the file bytes die here
+    return Font(name = path, glyphs = glyphs)
+}
+```
 
 ## 4. Containers have a fixed capacity
 
@@ -155,7 +211,7 @@ A slice of own elements does not exist: `no slice of own elements`.
 
 **Operations.** `len` (function and field), `s[i]`, `for x in s`, `for i, x in s`, `for p in &s`,
 `for mut p in &mut s` (writable source only), `at`, `at_mut`, `get`, `last`, `ptr`, `size`, `as_bytes`,
-`as_str` for `Slice(u8)`, `sort`, `sort_by` and `slice` work as they do on an `Array`. `copy(s)` is a new `Array(T)` of its
+`as_str` for `Slice(u8)`, `sort`, `sort_by` and `slice` work as they do on an `Array`. `clone(s)` is a new `Array(T)` of its
 own. `cap`, `push`, `pop`, `clear`, `resize` and the like are `Array` only, and `s.push(x)` is an error.
 `Str.slice` and `String.slice` still give a `Str`. Like an `Array`, a `Slice` does not print.
 
@@ -195,7 +251,7 @@ A frame loop is the same loop written for you: `web::run(&mut state, frame)` (`s
 of `frame` in an `arena` block of its own, natively, under node and in a browser, where the
 page calls it once per animation frame after `main` has handed over. A frame's allocations are
 gone before the next frame, and what lasts lives in the state, so the escape rule's runtime half,
-the depth check, catches a frame that keeps its own memory without `copy`. In a browser `main`
+the depth check, catches a frame that keeps its own memory without `in(state)`. In a browser `main`
 never resumes: its frames and its arena depth stay as they were at the call, so a frame sees the
 same depth as natively.
 
@@ -225,7 +281,7 @@ with `==` (`std/pool` declares `op_eq`) or `eq`. Slots never move, so a pointer 
 until the element is removed. `Pool(T)` is own when `T` is (ownership
 chapter: an instance of a generic struct takes its own-ness from its
 fields), so a pool of own values must be drained with `free`; `clear` is an
-error for them. `copy(pool)` copies the live elements with it. The elements
+error for them. `clone(pool)` copies the live elements with it. The elements
 live in raw storage the runtime allocates when the pool is made.
 
 ## 6. Pointers
@@ -261,7 +317,7 @@ it, points into the frame as much as the `Slice` does:
 - the source is `x.slice(i, j)` of a stack `[N]T`, and `&x` or `&x[i]` of a stack fixed array;
 - a local that was `let` or `set` from a view carries it on, so do fields of a local struct;
 - any call that receives a view, as an argument, receiver or inside a struct literal, and returns something
-  that holds memory, returns a view. `copy(v)` and `fmt(...)` make fresh memory and do not;
+  that holds memory, returns a view. `clone(v)` and `fmt(...)` make fresh memory and do not;
 - it cannot be returned, stored through a pointer, into a global or pushed into a container:
   `this is a view of a local array, which ends with the function`.
 
@@ -330,8 +386,13 @@ the global arena.
 | Message                                          | Section |
 |--------------------------------------------------|---------|
 | `this value holds memory of an inner arena block and cannot leave it, use copy` | 3 |
-| `cannot copy Viewer: it holds a *mut`            | 3       |
-| `cannot copy Array(own File): it is own`         | 3       |
+| `fresh memory stored through app, whose arena this function cannot see: write in(app) fmt(dt)` | 3a |
+| `fresh memory stored into the global current, which outlives every arena block: write in(current) f` | 3a |
+| `in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int` | 3a |
+| `in(...) of memory whose arena block has ended` (runtime panic) | 3a |
+| `the value of an arena block points into the block's own arena, which ends with it` (runtime panic) | 3b |
+| `cannot clone Viewer: it holds a *mut`           | 3       |
+| `cannot clone Array(own File): it is own`        | 3       |
 | `Array(Str) full`  (runtime panic)               | 4       |
 | `read-only value cannot be stored as Slice(int): it holds a *mut` | 4a |
 | `no slice of own elements`                       | 4a      |

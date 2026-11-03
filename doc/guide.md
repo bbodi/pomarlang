@@ -288,10 +288,28 @@ let s = String.with_cap(256)
 let ships: pool::Pool(Ship) = pool::make(100)   // std/pool: slots with handles, see below
 let mut kept: Str = ""            // declared outside, so it lives in the outer arena
 arena {                          // a temporary arena, reset at the end
-    let tmp = fmt(1)       // allocated in the temporary arena
-    set kept = copy(tmp)         // copy allocates in the enclosing arena, so kept survives
-}                                // `set kept = tmp` here is an error: tmp dies with the block
+    let tmp = fmt(1)             // allocated in the temporary arena
+    set kept = tmp               // error: tmp dies with the block
+}
+let n = arena { fmt(1) }         // the block's value moves out to the arena around it
 ```
+
+A function that stores memory through a pointer, into a global or into a buffer it was handed says where
+the memory goes, because an arena block it was called in may end before that place does:
+
+```
+fn load_assets(app: *mut App) {
+    set app.font = in(app) load_font("mono.ttf")   // the whole call allocates where app lives
+    push(&mut app.names, in(app.names) fmt("a"))  // where the list's buffer is
+}
+let glyphs = arena { parse(read_file(path)) }     // the block's value moves out; its scratch is gone
+```
+
+Without `in(...)` such a store of memory the function just allocated is an error: `fresh memory stored
+through app, whose arena this function cannot see: write in(app) fmt(dt)`. A parameter, a value read
+through a pointer, a literal and `clone(x)` are not fresh. `in(dest)` takes a pointer, a global, or an
+`Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and lasts for its expression; a block the call opens
+nests inside the current one. Memory outside the arenas, main's locals and globals, counts as depth 0.
 
 `mem::used()`, `mem::peak()`, `mem::allocs()` and `mem::depth()` read the arena counters (bytes in the
 current block, the most it held, allocations so far on this thread, the depth), on every build and without
@@ -311,7 +329,7 @@ a compile error. So is a `Slice` cut from a local `[N]T` (`this is a view of a l
 ## Builtins
 
 Every builtin type and function is declared in `std/`, with a doc comment: what it does, when it panics, what it
-costs. `pomar api std/array` lists them; read the files for the rest: `std/core.pmr` (the free functions: output, math, `some`, `copy`, ...),
+costs. `pomar api std/array` lists them; read the files for the rest: `std/core.pmr` (the free functions: output, math, `some`, `clone`, ...),
 `std/array.pmr`, `std/map.pmr`, `std/str.pmr`, `std/string.pmr`, `std/pool.pmr`, and `std/mem.pmr` (`mem::`). The
 declarations are `#builtin`: `pub #builtin fn push[T](a: *mut Array(T), own x: T)` has no body, the compiler
 supplies the code, and nothing builtin is ever compiled from source, so the declarations cost nothing per use.
@@ -322,7 +340,7 @@ supplies the code, and nothing builtin is ever compiled from source, so the decl
 | Maps | `m[k]` reads a value that must be there (else a panic), `set m[k] = v` puts it, new or not, `set m[k] += 1` and `&mut m[k]` need the key; `put(&mut m, k, v) -> ?V`, `get(m, k) -> ?V`, `get_ptr(&mut m, k) -> ?*mut V`, `has`, `remove`. Own values: `set m[k] = own v` needs a new key (else a panic), `mem::replace(&mut m[k], own v)` swaps, `for k, v in free(own m)` empties |
 | Strings | on `Str`, no import: `trim starts_with ends_with find contains count cut split lines fields join repeat replace to_upper_ascii to_lower_ascii equal_fold_ascii parse_int parse_float parse_int_base format_int byte`, `for p in split_byte(s, c',')`, `is_digit(b)` and friends on a `u8`; `eq as_str as_bytes push_str`; `s.ptr()` (the `*u8`), `s.len()`; a `String` takes them all as `t.trim()` |
 | Output | `print println eprintln fmt panic` take values and print them in order: `println("x = ${x} of ${n}")` or `println("x = ", x, " of ", n)`; `fixed(x, 3)` sets float digits, `hex(n)` prints hex; a struct prints through its module's `op_fmt(x, w: *mut Writer)`, which writes into `w` with `put_str(mut w, s)` and `write(mut w, x)`; `assert(cond)` or `assert(cond, msg)`: a failure lists each part of `cond` that ran, `assert((a + b) == 12)` gives `a + b = 13`, `a = 1`, `b = 12`, a Str in quotes, a long value cut at 200 bytes, `&mut x` and `own x` left out ([errors §7](spec/errors.md)) |
-| Values | `some none ok err copy forget replace take` |
+| Values | `some none ok err clone forget replace take` |
 | Math | `wrapping_add wrapping_sub wrapping_mul min max abs clamp sqrt sin cos tan asin acos atan atan2 hypot floor ceil round pow exp log log2 fmod popcount ctz clz` |
 | Conversions | `u8(x) i32(x) f64(x) ...` checked, unless `--unchecked` |
 | Unchecked | `#cast(T, v)` (wraps, truncates, pointers) `#bitcast(T, v) #sizeof(T) #unsafe f(...) #unsafe forget(own x) #unsafe mem::move_out(p) #unsafe mem::at(p, i) #unsafe mem::alloc[T](n) #unsafe mem::write(p, own x) #unsafe mem::copy(d, s, n) mem::is_null(p) #unsafe Array(T).from_ptr(p, n)` |
@@ -423,7 +441,7 @@ let cfg = #embed("../cfg/default.txt")  // also fine in a function
 The path is a string literal, relative to the folder of the `.pmr` file that
 holds the `#embed` (absolute paths work too). A missing file is a compile error
 naming the resolved path. Binary-safe; `{}` inside the file is data. No copy:
-`copy(FONT.as_bytes())` copies into the arena, `FONT.as_bytes()[i]` and `for b in FONT.as_bytes()` read in place.
+`clone(FONT.as_bytes())` copies into the arena, `FONT.as_bytes()[i]` and `for b in FONT.as_bytes()` read in place.
 Costs nothing in programs that do not use it.
 
 ## Array and Map
@@ -470,7 +488,7 @@ println(sum(s))               // fn sum(xs: *[int]) -> int
 let mut w = mut a.slice(1, 3)    // marked: a writable view
 set w[0] = 7                        // a is now [1, 7, 3, 4, 5]
 s.len  s.ptr  len(s)  s[i]  for x in s  for i, x in s  for p in &s  for mut p in &mut w
-copy(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.size()
+clone(s)                             // an Array of its own; sort(&mut w); as_str(bytes); w.size()
 s.push(9)                           // error: Slice has no push
 ```
 
@@ -486,7 +504,7 @@ s.push(9)                           // error: Slice has no push
 - **A slice is a pointer.** One cut from a local `[N]T` cannot be returned or stored longer than the function, a slice of
   inner arena memory cannot leave its `arena { }` block, and a debug build checks the store of one into a global or
   an outer place like any pointer. `Slice(T)` prints like `Array`: `[1, 2]`.
-- Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `copy` gives an `Array`.
+- Slices of own elements do not exist. `Str.slice` and `String.slice` still give a `Str`; `clone` gives an `Array`.
 
 ## Loops and blocks
 
@@ -682,8 +700,8 @@ fn main() {
   returns to the page, which calls `frame` on every `requestAnimationFrame` until it returns
   false. Natively and under `--target wasm` it loops right there, back to back, and returns.
 - Every call of `frame` is its own `arena { }` block: what it allocates is gone before the next
-  frame. Lasting state lives in the state; `copy` a frame's allocation to keep it there (a debug
-  build panics with `use copy` otherwise). The browser keeps `main`'s frame, so a local of `main`
+  frame. Lasting state lives in the state; allocate with `in(state)` to keep a value there (a debug
+  build panics with `allocate it with in(...)` otherwise). The browser keeps `main`'s frame, so a local of `main`
   is a fine state.
 - `web::poll_event() -> ?web::Event`, an enum: `Key { code, down, mods }` (the browser's keyCode,
   `web::KEY_LEFT` and friends, `web::MOD_SHIFT` bits), `MouseMove { x, y }`, `MouseButton { button,

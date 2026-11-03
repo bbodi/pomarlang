@@ -597,6 +597,7 @@ static u32 parse_primary(void) {
 	}
 	case T_LBRACE: return parse_block_expr();
 	case T_IF: return parse_if(1);
+	case T_ARENA: adv(); return mkf(N_ARENA, t, parse_block(), 0, 0, 1);
 	case T_INT_T: case T_UINT_T: case T_USIZE_T: case T_ISIZE_T: case T_I8_T: case T_I16_T: case T_I32_T: case T_I64_T:
 	case T_U8_T: case T_U16_T: case T_U32_T: case T_U64_T: case T_F32_T: case T_F64_T:
 		if (K(P + 1) == T_LPAREN) {
@@ -726,6 +727,13 @@ static u32 parse_unary(void) {
 		if (P > 0 && K(P - 1) == T_STAR) error_at(t - 1, "there is no **: write pow(a, b)");
 		adv(); return mk(N_DEREF, t, parse_unary(), 0);
 	case T_AMP: { adv(); int m = accept(T_MUT) ? F_MUT : 0; return mkf(N_ADDR, t, parse_unary(), 0, m, 0); }
+	case T_IN: {   /* in(dest) e */
+		adv();
+		expect(T_LPAREN, "(");
+		u32 d = parse_expr();
+		expect(T_RPAREN, ")");
+		return mk(N_IN, t, d, parse_unary());
+	}
 	case T_OWN: adv(); return mkf(N_MARK, t, parse_unary(), 0, 0, MARK_OWN);
 	case T_MUT: adv(); return mut_mark(t, parse_unary());
 	}

@@ -224,7 +224,7 @@ thread-local. Programs link with `-lpthread`.
   `thread_rules` adds what a signature cannot say about channels.
 - **Gen.** Each `*fn` type in `spawn_types` gets a thread entry, `gen_thunk`, written by worker 0
   and foreign in the others. `spawn` allocates the record and calls `rt_spawn`; `join` loads the result from the
-  address `rt_join` returns. Values that cross between threads use relocation tables, `copy`'s
+  address `rt_join` returns. Values that cross between threads use relocation tables, `clone`'s
   tables with a node for raw pointers (`reloc_table`).
 - **Runtime.** `rt_spawn`, `rt_join`, `rt_chan_*` and the relocation (`dc_fix` under a `DcCtx`).
   Under wasm `rt_spawn` runs the thread at once in an arena block.
@@ -446,12 +446,12 @@ The first implementation follows this plan with these differences:
   call. At a call, `check_ptr_arg` converts an Array, `[N]T`, String or Str argument to `*Slice(T)` (`slice_conv` sets
   `node_conv` to the parameter's type, `unify` binds `T` through `slice_elem_of`), and `gen_ptr_arg` builds the header
   (`gen_slice_arg`): the source's own header for a read-only `*Slice`, a fresh `{ptr, len}` temporary for `*mut Slice`
-  and for a `[N]T`. `slice_of_stack` carries the stack-view taint through such an argument. `copy` of a Slice is an
+  and for a `[N]T`. `slice_of_stack` carries the stack-view taint through such an argument. `clone` of a Slice is an
   `Array` (len = cap = len). A by-value `Array(T)` to `Slice(T)` is an ordinary `convertible` rule (the first two words).
 - `Pool` is the builtin of `std/pool.pmr`: `p[h]` is the user-type index rewrite (`*index(p, h)`) whose `index` is
   a builtin returning the slot's address after the generation check; `for h, s in p` and `pool::free(own p)` are
   loop kinds of their own (`FK_POOL`, `FK_POOL_PTR`, `FK_POOL_FREE`), which visit the live slots in slot order.
-  `copy` of a pool is a deep copy (`DC_POOL`, `rt_deep_copy`): the three tables are copied, then the live
+  `clone` of a pool is a deep copy (`DC_POOL`, `rt_deep_copy`): the three tables are copied, then the live
   elements. Inserting checks the arena depth in debug builds like `push` does.
 - `Str` is declared in `std/str.pmr`, the prelude (with `std/array.pmr`, `std/map.pmr`, `std/string.pmr` and `std/core.pmr`), which the driver loads
   after the main module in every build (five small modules to parse, about 0.1 ms). Collect binds that struct decl to

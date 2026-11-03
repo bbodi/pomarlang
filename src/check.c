@@ -33,7 +33,7 @@ const char *bi_names[] = {
 	"put", "has", "remove", "get_ptr",
 	"eq", "starts_with", "ends_with", "find", "push_str", "as_str", "write", "parse_int", "parse_float",
 	"trim", "#str_as_bytes",
-	"print", "println", "eprintln", "fmt", "panic", "assert", "copy", "forget",
+	"print", "println", "eprintln", "fmt", "panic", "assert", "clone", "forget",
 	"some", "none", "ok", "err", "#replace", "take", "move_out",   /* #replace: mem::replace, like move_out */
 	"min", "max", "abs", "clamp",
 	"sqrt", "sin", "cos", "tan", "atan2", "floor", "ceil", "round", "pow", "exp", "log",
@@ -1869,8 +1869,10 @@ static int place_root_depth_of(u32 n, int as_value) {
 }
 static int place_root_depth(u32 n) { return place_root_depth_of(n, 0); }
 /* the arena depth a value's memory may belong to */
+static int in_depth(u32 d);
 static int value_depth(u32 n) {
 	switch (NK(n)) {
+	case N_IN: return in_depth(NA(n));   /* memory where dest's is */
 	case N_IDENT: case N_QUAL: case N_FIELDX: case N_INDEX: return place_root_depth_of(n, 1);
 	case N_MARK: return value_depth(NA(n));
 	case N_STR: case N_EMBED: case N_INT: case N_FLOAT: case N_BOOL: case N_CHAR: return 0;
@@ -1892,8 +1894,7 @@ static int value_depth(u32 n) {
 		}
 		if (node_cfl[n] & C_BUILTIN) {
 			u32 b = node_ref[n], rec = node_aux[n];
-			/* copy allocates in the enclosing arena; some/ok/err only wrap their argument */
-			if (b == BI_COPY) return arena_depth ? (int)arena_depth - 1 : 0;
+			/* some/ok/err only wrap their argument */
 			if ((b == BI_SOME || b == BI_OK || b == BI_ERR) && rec != NONE && extra.v[rec] == 1) return value_depth(extra.v[rec + 1]);
 			if (b == BI_MEM_AT && rec != NONE) return value_depth(extra.v[rec + 1]);   /* points where p points */
 		}
@@ -1901,10 +1902,16 @@ static int value_depth(u32 n) {
 	}
 	return (int)arena_depth;
 }
+/* the lexical depth of the memory in(dest) allocates in: a place's binding for &x, else the value's */
+static int in_depth(u32 d) {
+	while (NK(d) == N_MARK) d = NA(d);
+	if (NK(d) == N_ADDR) return place_root_depth(NA(d));
+	return value_depth(d);
+}
 static void check_escape(u32 val, TypeId t, int target_depth, u32 tok) {
 	if (!(types.v[t].flags & TF_HOLDS_MEM)) return;
 	int vd = value_depth(val);
-	if (vd > target_depth) error_at(tok, "this value holds memory of an inner arena block and cannot leave it, use copy");
+	if (vd > target_depth) error_at(tok, "this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)");
 }
 
 /* ---- stack addresses: &x of a local lives only as long as the function ----
@@ -1958,6 +1965,7 @@ static int stack_addr(u32 n) {
 	switch (NK(n)) {
 	case N_ADDR: return place_on_stack(NA(n)) || stack_addr(NA(n));
 	case N_MARK: case N_UNSAFE: return stack_addr(NA(n));
+	case N_IN: return stack_addr(NB(n));
 	case N_IDENT: case N_FIELDX: case N_INDEX: {
 		u32 r = place_local_root(n);
 		return r != NONE && (decls.v[r].flags & DF_STACKPTR);
@@ -2039,6 +2047,7 @@ static int stack_view(u32 n) {
 		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);     /* a pointer to a local that holds a view */
 	}
 	case N_MARK: case N_UNSAFE: case N_NAMED: return stack_view(NA(n));
+	case N_IN: return stack_view(NB(n));
 	case N_IDENT: case N_FIELDX: case N_INDEX: {
 		u32 r = place_local_root(n);
 		return r != NONE && (decls.v[r].flags & DF_STACKVIEW);
@@ -2058,7 +2067,7 @@ static int stack_view(u32 n) {
 		if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM)) return 0;
 		if (node_cfl[n] & C_BUILTIN) {
 			u32 b = node_ref[n];
-			if (b == BI_COPY || b == BI_FMT) return 0;   /* fresh memory */
+			if (b == BI_CLONE || b == BI_FMT) return 0;   /* fresh memory */
 			if (b == BI_SLICE) {
 				/* the source of a view: a slice of a fixed array that lives in this frame */
 				u32 rec = node_aux[n];
@@ -2104,6 +2113,162 @@ static int ro_view(u32 n) {
 static void check_launder(u32 n, TypeId t, u32 tok) {
 	if ((types.v[t].flags & TF_HAS_MUT) && (((node_cfl[n] & C_RO) && is_place(n)) || ro_view(n)))
 		error_at(tok, "read-only value cannot be stored as %s: it holds a *mut", type_str(t));
+}
+
+/* ---- fresh memory: what this function allocated in the current arena ----
+   A third taint, next to the two stack ones. An arena block this function was called in ends before a
+   place behind a pointer, a global, or a buffer the function was handed. A store of fresh memory there
+   must say where the memory goes: in(dest) e allocates e where dest's memory is. */
+
+/* the local whose own memory n reads, or NONE when n reads through a pointer */
+static u32 fresh_root(u32 n) {
+	for (;;) {
+		switch (NK(n)) {
+		case N_IDENT: return (node_cfl[n] & C_NARROW_PTR) ? NONE : node_ref[n];
+		case N_MARK: n = NA(n); continue;
+		case N_FIELDX: if (node_cfl[n] & C_AUTODEREF) return NONE; n = NA(n); continue;
+		case N_INDEX: {
+			TypeId bt = node_type[NA(n)];
+			if ((node_cfl[n] & C_AUTODEREF) || bt == NONE || types.v[bt].kind == TY_PTR) return NONE;
+			n = NA(n); continue;
+		}
+		}
+		return NONE;
+	}
+}
+static int fresh_value(u32 n);
+static int fresh_branch(u32 b) {
+	if (b == NONE) return 0;
+	if (NK(b) != N_BLOCK) return fresh_value(b);
+	if (!NB(b)) return 0;
+	u32 last = extra.v[NA(b) + NB(b) - 1];
+	return NK(last) == N_EXPRSTMT && fresh_value(NA(last));
+}
+/* may this value hold memory this function allocated in the current arena? */
+static int fresh_value(u32 n) {
+	if (n == NONE) return 0;
+	TypeId t = node_type[n];
+	if (t == NONE || t >= types.n || !(types.v[t].flags & TF_HOLDS_MEM)) return 0;
+	switch (NK(n)) {
+	case N_MARK: case N_UNSAFE: case N_NAMED: case N_ADDR: return fresh_value(NA(n));
+	case N_CAST: return fresh_value(NB(n));
+	case N_IN: return 0;   /* it says where it goes */
+	case N_ARRAYLIT:   /* an Array is a new buffer; a [N]T literal is inline and holds what its elements hold */
+		if (types.v[t].kind == TY_FIXED) { for (u32 i = 0; i < NB(n); i++) if (fresh_value(extra.v[NA(n) + i])) return 1; return 0; }
+		return 1;
+	case N_ARENA: case N_BIN: return 1;
+	case N_IDENT: case N_FIELDX: case N_INDEX: {
+		u32 r = fresh_root(n);
+		return r != NONE && decls.v[r].kind == D_LOCAL && (decls.v[r].flags & DF_FRESH);
+	}
+	case N_IF: return NB(n) != NONE && (fresh_branch(extra.v[NB(n)]) || fresh_branch(extra.v[NB(n) + 1]));
+	case N_IFAS: return fresh_branch(extra.v[NB(n) + 1]) || fresh_branch(extra.v[NB(n) + 2]);
+	case N_IFLET: return fresh_branch(extra.v[NA(n) + 1]) || fresh_branch(extra.v[NA(n) + 2]);
+	case N_ORELSE: return fresh_value(NA(n)) || fresh_branch(extra.v[NB(n) + 2]);
+	case N_MATCH: {
+		u32 rec = NB(n), na = extra.v[rec + 1];
+		for (u32 i = 0; i < na; i++) if (fresh_branch(NA(extra.v[rec + 2 + i]))) return 1;
+		return 0;
+	}
+	case N_ANONLIT: { for (u32 i = 0; i < NB(n); i++) if (fresh_value(extra.v[NA(n) + i])) return 1; return 0; }
+	case N_FIXEDLIT: {
+		u32 rec = NB(n), cnt = extra.v[rec + 1];
+		for (u32 i = 0; i < cnt; i++) if (fresh_value(extra.v[rec + 2 + i])) return 1;
+		return 0;
+	}
+	case N_CALL: case N_DOTCALL: {
+		/* a constructor allocates nothing: it holds what its fields hold */
+		if (NK(n) == N_CALL && NK(NA(n)) == N_TYPEREF && node_ref[n] == NONE && types.v[t].kind == TY_STRUCT) {
+			if (node_aux[n] == NONE) return 0;
+			for (u32 i = 0; i < types.v[t].count; i++) {
+				u32 a = extra.v[node_aux[n] + i];
+				if (a != NONE && (types.v[tfields.v[types.v[t].fields + i].type].flags & TF_HOLDS_MEM) && fresh_value(a)) return 1;
+			}
+			return 0;
+		}
+		if (node_cfl[n] & C_BUILTIN) {
+			u32 b = node_ref[n], rec = node_aux[n];
+			switch (b) {
+			case BI_CLONE: case BI_FMT: case BI_WITH_CAP: case BI_WITH_LEN: case BI_POOL_MAKE: case BI_CHAN_MAKE: case BI_THREAD_JOIN: return 1;
+			}
+			/* the rest wrap, or hand back a view of, what they are given */
+			if (NK(n) == N_DOTCALL && fresh_value(NA(n))) return 1;
+			if (rec != NONE) for (u32 i = 0; i < extra.v[rec]; i++) if (fresh_value(extra.v[rec + 1 + i])) return 1;
+			return 0;
+		}
+		/* a function that returns memory may have allocated it; a raw *T points at memory that was there */
+		return types.v[t].kind != TY_PTR;
+	}
+	}
+	return 0;
+}
+/* is the buffer of this container (an Array, Map, String, Pool, or a pointer to one) one this function was handed? */
+static int place_outside(u32 n);
+static int buffer_outside(u32 c) {
+	while (NK(c) == N_MARK || NK(c) == N_ADDR) c = NA(c);
+	TypeId t = node_type[c];
+	if (t == NONE || types.v[t].kind == TY_PTR) return 1;
+	if (place_outside(c)) return 1;
+	u32 r = fresh_root(c);
+	return r == NONE || decls.v[r].kind != D_LOCAL || (decls.v[r].flags & DF_FOREIGN);
+}
+/* does a store into this place put memory where this function cannot see the arena? */
+static int place_outside(u32 n) {
+	switch (NK(n)) {
+	case N_IDENT: case N_QUAL: {
+		u32 d = node_ref[n];
+		if (d == NONE) return 0;
+		return (node_cfl[n] & C_NARROW_PTR) || decls.v[d].kind == D_STATIC;
+	}
+	case N_MARK: return place_outside(NA(n));
+	case N_FIELDX: return (node_cfl[n] & C_AUTODEREF) || place_outside(NA(n));
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		if ((node_cfl[n] & C_AUTODEREF) || bt == NONE || types.v[bt].kind == TY_PTR) return 1;
+		if (types.v[bt].kind == TY_FIXED) return place_outside(NA(n));
+		return buffer_outside(NA(n));   /* an element of a buffer */
+	}
+	case N_DEREF: return 1;
+	}
+	return 0;
+}
+/* the pointer, buffer or global a store into this place lands in: what in(...) should name */
+static u32 store_dest(u32 n) {
+	switch (NK(n)) {
+	case N_MARK: return store_dest(NA(n));
+	case N_FIELDX: return (node_cfl[n] & C_AUTODEREF) ? NA(n) : store_dest(NA(n));
+	case N_INDEX: {
+		TypeId bt = node_type[NA(n)];
+		if (!(node_cfl[n] & C_AUTODEREF) && bt != NONE && types.v[bt].kind == TY_FIXED) return store_dest(NA(n));
+		return NA(n);
+	}
+	case N_DEREF: return (node_cfl[n] & C_USERIDX) ? n : NA(n);
+	}
+	return n;
+}
+static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
+	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM) || !fresh_value(val)) return;
+	while (NK(dest) == N_MARK || NK(dest) == N_ADDR) dest = NA(dest);
+	int global = NK(dest) == N_IDENT && node_ref[dest] != NONE && decls.v[node_ref[dest]].kind == D_STATIC;
+	if (node_text(dest, 0) == NONE || node_text(val, 0) == NONE) {   /* no source text to show the fix on */
+		error_at(tok, global ? "fresh memory stored into a global, which outlives every arena block: allocate it with in(the global)"
+			: "fresh memory stored through a pointer or a buffer whose arena this function cannot see: allocate it with in(that pointer or buffer)");
+		return;
+	}
+	const char *d = arg_text(dest), *v = arg_text(val);
+	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s", d, d, v);
+	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s", d, d, v);
+}
+/* a store into a container's buffer: push, insert_at, put, pool::insert */
+static void check_fresh_push(u32 cont, u32 val, TypeId t) {
+	if (buffer_outside(cont)) check_fresh_store(val, t, cont, NT(val));
+}
+/* a local takes on what is stored in it */
+static void taint_local(u32 place, u32 val, TypeId t) {
+	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM)) return;
+	u32 r = fresh_root(place);
+	if (r == NONE || decls.v[r].kind != D_LOCAL) return;
+	decls.v[r].flags |= fresh_value(val) ? DF_FRESH : DF_FOREIGN;
 }
 
 static int widen_ok(TypeId from, TypeId to) {
@@ -2176,9 +2341,9 @@ static int coerce(u32 n, TypeId from, TypeId to, u32 tok) {
 	else if (t->kind == TY_STR && (f->kind == TY_ARRAY || f->kind == TY_SLICE || f->kind == TY_FIXED) && f->a == T_U8_ID)
 		error_at(tok, "expected Str, found %s: write Str.from_bytes(%s)", type_str(from), arg_text(n));
 	else if ((f->kind == TY_STR || f->kind == TY_STRING) && t->kind == TY_ARRAY && t->a == T_U8_ID)
-		error_at(tok, "expected Array(u8), found %s: write copy(%s.as_bytes())", type_str(from), arg_text(n));
+		error_at(tok, "expected Array(u8), found %s: write clone(%s.as_bytes())", type_str(from), arg_text(n));
 	else if (f->kind == TY_SLICE && t->kind == TY_ARRAY && f->a == t->a)
-		error_at(tok, "expected %s, found %s: copy(%s) makes an Array, resize(&mut a, n) shortens one", type_str(to), type_str(from), arg_text(n));
+		error_at(tok, "expected %s, found %s: clone(%s) makes an Array, resize(&mut a, n) shortens one", type_str(to), type_str(from), arg_text(n));
 	else error_at(tok, "expected %s, found %s", type_str(to), type_str(from));
 	return 0;
 }
@@ -3424,6 +3589,14 @@ static TypeId finish_builtin_sig_call(u32 n, u32 d, TypeId exp) {
 	node_aux[n] = arec;
 	node_cfl[n] |= C_BUILTIN; node_ref[n] = (u32)bi;
 	if (bi >= BI_THREAD_JOIN && bi <= BI_CHAN_EACH) thread_rules(bi, n, res, rt, second_def);
+	if (bi == BI_POOL_INSERT && np == 2) {
+		u32 pa = extra.v[res], va = extra.v[res + 1];
+		TypeId vt = node_type[va];
+		int e1 = n_errors;
+		while (NK(pa) == N_MARK) pa = NA(pa);
+		check_escape(va, vt, NK(pa) == N_ADDR ? place_root_depth(NA(pa)) : 0, NT(va));
+		if (n_errors == e1) check_fresh_push(extra.v[res], va, vt);
+	}
 	if (bi == BI_POOL_CLEAR && np == 1 && types.v[rt].kind == TY_NOTHING) {
 		TypeId pt = node_type[extra.v[res]];
 		if (types.v[pt].kind == TY_PTR) pt = types.v[pt].a;
@@ -4340,6 +4513,8 @@ static void span_of(u32 n, u32 *lo, u32 *hi) {
 	case N_ORELSE: span_of(NA(n), lo, hi); if (extra.v[NB(n)] == ORELSE_EXPR) span_of(extra.v[NB(n) + 2], lo, hi); break;
 	case N_INDEX: case N_BIN: span_of(NA(n), lo, hi); span_of(NB(n), lo, hi); break;
 	case N_CAST: span_of(NB(n), lo, hi); break;
+	case N_IN: span_of(NA(n), lo, hi); span_of(NB(n), lo, hi); break;
+	case N_IF: span_of(NA(n), lo, hi); if (NB(n) != NONE) { span_of(extra.v[NB(n)], lo, hi); span_of(extra.v[NB(n) + 1], lo, hi); } break;
 	case N_CALL: case N_DOTCALL: {
 		span_of(NA(n), lo, hi);
 		u32 rec = NB(n), na = extra.v[rec];
@@ -4559,7 +4734,9 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			TypeId et = types.v[c].a;
 			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
 			check_launder(A[1], vt, NT(A[1]));
+			int e1 = n_errors;
 			check_escape(A[1], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
+			if (n_errors == e1) check_fresh_push(A[0], A[1], vt);
 		} else if (types.v[c].kind == TY_STRING) {
 			check_value(A[1], T_U8_ID, MV_BORROW);
 		} else if (types.v[c].kind != TY_BAD) error_at(NT(n), "no push for %s: push takes an Array or a String", type_str(node_type[A[0]]));
@@ -4620,6 +4797,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		check_value(A[1], T_INT_ID, MV_BORROW);
 		if (types.v[c].kind != TY_ARRAY) { if (types.v[c].kind != TY_BAD) error_at(NT(n), "insert_at needs an Array"); break; }
 		check_value(A[2], types.v[c].a, type_is_own(types.v[c].a) ? MV_MOVE : MV_BORROW);
+		check_fresh_push(A[0], A[2], types.v[c].a);
 		break;
 	}
 	case BI_RESIZE: {
@@ -4670,6 +4848,8 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		check_launder(A[2], vt, NT(A[2]));
 		check_escape(A[1], types.v[c].a, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[1])); check_stack_escape(A[1], types.v[c].a, NONE, NT(A[1]));
 		check_escape(A[2], vt, place_root_depth(NK(A[0]) == N_ADDR ? NA(A[0]) : A[0]), NT(A[2])); check_stack_escape(A[2], vt, NONE, NT(A[2]));
+		check_fresh_push(A[0], A[1], types.v[c].a);
+		check_fresh_push(A[0], A[2], vt);
 		r = type_opt(types.v[c].b);
 		break;
 	}
@@ -4739,11 +4919,11 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 	case BI_ASSERT:
 		if (cn < 1 || cn > 2) { error_at(NT(n), "assert(cond) or assert(cond, msg)"); break; }
 		return check_assert(n, A, cn);
-	case BI_COPY: {
+	case BI_CLONE: {
 		if (!argc_is(n, 1, nm)) return set_type(n, T_BAD_ID);
 		TypeId t = check_value(A[0], NONE, MV_BORROW);
-		if (type_is_own(t)) error_at(NT(n), "cannot copy %s: it is own", type_str(t));
-		else if ((types.v[t].flags & TF_HAS_MUT) && types.v[t].kind != TY_SLICE) error_at(NT(n), "cannot copy %s: it holds a *mut", type_str(t));
+		if (type_is_own(t)) error_at(NT(n), "cannot clone %s: it is own", type_str(t));
+		else if ((types.v[t].flags & TF_HAS_MUT) && types.v[t].kind != TY_SLICE) error_at(NT(n), "cannot clone %s: it holds a *mut", type_str(t));
 		r = t; if (types.v[t].kind == TY_STRING) r = T_STRING_ID;
 		if (types.v[t].kind == TY_SLICE) r = type_array(types.v[t].a);   /* a copy of a view is an Array of its own */
 		break;
@@ -4779,6 +4959,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId pt = check_expr(A[0], NONE);
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		check_value(A[1], t, MV_MOVE);
+		if (NK(A[0]) == N_ADDR && place_outside(NA(A[0]))) check_fresh_store(A[1], t, store_dest(NA(A[0])), NT(A[1]));
 		r = t; break;
 	}
 	case BI_TAKE: {
@@ -4838,6 +5019,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
 			check_launder(A[1], vt, NT(A[1]));
 			check_escape(A[1], vt, 0, NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
+			check_fresh_store(A[1], vt, A[0], NT(A[1]));
 		} else {
 			/* n elements from src to dst, overlapping or not */
 			if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
@@ -5803,6 +5985,22 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		t = set_type(n, t);
 		break;
 	}
+	case N_IN: {
+		u32 d = NA(n);
+		TypeId dt = check_expr(d, NONE);
+		int dk = types.v[dt].kind;
+		int global = NK(d) == N_IDENT && node_ref[d] != NONE && decls.v[node_ref[d]].kind == D_STATIC;
+		if (!global && dk != TY_BAD && dk != TY_PTR && dk != TY_ARRAY && dk != TY_SLICE && dk != TY_STR && dk != TY_STRING && dk != TY_MAP && dk != TY_POOL && dk != TY_CHANNEL)
+			error_at(NT(d), "in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not %s", type_str(dt));
+		t = set_type(n, check_expr(NB(n), exp));
+		break;
+	}
+	case N_ARENA:   /* arena { ... } as a value: the block's last value moves out to the arena around it */
+		arena_depth++;
+		t = check_block_value(NA(n), exp);
+		arena_depth--;
+		t = set_type(n, t);
+		break;
 	case N_BLOCKEXPR: error_at(NT(n), "a block is only an argument to a #block parameter"); t = set_type(n, T_BAD_ID); break;
 	case N_NAMED: error_at(NT(n), "a named argument outside a call"); t = check_expr(NA(n), exp); break;
 	case N_VSWITCH: error_at(NT(n), "x == { cases } goes after if: if x == { 1 { ... } else { ... } }"); t = set_type(n, T_BAD_ID); break;
@@ -5891,6 +6089,7 @@ static void check_let(u32 n) {
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKPTR;
 	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM) && stack_view(NA(n))) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
+	if (NA(n) != NONE && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= fresh_value(NA(n)) ? DF_FRESH : DF_FOREIGN;
 	node_type[n] = dt;
 }
 
@@ -5948,8 +6147,13 @@ static void check_set(u32 n) {
 	int e0 = n_errors;
 	TypeId vt = check_value(val, pt, MV_MOVE);
 	if (n_errors == e0) check_launder(val, vt, NT(val));
+	int e1 = n_errors;
 	check_escape(val, pt, place_root_depth(place), NT(val));
 	check_stack_escape(val, pt, place, NT(val));
+	if (n_errors == e1) {
+		if (place_outside(place)) check_fresh_store(val, pt, store_dest(place), NT(val));
+		else taint_local(place, val, pt);
+	}
 	if (type_is_own(pt) && reach) {
 		int ex; u32 p = place_path(place, &ex);
 		TypeId mt = NK(place) == N_INDEX ? node_type[NA(place)] : NONE;

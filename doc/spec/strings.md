@@ -67,7 +67,7 @@ included; an absolute path is used as is. A file that cannot be read is the erro
 `#embed cannot read <resolved path>` at the directive. Any byte is allowed, nul
 and above 127 too. The bytes are never a format string, so `{}` in a file is
 data, and `println(#embed(..))` is the same error as any non-literal format. The
-`Str` is static and copies nothing; `copy(s.as_bytes())` of it copies into the arena like
+`Str` is static and copies nothing; `clone(s.as_bytes())` of it copies into the arena like
 any other `Str`. Editing the file means recompiling the program.
 
 ## 3. Operations
@@ -78,7 +78,7 @@ points. Ordering, search and concatenation are functions, so a line that does st
 
 ```
 s.len()                       // int, bytes
-s.as_bytes()                  // Slice(u8), no copy: s.as_bytes()[i], for b in s.as_bytes(); copy(s.as_bytes()) is an Array(u8)
+s.as_bytes()                  // Slice(u8), no copy: s.as_bytes()[i], for b in s.as_bytes(); clone(s.as_bytes()) is an Array(u8)
 for cp in s.chars() { }       // u32 code points; for at, cp in s.chars_indexed() gives the byte offset too
 s.eq(t)                       // bool, contents
 s.slice(from, to)             // Str, bounds-checked, no copy

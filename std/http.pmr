@@ -106,7 +106,7 @@ pub fn html(status: int, body: Str) -> Response { return bytes(status, "text/htm
 pub fn bytes(status: int, content_type: Str, body: *[u8]) -> Response {
     let mut hs = Array(Header).with_cap(4)
     push(&mut hs, Header(name = "Content-Type", value = content_type))
-    return Response(status = status, headers = hs, body = copy(*body))
+    return Response(status = status, headers = hs, body = clone(*body))
 }
 
 // The reason phrase for a status code: "OK", "Not Found"; "" for a code it does not know.
@@ -299,7 +299,7 @@ fn read_head(c: *mut own Stream, r: *mut Reader) -> ?Str or HttpError {
         }
         let end = head_end(r, r.at + max(0, seen - 2))
         if end >= 0 {
-            let head = copy(Str.from_bytes(r.data.slice(r.at, end)))
+            let head = clone(Str.from_bytes(r.data.slice(r.at, end)))
             set r.at = end
             return head
         }
@@ -320,7 +320,7 @@ fn read_line(c: *mut own Stream, r: *mut Reader) -> Str or HttpError {
             if r.data[i] == 10 {
                 let line = Str.from_bytes(r.data.slice(r.at, i))
                 set r.at = i + 1
-                return copy(line.trim_suffix("\r"))
+                return clone(line.trim_suffix("\r"))
             }
         }
         set seen = r.end - r.at

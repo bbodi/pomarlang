@@ -1,5 +1,5 @@
 // The prelude walks a Str by bytes and by code points, with no import: as_bytes is a view, chars decodes
-// as it goes (a bad byte is U+FFFD, one byte), and copy(s.as_bytes()) is a writable Array(u8).
+// as it goes (a bad byte is U+FFFD, one byte), and clone(s.as_bytes()) is a writable Array(u8).
 fn main() {
     let s = "héllo€𝄞"
     for c in s.chars() { print(c, " ") }
@@ -18,12 +18,12 @@ fn main() {
     for c in st.chars() { print(c, " ") }
     println(st.as_bytes()[0], " ", st.as_bytes().len())
     // a copy can be written, the source stays
-    let mut a = copy(s.as_bytes())
+    let mut a = clone(s.as_bytes())
     set a[0] = c'H'
     println(Str.from_bytes(a), " ", s)
     // bad bytes: a lone continuation, a cut sequence, an overlong form, a surrogate, past U+10FFFF
     let bad = [10]u8(fill = 0)
-    let mut m = copy(bad.slice(0, 10))
+    let mut m = clone(bad.slice(0, 10))
     set m[0] = 0x80
     set m[1] = 0xE2
     set m[2] = 0x82

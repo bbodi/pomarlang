@@ -1,4 +1,4 @@
-// copy() follows memory inside [N]T fields and inside a std Pool, including removed and reused slots.
+// clone() follows memory inside [N]T fields and inside a std Pool, including removed and reused slots.
 import "std/pool"
 struct Named { names: [2]Str, grid: [2][2]Str, tags: Array(Str) }
 struct Ship { hp: int, name: Str }
@@ -14,7 +14,7 @@ fn main() {
             grid  = [[fmt("g", 0).as_str(), "x"], ["y", fmt("g", 3).as_str()]],
             tags  = t,
         )
-        set keep = copy(n)
+        set keep = clone(n)
 
         let mut p = pool::make[Ship](4)
         let a = mut p.insert(Ship(hp = 1, name = fmt("s", 1).as_str()))
@@ -22,7 +22,7 @@ fn main() {
         let c = mut p.insert(Ship(hp = 3, name = fmt("s", 3).as_str()))
         let gone = mut p.remove(b)
         let d = mut p.insert(Ship(hp = 4, name = fmt("s", 4).as_str()))
-        set ships = copy(p)
+        set ships = clone(p)
     }
     // reuse the freed arena memory so a shallow copy would read garbage
     arena { let junk = Array(u8).with_len(65536) }
