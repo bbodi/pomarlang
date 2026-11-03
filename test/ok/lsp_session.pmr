@@ -1,9 +1,9 @@
 // The language server in tools/lsp, driven straight: messages in, the answers printed, the repo's folder
 // written as $ROOT. A session on test/lib/fixture.pmr: hover, definition, references, completion after a
 // dot and after ::, rename, symbols, signature help, workspace symbols, inlay hints, semantic tokens,
-// edits of ranges, quick fixes, an edit with errors, formatting; then test/lib/proj, a project whose
-// lib/geom.pmr is checked from its main.pmr: references across it, a type's definition, folding, a test
-// run from its code lens; close and shutdown.
+// edits of ranges, quick fixes, in(...) for fresh memory stored away, an edit with errors, formatting; then
+// test/lib/proj, a project whose lib/geom.pmr is checked from its main.pmr: references across it, a type's
+// definition, folding, a test run from its code lens; close and shutdown.
 import "../../tools/lsp/server"
 import "std/os"
 
@@ -142,6 +142,21 @@ fn main() {
         ),
     )
     ask_at(&mut s, root, 41, "textDocument/completion", marks, "t.trim", 2, "")
+
+    // the memory rules: in(...) written for fresh memory stored away, clone's doc, an arena block's type
+    println("--- codeAction on fresh stores")
+    let fresh = "test/lib/fresh.pmr"
+    open_doc(&mut s, root, fresh)
+    send(
+        &mut s,
+        root,
+        ("""{"jsonrpc":"2.0","id":42,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"URI"},"range":{"start":{"line":0,"character":0},"end":{"line":20,"character":0}},"context":{"diagnostics":[]}}}""").replace(
+            "URI",
+            fmt("file://", root, "/", fresh),
+        ),
+    )
+    ask_at(&mut s, root, 43, "textDocument/hover", fresh, "clone(", 1, "")
+    ask_at(&mut s, root, 44, "textDocument/hover", fresh, "title = arena", 1, "")
 
     println("--- didChange with errors")
     send(

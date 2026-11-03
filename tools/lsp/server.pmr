@@ -135,12 +135,12 @@ fn notification(s: *mut Server, o: *mut Array(Str), method: Str, msg: *json::Val
         let p = file_path(text_at(msg, "/params/textDocument/uri"))
         if p.len() == 0 then return
         pomarc::overlay(p, text_at(msg, "/params/textDocument/text"))
-        // the lists live across messages: they do not grow in a message's arena
+        // the lists live across messages: what they hold goes where they are, not in a message's arena
         if (find_open(s, p) < 0) and (s.open.len() < s.open.cap()) {
-            push(&mut s.open, clone(p))
+            push(&mut s.open, in(s.open) clone(p))
             let r = project_root(mut s, p)
-            push(&mut s.roots, clone(r.file))
-            push(&mut s.dirs, clone(r.dir))
+            push(&mut s.roots, in(s.roots) clone(r.file))
+            push(&mut s.dirs, in(s.dirs) clone(r.dir))
         }
         changed(mut s, p)
     } else if method == "textDocument/didChange" {
@@ -197,14 +197,14 @@ fn request(s: *mut Server, o: *mut Array(Str), id: json::Value, method: Str, msg
         for e in json::items(&encs) {
             if (e.as_str() orelse "") == "utf-8" then set s.utf8 = true
         }
-        // the list lives across messages: it does not grow in a message's arena
+        // the list lives across messages: what it holds goes where it is, not in a message's arena
         let folders = msg.pointer("/params/workspaceFolders") orelse json::Value.Null
         for x in json::items(&folders) {
             let fp = file_path(text_at(&x, "/uri"))
-            if (fp.len() > 0) and (s.folders.len() < s.folders.cap()) then push(&mut s.folders, clone(fp))
+            if (fp.len() > 0) and (s.folders.len() < s.folders.cap()) then push(&mut s.folders, in(s.folders) clone(fp))
         }
         let ru = file_path(text_at(msg, "/params/rootUri"))
-        if (s.folders.len() == 0) and (ru.len() > 0) then push(&mut s.folders, clone(ru))
+        if (s.folders.len() == 0) and (ru.len() > 0) then push(&mut s.folders, in(s.folders) clone(ru))
         reply(mut o, id, { mut w => capabilities(mut w, s.utf8) })
         return
     }
@@ -696,7 +696,8 @@ struct LineCache { f: int, lines: Lines, utf8: bool }
 fn put_span(w: *mut json::Writer, c: *mut LineCache, sp: pomarc::Span) {
     if sp.file != c.f {
         set c.f = sp.file
-        set c.lines = lines_of(pomarc::file_text(sp.file), c.utf8)
+        // the arena the cache was made in; its own stack slot would mean depth 0, kept forever
+        set c.lines = in(c.lines.starts) lines_of(pomarc::file_text(sp.file), c.utf8)
     }
     put_location(mut w, &c.lines, sp.file, sp.off, sp.len)
 }
@@ -1537,12 +1538,48 @@ fn code_actions(w: *mut json::Writer, s: *Server, h: *Here, a: int, b: int) {
                     let edits = [Edit(off = d.off, len = 0, text = "own ")]
                     put_action(mut w, h, "Write let own", &edits, true, i)
                 }
+            } else if m.starts_with("fresh memory stored ") {
+                in_fix(mut w, h, i, m)
             } else if m.starts_with("unknown name ") or m.starts_with("unknown function ") {
                 let name = m.trim_prefix("unknown name ").trim_prefix("unknown function ")
                 name_fixes(mut w, s, h, i, name)
             }
         }
     })
+}
+
+// fresh memory stored through x: write in(x) before the value the message shows
+fn in_fix(w: *mut json::Writer, h: *Here, di: int, m: Str) {
+    let k = m.find(": write in(") orelse { return }
+    let fix = m.slice(k + 8, m.len())
+    // the ) that closes in(, then the value's source text
+    let mut depth = 0
+    let mut j = 2
+    while j < fix.len() {
+        let b = fix.as_bytes()[j]
+        if b == c'(' then set depth += 1
+        if b == c')' {
+            set depth -= 1
+            if depth == 0 then break
+        }
+        set j += 1
+    }
+    if (j + 2) > fix.len() then return
+    let target = fix.slice(0, j + 1)
+    let v = fix.slice(j + 2, fix.len())
+    if v.len() == 0 then return
+    // the value is the text around the error's place, starting at or before it
+    let text = pomarc::file_text(h.f)
+    let off = pomarc::diag(di).off
+    let mut at = min(off, text.len() - v.len())
+    while (at >= 0) and ((at + v.len()) > off) {
+        if text.slice(at, at + v.len()) == v {
+            let edits = [Edit(off = at, len = 0, text = fmt(target, " "))]
+            put_action(mut w, h, fmt("Write ", target), &edits, true, di)
+            return
+        }
+        set at -= 1
+    }
 }
 
 // x is not let mut: write let mut where x is declared

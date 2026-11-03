@@ -1,0 +1,17 @@
+// the memory rules: lsp_session asks for the quick fixes here, a hover on clone and the type of an arena block
+struct App { names: Array(Str), title: Str }
+#unsafe let mut LOG: Array(Str) = Array(Str).with_cap(4)
+
+fn load(app: *mut App, n: int) {
+    push(&mut app.names, fmt("name ", n))
+    set app.title = fmt("app ", n)
+    push(#unsafe &mut LOG, fmt("loaded ", n))
+    push(&mut app.names, in(app.names) clone(app.title))
+}
+
+fn main() {
+    let mut app = App(names = Array(Str).with_cap(8), title = "")
+    let title = arena { fmt("a", 1) }
+    load(&mut app, 1)
+    println(title, app.names.len())
+}
