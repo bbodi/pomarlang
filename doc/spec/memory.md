@@ -115,12 +115,12 @@ The runtime panics for a `dest` whose arena block has ended, for another
 thread's memory, and for memory outside the image in a thread other than main.
 
 **Fresh memory.** A value is fresh when this function may have allocated it in
-the current arena: the result of `fmt`, `with_cap`, `with_len`, an `Array`
+the current arena: the result of `fmt`, `with_cap`, `with_len`, `clone`, an `Array`
 literal, an operator on memory, an `arena { }` expression, or a call of a
 function returning memory other than a raw `*T`; a constructor, `some`, `ok`,
 `err` or a builtin view (`slice`, `trim`, `as_str`) of a fresh value; a local
-`let` or `set` from one. A parameter, a value read through a pointer, a literal,
-`clone(x)` and `in(...)` are not fresh. Storing a fresh value through a pointer,
+`let` or `set` from one. A parameter, a value read through a pointer, a literal
+and `in(...)` are not fresh. Storing a fresh value through a pointer,
 into a global, or into a buffer the function was handed (`set`, `push`,
 `insert_at`, `put`, `pool::insert`, `replace`, `mem::write`) is the error
 `fresh memory stored through app, whose arena this function cannot see: write
@@ -355,7 +355,7 @@ pointer to a global, whose address is outside the image.
 #unsafe let mut cache = Array(int).with_cap(4)
 fn remember() { let mut t = Array(int).with_cap(4); #unsafe set cache = t }
 arena { remember() }
-// panic: value from arena depth 1 stored into depth 0 (a global), use copy
+// panic: value from arena depth 1 stored into depth 0 (a global), allocate it with in(...)
 ```
 
 Each thread has arenas of its own (threads chapter). A thread's own memory stored into memory of
@@ -385,7 +385,7 @@ the global arena.
 
 | Message                                          | Section |
 |--------------------------------------------------|---------|
-| `this value holds memory of an inner arena block and cannot leave it, use copy` | 3 |
+| `this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)` | 3 |
 | `fresh memory stored through app, whose arena this function cannot see: write in(app) fmt(dt)` | 3a |
 | `fresh memory stored into the global current, which outlives every arena block: write in(current) f` | 3a |
 | `in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int` | 3a |
@@ -398,7 +398,7 @@ the global arena.
 | `no slice of own elements`                       | 4a      |
 | `upload takes *mut [u8], a Str is read-only`     | 4a      |
 | `this is a view of a local array, which ends with the function` | 6 |
-| `value from arena depth 1 stored into depth 0, use copy` (debug panic; `(a global)` after the depth for a global) | 6 |
+| `value from arena depth 1 stored into depth 0, allocate it with in(...)` (debug panic; `(a global)` after the depth for a global) | 6 |
 | `value from a thread's arena stored outside it: the arena ends with the thread` (debug panic) | 6 |
 
 ## 9. Implementation

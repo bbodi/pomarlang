@@ -307,7 +307,7 @@ let glyphs = arena { parse(read_file(path)) }     // the block's value moves out
 
 Without `in(...)` such a store of memory the function just allocated is an error: `fresh memory stored
 through app, whose arena this function cannot see: write in(app) fmt(dt)`. A parameter, a value read
-through a pointer, a literal and `clone(x)` are not fresh. `in(dest)` takes a pointer, a global, or an
+through a pointer and a literal are not fresh; `clone(x)` is, it allocates in the current arena. `in(dest)` takes a pointer, a global, or an
 `Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, and lasts for its expression; a block the call opens
 nests inside the current one. Memory outside the arenas, main's locals and globals, counts as depth 0.
 
