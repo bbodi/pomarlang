@@ -65,12 +65,7 @@ for mut p in &mut points { set p.x = 0 }     // points is let mut; `mut points` 
 sort_by(&mut xs, { mut a, b => ... })
 ```
 
-Narrowing a `*mut` pointer with a match follows the same rule: `if mut p as
-Packet.Welcome { set p.nick = n }`. Without `mut`, the narrowed pointer is
-read-only. `mut` on a scrutinee that is not a pointer is the error `nothing
-to mutate`.
-
-`if let` through a pointer to an optional narrows the same way. When the
+`if let` through a pointer to an optional binds a pointer into it. When the
 subject is `&mut place`, or any expression of type `*mut ?T`, and it holds
 `some`, the binding is a `*mut T` into the payload, so writes land in the
 original; without `mut` it is a read-only `*T`. A subject of type `*?T` gives

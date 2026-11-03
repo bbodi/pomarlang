@@ -39,6 +39,7 @@
 // Content-Length. Headers keep their order and spelling; header() finds one ignoring case.
 // Content-Length, Transfer-Encoding and Connection are set here, so the same names in the headers
 // given are not sent, and neither is a header holding a line break.
+import "std/mem"
 import "std/net"
 import "std/os"
 import "std/thread"
@@ -220,27 +221,54 @@ fn append(dst: *mut Array(u8), src: *[u8]) {
 
 // ---- Streams
 
-// A connection, plain or TLS.
-own enum Stream { Plain: own net::Conn, Secure: own tls::Conn }
+// A connection, plain or TLS. Taken stands in while s_read or s_write has it out.
+own enum Stream { Plain: own net::Conn, Secure: own tls::Conn, Taken }
 
+// an own enum narrows as a local: s_read and s_write take it out of c, and put it back with s_put
 fn s_read(c: *mut own Stream, buf: *mut [u8]) -> int or HttpError {
-    if mut c as Stream.{
-        Plain  { return net::read(&mut c.value, mut buf) orelse e { return e } }
-        Secure { return tls::read(&mut c.value, mut buf) orelse e { return e } }
+    let own s = mem::replace(&mut *c, own Stream.Taken)
+    if own s as Stream.{
+        Plain {
+            let own r = net::read(&mut s.value, mut buf)
+            s_put(mut c, own s)
+            return own r orelse e { return e }
+        }
+        Secure {
+            let own r = tls::read(&mut s.value, mut buf)
+            s_put(mut c, own s)
+            return own r orelse e { return e }
+        }
+        Taken {
+            s_put(mut c, own s)
+            return 0
+        }
     }
 }
 
 fn s_write(c: *mut own Stream, data: *[u8]) -> Nothing or HttpError {
-    if mut c as Stream.{
-        Plain  { return net::write(&mut c.value, data) orelse e { return e } }
-        Secure { return tls::write(&mut c.value, data) orelse e { return e } }
+    let own s = mem::replace(&mut *c, own Stream.Taken)
+    if own s as Stream.{
+        Plain {
+            let own r = net::write(&mut s.value, data)
+            s_put(mut c, own s)
+            return own r orelse e { return e }
+        }
+        Secure {
+            let own r = tls::write(&mut s.value, data)
+            s_put(mut c, own s)
+            return own r orelse e { return e }
+        }
+        Taken { s_put(mut c, own s) }
     }
 }
+
+fn s_put(c: *mut own Stream, own s: own Stream) { s_close(own mem::replace(&mut *c, own s)) }
 
 fn s_close(own c: own Stream) {
     if own c as Stream.{
         Plain  { net::close(own c.value) }
         Secure { tls::close(own c.value) }
+        Taken  {}
     }
 }
 

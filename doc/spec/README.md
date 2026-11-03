@@ -51,4 +51,3 @@ the call site, no implicit anything.
 
 - Code point literal and type.
 - Globals and the call-site invariant.
-- `if mut p as …` for writable narrowing: open in enums.md.

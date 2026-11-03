@@ -18,7 +18,11 @@ fn describe(p: Packet) -> Str {
 }
 
 fn rename(p: *mut Packet, nick: Str) {
-    if mut p as Packet.Welcome { set p.nick = nick }
+    let mut k = *p
+    if k as Packet.Welcome {
+        set k.nick = nick
+        set *p = k
+    }
 }
 
 fn turn(d: Dir) -> Dir {
@@ -44,8 +48,9 @@ fn main() {
     for ev in evs {
         if ev as Event.{
             Net {
-                if ev.value as Packet.{
-                    Ping { println("net ping ", ev.value.value) }
+                let pk = ev.value
+                if pk as Packet.{
+                    Ping { println("net ping ", pk.value) }
                     else { println("net other") }
                 }
             }

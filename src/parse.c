@@ -457,7 +457,8 @@ static u32 mut_mark(u32 t, u32 e) {
 	u32 x = e;
 	while (NK(x) == N_FIELDX || NK(x) == N_INDEX) x = NA(x);
 	if (NK(x) != N_DOTCALL) return mkf(N_MARK, t, e, 0, 0, MARK_MUT);
-	nodes.v[x].a = mkf(N_MARK, t, NA(x), 0, F_RECVMUT, MARK_MUT);
+	u32 m = mkf(N_MARK, t, NA(x), 0, F_RECVMUT, MARK_MUT);   /* mkf may move nodes.v */
+	nodes.v[x].a = m;
 	return e;
 }
 

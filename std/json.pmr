@@ -420,10 +420,11 @@ pub fn is_null(v: *Value) -> bool {
 
 // The member named key of an object, the last one when the key repeats; none for another kind.
 pub fn get(v: *Value, key: Str) -> ?Value {
-    if v as Value.Obj {
-        let mut i = v.keys.len() - 1
+    let val = *v
+    if val as Value.Obj {
+        let mut i = val.keys.len() - 1
         while i >= 0 {
-            if v.keys[i] == key then return some(v.vals[i])
+            if val.keys[i] == key then return some(val.vals[i])
             set i -= 1
         }
     }
@@ -432,72 +433,62 @@ pub fn get(v: *Value, key: Str) -> ?Value {
 
 // Element i of an array; none past the end or for another kind.
 pub fn at(v: *Value, i: int) -> ?Value {
-    if v as Value.Arr {
-        if (i >= 0) and (i < v.value.len()) then return some(v.value[i])
+    let val = *v
+    if val as Value.Arr {
+        if (i >= 0) and (i < val.value.len()) then return some(val.value[i])
     }
     return none
 }
 
 // The number of elements of an array or members of an object; 0 for any other kind.
 pub fn len(v: *Value) -> int {
-    if v as Value.Arr { return v.value.len() }
-    if v as Value.Obj { return v.keys.len() }
+    let val = *v
+    if val as Value.Arr { return val.value.len() }
+    if val as Value.Obj { return val.keys.len() }
     return 0
 }
 
 // The bool v holds; none for another kind.
 pub fn as_bool(v: *Value) -> ?bool {
-    if v as Value.Bool { return some(v.value) }
+    let val = *v
+    if val as Value.Bool { return some(val.value) }
     return none
 }
 
 // A number written as an integer that fits in an int; none for 1.0, 1e3 or 2^63.
 pub fn as_int(v: *Value) -> ?int {
-    if v as Value.Num { return v.value.parse_int() }
+    let val = *v
+    if val as Value.Num { return val.value.parse_int() }
     return none
 }
 
 // Any number, the nearest f64; none for another kind.
 pub fn as_f64(v: *Value) -> ?f64 {
-    if v as Value.Num { return v.value.parse_float() }
+    let val = *v
+    if val as Value.Num { return val.value.parse_float() }
     return none
 }
 
 // The string v holds; none for another kind.
 pub fn as_str(v: *Value) -> ?Str {
-    if v as Value.Text { return some(v.value) }
+    let val = *v
+    if val as Value.Text { return some(val.value) }
     return none
 }
 
 // The elements of an array, in order; nothing for another kind.
 pub fn items(v: *Value, body: #block(x: Value)) {
-    // the block may change v, so each round matches it again
-    let mut i = 0
-    loop {
-        if v as Value.Arr {
-            if i < v.value.len() {
-                body(v.value[i])
-                set i += 1
-                continue
-            }
-        }
-        break
+    let val = *v
+    if val as Value.Arr {
+        for x in val.value { body(x) }
     }
 }
 
 // The members of an object, in the order of the text; nothing for another kind.
 pub fn members(v: *Value, body: #block(key: Str, x: Value)) {
-    // the block may change v, so each round matches it again
-    let mut i = 0
-    loop {
-        if v as Value.Obj {
-            if i < v.keys.len() {
-                body(v.keys[i], v.vals[i])
-                set i += 1
-                continue
-            }
-        }
-        break
+    let val = *v
+    if val as Value.Obj {
+        for i in 0..val.keys.len() { body(val.keys[i], val.vals[i]) }
     }
 }
 
@@ -573,17 +564,19 @@ pub fn to_value[T](x: T) -> Value {
 // Sets member key of an object, replacing the last one of that name or adding it at the end.
 // panics: v is not an object
 pub fn put(v: *mut Value, key: Str, x: Value) {
-    if mut v as Value.Obj {
-        let mut i = v.keys.len() - 1
+    let mut o = *v
+    if o as Value.Obj {
+        let mut i = o.keys.len() - 1
         while i >= 0 {
-            if v.keys[i] == key {
-                set v.vals[i] = x
+            if o.keys[i] == key {
+                set o.vals[i] = x   // the buffer is the one *v holds
                 return
             }
             set i -= 1
         }
-        push_grow(&mut v.keys, key)
-        push_grow(&mut v.vals, x)
+        push_grow(&mut o.keys, key)
+        push_grow(&mut o.vals, x)
+        set *v = o
         return
     }
     panic("json::put on ", kind(v))
@@ -592,8 +585,10 @@ pub fn put(v: *mut Value, key: Str, x: Value) {
 // Adds x at the end of an array.
 // panics: v is not an array
 pub fn append(v: *mut Value, x: Value) {
-    if mut v as Value.Arr {
-        push_grow(&mut v.value, x)
+    let mut a = *v
+    if a as Value.Arr {
+        push_grow(&mut a.value, x)
+        set *v = a
         return
     }
     panic("json::append on ", kind(v))
@@ -640,8 +635,9 @@ pub fn make(indent: int) -> Writer {
 pub fn finish(w: *Writer) -> Str {
     if w.open.len() > 0 then panic("json::finish: ", w.open.len(), " not closed")
     if not w.done then panic("json::finish: nothing written")
-    if w.out as string::Writer.{
-        Buffer { return w.out.value.as_str() }
+    let out = w.out
+    if out as string::Writer.{
+        Buffer { return out.value.as_str() }
         else { panic("json::finish: no buffer") }
     }
 }
@@ -963,9 +959,10 @@ fn wrong(want: Str, v: *Value) -> Mismatch {
 }
 
 fn read_int(v: *Value, lo: int, hi: int) -> int or Mismatch {
-    if v as Value.Num {
-        let n = v.value.parse_int() orelse {
-            return err(Mismatch(path = "", why = fmt(v.value, " is not an integer that fits")))
+    let val = *v
+    if val as Value.Num {
+        let n = val.value.parse_int() orelse {
+            return err(Mismatch(path = "", why = fmt(val.value, " is not an integer that fits")))
         }
         if (n < lo) or (n > hi) then return err(Mismatch(path = "", why = fmt(n, " is out of range")))
         return n
@@ -1017,8 +1014,9 @@ pub fn op_from_json(v: *Value) -> u32 or Mismatch {
 
 // Reads an integer that fits in a u64; a Mismatch for another kind, a sign, a fraction or a value out of range.
 pub fn op_from_json(v: *Value) -> u64 or Mismatch {
-    if v as Value.Num {
-        let s = v.value
+    let val = *v
+    if val as Value.Num {
+        let s = val.value
         let mut n: u64 = 0
         let max: u64 = 18446744073709551615
         for c in s.as_bytes() {
@@ -1034,9 +1032,10 @@ pub fn op_from_json(v: *Value) -> u64 or Mismatch {
 
 // Reads any number, the nearest f64; a Mismatch for another kind.
 pub fn op_from_json(v: *Value) -> f64 or Mismatch {
-    if v as Value.Num {
-        let x = v.value.parse_float() orelse {
-            return err(Mismatch(path = "", why = fmt(v.value, " is not a number")))
+    let val = *v
+    if val as Value.Num {
+        let x = val.value.parse_float() orelse {
+            return err(Mismatch(path = "", why = fmt(val.value, " is not a number")))
         }
         return x
     }
@@ -1051,16 +1050,18 @@ pub fn op_from_json(v: *Value) -> f32 or Mismatch {
 
 // Reads true or false; a Mismatch for another kind.
 pub fn op_from_json(v: *Value) -> bool or Mismatch {
-    if v as Value.Bool {
-        return v.value
+    let val = *v
+    if val as Value.Bool {
+        return val.value
     }
     return err(wrong("a bool", v))
 }
 
 // Reads a string, sharing the Value's text; a Mismatch for another kind.
 pub fn op_from_json(v: *Value) -> Str or Mismatch {
-    if v as Value.Text {
-        return v.value
+    let val = *v
+    if val as Value.Text {
+        return val.value
     }
     return err(wrong("a string", v))
 }
@@ -1068,9 +1069,10 @@ pub fn op_from_json(v: *Value) -> Str or Mismatch {
 // Reads a string into a new String; a Mismatch for another kind.
 // cost: one String in the current arena
 pub fn op_from_json(v: *Value) -> String or Mismatch {
-    if v as Value.Text {
-        let mut s = String.with_cap(v.value.len())
-        mut s.push_str(v.value)
+    let val = *v
+    if val as Value.Text {
+        let mut s = String.with_cap(val.value.len())
+        mut s.push_str(val.value)
         return s
     }
     return err(wrong("a string", v))
@@ -1093,11 +1095,12 @@ pub fn op_from_json[T](v: *Value) -> ?T or Mismatch {
 // Reads an array, each element into a T; a Mismatch for another kind, its path naming the bad element.
 // cost: one Array in the current arena
 pub fn op_from_json[T](v: *Value) -> Array(T) or Mismatch {
-    if v as Value.Arr {
-        let n = v.value.len()
+    let val = *v
+    if val as Value.Arr {
+        let n = val.value.len()
         let mut a = Array(T).with_cap(n)
         for i in 0..n {
-            let x = from_value[T](v.value.at(i)) orelse e {
+            let x = from_value[T](val.value.at(i)) orelse e {
                 return err(Mismatch(path = join_path(fmt("[", i, "]"), e.path), why = e.why))
             }
             mut a.push(x)
@@ -1110,13 +1113,14 @@ pub fn op_from_json[T](v: *Value) -> Array(T) or Mismatch {
 // Reads an object, each member into a V; a Mismatch for another kind, its path naming the bad member.
 // cost: one Map in the current arena
 pub fn op_from_json[V](v: *Value) -> Map(Str, V) or Mismatch {
-    if v as Value.Obj {
-        let mut m = Map(Str, V).with_cap(v.keys.len())
-        for i in 0..v.keys.len() {
-            let x = from_value[V](v.vals.at(i)) orelse e {
-                return err(Mismatch(path = join_path(v.keys[i], e.path), why = e.why))
+    let val = *v
+    if val as Value.Obj {
+        let mut m = Map(Str, V).with_cap(val.keys.len())
+        for i in 0..val.keys.len() {
+            let x = from_value[V](val.vals.at(i)) orelse e {
+                return err(Mismatch(path = join_path(val.keys[i], e.path), why = e.why))
             }
-            mut m.put(v.keys[i], x)
+            mut m.put(val.keys[i], x)
         }
         return m
     }

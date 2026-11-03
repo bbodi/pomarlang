@@ -1,0 +1,87 @@
+// Narrowing works on locals; a field, an element, a global or *p is copied into one first.
+import "std/mem"
+
+enum Kind { Mesh: int, Light { lumen: int }, Empty }
+struct Obj { name: Str, kind: Kind }
+
+own struct Tok { id: int }
+fn close(own t: own Tok) { #unsafe forget(own t) }
+own enum Res { Held: own Tok, Gone }
+own struct Holder { res: own Res }
+
+fn by_value(k: Kind) -> int {
+    if k as Kind.{
+        Mesh  { return k.value }
+        Light { return k.lumen }
+        Empty { return 0 }
+    }
+}
+
+// a copy, matched, and written back
+fn bump(p: *mut Kind) {
+    let mut k = *p
+    if k as Kind.Mesh {
+        set k.value += 1
+        set *p = k
+    }
+}
+
+fn bump_field(o: *mut Obj) {
+    let mut k = o.kind
+    if k as Kind.Light {
+        set k.lumen *= 2
+        set o.kind = k
+    }
+}
+
+fn drop_res(own r: own Res) {
+    if own r as Res.{
+        Held { close(own r.value) }
+        Gone {}
+    }
+}
+
+// an own enum moves out with mem::replace, is matched with if own, and goes back
+fn renumber(h: *mut own Holder, id: int) {
+    let own r = mem::replace(&mut h.res, own Res.Gone)
+    if own r as Res.{
+        Held {
+            println("held ", r.value.id)
+            set r.value.id = id
+            drop_res(own mem::replace(&mut h.res, own r))
+        }
+        Gone { drop_res(own mem::replace(&mut h.res, own r)) }
+    }
+}
+
+fn main() {
+    println(by_value(Kind.Mesh(3)), " ", by_value(Kind.Light(lumen = 5)), " ", by_value(Kind.Empty))
+
+    let mut m = Kind.Mesh(1)
+    bump(&mut m)
+    if m as Kind.Mesh {
+        set m.value += 10   // a write to the payload keeps the variant
+        println("m ", m.value)
+    }
+
+    let mut objs = [Obj(name = "lamp", kind = Kind.Light(lumen = 4)), Obj(name = "cube", kind = Kind.Mesh(7))]
+    bump_field(&mut objs[0])
+    for o in objs {
+        let k = o.kind
+        if k as Kind.{
+            Mesh  { println(o.name, " mesh ", k.value) }
+            Light { println(o.name, " light ", k.lumen) }
+            Empty { println(o.name, " empty") }
+        }
+    }
+
+    let found: ?Kind = some(Kind.Mesh(9))
+    if let k = found {
+        if k as Kind.Mesh and k.value > 5 { println("found ", k.value) }
+    }
+
+    let own h = Holder(res = Res.Held(Tok(id = 1)))
+    renumber(&mut h, 2)
+    renumber(&mut h, 3)
+    drop_res(own h.res)
+}

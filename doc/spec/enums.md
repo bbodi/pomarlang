@@ -86,40 +86,42 @@ if p as Packet.Welcome {
 }
 ```
 
-Narrowing follows the pointer: if `p: *Packet` then inside the branch `p:
-*Packet.Welcome`, if `p: *mut Packet` then `*mut Packet.Welcome`.
+Only a local name narrows: a `let`, a by-value parameter, or a binding of
+`for`, `if let` or an arm, holding the enum itself. Nothing else can change it
+behind the match's back. A field, an element, a global and anything reached
+through a pointer, a pointer local or parameter included, do not narrow:
+reaching into the payload is the error ``o.kind is a field; narrowing works on
+a local: write let k = o.kind, then if k as Kind.Mesh { ... } (set o.kind = k
+to write it back)``. A copy and a write-back do it:
 
 ```
 fn rename(p: *mut Packet, nick: Str) {
-    if mut p as Packet.Welcome { set p.nick = nick }
+    let mut k = *p
+    if k as Packet.Welcome {
+        set k.nick = nick
+        set *p = k
+    }
 }
 ```
 
-A writable narrowing is marked: `if mut p as …`. Without `mut`, the narrowed
-pointer is read-only.
+Inside the branch the name has the variant's type, so a write to it stores
+that variant only: `set k = Packet.Ping(1)` there is a type error. A `let mut`
+does not narrow when a pointer into it is kept anywhere in the function (stored
+in a binding or a struct, or passed beside a block to a call), since a write
+through it could change the variant: ``k is let mut and a pointer into it is
+kept (line 7)``.
 
-A place narrows too: a field path, and `x[i]` when `i` is a number or a binding
-that cannot be set. The narrowing lasts until a write may change the place.
-From there on the place is the whole enum again: reaching into the payload is
-the error ``o.kind may have changed since `as Kind.Mesh` (written at line 12): match it again``.
-These writes end it:
+An own enum cannot be copied out. It moves into a local with
+`mem::replace`, leaving another variant behind, is matched with `if own`, and
+goes back the same way:
 
-- `set` of the place's binding or of a part that holds it: `set o = …`,
-  `set objs[h] = …` (another index counts, unless both are different numbers);
-- `&mut` of the same, or a `mut` receiver: `reset(&mut o)`, `mut objs.push(x)`,
-  `remove_at(&mut objs, h)`, `pool::remove(&mut ps, h)`, `mem::write`;
-- a call of a `#block` parameter, which runs the caller's code;
-- when the place may be reached through another pointer (it lies behind a
-  pointer, in a global `let mut`, or in a local whose `&` or `&mut` was kept,
-  `let p = &mut o`): a write through a pointer to a type that holds the enum,
-  a call given a `*mut` that leads to one, and for a global any call.
-
-Writes inside the payload (`set objs[h].kind.value = 4`), to other fields, and
-to the place itself keep it: the place has the variant's type, so only that
-variant can be stored. A write on one branch of an `if` ends the narrowing after
-the `if`. In a loop, a write also reaches the reads before it, in the next round,
-when the narrowing began outside the loop. `if x as …` on a narrowed place
-matches it again.
+```
+let own s = mem::replace(&mut c.stream, own Stream.Taken)
+if own s as Stream.{
+    Plain { net::write(&mut s.value, data); put_back(mut c, own s) }
+    ...
+}
+```
 
 On plain values, `if x == { … }` picks the first case whose value equals `x`:
 
@@ -168,7 +170,7 @@ tags, so nothing collides.
 enum Event { Net: Packet, Key: int, Quit }
 
 if ev as Event.{
-    Net  { if ev.value as Packet.{ Ping { pong(ev.value.value) }, else {} } }
+    Net  { let p = ev.value; if p as Packet.{ Ping { pong(p.value) }, else {} } }
     Key  { handle_key(ev.value) }
     Quit { return }
 }
@@ -193,3 +195,5 @@ sees.
 | `int does not convert to Packet`          | 2       |
 | `Packet.Data not handled`                 | 3       |
 | `cannot consume p.bytes in a borrowing match, write if own p as` | 4 |
+| `o.kind is a field; narrowing works on a local: ...` | 3 |
+| `k is let mut and a pointer into it is kept (line 7)` | 3 |
