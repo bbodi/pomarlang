@@ -282,7 +282,7 @@ pub struct Font {
 }
 
 // Parses font file bytes (the first font of a collection).
-pub fn from_bytes(data: Array(u8)) -> Font or FontError {
+pub fn parse_font(data: Array(u8)) -> Font or FontError {
     let mut info = FontInfo(raw = [32]u64(fill = 0))
     if data.len() == 0 then return err(FontError(path = "(memory)"))
     let off = #unsafe get_font_offset_for_index(data.ptr(), 0)
@@ -295,7 +295,7 @@ pub fn from_bytes(data: Array(u8)) -> Font or FontError {
 // cost: the whole file, one Array in the current arena, kept by the Font
 pub fn load(path: Str) -> Font or FontError {
     let data = os::read_file(path) orelse e { return err(FontError(path = path)) }
-    let f = from_bytes(data) orelse e { return err(FontError(path = path)) }
+    let f = parse_font(data) orelse e { return err(FontError(path = path)) }
     return ok(f)
 }
 

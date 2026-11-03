@@ -183,7 +183,7 @@ fn fold_eq(a: u32, b: u32) -> bool { return (a == b) or (fold_key(a) == fold_key
 // the last code point std/unicode gives a case to
 let LAST_CASED: u32 = 0x1E943
 
-fn hex(b: u8) -> int {
+fn hex_val(b: u8) -> int {
     if (b >= 48) and (b <= 57) then return #cast(int, b) - 48
     if (b >= 97) and (b <= 102) then return #cast(int, b) - 87
     if (b >= 65) and (b <= 70) then return #cast(int, b) - 55
@@ -210,7 +210,7 @@ fn hex_digits(p: *mut Parser, k: int) -> int {
     let mut v = 0
     for i in 0..k {
         if p.pos >= p.src.len() then return -1
-        let h = hex(p.src.as_bytes()[p.pos])
+        let h = hex_val(p.src.as_bytes()[p.pos])
         if h < 0 then return -1
         set v = (v * 16) + h
         set p.pos += 1
@@ -277,7 +277,7 @@ fn next_rune(p: *mut Parser) -> int or BadRegex {
                 let b = p.src.as_bytes()[p.pos]
                 set p.pos += 1
                 if b == c'}' then break
-                let h = hex(b)
+                let h = hex_val(b)
                 if h < 0 then return bad(p, "invalid escape sequence")
                 set v = (v * 16) + h
                 set digits += 1

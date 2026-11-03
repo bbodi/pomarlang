@@ -110,12 +110,12 @@ fn status(f: *mut Frame, y: int, name: Str, top: int, shown: int, total: int) {
     let right = fmt(" ", pct, "% ")
     let rest = " ? Help "
     let rx = (w - str_width(right)) - str_width(rest)
-    tui::put(mut f, rx, y, right, st = theme::fg(theme::text()).bg(tui::hex(0x3C3C3C)))
+    tui::put(mut f, rx, y, right, st = theme::fg(theme::text()).bg(tui::hex_rgb(0x3C3C3C)))
     tui::put(mut f, w - str_width(rest), y, rest, st = theme::fg(theme::dim()))
 }
 
 fn help_panel(f: *mut Frame, r: Rect) {
-    fill(mut f, r, style().bg(tui::hex(0x1F1F1F)))
+    fill(mut f, r, style().bg(tui::hex_rgb(0x1F1F1F)))
     let keys = [
         "k/↑", "up",        "j/↓", "down",        "b/pgup", "page up", "f/space", "page down",
         "u",   "½ page up", "d",   "½ page down", "g/home", "top",     "G/end",   "bottom",    "?", "close help", "q/esc", "quit",
@@ -134,13 +134,13 @@ fn help_panel(f: *mut Frame, r: Rect) {
 
 // ---- styles ----
 
-fn body() -> Style { return theme::fg(tui::hex(0xC6C6C6)) }
+fn body() -> Style { return theme::fg(tui::hex_rgb(0xC6C6C6)) }
 
-fn heading() -> Style { return theme::fg(tui::hex(0x00AFFF)).bold() }
+fn heading() -> Style { return theme::fg(tui::hex_rgb(0x00AFFF)).bold() }
 
-fn code_bg() -> u32 { return tui::hex(0x262626) }
+fn code_bg() -> u32 { return tui::hex_rgb(0x262626) }
 
-fn rule() -> Style { return theme::fg(tui::hex(0x585858)) }
+fn rule() -> Style { return theme::fg(tui::hex_rgb(0x585858)) }
 
 // ---- layout ----
 
@@ -176,12 +176,12 @@ fn layout(src: Str, width: int) -> Array(Line) {
         if level > 0 {
             let text = (t.slice(level, t.len())).trim()
             if level == 1 {
-                let st = style().fg(tui::hex(0xFFFF87)).bg(tui::hex(0x5F5FFF)).bold()
+                let st = style().fg(tui::hex_rgb(0xFFFF87)).bg(tui::hex_rgb(0x5F5FFF)).bold()
                 plain(&mut out, [Span(text = fmt(" ", text, " "), st = st)])
             } else {
                 let mut spans = Array(Span).with_cap(8)
                 theme::add(&mut spans, Span(text = fmt("#".repeat(level), " "), st = heading()))
-                inline(&mut spans, text, if level == 2 then heading() else heading().fg(tui::hex(0x5FAFFF)))
+                inline(&mut spans, text, if level == 2 then heading() else heading().fg(tui::hex_rgb(0x5FAFFF)))
                 wrap(&mut out, spans, width, nothing(), nothing())
             }
             blank(&mut out)
@@ -200,7 +200,7 @@ fn layout(src: Str, width: int) -> Array(Line) {
                 set i += 1
             }
             let mut spans = Array(Span).with_cap(16)
-            inline(&mut spans, join(parts, " "), style().fg(tui::hex(0x8A8A8A)).italic())
+            inline(&mut spans, join(parts, " "), style().fg(tui::hex_rgb(0x8A8A8A)).italic())
             let bar = [Span(text = "│ ", st = theme::fg(theme::orchid()))]
             wrap(&mut out, spans, width, bar, bar)
             continue
@@ -284,7 +284,7 @@ fn blank(out: *mut Array(Line)) {
 }
 
 // an Array of its own, with room to add to
-fn clone(xs: *[Span]) -> Array(Span) {
+fn copy_spans(xs: *[Span]) -> Array(Span) {
     let mut a = Array(Span).with_cap(len(xs) + 8)
     for x in xs { push(&mut a, x) }
     return a
@@ -292,9 +292,9 @@ fn clone(xs: *[Span]) -> Array(Span) {
 
 fn nothing() -> Array(Span) { return Array(Span).with_cap(0) }
 
-fn plain(out: *mut Array(Line), spans: *[Span]) { theme::add(mut out, Line(spans = clone(spans), fill = 0)) }
+fn plain(out: *mut Array(Line), spans: *[Span]) { theme::add(mut out, Line(spans = copy_spans(spans), fill = 0)) }
 
-fn filled(out: *mut Array(Line), spans: *[Span]) { theme::add(mut out, Line(spans = clone(spans), fill = code_bg())) }
+fn filled(out: *mut Array(Line), spans: *[Span]) { theme::add(mut out, Line(spans = copy_spans(spans), fill = code_bg())) }
 
 // ---- inline: **bold**, *italic*, `code`, [links](url) ----
 
@@ -311,7 +311,7 @@ fn inline(out: *mut Array(Span), s: Str, base: Style) {
                 emit(mut out, s.slice(start, i), base, bold, italic)
                 theme::add(mut out, Span(
                     text = s.slice(i + 1, j),
-                    st   = style().fg(tui::hex(0xFF5F87)).bg(tui::hex(0x303030)),
+                    st   = style().fg(tui::hex_rgb(0xFF5F87)).bg(tui::hex_rgb(0x303030)),
                 ))
                 set i = j + 1
                 set start = i
@@ -341,7 +341,7 @@ fn inline(out: *mut Array(Span), s: Str, base: Style) {
                     if c == c'!' {
                         theme::add(mut out, Span(text = fmt("Image: ", label), st = theme::fg(theme::dim()).italic()))
                     } else {
-                        theme::add(mut out, Span(text = label, st = theme::fg(tui::hex(0x00AF87)).underline()))
+                        theme::add(mut out, Span(text = label, st = theme::fg(tui::hex_rgb(0x00AF87)).underline()))
                     }
                     set i = end + 1
                     set start = i
@@ -357,7 +357,7 @@ fn inline(out: *mut Array(Span), s: Str, base: Style) {
 fn emit(out: *mut Array(Span), s: Str, base: Style, bold: bool, italic: bool) {
     if s.len() == 0 then return
     let mut st = base
-    if bold then set st = st.bold().fg(tui::hex(0xEEEEEE))
+    if bold then set st = st.bold().fg(tui::hex_rgb(0xEEEEEE))
     if italic then set st = st.italic()
     theme::add(mut out, Span(text = s, st = st))
 }
@@ -380,7 +380,7 @@ fn wrap(out: *mut Array(Line), spans: *[Span], width: int, first: *[Span], rest:
         return
     }
     for k, ln in lines {
-        let mut line = clone(if k == 0 then first else rest)
+        let mut line = copy_spans(if k == 0 then first else rest)
         for sp in ln { theme::add(&mut line, sp) }
         theme::add(mut out, Line(spans = line, fill = 0))
     }
@@ -405,7 +405,7 @@ fn md_table(out: *mut Array(Line), rows: *[Str]) {
         }
         theme::add(&mut cells, row)
     }
-    let sep = theme::fg(tui::hex(0x585858))
+    let sep = theme::fg(tui::hex_rgb(0x585858))
     for r, row in cells {
         let mut spans = Array(Span).with_cap(32)
         for k, c in row {
@@ -438,7 +438,7 @@ let KEYWORDS: Array(Str) = [
 // keywords blue, calls green, strings tan, numbers mint, comments gray
 fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
     let shell = (lang == "sh") or (lang == "bash") or (lang == "shell")
-    let plain = theme::fg(tui::hex(0xD0D0D0))
+    let plain = theme::fg(tui::hex_rgb(0xD0D0D0))
     let mut i = 0
     let mut start = 0
     while i < line.len() {
@@ -446,7 +446,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
         let next = if (i + 1) < line.len() then line.as_bytes()[i + 1] else 0
         if ((c == c'/') and (next == c'/')) or (shell and (c == c'#')) {
             code_span(mut out, line.slice(start, i), plain)
-            code_span(mut out, line.slice(i, line.len()), theme::fg(tui::hex(0x676767)).italic())
+            code_span(mut out, line.slice(i, line.len()), theme::fg(tui::hex_rgb(0x676767)).italic())
             return
         }
         if c == c'"' {
@@ -456,7 +456,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             }
             set j = min(j + 1, line.len())
             code_span(mut out, line.slice(start, i), plain)
-            code_span(mut out, line.slice(i, j), theme::fg(tui::hex(0xC69669)))
+            code_span(mut out, line.slice(i, j), theme::fg(tui::hex_rgb(0xC69669)))
             set i = j
             set start = i
             continue
@@ -468,7 +468,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
                 set j += 1
             }
             code_span(mut out, line.slice(start, i), plain)
-            code_span(mut out, line.slice(i, j), theme::fg(tui::hex(0x6EEFC0)))
+            code_span(mut out, line.slice(i, j), theme::fg(tui::hex_rgb(0x6EEFC0)))
             set i = j
             set start = i
             continue
@@ -479,11 +479,11 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
             let word = line.slice(i, j)
             let mut st = plain
             if is_keyword(word) {
-                set st = theme::fg(tui::hex(0x00AAFF))
+                set st = theme::fg(tui::hex_rgb(0x00AAFF))
             } else if (j < line.len()) and ((line.as_bytes()[j] == c'(') or is_path(line, j)) {
-                set st = theme::fg(tui::hex(0x00D787))
+                set st = theme::fg(tui::hex_rgb(0x00D787))
             } else if is_upper(c) {
-                set st = theme::fg(tui::hex(0xFFAF5F))
+                set st = theme::fg(tui::hex_rgb(0xFFAF5F))
             }
             code_span(mut out, line.slice(start, i), plain)
             code_span(mut out, word, st)
@@ -493,7 +493,7 @@ fn highlight(out: *mut Array(Span), line: Str, lang: Str) {
         }
         if "=+-*/<>!&|%".contains_byte(c) {
             code_span(mut out, line.slice(start, i), plain)
-            code_span(mut out, line.slice(i, i + 1), theme::fg(tui::hex(0xEF8080)))
+            code_span(mut out, line.slice(i, i + 1), theme::fg(tui::hex_rgb(0xEF8080)))
             set i += 1
             set start = i
             continue

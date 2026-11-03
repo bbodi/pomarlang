@@ -47,10 +47,10 @@ fn data_lines(text: Str, body: #block(l: Line)) {
         let mut lo = 0
         let mut hi = 0
         if let c = r.cut("..") {
-            set lo = hex(c.before)
-            set hi = hex(c.after)
+            set lo = parse_hex(c.before)
+            set hi = parse_hex(c.after)
         } else {
-            set lo = hex(r)
+            set lo = parse_hex(r)
             set hi = lo
         }
         let f1 = if f.len() > 1 then f[1].trim() else ""
@@ -59,7 +59,7 @@ fn data_lines(text: Str, body: #block(l: Line)) {
     }
 }
 
-fn hex(s: Str) -> int {
+fn parse_hex(s: Str) -> int {
     let v = s.parse_int_base(16) orelse { panic("not a hex number: ", s) }
     return v
 }
@@ -107,7 +107,7 @@ fn load(dir: Str) -> Ucd {
     for line in split_byte(read(dir, "UnicodeData.txt"), 10) {
         if line.len() == 0 then continue
         let f = line.split(";")
-        let c = hex(f[0])
+        let c = parse_hex(f[0])
         let gc = f[2]
         if f[1].ends_with(", First>") {
             set first = c
@@ -119,8 +119,8 @@ fn load(dir: Str) -> Ucd {
             set u.sub[x] = gc.as_bytes()[1]
         }
         if f[6].len() > 0 then set u.digit[c] = f[6].parse_int() orelse -1
-        if f[12].len() > 0 then set u.upper[c] = hex(f[12])
-        if f[13].len() > 0 then set u.lower[c] = hex(f[13])
+        if f[12].len() > 0 then set u.upper[c] = parse_hex(f[12])
+        if f[13].len() > 0 then set u.lower[c] = parse_hex(f[13])
     }
     for l in data_lines(read(dir, "PropList.txt")) {
         if l.f1 != "White_Space" then continue

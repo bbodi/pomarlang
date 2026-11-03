@@ -171,13 +171,13 @@ fn depth(pool: *[u8], n: int) -> int {
 // Rebuilt bottom-up from the big tree: children are pushed before their
 // parent, so a parent's links are short backward offsets. Returns the start
 // of the element it pushed.
-fn compact(pool: *Array(u8), n: int, out: *mut Array(u8)) -> int {
+fn compact_into(pool: *Array(u8), n: int, out: *mut Array(u8)) -> int {
     let l = link(pool, n, LEFT_AT)
     let r = link(pool, n, RIGHT_AT)
     let mut lc = -1
     let mut rc = -1
-    if l >= 0 then set lc = compact(pool, l, mut out)
-    if r >= 0 then set rc = compact(pool, r, mut out)
+    if l >= 0 then set lc = compact_into(pool, l, mut out)
+    if r >= 0 then set rc = compact_into(pool, r, mut out)
     let at = out.len()
     push(mut out, if (l >= 0) or (r >= 0) then 1 else 0)
     push_uleb(mut out, node_len(pool, n))
@@ -463,7 +463,7 @@ fn main() {
 
     // The compact form: variable-size elements, varint links.
     let mut tiny = Array(u8).with_cap(index.len())
-    compact(&index, 0, &mut tiny)
+    compact_into(&index, 0, &mut tiny)
     let mut timage = Array(u8).with_cap(tiny.len() + 10)
     let mut thead = Array(u8).with_cap(10)
     push_uleb(&mut thead, tiny.len())

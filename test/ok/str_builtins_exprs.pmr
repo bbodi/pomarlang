@@ -15,7 +15,7 @@ fn view(b: *Array(u8)) -> Str { return #unsafe Str.from_ptr(b.ptr(), len(b)) }
 fn pick(c: bool, a: Str, b: Str) -> Str { return if c then a else b }
 fn two(a: Str, b: Str) -> String { return fmt(a, b) }
 
-fn count(s: Str, sep: u8) -> int {
+fn count_byte(s: Str, sep: u8) -> int {
     let mut n = 0
     for p in split_byte(s, sep) { set n += 1 }
     return n
@@ -34,7 +34,7 @@ fn main() {
     for w in split_byte(#unsafe Str.from_ptr(p, max(len(b), 0)), c',') { println("e [", w, "]") }
     for w in split_byte(#unsafe Str.from_ptr(p, len(raw("xyz"))), c',') { println("f [", w, "]") }
     for w in split_byte(#unsafe Str.from_ptr(p, 0), c',') { println("g [", w, "]") }
-    println("h ", count(#unsafe Str.from_ptr(p, n), c','))
+    println("h ", count_byte(#unsafe Str.from_ptr(p, n), c','))
 
     // split over other expressions
     for w in split_byte(fmt(1, "-", 22, "-", 333), c'-') { println("i [", w, "]") }
@@ -56,7 +56,7 @@ fn main() {
     }
     // inside a function called in a loop
     for i in 0..2 {
-        println("v ", i, " ", count(#unsafe Str.from_ptr(b.ptr(), len(b) - i), c','))
+        println("v ", i, " ", count_byte(#unsafe Str.from_ptr(b.ptr(), len(b) - i), c','))
     }
 
     // chars and bytes over Str.from_ptr

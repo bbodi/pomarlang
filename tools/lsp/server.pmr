@@ -703,7 +703,7 @@ fn put_span(w: *mut json::Writer, c: *mut LineCache, sp: pomarc::Span) {
 
 // ---- paths and URIs ----
 
-fn hex(b: u8) -> int {
+fn hex_val(b: u8) -> int {
     if (b >= c'0') and (b <= c'9') then return int(b - c'0')
     if (b >= c'a') and (b <= c'f') then return int(b - c'a') + 10
     if (b >= c'A') and (b <= c'F') then return int(b - c'A') + 10
@@ -719,9 +719,9 @@ fn file_path(uri: Str) -> Str {
     while i < u.len() {
         if (u.as_bytes()[i] == c'%') and
             ((i + 2) < u.len()) and
-            (hex(u.as_bytes()[i + 1]) >= 0) and
-            (hex(u.as_bytes()[i + 2]) >= 0) {
-            push(&mut p, u8((hex(u.as_bytes()[i + 1]) * 16) + hex(u.as_bytes()[i + 2])))
+            (hex_val(u.as_bytes()[i + 1]) >= 0) and
+            (hex_val(u.as_bytes()[i + 2]) >= 0) {
+            push(&mut p, u8((hex_val(u.as_bytes()[i + 1]) * 16) + hex_val(u.as_bytes()[i + 2])))
             set i += 3
         } else {
             push(&mut p, u.as_bytes()[i])

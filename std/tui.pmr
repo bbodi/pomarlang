@@ -259,8 +259,8 @@ pub fn rgb(r: int, g: int, b: int) -> u32 {
     return RGB | (u32(clamp(r, 0, 255)) << 16) | (u32(clamp(g, 0, 255)) << 8) | u32(clamp(b, 0, 255))
 }
 
-// A 24-bit color written as hex: tui::hex(0xEE6FF8).
-pub fn hex(c: int) -> u32 { return rgb((c >> 16) & 255, (c >> 8) & 255, c & 255) }
+// A 24-bit color written as hex: tui::hex_rgb(0xEE6FF8).
+pub fn hex_rgb(c: int) -> u32 { return rgb((c >> 16) & 255, (c >> 8) & 255, c & 255) }
 
 // The color k of the way from a to b (k from 0 to 1), for gradients.
 // Only between 24-bit colors: for others, a until half way, then b.
@@ -814,7 +814,7 @@ let CUBE: Array(int) = [0, 95, 135, 175, 215, 255]
 
 // palette color n as a 24-bit color
 fn palette_rgb(n: int) -> u32 {
-    if n < 16 then return hex(ANSI[n])
+    if n < 16 then return hex_rgb(ANSI[n])
     if n >= 232 {
         let v = 8 + ((n - 232) * 10)
         return rgb(v, v, v)
@@ -844,7 +844,7 @@ fn level(v: int) -> int {
 
 fn to_16(c: u32) -> int {
     let mut best = 0
-    for i in 1..16 { if distance(c, hex(ANSI[i])) < distance(c, hex(ANSI[best])) then set best = i }
+    for i in 1..16 { if distance(c, hex_rgb(ANSI[i])) < distance(c, hex_rgb(ANSI[best])) then set best = i }
     return best
 }
 

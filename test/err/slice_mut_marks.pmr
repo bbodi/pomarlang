@@ -1,19 +1,19 @@
 // *mut [T] needs the same marks as *mut Array(T), and a writable source
-fn fill(xs: *mut [int]) {
+fn zero(xs: *mut [int]) {
     for mut p in mut xs { set *p = 0 }
 }
 
 fn read_only(xs: *[int]) {
-    fill(mut xs)   // error: *[int] is read-only
-    fill(xs)       // error: *T does not convert to *mut T
+    zero(mut xs)   // error: *[int] is read-only
+    zero(xs)       // error: *T does not convert to *mut T
 }
 
 fn main() {
     let a = [1, 2, 3]
-    fill(&mut a)   // error: cannot take &mut of a: it is not let mut
+    zero(&mut a)   // error: cannot take &mut of a: it is not let mut
     let mut b = [1, 2, 3]
-    fill(b)        // error: fill takes *mut [int], write fill(&mut b)
+    zero(b)        // error: zero takes *mut [int], write zero(&mut b)
     let pb = &b
-    fill(mut pb)   // error: *Array(int) is read-only
-    fill([1, 2])   // error: fill takes *mut [int], write fill(&mut [1, 2])
+    zero(mut pb)   // error: *Array(int) is read-only
+    zero([1, 2])   // error: zero takes *mut [int], write zero(&mut [1, 2])
 }

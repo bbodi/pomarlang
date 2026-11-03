@@ -269,7 +269,7 @@ static COLD int source_has_public_fn(const char *s, const char *name, TypeId rec
 }
 
 static int prelude_fn(StrId name);
-static COLD int prelude_or_own(StrId name, int own);
+static COLD int prelude_or_own(StrId name, int own, u32 tok);
 static int is_prelude_mod(u32 m) { return m == prelude_mod || m == prelude_array_mod || m == prelude_map_mod || m == prelude_string_mod || m == prelude_core_mod; }
 static int prelude_by_arg(StrId name, int d);
 static COLD int prelude_or_use(StrId name, int d);
@@ -4635,7 +4635,8 @@ static TypeId check_call_in(u32 n, TypeId exp) {
 		}
 		if (d < 0) {
 			d = module_lookup(cur_mod, name);
-			if (d >= 0 && call_nargs && decls.v[d].kind == D_FN && !(decls.v[d].flags & DF_BUILTIN) && !is_op_name(name) && !is_prelude_mod(cur_mod)) d = prelude_or_own(name, d);
+			if (d >= 0 && call_nargs && decls.v[d].kind == D_FN && !(decls.v[d].flags & DF_BUILTIN) && !is_op_name(name) && !is_prelude_mod(cur_mod)) d = prelude_or_own(name, d, NT(callee));
+			if (d == -2) { check_args_loose(0, 0); return set_type(n, T_BAD_ID); }
 		}
 		if (d < 0 && (d = module_lookup(prelude_string_mod, name)) >= 0 && (decls.v[d].flags & DF_BUILTIN)) d = -1;   /* the prelude's free functions: fixed, hex */
 		if (d < 0 && is_op_name(name) && call_nargs > 0) {
@@ -6788,31 +6789,92 @@ static COLD int prelude_or_use(StrId name, int d) {
 	u32 f = lookup_fn_for_dot(name, peek_first_arg());
 	return f == (u32)d ? d : u;
 }
-/* a bare name both this module and the prelude declare, get(&b, 0) with this module's get(b: *Bag, ...) and
-   get(&m, "k") on a Map: the first argument's type picks. This module's wins when it takes that type too, or
-   when the prelude has nothing for it; -1 for the prelude's, which the caller then finds as usual. */
-static COLD int prelude_or_own(StrId name, int own) {
-	StrId first = fn_first_type_name((u32)own);
-	if (first == NONE || first == S_Slice) return own;   /* xs: *[int], r: T or E: this module's, as before */
-	/* a peek checks the argument with no type expected: only a place, whose type does not depend on one */
+/* a prelude function a bare call reaches: as_bytes, ptr and slice are builtins only a dot-call reaches */
+static int prelude_bare_fn(int p, StrId name) {
+	if (p < 0 || decls.v[p].kind != D_FN || !(decls.v[p].flags & DF_PUB)) return 0;
+	return !(decls.v[p].flags & DF_BUILTIN) || (bi_ids[decls.v[p].aux2] == name && decls.v[p].aux2 != BI_SLICE);
+}
+/* what function d's first parameter takes, roughly: a type's name, or one of these */
+enum { FIRST_NONE = NONE, FIRST_ANY = NONE - 1, FIRST_SEQ = NONE - 2, FIRST_TEXT = NONE - 3, FIRST_NUM = NONE - 4 };   /* T; [T], Array, [N]T; Str, String; a number */
+static StrId fn_first_kind(u32 d) {
+	u32 rec = NA(decls.v[d].node);
+	if (extra.v[rec + 1] == 0) return FIRST_NONE;
+	u32 pn = NA(extra.v[extra.v[rec]]);
+	while (NK(pn) == N_TY_PTR) pn = NA(pn);
+	if (NK(pn) == N_TY_FIXED) return FIRST_SEQ;
+	if (NK(pn) == N_TY_NUM) return FIRST_NUM;
+	if (NK(pn) != N_TY_NAME) return FIRST_NONE;
+	StrId first = extra.v[NB(pn) + 1];
+	u32 prec = decl_tparams(d, NULL);
+	if (prec != NONE) for (u32 i = 0; i < extra.v[prec]; i++) if (extra.v[prec + 1 + i] == first) return FIRST_ANY;
+	if (first == S_Slice || first == S_Array) return FIRST_SEQ;
+	if (first == S_Str || first == S_String) return FIRST_TEXT;
+	return first;
+}
+/* the prelude's min[T], clamp[T], hex[T] and the like need numbers; clone, some, ok and forget take anything */
+static StrId prelude_first_kind(u32 p) {
+	StrId k = fn_first_kind(p);
+	int bi = (decls.v[p].flags & DF_BUILTIN) ? decls.v[p].aux2 : BI_NONE;
+	return k == FIRST_ANY && bi != BI_CLONE && bi != BI_FORGET && bi != BI_SOME && bi != BI_OK ? FIRST_NUM : k;
+}
+static int first_kind_accepts(StrId k, TypeId t) {
+	int tk = types.v[t].kind;
+	if (k == FIRST_SEQ) return tk == TY_ARRAY || tk == TY_FIXED || tk == TY_SLICE;
+	if (k == FIRST_TEXT) return tk == TY_STR || tk == TY_STRING;
+	if (k == FIRST_NUM) return type_is_num(t);
+	return k == FIRST_ANY || (k != FIRST_NONE && (types.v[t].name == k || type_nominal(t) == k));
+}
+/* split(p: Str, ...) as the declaration starts: the name and the first parameter as written */
+static COLD const char *fn_head_text(u32 d, char *buf, size_t cap) {
+	u32 rec = NA(decls.v[d].node), np = extra.v[rec + 1];
+	if (np == 0) { snprintf(buf, cap, "%s()", str_of(decls.v[d].name)); return buf; }
+	u32 t0 = NT(extra.v[extra.v[rec]]), mod = toks.v[t0].mod, k = t0;
+	for (int depth = 0; k + 1 < mods.v[mod].tok_end; k++) {
+		int tk = toks.v[k + 1].kind;
+		if (depth == 0 && (tk == T_COMMA || tk == T_RPAREN)) break;
+		if (tk == T_LPAREN || tk == T_LBRACK) depth++;
+		else if (tk == T_RPAREN || tk == T_RBRACK) depth--;
+	}
+	int len = (int)(toks.v[k].off + tok_len(k) - toks.v[t0].off);
+	snprintf(buf, cap, "%s(%.*s%s)", str_of(decls.v[d].name), len, mods.v[mod].src + toks.v[t0].off, np > 1 ? ", ..." : "");
+	return buf;
+}
+/* A bare name both this module and the prelude declare: the first argument's type picks, get(&b, 0) with this
+   module's get(b: *Bag, ...) and get(&m, "k") on a Map. When both take that type it is an error, never a silent
+   pick. Only a place is peeked, its type not depending on an expected one; for any other argument, both
+   functions' first parameters are compared instead. -1 for the prelude's, which the caller then finds; -2 after the error. */
+static COLD int prelude_or_own(StrId name, int own, u32 tok) {
+	StrId ok = fn_first_kind((u32)own);
+	if (ok == FIRST_NONE) return own;   /* a first parameter we do not compare, *fn() or ?T: this module's */
+	u32 pre[] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod, prelude_core_mod};
+	int any = 0;
+	for (u32 i = 0; i < 5; i++) if (pre[i] < mods.n && prelude_bare_fn(module_lookup(pre[i], name), name)) any = 1;
+	if (!any) return own;
 	u32 a = call_args[0];
 	while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);
-	int k = NK(a);
-	if (k != N_IDENT && k != N_FIELDX && k != N_INDEX && k != N_DEREF && k != N_STR) return own;
-	u32 pre[] = {prelude_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod};
-	int any = 0;
-	for (u32 i = 0; i < 4; i++) if (pre[i] < mods.n && module_lookup(pre[i], name) >= 0) any = 1;
-	if (!any) return own;
-	TypeId t = peek_first_arg();
-	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
-	if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
-	u32 tm = types.v[t].decl != NONE ? decls.v[types.v[t].decl].mod : NONE;
-	if (tm != prelude_mod && tm != prelude_array_mod && tm != prelude_map_mod && tm != prelude_string_mod) return own;
-	int p = module_lookup(tm, name);
-	if (p < 0 || decls.v[p].kind != D_FN || !(decls.v[p].flags & DF_PUB)) return own;
-	/* as_bytes, ptr, slice: builtins only a dot-call reaches */
-	if ((decls.v[p].flags & DF_BUILTIN) && (bi_ids[decls.v[p].aux2] != name || decls.v[p].aux2 == BI_SLICE)) return own;
-	return fn_takes_type((u32)own, t) || first == type_nominal(t) ? own : -1;
+	int k = NK(a), place = k == N_IDENT || k == N_FIELDX || k == N_INDEX || k == N_DEREF || k == N_STR;
+	TypeId t = NONE;
+	if (place) {
+		t = peek_first_arg();
+		if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+		if (types.v[t].flags & TF_VARIANT) t = types.v[t].a;
+		if (types.v[t].kind == TY_BAD) return own;
+	}
+	int p = -1;
+	for (u32 i = 0; i < 5 && p < 0; i++) {
+		if (pre[i] >= mods.n) continue;
+		int e = module_lookup(pre[i], name);
+		if (!prelude_bare_fn(e, name)) continue;
+		StrId ek = prelude_first_kind((u32)e);
+		if (place ? first_kind_accepts(ek, t) : ek != FIRST_NONE && (ok == FIRST_ANY || ek == FIRST_ANY || ok == ek)) p = e;
+	}
+	if (p < 0) return own;
+	if (place && !first_kind_accepts(ok, t)) return -1;
+	char ob[160], pb[160];
+	const char *m = mod_shown(decls.v[p].mod);
+	error_at(tok, "%s matches both this module's %s and the prelude's %s::%s: rename this module's function, or write %s::%s to call the prelude's",
+		str_of(name), fn_head_text((u32)own, ob, sizeof ob), m, fn_head_text((u32)p, pb, sizeof pb), m, str_of(name));
+	return -2;
 }
 static int prelude_by_arg(StrId name, int d) {
 	u32 pre[] = {prelude_mod, prelude_core_mod, prelude_array_mod, prelude_map_mod, prelude_string_mod};

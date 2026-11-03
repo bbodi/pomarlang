@@ -110,7 +110,7 @@ printf 'ok    test_verbose_output\n    hello from a passing test\n1 passed, 0 fa
 pcheck "-v" "$tmp/t_v.out" $d --run test_verbose -v
 printf 'ok    test_twice\nok    test_shared_name\n2 passed, 0 failed\nexit 0\n' > "$tmp/t_main.out"
 pcheck "the main module's tests, main not run" "$tmp/t_main.out" $d/main_test.pmr
-printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\n      count("a b") = 2\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\n5 passed, 3 failed\nexit 1\n' $d $d $d > "$tmp/t_file.out"
+printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\n      word_count("a b") = 2\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\n5 passed, 3 failed\nexit 1\n' $d $d $d > "$tmp/t_file.out"
 pcheck "a file: its module only" "$tmp/t_file.out" $d/lib/words.pmr
 # --timeout: the hung test fails with what it printed, the next still runs; 2s, as a fresh program starts slowly on macOS
 dt=test/project_timeout

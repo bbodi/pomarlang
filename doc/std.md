@@ -336,7 +336,7 @@ let mut c = tui::canvas(20, 5); tui::plot_line(&mut c, 0, 0, 39, 19, st = s)  pl
 tui::bar_chart(&mut f, r, [tui::Bar(label = "a", value = 3.0, st = s)])  group_chart(&mut f, r, groups)  line_chart(&mut f, r, datasets, &x_axis, &y_axis)
 tui::big_text(&mut f, r, "12:45", st = s, to = other, scale = 2, align = tui::Align.Center)  // 4 rows high (BIG_TEXT_H); big_text_width(s)
 tui::taken(&f)  wheel(&mut f, r)    // for widgets of your own: was the event used; the wheel over r, -1 / 0 / 1
-tui::rgb(r, g, b)  hex(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  contains(r, x, y)  width(cp)  str_width(s)
+tui::rgb(r, g, b)  hex_rgb(0xEE6FF8)  blend(a, b, 0.3)  color(n)  inset(r, n)  contains(r, x, y)  width(cp)  str_width(s)
 let own h = tui::headless(40, 10)  feed(&mut h, "\x1b[A")  dump(&h)  output(&h)  set_size(&mut h, 80, 24)   // tests: no screen, the text, the bytes
 ```
 
@@ -402,4 +402,4 @@ writes reach the file when it is closed.
 
 `std/path` (Go's `path`, text only, '/' only; a '\' is an ordinary character, "C:/x" is not absolute):
 `clean(p)`, `join(a, b)`, `join_all(parts: *[Str])`, `base(p)`, `dir(p)`, `ext(p)` (".gz", with the dot),
-`stem(p)` (base without ext), `is_abs(p)`, `split(p) -> Split { dir, file }`. Results are in the current arena or parts of the argument.
+`stem(p)` (base without ext), `is_abs(p)`, `dir_and_file(p) -> Split { dir, file }`. Results are in the current arena or parts of the argument.

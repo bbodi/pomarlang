@@ -204,10 +204,19 @@ written in one place.
   `fill(&mut xs, 0)` the prelude's; when the type decides nothing, the use
   wins. The same goes for the module's own function: with `fn get(b: *Bag, i:
   int)` declared here, `get(&b, 0)` is this module's and `get(&m, "k")` on a
-  `Map` is `map::get`. When the first argument is a place whose type is
-  `Str`, `Array`, `Map` or `String` and this module's function does not take
-  that type, the prelude's is called; otherwise this module's (a function that
-  takes `*[int]` or a type parameter first counts as taking anything).
+  `Map` is `map::get`. When both take the first argument's type, the call is
+  an error that names both, never a silent pick: with `fn split(p: Str)`
+  declared here, `split(p)` is an error. Rename this module's function (a
+  module cannot name itself), or write `str::split` for the prelude's. The
+  type is known when the first argument is a place (a name, field, index,
+  `*p` or string literal); any other argument gets its type only from the
+  callee, so the two first parameters are compared instead: an error when
+  both could take one type, else this module's. A type parameter first takes
+  anything, but the prelude's `min`, `max`, `clamp`, `abs`, `hex` and the like
+  take numbers; `*[T]`, `Array(T)` and `[N]T` count as one kind, as do `Str`
+  and `String`. Only calls are checked, not the declaration: `fn split(p:
+  Str)` is fine while nothing in its module calls it bare, and other modules
+  write `m::split(p)` anyway. `x.f()` is unchanged.
 - **No silent pick.** A name both declared in this module and in a used module is
   an error at the `use`. A name in two used modules is an error where it is
   written bare; `geom::add` still works there, so overlapping modules can both

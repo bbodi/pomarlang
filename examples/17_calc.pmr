@@ -17,9 +17,9 @@ struct Parser { line: Str, tokens: Array(Token), pos: int, vars: *Map(Str, f64) 
 
 fn fail(msg: Str) -> CalcError { return CalcError(msg = msg) }
 
-fn is_digit(c: u8) -> bool { return ((c >= c'0') and (c <= c'9')) or (c == c'.') }
+fn is_num_char(c: u8) -> bool { return ((c >= c'0') and (c <= c'9')) or (c == c'.') }
 
-fn is_alpha(c: u8) -> bool {
+fn is_letter(c: u8) -> bool {
     return ((c >= c'a') and (c <= c'z')) or ((c >= c'A') and (c <= c'Z'))
 }
 
@@ -32,9 +32,9 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             set i += 1
             continue
         }
-        if is_digit(c) {
+        if is_num_char(c) {
             let start = i
-            while (i < line.len()) and is_digit(line.as_bytes()[i]) { set i += 1 }
+            while (i < line.len()) and is_num_char(line.as_bytes()[i]) { set i += 1 }
             let text = line.slice(start, i)
             let v = text.parse_float() orelse {
                 return err(fail(fmt("bad number '", text, "'")))
@@ -42,9 +42,9 @@ fn tokenize(p: *mut Parser) -> Nothing or CalcError {
             push(&mut p.tokens, Token.Num(v))
             continue
         }
-        if is_alpha(c) {
+        if is_letter(c) {
             let start = i
-            while (i < line.len()) and is_alpha(line.as_bytes()[i]) { set i += 1 }
+            while (i < line.len()) and is_letter(line.as_bytes()[i]) { set i += 1 }
             if (i - start) > 16 then return err(fail("name too long"))
             push(&mut p.tokens, Token.Name(at = start, n = i - start))
             continue

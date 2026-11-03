@@ -22,7 +22,7 @@ fn frames(t: *mut own tui::Terminal, text: *mut String, keys: Str) {
     }
 }
 
-fn round(i: int, t: *mut own tui::Terminal, text: *mut String, log: *mut tui::Log, fs: *mut tui::FileState, root: Str) {
+fn one_round(i: int, t: *mut own tui::Terminal, text: *mut String, log: *mut tui::Log, fs: *mut tui::FileState, root: Str) {
     // lines of 0 to 299 bytes, and now and then one longer than the whole log
     tui::log_push(mut log, fmt("line ", i, " ", "x".repeat(i % 290)))
     if (i % 37) == 0 then tui::log_push(mut log, "y".repeat(5000))
@@ -51,7 +51,7 @@ fn main() {
     let mut fs = tui::file_state(root)
     let mut warm = 0
     for i in 0..400 {
-        arena { round(i, &mut t, &mut text, &mut log, &mut fs, root) }
+        arena { one_round(i, &mut t, &mut text, &mut log, &mut fs, root) }
         if i == 49 then set warm = mem::used()
     }
     println("depth-0 arena the same after round 50 and round 400: ", mem::used() == warm)

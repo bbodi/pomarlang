@@ -121,7 +121,7 @@ fn bsearch(xs: *[i32], v: i32) -> int {
 }
 
 // Membership by halving the range, written differently from bsearch.
-fn contains(xs: *[i32], v: i32) -> bool {
+fn member(xs: *[i32], v: i32) -> bool {
     let mut lo = 0
     let mut n = xs.len()
     while n > 0 {
@@ -136,7 +136,7 @@ fn contains(xs: *[i32], v: i32) -> bool {
     return (lo < xs.len()) and (xs[lo] == v)
 }
 
-fn is_sorted(xs: *[i32]) -> bool {
+fn in_order(xs: *[i32]) -> bool {
     for i in 1..xs.len() {
         if xs[i - 1] > xs[i] then return false
     }
@@ -192,7 +192,7 @@ fn main() {
     for v in [5, 2, 9, 1, 5, 6, 3] { push(&mut small, #cast(i32, v)) }
     insertion_sort(&mut small, 0, small.len())
     show(&small)
-    println(" ", is_sorted(&small))
+    println(" ", in_order(&small))
     println(bsearch(&small, 6), " ", bsearch(&small, 4), " ", bsearch(&small, 1))
     // A sub-range: only the middle five are sorted.
     let mut part = Array(i32).with_cap(9)
@@ -209,7 +209,7 @@ fn main() {
     let mut t = os::now()
     merge_sort(&mut a, &mut scratch, 0, n)
     timed("merge sort", t)
-    println(is_sorted(&a), " ", a[0], " ", a[n / 2], " ", a[n - 1])
+    println(in_order(&a), " ", a[0], " ", a[n / 2], " ", a[n - 1])
 
     let mut b = random_ints(n, 1)
     set t = os::now()
@@ -221,7 +221,7 @@ fn main() {
     set t = os::now()
     insertion_sort(&mut c, 0, c.len())
     timed("insertion sort (20000)", t)
-    println(is_sorted(&c))
+    println(in_order(&c))
 
     // Searching the sorted million: two searches agree, on hits and misses.
     let mut hits = 0
@@ -230,7 +230,7 @@ fn main() {
         let v = #cast(i32, i * 997)
         let k = bsearch(&a, v)
         if k >= 0 then set hits += 1
-        if (k >= 0) != contains(&a, v) then set agree = false
+        if (k >= 0) != member(&a, v) then set agree = false
     }
     println(hits, " hits, agree ", agree)
 

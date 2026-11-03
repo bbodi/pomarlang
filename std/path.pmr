@@ -16,9 +16,9 @@ fn last_slash(s: Str) -> int {
     return -1
 }
 
-// Splits after the last '/': split("a/b.txt") is ("a/", "b.txt"), split("b.txt") is ("", "b.txt").
+// Splits after the last '/': dir_and_file("a/b.txt") is ("a/", "b.txt"), dir_and_file("b.txt") is ("", "b.txt").
 // cost: no allocation; both halves share p's bytes
-pub fn split(p: Str) -> Split {
+pub fn dir_and_file(p: Str) -> Split {
     let i = last_slash(p)
     return Split(dir = p.slice(0, i + 1), file = p.slice(i + 1, p.len()))
 }
@@ -120,7 +120,7 @@ pub fn base(p: Str) -> Str {
 
 // Everything but the last element, cleaned: dir("a/b/c") is "a/b", dir("c") is ".", dir("/c") is "/".
 // cost: the result in the current arena
-pub fn dir(p: Str) -> Str { return clean(split(p).dir) }
+pub fn dir(p: Str) -> Str { return clean(dir_and_file(p).dir) }
 
 // The file extension of the last element with its dot, or "".
 // ext("a/b.tar.gz") is ".gz", ext(".bashrc") is ".bashrc", ext("a.b/c") is "".

@@ -1,5 +1,6 @@
 // A module's own get, push and clear do not hide the prelude's: a bare call picks by the first argument's
 // type. A Bag goes to this module's, a Map, an Array or a String to the prelude's, push inside push too.
+// The prelude's max takes numbers only, so this module's max for Bags does not clash with it.
 struct Bag { items: Array(int) }
 
 fn get(b: *Bag, i: int) -> int { return b.items[i] }
@@ -7,6 +8,11 @@ fn get(b: *Bag, i: int) -> int { return b.items[i] }
 fn push(b: *mut Bag, v: int) { push(&mut b.items, v) }
 
 fn clear(b: *mut Bag) { clear(&mut b.items) }
+
+fn max(a: *Bag, b: *Bag) -> int {
+    let n = a.items.len()
+    return max(n, b.items.len())
+}
 
 fn main() {
     let mut b = Bag(items = Array(int).with_cap(4))
@@ -19,6 +25,8 @@ fn main() {
     let mut t = String.with_cap(4)
     push(&mut t, c'h')
     println(get(&b, 1), " ", get(&m, "a"), " ", get(&xs, 0), " ", m.get("a"), " ", b.get(0), " ", t)
+    let k = 4
+    println(max(&b, &b), " ", max(k, 9))
     clear(&mut b)
     clear(&mut xs)
     clear(&mut m)
