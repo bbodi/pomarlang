@@ -473,15 +473,33 @@ pub fn as_str(v: *Value) -> ?Str {
 
 // The elements of an array, in order; nothing for another kind.
 pub fn items(v: *Value, body: #block(x: Value)) {
-    if v as Value.Arr {
-        for x in v.value { body(x) }
+    // the block may change v, so each round matches it again
+    let mut i = 0
+    loop {
+        if v as Value.Arr {
+            if i < v.value.len() {
+                body(v.value[i])
+                set i += 1
+                continue
+            }
+        }
+        break
     }
 }
 
 // The members of an object, in the order of the text; nothing for another kind.
 pub fn members(v: *Value, body: #block(key: Str, x: Value)) {
-    if v as Value.Obj {
-        for i in 0..v.keys.len() { body(v.keys[i], v.vals[i]) }
+    // the block may change v, so each round matches it again
+    let mut i = 0
+    loop {
+        if v as Value.Obj {
+            if i < v.keys.len() {
+                body(v.keys[i], v.vals[i])
+                set i += 1
+                continue
+            }
+        }
+        break
     }
 }
 

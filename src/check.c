@@ -1715,6 +1715,7 @@ typedef struct {
 	int block_breakable;   /* break inside the block reaches a loop in the inline function */
 	u32 arena;
 	TypeId block_ret;
+	u32 narrow_ev0;        /* narrow_ev when the loop began */
 } LoopCtx;
 static VEC(LoopCtx) loops;
 
@@ -1739,8 +1740,13 @@ static int global_ok;   /* checking the place of #unsafe set or #unsafe &mut: a 
 static u32 for_block_body = NONE;   /* body supplied by a for loop to the call being checked */
 static u32 for_node_cur = NONE;
 
-typedef struct { u32 place; TypeId vt; u32 off; int via_ptr; int ptr_mut; } Narrow;
+/* dead: the token of a write that may have changed the place (NONE while it holds); read: its last use */
+typedef struct { u32 place; TypeId vt; u32 off; int via_ptr; int ptr_mut; TypeId u; u32 dead, dead_ev, read, read_ev; } Narrow;
 static VEC(Narrow) narrows;
+static u32 narrow_ev;              /* counts reads and writes of narrowed places, to order them */
+static u32 narrow_dead_node = NONE, narrow_dead_at;   /* the last place found with a dead narrowing, and its entry */
+static u32 narrow_scrut = NONE;    /* a place matched again: no narrowing applies */
+static u32 narrow_call_node = NONE;   /* the call whose arguments are being checked */
 
 static TypeId check_expr(u32 n, TypeId exp);
 static TypeId check_value(u32 n, TypeId exp, int mv);
@@ -2639,6 +2645,258 @@ static u32 index_recv(u32 call) {
 	return r;
 }
 
+/* ---- narrowings end at writes that may change the narrowed place ---- */
+
+/* a place as its root binding and the steps out from it; cross[i]: step i reads through a pointer,
+   tail: the place itself is what a pointer points at. root NONE: reached from a value, not a binding */
+typedef struct { u32 root, n; u32 step[24]; u8 cross[24]; u8 tail; } PSteps;
+
+static int place_steps(u32 x, PSteps *s) {
+	u32 tmp[24]; u8 cr[24]; u32 k = 0;
+	s->tail = 0; s->root = NONE;
+	for (;;) {
+		if (k == 24) return 0;
+		int kind = NK(x);
+		if (kind == N_IDENT || kind == N_QUAL) {
+			if (node_ref[x] != NONE && !(node_cfl[x] & C_BUILTIN) && node_ref[x] < decls.n) s->root = node_ref[x];
+			break;
+		}
+		if (kind == N_FIELDX) { tmp[k] = x; cr[k++] = (node_cfl[x] & (C_AUTODEREF | C_NARROW_PTR)) != 0; x = NA(x); continue; }
+		if (kind == N_INDEX) {
+			int bk = types.v[node_type[NA(x)]].kind;
+			tmp[k] = x; cr[k++] = bk == TY_PTR || bk == TY_SLICE; x = NA(x); continue;
+		}
+		if (kind == N_DEREF && (node_cfl[x] & C_USERIDX) && (NK(NA(x)) == N_DOTCALL)) {
+			u32 r = index_recv(NA(x));
+			tmp[k] = x; cr[k++] = types.v[node_type[r]].kind == TY_PTR; x = r; continue;
+		}
+		if (kind == N_DEREF) { if (k == 0) s->tail = 1; else cr[k - 1] = 1; x = NA(x); continue; }
+		/* a call's result or another value: whatever it points into may be anywhere */
+		if (k == 0) s->tail = 1; else cr[k - 1] = 1;
+		break;
+	}
+	s->n = k;
+	for (u32 i = 0; i < k; i++) { s->step[i] = tmp[k - 1 - i]; s->cross[i] = cr[k - 1 - i]; }
+	return 1;
+}
+
+/* 0: the steps name different parts, 1: they may name the same */
+static int step_may_meet(u32 a, u32 b) {
+	if (NK(a) != NK(b)) return 1;
+	if (NK(a) == N_FIELDX) return TOKSTR(NT(a)) == TOKSTR(NT(b));
+	u32 ia, ib;
+	if (NK(a) == N_INDEX) { ia = NB(a); ib = NB(b); }
+	else if (NK(a) == N_DEREF && NK(NA(a)) == N_DOTCALL && NK(NA(b)) == N_DOTCALL && extra.v[NB(NA(a))] == 1 && extra.v[NB(NA(b))] == 1) { ia = extra.v[NB(NA(a)) + 1]; ib = extra.v[NB(NA(b)) + 1]; }
+	else return 1;
+	if (NK(ia) == N_INT && NK(ib) == N_INT) return nums.v[NA(ia)] == nums.v[NA(ib)];
+	return 1;
+}
+
+static int crosses_after(PSteps *s, int k) {
+	if (s->tail) return 1;
+	for (u32 i = k + 1; i < s->n; i++) if (s->cross[i]) return 1;
+	return 0;
+}
+
+/* a pointer may reach the place: it lies behind one, or in a global let mut or a local whose address was kept */
+static int psteps_reachable(PSteps *s) {
+	if (s->root == NONE || crosses_after(s, -1)) return 1;
+	Decl *d = &decls.v[s->root];
+	return (d->kind == D_STATIC && (d->flags & DF_MUT)) || (d->flags & DF_ALIASED);
+}
+
+/* a write to a t (mut: may write inside it; deep: and through what it points at) may change a u.
+   wr: these bytes may be the u's; pal: memory behind a pointer may be; hal: a container's buffer may be */
+static int type_reaches(TypeId t, TypeId u, int wr, int mut, int deep, int pal, int hal, int depth) {
+	static u32 seen[48];
+	if (t == u || ((types.v[t].kind == TY_UNION || types.v[t].kind == TY_ERRSET) && type_strip_mut(t) == type_strip_mut(u))) return wr && mut;
+	if (depth >= 48) return 1;
+	u32 key = t << 3 | wr << 2 | mut << 1 | hal;
+	for (int i = 0; i < depth; i++) if (seen[i] == key) return 0;   /* a recursive type: this way was tried */
+	seen[depth] = key;
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_PTR: return deep && ty->b && type_reaches(ty->a, u, pal, 1, deep, pal, pal, depth + 1);
+	case TY_SLICE: return deep && type_reaches(ty->a, u, pal, 1, deep, pal, pal, depth + 1);
+	case TY_ARRAY: case TY_POOL: return deep && mut && type_reaches(ty->a, u, hal, 1, deep, pal, hal, depth + 1);
+	case TY_MAP: return deep && mut && (type_reaches(ty->a, u, hal, 1, deep, pal, hal, depth + 1) || type_reaches(ty->b, u, hal, 1, deep, pal, hal, depth + 1));
+	case TY_FIXED: case TY_OPT: return type_reaches(ty->a, u, wr, mut, deep, pal, hal, depth + 1);
+	case TY_RESULT: return type_reaches(ty->a, u, wr, mut, deep, pal, hal, depth + 1) || type_reaches(ty->b, u, wr, mut, deep, pal, hal, depth + 1);
+	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (type_reaches(tfields.v[types.v[t].fields + i].type, u, wr, mut, deep, pal, hal, depth + 1)) return 1;
+		return 0;
+	}
+	return 0;
+}
+
+/* t can hold a pointer (any: also a read-only one): as a value (wr), or in a slot written through a *mut it holds */
+static int holds_ptr(TypeId t, int wr, int any, int depth) {
+	static u32 seen[48];
+	if (depth >= 48) return 1;
+	u32 key = t << 1 | wr;
+	for (int i = 0; i < depth; i++) if (seen[i] == key) return 0;
+	seen[depth] = key;
+	Type *ty = &types.v[t];
+	switch (ty->kind) {
+	case TY_PTR: return (wr && (ty->b || any)) || (ty->b && holds_ptr(ty->a, 1, any, depth + 1));
+	case TY_SLICE: return wr || holds_ptr(ty->a, 1, any, depth + 1);
+	case TY_ARRAY: case TY_FIXED: case TY_POOL: case TY_OPT: return holds_ptr(ty->a, wr, any, depth + 1);
+	case TY_MAP: case TY_RESULT: return holds_ptr(ty->a, wr, any, depth + 1) || holds_ptr(ty->b, wr, any, depth + 1);
+	case TY_STRUCT: case TY_UNION: case TY_ERRSET:
+		for (u32 i = 0; i < ty->count; i++) if (holds_ptr(tfields.v[types.v[t].fields + i].type, wr, any, depth + 1)) return 1;
+		return 0;
+	}
+	return 0;
+}
+
+static TypeId step_base(u32 st) {
+	TypeId t = node_type[NK(st) == N_DEREF ? index_recv(NA(st)) : NA(st)];
+	if (types.v[t].kind == TY_PTR) t = types.v[t].a;
+	return type_strip_mut(t);
+}
+
+/* the parts after the last pointer read name different fields of the same type: they cannot overlap */
+static int psteps_apart(PSteps *a, PSteps *b) {
+	if (a->tail || b->tail) return 0;
+	int la = -1, lb = -1;
+	for (u32 i = 0; i < a->n; i++) if (a->cross[i]) la = (int)i;
+	for (u32 i = 0; i < b->n; i++) if (b->cross[i]) lb = (int)i;
+	if (la < 0 || lb < 0 || step_base(a->step[la]) != step_base(b->step[lb])) return 0;
+	for (u32 i = (u32)la, j = (u32)lb; i < a->n && j < b->n; i++, j++) if (!step_may_meet(a->step[i], b->step[j])) return 1;
+	return 0;
+}
+
+static void narrow_kill(Narrow *w, u32 tok) {
+	if (w->dead != NONE) return;
+	w->dead = tok; w->dead_ev = ++narrow_ev;
+}
+
+/* a write of place x: set (deep 0) or &mut (deep 1, the taker may write through what x holds) */
+static void narrow_write(u32 x, int deep, u32 tok) {
+	if (!narrows.n || !reach) return;
+	PSteps ws;
+	if (!place_steps(x, &ws)) { for (u32 i = 0; i < narrows.n; i++) narrow_kill(&narrows.v[i], tok); return; }
+	int wreach = psteps_reachable(&ws);
+	u32 wl = ws.n ? ws.step[ws.n - 1] : x;
+	TypeId wt = node_type[x];
+	for (u32 i = 0; i < narrows.n; i++) {
+		Narrow *w = &narrows.v[i];
+		if (w->dead != NONE) continue;
+		PSteps ps;
+		if (!place_steps(w->place, &ps)) { narrow_kill(w, tok); continue; }
+		if (w->via_ptr) ps.tail = 1;
+		int preach = psteps_reachable(&ps), bytes, inside = 0;
+		if (ws.root != NONE && ws.root == ps.root) {
+			u32 m = ws.n < ps.n ? ws.n : ps.n, j = 0;
+			while (j < m && step_may_meet(ws.step[j], ps.step[j])) j++;
+			if (j == m && ws.n <= ps.n) {
+				/* x is the place or holds it; the place itself typed as the variant keeps it */
+				if (!(ws.n == ps.n && (node_cfl[wl] & C_NARROW))) narrow_kill(w, tok);
+				continue;
+			}
+			/* parted at step j, or x is inside the payload: only a pointer read after that leads back */
+			inside = j == m;
+			bytes = inside ? crosses_after(&ws, (int)ps.n) && preach
+			               : (crosses_after(&ws, (int)j) && preach) || (crosses_after(&ps, (int)j) && wreach);
+		} else bytes = (crosses_after(&ws, -1) && preach) || (crosses_after(&ps, -1) && wreach);
+		if (bytes && psteps_apart(&ws, &ps)) bytes = 0;
+		if (!bytes && !(deep && preach)) continue;
+		if (type_reaches(wt, w->u, bytes, 1, deep, preach, preach && wreach && !inside, 0)) narrow_kill(w, tok);
+	}
+}
+
+/* a pointer into x was kept: its binding may be reached through it from now on */
+static void narrow_alias_root(u32 x) {
+	PSteps s;
+	if (place_steps(x, &s) && s.root != NONE && !crosses_after(&s, -1) && decls.v[s.root].kind != D_STATIC) decls.v[s.root].flags |= DF_ALIASED;
+}
+
+static int is_ctor_call(u32 n) {
+	return (NK(n) == N_CALL || NK(n) == N_DOTCALL) && NK(NA(n)) == N_TYPEREF && !(node_cfl[n] & C_USERIDX);
+}
+
+static int is_direct_arg(u32 a) {
+	u32 c = narrow_call_node;
+	if (c == NONE) return 0;
+	if (NK(c) == N_DOTCALL && NA(c) == a) return 1;
+	u32 rec = NB(c), na = extra.v[rec];
+	for (u32 i = 0; i < na; i++) { u32 x = extra.v[rec + 1 + i]; if (x == a || (NK(x) == N_NAMED && NA(x) == a)) return 1; }
+	return 0;
+}
+
+/* after a call: the callee may write what its arguments reach through *mut, and a global let mut */
+static void narrow_call(u32 n) {
+	if ((NK(n) != N_CALL && NK(n) != N_DOTCALL) || is_ctor_call(n)) return;   /* rewritten into a cast, say */
+	u32 args[64], na = 0;
+	if (NK(n) == N_DOTCALL) args[na++] = NA(n);
+	u32 rec = NB(n), cnt = extra.v[rec];
+	for (u32 i = 0; i < cnt && na < 64; i++) { u32 x = extra.v[rec + 1 + i]; args[na++] = NK(x) == N_NAMED ? NA(x) : x; }
+	int user = !(node_cfl[n] & (C_BUILTIN | C_USERIDX)) || (node_cfl[n] & C_BLOCKCALL);
+	for (u32 i = 0; i < na; i++) if (types.v[node_type[args[i]]].kind == TY_FNPTR) user = 1;
+	/* a place lent to the callee stays reachable when the result or another argument can keep a pointer */
+	int keep = holds_ptr(node_type[n], 1, 1, 0);
+	for (u32 j = 0; j < na && !keep; j++) if (holds_ptr(node_type[args[j]], 0, 1, 0)) keep = 1;
+	for (u32 i = 0; i < na && keep; i++) {
+		u32 a = args[i];
+		if (NK(a) == N_ADDR && !((node_cfl[a] & C_USERIDX) && !(NF(a) & F_RECVMUT))) narrow_alias_root(NA(a));
+		else if (is_place(a) && (node_cfl[a] & (C_ADDR | C_DOTREF))) narrow_alias_root(a);
+	}
+	if (!narrows.n || !reach) return;
+	for (u32 i = 0; i < narrows.n; i++) {
+		Narrow *w = &narrows.v[i];
+		if (w->dead != NONE) continue;
+		PSteps ps;
+		if (!place_steps(w->place, &ps)) { narrow_kill(w, NT(n)); continue; }
+		if (w->via_ptr) ps.tail = 1;
+		if (!psteps_reachable(&ps)) continue;
+		if ((node_cfl[n] & C_BLOCKCALL) || (user && (ps.root == NONE || decls.v[ps.root].kind == D_STATIC))) { narrow_kill(w, NT(n)); continue; }
+		for (u32 j = 0; j < na; j++) {
+			u32 a = args[j];
+			if (NK(a) == N_ADDR && (NF(a) & F_MUT)) continue;   /* seen as a write when it was taken */
+			if (type_reaches(node_type[a], w->u, 0, 0, 1, 1, 1, 0)) { narrow_kill(w, NT(n)); break; }
+		}
+	}
+}
+
+static void narrow_dead_error(u32 at, Narrow *w, const char *more);
+/* at the end of a loop: a write in it reaches the reads before it, in the next round */
+static void narrow_loop_end(u32 ev0) {
+	for (u32 i = 0; i < narrows.n; i++) {
+		Narrow *w = &narrows.v[i];
+		if (w->dead == NONE || w->dead_ev <= ev0 || w->read_ev <= ev0) continue;
+		narrow_dead_error(w->read, w, ", later in the loop");
+		w->read_ev = 0;
+	}
+}
+
+/* a narrowed place as written, for the error */
+static void narrow_text(u32 n, char *b, size_t cap) {
+	size_t l = strlen(b);
+	if (l + 1 >= cap) return;
+	switch (NK(n)) {
+	case N_IDENT: snprintf(b + l, cap - l, "%s", str_of(NA(n))); return;
+	case N_FIELDX: narrow_text(NA(n), b, cap); l = strlen(b); snprintf(b + l, cap - l, ".%s", str_of(TOKSTR(NT(n)))); return;
+	case N_INDEX: case N_DEREF: {
+		u32 base = NA(n), ix = NB(n);
+		if (NK(n) == N_DEREF && !(node_cfl[n] & C_USERIDX)) { snprintf(b + l, cap - l, "*"); narrow_text(base, b, cap); return; }
+		if (NK(n) == N_DEREF) { if (NK(base) != N_DOTCALL) break; ix = extra.v[NB(base) + 1]; base = index_recv(base); }
+		narrow_text(base, b, cap); l = strlen(b);
+		if (NK(ix) == N_INT) snprintf(b + l, cap - l, "[%llu]", (unsigned long long)nums.v[NA(ix)]);
+		else if (NK(ix) == N_IDENT) snprintf(b + l, cap - l, "[%s]", str_of(NA(ix)));
+		else snprintf(b + l, cap - l, "[...]");
+		return;
+	}
+	}
+	snprintf(b + l, cap - l, "%s", arg_text(n));
+}
+
+static void narrow_dead_error(u32 at, Narrow *w, const char *more) {
+	char buf[200] = "";
+	u32 line, col; tok_pos(w->dead, &line, &col);
+	narrow_text(w->place, buf, sizeof buf);
+	error_at(at, "%s may have changed since `as %s` (written at line %u%s): match it again", buf, type_str(w->vt), line, more);
+}
+
 static void narrow_lookup(u32 n) {
 	for (u32 i = narrows.n; i-- > 0;) {
 		Narrow *w = &narrows.v[i];
@@ -2658,6 +2916,10 @@ static void narrow_lookup(u32 n) {
 			same = 0; break;
 		}
 		if (!same || (w->via_ptr && (NK(n) == N_INDEX || NK(n) == N_DEREF))) continue;   /* gen narrows an element in place only */
+		if (n == narrow_scrut) return;
+		/* a dead narrowing leaves the whole enum; reaching into its payload names the write */
+		if (w->dead != NONE) { narrow_dead_node = n; narrow_dead_at = i; return; }
+		w->read = NT(n); w->read_ev = ++narrow_ev;
 		node_type[n] = w->via_ptr ? type_ptr(w->vt, w->ptr_mut) : w->vt;
 		node_cfl[n] |= C_NARROW | (w->via_ptr ? C_NARROW_PTR : 0);
 		/* field accesses keep their field offset in the low bits */
@@ -2820,7 +3082,8 @@ static TypeId check_field(u32 n) {
 	}
 	if (b->kind == TY_BAD) return set_type(n, T_BAD_ID);
 	if (ft == NONE) {
-		if (b->kind == TY_UNION) error_at(NT(n), "%s is an enum; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
+		if (b->kind == TY_UNION && NA(n) == narrow_dead_node && narrow_dead_at < narrows.n) narrow_dead_error(NT(n), &narrows.v[narrow_dead_at], "");
+		else if (b->kind == TY_UNION) error_at(NT(n), "%s is an enum; match it with if x as %s.{ ... } first", type_str(bt), type_str(bt));
 		else if (b->kind == TY_OPT) error_at(NT(n), "%s has no field %s: unwrap it first, if let v = x { v.%s }", type_str(bt), str_of(f), str_of(f));
 		else error_at(NT(n), "%s has no field %s%s", type_str(bt), str_of(f), near_field(bt, f));
 		return set_type(n, T_BAD_ID);
@@ -5391,8 +5654,23 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 }
 
 /* ---- joins ---- */
-typedef struct { Snap s; int has; const char *name; } Acc;
+/* kill, kev: the narrowings this branch construct ended, per entry, kept while the next branch starts afresh */
+typedef struct { Snap s; int has; const char *name; u32 nev0, nk; u32 *kill, *kev; } Acc;
+static void acc_narrows(Acc *a) {
+	if (a->nk < narrows.n) {
+		a->kill = xrealloc(a->kill, narrows.n * sizeof *a->kill); a->kev = xrealloc(a->kev, narrows.n * sizeof *a->kev);
+		for (u32 i = a->nk; i < narrows.n; i++) a->kill[i] = NONE;
+		a->nk = narrows.n;
+	}
+	for (u32 i = 0; i < narrows.n; i++) {
+		Narrow *w = &narrows.v[i];
+		if (w->dead == NONE || w->dead_ev <= a->nev0) continue;
+		if (a->kill[i] == NONE) { a->kill[i] = w->dead; a->kev[i] = w->dead_ev; }
+		w->dead = NONE;
+	}
+}
 static void acc_add(Acc *a, u32 limit, u32 tok, const char *name) {
+	acc_narrows(a);
 	if (!reach) return;
 	if (!a->has) { a->s = snap_take(); a->has = 1; a->name = name; return; }
 	for (u32 p = 0; p < limit && p < a->s.n; p++) if (snap_bit(&a->s, p) != bit(p)) {
@@ -5404,6 +5682,9 @@ static void acc_add(Acc *a, u32 limit, u32 tok, const char *name) {
 static void acc_finish(Acc *a) {
 	if (a->has) { snap_restore(a->s); reach = 1; snap_free(&a->s); }
 	else reach = 0;
+	/* a write on any branch ends the narrowing after the construct */
+	for (u32 i = 0; i < a->nk && i < narrows.n; i++) if (a->kill[i] != NONE && narrows.v[i].dead == NONE) { narrows.v[i].dead = a->kill[i]; narrows.v[i].dead_ev = a->kev[i]; }
+	free(a->kill); free(a->kev);
 }
 
 static int unify_compare;   /* the unifier serves a comparison: its message says so */
@@ -5502,7 +5783,7 @@ static TypeId check_if(u32 n, TypeId exp, int as_value) {
 	u32 dead = have_build ? fold_if(n) : NONE;   /* on a build constant both arms are still checked */
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
-	Acc acc = {0};
+	Acc acc = {.nev0 = narrow_ev};
 	/* with no type asked for, an untyped constant branch is checked second and takes the
 	   other branch's number type; if only the then-branch is untyped the order swaps */
 	int free_ty = as_value && els != NONE && lit_target(exp) == NONE;
@@ -5543,8 +5824,11 @@ static u32 variant_tag(TypeId u, int idx) {
 
 static TypeId scrutinee(u32 scrut, int own, TypeId *ut, int *via_ptr, int *ptr_mut, u32 tok) {
 	TypeId t;
+	u32 save = narrow_scrut;
+	narrow_scrut = scrut;
 	if (own) t = check_value(scrut, NONE, MV_RET);
 	else t = check_expr(scrut, NONE);
+	narrow_scrut = save;
 	*via_ptr = 0; *ptr_mut = 0;
 	TypeId u = t;
 	if (types.v[u].kind == TY_PTR) { *via_ptr = 1; *ptr_mut = types.v[u].b; u = types.v[u].a; if (own) error_at(tok, "own needs a value, not a pointer"); }
@@ -5585,7 +5869,7 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 	int has_else = 0;
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
-	Acc acc = {0};
+	Acc acc = {.nev0 = narrow_ev};
 	TypeId rt = NONE; u32 rt_node = NONE;
 	/* untyped constant arms wait until the typed arms have set the type (see check_if) */
 	u32 *deferred = xcalloc((narms + 1) * 4); u32 ndef = 0;
@@ -5609,7 +5893,7 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 					node_ref[arm] = d;
 				} else node_ref[arm] = NONE;
 			} else if (is_place(scrut) || via_ptr) {
-				Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut};
+				Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut, u, NONE, 0, NONE, 0};
 				if (is_place(scrut)) vpush(narrows, w);
 			}
 		}
@@ -5665,7 +5949,7 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 	if (idx >= 0) { node_aux[n] = variant_tag(u, idx); type_layout(u, NT(n)); }
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
-	Acc acc = {0};
+	Acc acc = {.nev0 = narrow_ev};
 	scope_push();
 	u32 nmark = narrows.n;
 	node_ref[n] = NONE;
@@ -5673,7 +5957,7 @@ static TypeId check_ifas_v(u32 n, TypeId exp, int as_value) {
 		if (own) {
 			if (NK(scrut) == N_IDENT) { node_ref[n] = declare_local(D_LOCAL, NA(scrut), vt, NT(n), DF_MUT); bind_fresh(node_ref[n], scrut); }
 		} else if (is_place(scrut)) {
-			Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut};
+			Narrow w = {scrut, vt, types.v[u].payload_off, via_ptr, ptr_mut, u, NONE, 0, NONE, 0};
 			vpush(narrows, w);
 		}
 	}
@@ -5729,7 +6013,7 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	else if (types.v[t].kind != TY_BAD) error_at(NT(val), "if let needs an optional or a Result, not %s", type_str(t));
 	u32 limit = paths.n;
 	Snap s0 = snap_take(); int r0 = reach;
-	Acc acc = {0};
+	Acc acc = {.nev0 = narrow_ev};
 	scope_push();
 	/* like let: read-only unless written `if let mut x` or handed over with own */
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
@@ -5787,7 +6071,7 @@ static TypeId check_orelse(u32 n, TypeId exp) {
 	else if (types.v[lt].kind != TY_BAD) orelse_misuse(n, lt, kind, rhs);
 	(void)exp;
 	u32 limit = paths.n;
-	Acc acc = {0};
+	Acc acc = {.nev0 = narrow_ev};
 	acc_add(&acc, limit, NT(n), "the value path");
 	node_aux[n] = NONE;
 	if (kind == ORELSE_EXPR) {
@@ -6087,6 +6371,11 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		TypeId it = check_expr(in, NK(in) == N_ARRAYLIT ? exp : NONE);   /* &[1.0, 2.0] for a *[f32] */
 		global_ok = gsave;
 		write_ctx = 0;
+		/* index_mut's own receiver is not a write: the element written through it is */
+		if (is_place(in) && !((node_cfl[n] & C_USERIDX) && !(NF(n) & F_RECVMUT))) {
+			if (m) narrow_write(in, 1, NT(n));
+			if (!is_direct_arg(n)) narrow_alias_root(in);
+		}
 		u32 g = m && is_place(in) ? global_root(in) : NONE;
 		if (marked && g == NONE) error_at(NT(n), "#unsafe &mut marks a write to a global let mut");
 		if (!marked && g != NONE && (NF(n) & F_RECVMUT)) error_at(NT(n), "%s is a global: write #unsafe before the mut, #unsafe mut %s.f(...)", str_of(decls.v[g].name), str_of(decls.v[g].name));
@@ -6156,7 +6445,14 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		break;
 	}
 	case N_BIN: if (!fold_const(n, exp, &t)) t = check_bin(n, exp); break;
-	case N_CALL: case N_DOTCALL: t = check_call(n, exp); break;
+	case N_CALL: case N_DOTCALL: {
+		u32 save = narrow_call_node;
+		narrow_call_node = is_ctor_call(n) ? NONE : n;
+		t = check_call(n, exp);
+		narrow_call_node = save;
+		narrow_call(n);
+		break;
+	}
 	case N_TYPEREF: {
 		TypeId save_hint = generic_hint;
 		if (exp != NONE) generic_hint = types.v[exp].kind == TY_OPT ? types.v[exp].a : exp;
@@ -6349,6 +6645,7 @@ static void check_set(u32 n) {
 		}
 		else if (type_is_num(vt) && !widen_ok(vt, pt) && vt != pt) {}
 		use_place(place);
+		narrow_write(place, 0, NT(n));
 		return;
 	}
 	int e0 = n_errors;
@@ -6361,6 +6658,7 @@ static void check_set(u32 n) {
 		if (place_outside(place)) check_fresh_store(val, pt, store_dest(place), NT(val));
 		else taint_local(place, val, pt);
 	}
+	narrow_write(place, 0, NT(n));
 	if (type_is_own(pt) && reach) {
 		int ex; u32 p = place_path(place, &ex);
 		TypeId mt = NK(place) == N_INDEX ? node_type[NA(place)] : NONE;
@@ -6407,11 +6705,12 @@ static void check_jump(u32 n, int is_break) {
 static void push_loop(int kind, StrId label, int is_while) {
 	LoopCtx lc = {0};
 	lc.kind = kind; lc.label = label; lc.locals_mark = locals.n; lc.entry = snap_take(); lc.is_while = is_while;
-	lc.arena = arena_depth; lc.block_ret = T_NOTHING_ID;
+	lc.arena = arena_depth; lc.block_ret = T_NOTHING_ID; lc.narrow_ev0 = narrow_ev;
 	vpush(loops, lc);
 }
 static void pop_loop(u32 tok, int is_while) {
 	LoopCtx *l = &loops.v[loops.n - 1];
+	narrow_loop_end(l->narrow_ev0);
 	if (reach) loop_state_check(l, tok, "the loop");
 	if (is_while) { snap_restore(l->entry); reach = 1; }
 	else if (l->has_brk) { snap_restore(l->brk); reach = 1; }
@@ -6599,6 +6898,7 @@ static void check_for(u32 n) {
 	u32 cont = iter;
 	int mutp = 0;
 	StrId bname; int is_dot;
+	u32 ev0 = narrow_ev;
 	int no_iter = 0;   /* the iterator was an error already: only the body is checked */
 	if (!(NK(iter) == N_BIN && (NX(iter) == T_DOTDOT || NX(iter) == T_DOTDOTEQ)) && NK(iter) != N_CALL && NK(iter) != N_DOTCALL) {
 		u32 over = overload_iter(iter, rec + 1 + nv, nv >= 1 && (vtoks[nv - 1] & MUT_BIT));
@@ -6820,6 +7120,7 @@ static void check_for(u32 n) {
 	push_loop(own_elems ? LK_BLOCK : LK_LOOP, label, 1);
 	LoopCtx *l = &loops.v[loops.n - 1];
 	if (own_elems) { l->own_block = 1; l->block_breakable = 1; }
+	if (kind != FK_RANGE) l->narrow_ev0 = ev0;   /* each round reads the container again */
 	scope_push();
 	for (u32 k = 0; k < nv && k < 4; k++) {
 		u32 tk = vtoks[k] & ~MUT_BIT;
@@ -6854,9 +7155,10 @@ static void check_stmt(u32 n) {
 		break;
 	}
 	case N_WHILE: {
-		u32 rec = NB(n);
+		u32 rec = NB(n), ev0 = narrow_ev;
 		check_value(NA(n), T_BOOL_ID, MV_BORROW);
 		push_loop(LK_LOOP, extra.v[rec + 1], 1);
+		loops.v[loops.n - 1].narrow_ev0 = ev0;   /* the test runs again after the body */
 		check_block(extra.v[rec]);
 		pop_loop(NT(n), 1);
 		break;
@@ -6908,7 +7210,7 @@ static void check_stmt(u32 n) {
  * ====================================================================== */
 
 static void reset_fn_state(void) {
-	locals.n = 0; scope_marks.n = 0; paths.n = 0; st.n = 0; loops.n = 0; narrows.n = 0;
+	locals.n = 0; scope_marks.n = 0; paths.n = 0; st.n = 0; loops.n = 0; narrows.n = 0; narrow_dead_node = NONE; narrow_call_node = NONE;
 	vpush(st, 0);
 	reach = 1; arena_depth = 0; suppress_use = 0; in_unsafe = 0;
 }

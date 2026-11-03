@@ -1,0 +1,39 @@
+// A narrowing ends at a write that may change the narrowed place: to it, to what holds it, or a lent *mut.
+import "std/pool"
+enum Kind { Group, Mesh: int }
+struct Obj { kind: Kind, n: int }
+fn reset(o: *mut Obj) { set o.kind = Kind.Group }
+fn group() -> Obj { return Obj(kind = Kind.Group, n = 0) }
+fn main() {
+    let mut o = Obj(kind = Kind.Mesh(3), n = 0)
+    if o.kind as Kind.Mesh { set o = group(); println(o.kind.value) }   // error: 9:62: error: o.kind may have changed since `as Kind.Mesh` (written at line 9): match it again
+    if o.kind as Kind.Mesh { reset(&mut o); println(o.kind.value) }   // error: 10:60: error: o.kind may have changed since `as Kind.Mesh` (written at line 10): match it again
+    if o.kind as Kind.Mesh { mut o.reset(); println(o.kind.value) }   // error: 11:60: error: o.kind may have changed since `as Kind.Mesh` (written at line 11): match it again
+    if o.kind as Kind.Mesh { let old = mem::replace(&mut o, group()); println(o.kind.value) }   // error: 12:86: error: o.kind may have changed since `as Kind.Mesh` (written at line 12): match it again
+    if o.kind as Kind.Mesh { #unsafe mem::write(&mut o, group()); println(o.kind.value) }   // error: 13:82: error: o.kind may have changed since `as Kind.Mesh` (written at line 13): match it again
+    if o.kind as Kind.Mesh { let p = &mut o; println(o.kind.value) }   // error: 14:61: error: o.kind may have changed since `as Kind.Mesh` (written at line 14): match it again
+    if o.kind as Kind.Mesh {
+        if o.n == 0 { set o = group() }
+        println(o.kind.value)   // error: 17:24: error: o.kind may have changed since `as Kind.Mesh` (written at line 16): match it again
+    }
+    let mut objs = [Obj(kind = Kind.Mesh(1), n = 0)]
+    if objs[0].kind as Kind.Mesh { set objs[0] = group(); println(objs[0].kind.value) }   // error: 20:80: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 20): match it again
+    if objs[0].kind as Kind.Mesh { set objs = []; println(objs[0].kind.value) }   // error: 21:72: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 21): match it again
+    if objs[0].kind as Kind.Mesh { mut objs.push(group()); println(objs[0].kind.value) }   // error: 22:81: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 22): match it again
+    if objs[0].kind as Kind.Mesh { remove_at(&mut objs, 0); println(objs[0].kind.value) }   // error: 23:82: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 23): match it again
+    if objs[0].kind as Kind.Mesh { insert_at(&mut objs, 0, group()); println(objs[0].kind.value) }   // error: 24:91: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 24): match it again
+    if objs[0].kind as Kind.Mesh { swap_remove(&mut objs, 0); println(objs[0].kind.value) }   // error: 25:84: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 25): match it again
+    if objs[0].kind as Kind.Mesh { mut objs.clear(); println(objs[0].kind.value) }   // error: 26:75: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 26): match it again
+    let mut j = 0
+    if objs[0].kind as Kind.Mesh { set objs[j] = group(); println(objs[0].kind.value) }   // error: 28:80: error: objs[0].kind may have changed since `as Kind.Mesh` (written at line 28): match it again
+    let mut m = Map(Str, Obj).with_cap(4)
+    let k = "a"
+    set m[k] = Obj(kind = Kind.Mesh(2), n = 0)
+    if m[k].kind as Kind.Mesh { put(&mut m, "b", group()); println(m[k].kind.value) }   // error: 32:78: error: m[k].kind may have changed since `as Kind.Mesh` (written at line 32): match it again
+    if m[k].kind as Kind.Mesh { remove(&mut m, "b"); println(m[k].kind.value) }   // error: 33:72: error: m[k].kind may have changed since `as Kind.Mesh` (written at line 33): match it again
+    let mut ps: pool::Pool(Obj) = pool::make(4)
+    let h = pool::insert(&mut ps, Obj(kind = Kind.Mesh(3), n = 0))
+    if ps[h].kind as Kind.Mesh { pool::remove(&mut ps, h); println(ps[h].kind.value) }   // error: 36:79: error: ps[h].kind may have changed since `as Kind.Mesh` (written at line 36): match it again
+    if ps[h].kind as Kind.Mesh { pool::insert(&mut ps, group()); println(ps[h].kind.value) }   // error: 37:85: error: ps[h].kind may have changed since `as Kind.Mesh` (written at line 37): match it again
+    if ps[h].kind as Kind.Mesh { set ps[h] = group(); println(ps[h].kind.value) }   // error: 38:74: error: ps[h].kind may have changed since `as Kind.Mesh` (written at line 38): match it again
+}

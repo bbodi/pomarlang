@@ -1,0 +1,38 @@
+// A place behind a pointer, in a global, or in a local whose *mut was kept may change through an alias.
+enum Kind { Group, Mesh: int }
+struct Obj { kind: Kind, n: int }
+struct Holder { p: *mut Obj }
+#unsafe let mut shared = Obj(kind = Kind.Mesh(1), n = 0)
+fn reset(o: *mut Obj) { set o.kind = Kind.Group }
+fn reset_kind(k: *mut Kind) { set *k = Kind.Group }
+fn noop() {}
+fn group() -> Obj { return Obj(kind = Kind.Group, n = 0) }
+fn twice(o: *Obj, body: #block(i: int)) {
+    if o.kind as Kind.Mesh {
+        body(1)
+        println(o.kind.value)   // error: 13:24: error: o.kind may have changed since `as Kind.Mesh` (written at line 12): match it again
+    }
+}
+fn params(o: *mut Obj, q: *mut Obj, k: *mut Kind) {
+    if o.kind as Kind.Mesh { reset(mut q); println(o.kind.value) }   // error: 17:59: error: o.kind may have changed since `as Kind.Mesh` (written at line 17): match it again
+    if o.kind as Kind.Mesh { reset_kind(mut k); println(o.kind.value) }   // error: 18:64: error: o.kind may have changed since `as Kind.Mesh` (written at line 18): match it again
+    if o.kind as Kind.Mesh { set q.kind = Kind.Group; println(o.kind.value) }   // error: 19:70: error: o.kind may have changed since `as Kind.Mesh` (written at line 19): match it again
+    if o.kind as Kind.Mesh { set *q = group(); println(o.kind.value) }   // error: 20:63: error: o.kind may have changed since `as Kind.Mesh` (written at line 20): match it again
+    if o.kind as Kind.Mesh { set *o = group(); println(o.kind.value) }   // error: 21:63: error: o.kind may have changed since `as Kind.Mesh` (written at line 21): match it again
+    if o.kind as Kind.Mesh { reset(mut o); println(o.kind.value) }   // error: 22:59: error: o.kind may have changed since `as Kind.Mesh` (written at line 22): match it again
+    if k as Kind.Mesh { reset(mut q); println(k.value) }   // error: 23:49: error: k may have changed since `as Kind.Mesh` (written at line 23): match it again
+    if k as Kind.Mesh { set q.kind = Kind.Group; println(k.value) }   // error: 24:60: error: k may have changed since `as Kind.Mesh` (written at line 24): match it again
+}
+fn global() {
+    if shared.kind as Kind.Mesh { noop(); println(shared.kind.value) }   // error: 27:63: error: shared.kind may have changed since `as Kind.Mesh` (written at line 27): match it again
+}
+fn kept() {
+    let mut o = Obj(kind = Kind.Mesh(1), n = 0)
+    let mut h = Holder(p = &mut o)
+    if o.kind as Kind.Mesh { reset(mut h.p); println(o.kind.value) }   // error: 32:61: error: o.kind may have changed since `as Kind.Mesh` (written at line 32): match it again
+    if o.kind as Kind.Mesh { set h.p.kind = Kind.Group; println(o.kind.value) }   // error: 33:72: error: o.kind may have changed since `as Kind.Mesh` (written at line 33): match it again
+}
+fn main() {
+    let mut o = Obj(kind = Kind.Mesh(1), n = 0)
+    twice(&o, { i => set o = group() })
+}

@@ -98,6 +98,29 @@ fn rename(p: *mut Packet, nick: Str) {
 A writable narrowing is marked: `if mut p as …`. Without `mut`, the narrowed
 pointer is read-only.
 
+A place narrows too: a field path, and `x[i]` when `i` is a number or a binding
+that cannot be set. The narrowing lasts until a write may change the place.
+From there on the place is the whole enum again: reaching into the payload is
+the error ``o.kind may have changed since `as Kind.Mesh` (written at line 12): match it again``.
+These writes end it:
+
+- `set` of the place's binding or of a part that holds it: `set o = …`,
+  `set objs[h] = …` (another index counts, unless both are different numbers);
+- `&mut` of the same, or a `mut` receiver: `reset(&mut o)`, `mut objs.push(x)`,
+  `remove_at(&mut objs, h)`, `pool::remove(&mut ps, h)`, `mem::write`;
+- a call of a `#block` parameter, which runs the caller's code;
+- when the place may be reached through another pointer (it lies behind a
+  pointer, in a global `let mut`, or in a local whose `&` or `&mut` was kept,
+  `let p = &mut o`): a write through a pointer to a type that holds the enum,
+  a call given a `*mut` that leads to one, and for a global any call.
+
+Writes inside the payload (`set objs[h].kind.value = 4`), to other fields, and
+to the place itself keep it: the place has the variant's type, so only that
+variant can be stored. A write on one branch of an `if` ends the narrowing after
+the `if`. In a loop, a write also reaches the reads before it, in the next round,
+when the narrowing began outside the loop. `if x as …` on a narrowed place
+matches it again.
+
 On plain values, `if x == { … }` picks the first case whose value equals `x`:
 
 ```

@@ -190,12 +190,12 @@ if s as Shape.{                        // exhaustive; s is narrowed in each arm
     Circle { println("r = ", s.value) }
     Rect { println(s.w, " x ", s.h) }
 }
-if s as Shape.Rect { ... } else { ... }
 if s as Shape.Rect then return s.w     // then takes one statement, on every if: if c, if let, if x as V
 let name = if s as Shape.Circle then "circle" else "rect"   // and every if is a value with then and else
 if let v = o then set n += v else e { set n = -1 }   // else follows, with the error bound as ever
 if s as Shape.Circle and s.value > 1.0 { ... }      // a guard after and sees the narrowed s; false runs the else
 if objs[h].kind as Kind.Mesh { objs[h].kind.value } // a place narrows: fields, and x[i] when i is a number or a binding that cannot be set
+                                                     // until a write may change it (set o, &mut o, mut objs.push(x)): then match again
 if let v = o and v > 0 then use(v)                   // the same for if let; no guard on an own value
 if ch == {                                           // on values: literals, constants, ranges, payload-free variants
     c'+', c'-' { op(ch) }                            // compared with ==, top to bottom; a case written twice is an error

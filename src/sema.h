@@ -107,6 +107,7 @@ enum {
 	DF_BUILTIN = 2048,    /* fn: #builtin, no body; aux2 is the builtin id the compiler runs for it */
 	DF_FRESH = 8192,      /* local: may hold memory this function allocated in the current arena */
 	DF_FOREIGN = 16384,   /* local: may hold memory from elsewhere, a buffer whose arena this function cannot see */
+	DF_ALIASED = 32768,   /* local: a *mut to it (or into it) was kept, so writes through pointers may reach it */
 };
 typedef struct {
 	u8 kind; u16 flags; u16 mod;

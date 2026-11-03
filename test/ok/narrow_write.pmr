@@ -1,0 +1,59 @@
+// A narrowing holds through reads, writes elsewhere, and writes inside the payload; match again after a write.
+import "std/pool"
+enum Kind { Group, Mesh: int }
+struct Obj { kind: Kind, n: int, other: Kind }
+fn bump(n: *mut int) { set *n += 1 }
+fn group() -> Obj { return Obj(kind = Kind.Group, n = 0, other = Kind.Group) }
+fn reset(o: *mut Obj) { set *o = group() }
+fn through(o: *mut Obj, q: *mut Obj, k: *mut Kind) {
+    if o.kind as Kind.Mesh { set q.n = 1; bump(&mut q.n); println(o.kind.value) }
+    if o.kind as Kind.Mesh { set q.other = Kind.Group; set o.other = Kind.Group; println(o.kind.value) }
+    if mut k as Kind.Mesh { set k.value = 5; bump(&mut k.value); println(k.value) }
+}
+fn main() {
+    let mut o = Obj(kind = Kind.Mesh(3), n = 0, other = Kind.Group)
+    let mut x = group()
+    if o.kind as Kind.Mesh {
+        set o.n = 1
+        set o.other = Kind.Mesh(9)
+        set o.kind.value = 4
+        bump(&mut o.kind.value)
+        bump(&mut o.n)
+        reset(&mut x)
+        set x = group()
+        println(o.kind.value)
+    }
+    if o.kind as Kind.Mesh {
+        if o.n > 5 { set o = group() } else { println(o.kind.value) }
+    }
+    if o.kind as Kind.Mesh {
+        set o = group()
+        if o.kind as Kind.Mesh { println(o.kind.value) } else { println("changed") }
+        let k = o.kind
+        set o.kind = Kind.Mesh(2)
+        if k as Kind.Group { println("whole reads stay") }
+    }
+    set o = Obj(kind = Kind.Mesh(1), n = 0, other = Kind.Group)
+    for i in 0..3 {
+        if o.kind as Kind.Mesh {
+            println(o.kind.value)
+            set o.kind.value += 1
+        }
+    }
+    if o.kind as Kind.Mesh {
+        for i in 0..2 {
+            set o.kind.value += 10
+            println(o.kind.value)
+        }
+    }
+    let mut objs = [Obj(kind = Kind.Mesh(7), n = 0, other = Kind.Group), group()]
+    if objs[0].kind as Kind.Mesh { set objs[1] = group(); set objs[0].n = 2; println(objs[0].kind.value) }
+    let mut ps: pool::Pool(Obj) = pool::make(4)
+    let h = pool::insert(&mut ps, Obj(kind = Kind.Mesh(3), n = 0, other = Kind.Group))
+    if ps[h].kind as Kind.Mesh { set ps[h].n = 4; set ps[h].kind.value = 6; println(ps[h].kind.value) }
+    let mut a = Obj(kind = Kind.Mesh(2), n = 0, other = Kind.Group)
+    let mut b = Obj(kind = Kind.Mesh(8), n = 0, other = Kind.Group)
+    through(&mut a, &mut b, &mut b.other)
+    let mut k = Kind.Mesh(1)
+    through(&mut a, &mut b, &mut k)
+}
