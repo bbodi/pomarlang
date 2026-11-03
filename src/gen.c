@@ -616,6 +616,7 @@ static __attribute__((cold, noinline)) GV gen_expr_kept(u32 n) {
 	return g;
 }
 
+static tyg_addr index_place(u32 n);
 static tyg_addr gen_place(u32 n) {
 	if ((node_cfl[n] & C_CAPTURE) && n != acap_inside) return gen_place_kept(n);
 	switch (NK(n)) {
@@ -639,68 +640,77 @@ static tyg_addr gen_place(u32 n) {
 		return a;
 	}
 	case N_INDEX: {
-		TypeId bt = node_type[NA(n)];
-		tyg_addr h;
-		if (types.v[bt].kind == TY_PTR) { h = tyg_at_val(gen_value(NA(n)).v, 0); bt = types.v[bt].a; }
-		else h = addr_of_expr(NA(n));
-		if (types.v[bt].kind == TY_MAP) {
-			/* m[k]: the value's slot; set m[k] = v makes the slot, every other access needs the key */
-			TypeId kt = types.v[bt].a, vt = types.v[bt].b;
-			tyg_local ml = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(ml, 0), tyg_load(P, TYG_I64, h, 0), 0);
-			tyg_addr k = to_mem(gen_value(NB(n)), kt);
-			tyg_local sl = tyg_local_new(P, 8, 8);
-			if (map_insert_place == n) {
-				depth_check(gv_mem(k), kt, DEST_ADDR, tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), NT(n));
-				tyg_local fresh = tyg_local_new(P, 8, 8);
-				tyg_val slot = rtcall("rt_map_insert", 'l', "ppppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
-					tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
-				tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
-				if (type_is_own(vt)) {
-					/* an own value goes into a new entry only: the one there would be lost */
-					tyg_block fine = tyg_block_new(P), dup = tyg_block_new(P);
-					tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(fresh, 0), 0), ic(1)), fine, dup);
-					tyg_block_set(P, dup);
-					rtcall("rt_panic_key_dup", 'n', "pl", str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
-					tyg_unreachable(P);
-					tyg_block_set(P, fine);
-				}
-			} else {
-				tyg_val slot = rtcall("rt_map_find", 'l', "pp", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k));
-				tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
-				tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
-				tyg_branch(P, tyg_cmp(P, TYG_SGE, slot, ic(0)), good, bad);
-				tyg_block_set(P, bad);
-				rtcall("rt_panic_key", 'n', "pl", str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
-				tyg_unreachable(P);
-				tyg_block_set(P, good);
-			}
-			tyg_val m = tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0);
-			tyg_val vp = tyg_bin(P, TYG_ADD, hdr_field(m, 8), tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), ic(tsize(vt))));
-			return tyg_at_val(vp, 0);
-		}
-		if (types.v[bt].kind == TY_FIXED) {
-			/* inline elements: the base address plus index * size, checked against the constant length */
-			tyg_val idx = gen_value(NB(n)).v;
-			if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
-			bounds(idx, ic(types.v[bt].b), NT(n));
-			u32 es = tsize(node_type[n]);
-			return tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, h), es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es))), 0);
-		}
-		tyg_val idx = gen_value(NB(n)).v;
-		if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
-		tyg_val ptr = tyg_load(P, TYG_I64, h, 0);
-		tyg_val len = tyg_load(P, TYG_I64, addr_off(h, 8), 0);
-		bounds(idx, len, NT(n));
-		u32 es = tsize(node_type[n]);
-		tyg_val off = es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es));
-		return tyg_at_val(tyg_bin(P, TYG_ADD, ptr, off), 0);
+		tyg_addr a = index_place(n);
+		return (node_cfl[n] & C_NARROW) ? addr_off(a, narrow_off(n)) : a;
 	}
-	case N_DEREF: return tyg_at_val(gen_value(NA(n)).v, 0);
+	case N_DEREF: {
+		tyg_addr a = tyg_at_val(gen_value(NA(n)).v, 0);
+		return (node_cfl[n] & C_NARROW) ? addr_off(a, narrow_off(n)) : a;
+	}
 	case N_MARK: return gen_place(NA(n));
 	}
 	/* not a place: materialize */
 	GV g = gen_value(n);
 	return to_mem(g, node_conv[n] != NONE ? node_conv[n] : node_type[n]);
+}
+
+/* the element x[i] names; its size comes from the container, as a narrowed node has the variant's type */
+static tyg_addr index_place(u32 n) {
+	TypeId bt = node_type[NA(n)];
+	tyg_addr h;
+	if (types.v[bt].kind == TY_PTR) { h = tyg_at_val(gen_value(NA(n)).v, 0); bt = types.v[bt].a; }
+	else h = addr_of_expr(NA(n));
+	if (types.v[bt].kind == TY_MAP) {
+		/* m[k]: the value's slot; set m[k] = v makes the slot, every other access needs the key */
+		TypeId kt = types.v[bt].a, vt = types.v[bt].b;
+		tyg_local ml = tyg_local_new(P, 8, 8); tyg_store(P, TYG_I64, tyg_at_local(ml, 0), tyg_load(P, TYG_I64, h, 0), 0);
+		tyg_addr k = to_mem(gen_value(NB(n)), kt);
+		tyg_local sl = tyg_local_new(P, 8, 8);
+		if (map_insert_place == n) {
+			depth_check(gv_mem(k), kt, DEST_ADDR, tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), NT(n));
+			tyg_local fresh = tyg_local_new(P, 8, 8);
+			tyg_val slot = rtcall("rt_map_insert", 'l', "ppppl", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k),
+				tyg_addr_of(P, tyg_at_local(fresh, 0)), str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+			tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
+			if (type_is_own(vt)) {
+				/* an own value goes into a new entry only: the one there would be lost */
+				tyg_block fine = tyg_block_new(P), dup = tyg_block_new(P);
+				tyg_branch(P, tyg_cmp(P, TYG_EQ, tyg_load(P, TYG_I64, tyg_at_local(fresh, 0), 0), ic(1)), fine, dup);
+				tyg_block_set(P, dup);
+				rtcall("rt_panic_key_dup", 'n', "pl", str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+				tyg_unreachable(P);
+				tyg_block_set(P, fine);
+			}
+		} else {
+			tyg_val slot = rtcall("rt_map_find", 'l', "pp", tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0), tyg_addr_of(P, k));
+			tyg_store(P, TYG_I64, tyg_at_local(sl, 0), slot, 0);
+			tyg_block good = tyg_block_new(P), bad = tyg_block_new(P);
+			tyg_branch(P, tyg_cmp(P, TYG_SGE, slot, ic(0)), good, bad);
+			tyg_block_set(P, bad);
+			rtcall("rt_panic_key", 'n', "pl", str_ptr(file_str(NT(n))), ic(line_of(NT(n))));
+			tyg_unreachable(P);
+			tyg_block_set(P, good);
+		}
+		tyg_val m = tyg_load(P, TYG_I64, tyg_at_local(ml, 0), 0);
+		tyg_val vp = tyg_bin(P, TYG_ADD, hdr_field(m, 8), tyg_bin(P, TYG_MUL, tyg_load(P, TYG_I64, tyg_at_local(sl, 0), 0), ic(tsize(vt))));
+		return tyg_at_val(vp, 0);
+	}
+	if (types.v[bt].kind == TY_FIXED) {
+		/* inline elements: the base address plus index * size, checked against the constant length */
+		tyg_val idx = gen_value(NB(n)).v;
+		if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
+		bounds(idx, ic(types.v[bt].b), NT(n));
+		u32 es = tsize(types.v[bt].a);
+		return tyg_at_val(tyg_bin(P, TYG_ADD, tyg_addr_of(P, h), es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es))), 0);
+	}
+	tyg_val idx = gen_value(NB(n)).v;
+	if (sc(node_type[NB(n)]) != TYG_I64 && node_conv[NB(n)] == NONE) idx = num_convert(idx, node_type[NB(n)], T_INT_ID);
+	tyg_val ptr = tyg_load(P, TYG_I64, h, 0);
+	tyg_val len = tyg_load(P, TYG_I64, addr_off(h, 8), 0);
+	bounds(idx, len, NT(n));
+	u32 es = tsize(types.v[bt].a);
+	tyg_val off = es == 1 ? idx : tyg_bin(P, TYG_MUL, idx, ic(es));
+	return tyg_at_val(tyg_bin(P, TYG_ADD, ptr, off), 0);
 }
 
 static int gen_is_place(u32 n) {

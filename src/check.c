@@ -2499,6 +2499,22 @@ static int fold_const(u32 n, TypeId exp, TypeId *out) {
 	return 1;
 }
 
+/* an index that names the same element every time it is read: a number, or a binding that cannot be set */
+static int same_index(u32 a, u32 b) {
+	if (NK(a) != NK(b)) return 0;
+	if (NK(a) == N_INT) return nums.v[NA(a)] == nums.v[NA(b)];
+	if (NK(a) != N_IDENT || node_ref[a] != node_ref[b] || node_ref[a] == NONE || (node_cfl[a] & C_BUILTIN)) return 0;
+	Decl *d = &decls.v[node_ref[a]];
+	return (d->kind == D_LOCAL || d->kind == D_PARAM || d->kind == D_STATIC) && !(d->flags & DF_MUT);
+}
+
+/* the receiver of a rewritten x[i], without the &mut or mut that index_mut adds */
+static u32 index_recv(u32 call) {
+	u32 r = NA(call);
+	if ((NK(r) == N_ADDR || NK(r) == N_MARK) && (node_cfl[r] & C_USERIDX)) r = NA(r);
+	return r;
+}
+
 static void narrow_lookup(u32 n) {
 	for (u32 i = narrows.n; i-- > 0;) {
 		Narrow *w = &narrows.v[i];
@@ -2508,9 +2524,16 @@ static void narrow_lookup(u32 n) {
 			if (NK(a) != NK(b)) { same = 0; break; }
 			if (NK(a) == N_IDENT) { same = node_ref[a] == node_ref[b] && node_ref[a] != NONE; break; }
 			if (NK(a) == N_FIELDX) { if (TOKSTR(NT(a)) != TOKSTR(NT(b))) { same = 0; break; } a = NA(a); b = NA(b); continue; }
+			if (NK(a) == N_INDEX) { if (!same_index(NB(a), NB(b))) { same = 0; break; } a = NA(a); b = NA(b); continue; }
+			if (NK(a) == N_DEREF && (node_cfl[a] & node_cfl[b] & C_USERIDX)) {   /* x[i] on a Pool or a user type: *index(x, i) */
+				u32 ca = NA(a), cb = NA(b);
+				if (NK(ca) != N_DOTCALL || NK(cb) != N_DOTCALL || extra.v[NB(ca)] != 1 || extra.v[NB(cb)] != 1 ||
+				    !same_index(extra.v[NB(ca) + 1], extra.v[NB(cb) + 1])) { same = 0; break; }
+				a = index_recv(ca); b = index_recv(cb); continue;
+			}
 			same = 0; break;
 		}
-		if (!same) continue;
+		if (!same || (w->via_ptr && (NK(n) == N_INDEX || NK(n) == N_DEREF))) continue;   /* gen narrows an element in place only */
 		node_type[n] = w->via_ptr ? type_ptr(w->vt, w->ptr_mut) : w->vt;
 		node_cfl[n] |= C_NARROW | (w->via_ptr ? C_NARROW_PTR : 0);
 		/* field accesses keep their field offset in the low bits */
@@ -2799,7 +2822,9 @@ static TypeId check_index(u32 n) {
 	default: error_at(NT(n), "%s cannot be indexed", type_str(bt)); return set_type(n, T_BAD_ID);
 	}
 	if (ro) { node_cfl[n] |= C_RO; et = type_strip_mut(et); }
-	return set_type(n, et);
+	set_type(n, et);
+	narrow_lookup(n);
+	return node_type[n];
 }
 
 /* a builtin container argument; want_mut: needs &mut c or mut p. Returns the container type. */
@@ -5899,6 +5924,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		t = types.v[pt].a;
 		if (!types.v[pt].b || (node_cfl[NA(n)] & C_RO)) { node_cfl[n] |= C_RO; t = type_strip_mut(t); }
 		t = set_type(n, t);
+		if (node_cfl[n] & C_USERIDX) { narrow_lookup(n); t = node_type[n]; }
 		break;
 	}
 	case N_ADDR: {
