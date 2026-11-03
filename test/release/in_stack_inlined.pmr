@@ -1,0 +1,37 @@
+// in(o) for o pointing at a local: at -O2 the C compiler must not move the local into the frame of a
+// function that opened a block, or it counts one block out and every call leaks into depth 0.
+import "std/mem"
+
+struct Out { name: Str }
+
+fn fill(o: *mut Out, n: int) {
+    set o.name = in(o) fmt("item ", n)
+}
+
+// o is in the block small is called in
+fn small(n: int) -> int {
+    let mut o = Out(name = "")
+    fill(&mut o, n)
+    return o.name.len()
+}
+
+// keep is in the block opener is called in, one block up from its own
+fn opener(n: int) -> int {
+    let mut keep = Out(name = "")
+    arena { fill(&mut keep, n) }
+    return keep.name.len()
+}
+
+fn main() {
+    let base = mem::used()
+    let mut total = 0
+    for i in 0..1000 {
+        arena { set total += small(i) }
+    }
+    println(total, " depth 0 flat ", mem::used() == base)
+    let again = mem::used()
+    for i in 0..1000 {
+        arena { set total += opener(i) }
+    }
+    println(total, " depth 0 flat ", mem::used() == again)
+}

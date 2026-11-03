@@ -104,8 +104,10 @@ not inside `dest`'s. A local on the machine stack is in the block its function
 runs in: the runtime records the stack pointer at each `arena {`, and the stack
 grows down, so a local belongs to the deepest block whose recorded pointer is
 above it. A local of the function that opens a block counts as one block up,
-even when declared inside it, and so does a local of a function the C compiler
-inlined into it (`--release`): never too deep, at worst kept longer. Other
+even when declared inside it, and so does a local of an inline function called
+in it. The C compiler (`--release`, wasm) never inlines a function that takes
+the address of a local of its own and may reach an `in(...)`: its locals keep
+a frame of their own, below the block's pointer. Other
 memory outside the image (a global, a literal) counts as depth 0. Leaving `e` early by `return`
 or `break` ends the redirect too. `clone(x)` inside `in(...)` copies to `dest`'s
 arena instead of one block up. At depth 0 `in(...)` changes nothing.

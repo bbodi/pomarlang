@@ -228,6 +228,7 @@ void prune_fns(void);        /* drops the fns main and the tests never reach fro
 extern VecU32 static_order;
 extern u8 *static_dead;       /* per decl, after prune_fns: a std global nothing live reads, not emitted */
 extern u8 *static_guard;      /* per decl, after prune_fns: a function an earlier initializer reaches reads this global, so a debug build checks its reads */
+extern u8 *fn_noinline;       /* per decl, after prune_fns: the C compiler must not inline it, see stack_locals_in */
 extern VecU32 module_init_order;  /* static decls in init order */
 extern VecU32 spawn_types;   /* the *fn types thread::spawn is called with: gen writes a thread entry per type */
 void check_program(void);

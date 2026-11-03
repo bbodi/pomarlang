@@ -3649,7 +3649,10 @@ static void *gen_worker(void *arg) {
 			if (!fn_queued[d]) continue;   /* never reached: not generated, never called */
 			sym_name(d, name, sizeof name);
 			/* defined here, or by another worker's object */
-			dsym[d] = tyg_symbol(M, name, TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN));
+			unsigned fl = TYG_SYM_FUNC | TYG_SYM_GLOBAL | (fn_worker[d] == w->index ? 0 : TYG_SYM_FOREIGN);
+			/* a weak function is never inlined: tinygen has no noinline, and the C compiler may replace a weak definition */
+			if (w->emit_c && fn_noinline && fn_noinline[d] && fn_worker[d] == w->index) fl |= TYG_SYM_WEAK;
+			dsym[d] = tyg_symbol(M, name, fl);
 		} else if (dd->kind == D_EXTERN) {
 			Sig *s = &sigs.v[dd->aux];
 			dsym[d] = tyg_symbol(M, s->link != NONE ? str_of(s->link) : str_of(dd->name), TYG_SYM_FUNC | TYG_SYM_GLOBAL | TYG_SYM_FOREIGN);

@@ -17,6 +17,7 @@ VecU32 spawn_types;
 VecU32 static_order;
 u8 *static_guard;
 u8 *static_dead;
+u8 *fn_noinline;
 
 void sema_tables_grow(void) {
 	if (tables_n >= nodes.n) return;
@@ -6999,11 +7000,64 @@ static void reach_print(u32 k, u32 bi, u8 *live, VecU32 *work) {
 	for (u32 i = 0; i < cn; i++) reach_op(extra.v[rec + 1 + cn + i], live, work);
 }
 
+typedef struct { u32 lo, hi, next; } Iv;   /* a function's node interval, in a list per function */
+
+/* is the place p in the current frame: a local, a parameter, a temporary, or a part of one */
+static int frame_place(u32 p) {
+	for (;;) switch (NK(p)) {
+	case N_IDENT: {
+		if (node_cfl[p] & (C_BUILTIN | C_FNADDR)) return 0;
+		u32 r = node_ref[p];
+		return r >= decls.n || decls.v[r].kind == D_LOCAL || decls.v[r].kind == D_PARAM || decls.v[r].kind == D_BLOCKPARAM;
+	}
+	case N_QUAL: case N_DEREF: return 0;
+	case N_FIELDX: if (node_cfl[p] & (C_AUTODEREF | C_NARROW_PTR)) return 0; p = NA(p); break;
+	case N_INDEX: if ((node_cfl[p] & C_USERIDX) || types.v[node_type[NA(p)]].kind != TY_FIXED) return 0; p = NA(p); break;
+	case N_MARK: case N_NAMED: case N_UNSAFE: p = NA(p); break;
+	default: return 1;
+	}
+}
+
+/* in(dest) gives a local the depth of the deepest block whose recorded stack pointer is above it. A
+   function the C compiler inlines into a block's opener has its locals above that pointer, one block too
+   far out, so in(&local) would allocate there and keep it too long. So a function that takes the address
+   of a local of its own and may reach an in(...) while it runs is not inlined. An inline function's
+   locals are its caller's, so the caller is the one marked. */
+static void stack_locals_in(u32 nd, const u8 *live, const u8 *dead, const u32 *iv_head, const Iv *ivs) {
+	u8 *addr = xcalloc(nd + 1), *in = xcalloc(nd + 1);
+	VecU32 edges = {0};   /* caller, callee, 1 for an inline callee */
+	for (u32 d = 0; d < nd; d++) {
+		if (!live[d] || decls.v[d].kind != D_FN) continue;
+		for (u32 j = iv_head[d]; j; j = ivs[j - 1].next)
+			for (u32 k = ivs[j - 1].lo; k < ivs[j - 1].hi; k++) {
+				if (dead && dead[k]) continue;
+				if (NK(k) == N_IN) in[d] = 1;
+				else if (NK(k) == N_ADDR) { if ((node_cfl[k] & C_TEMP) || frame_place(NA(k))) addr[d] = 1; }
+				if ((node_cfl[k] & C_ADDR) && ((node_cfl[k] & C_TEMP) || frame_place(k))) addr[d] = 1;
+				if (NK(k) != N_CALL && NK(k) != N_DOTCALL) continue;
+				if (node_cfl[k] & C_FNCALL) { in[d] = 1; continue; }   /* an unknown callee may */
+				u32 r = node_ref[k];
+				if ((node_cfl[k] & C_BUILTIN) || r >= nd || decls.v[r].kind != D_FN) continue;
+				vpush(edges, d); vpush(edges, r); vpush(edges, (node_cfl[k] & C_INLINE) ? 1 : 0);
+			}
+	}
+	for (int more = 1; more; ) {
+		more = 0;
+		for (u32 e = 0; e + 2 < edges.n; e += 3) {
+			u32 a = edges.v[e], b = edges.v[e + 1];
+			if (in[b] && !in[a]) { in[a] = 1; more = 1; }
+			if (edges.v[e + 2] && addr[b] && !addr[a]) { addr[a] = 1; more = 1; }
+		}
+	}
+	free(fn_noinline); fn_noinline = xcalloc(nd + 1);
+	for (u32 d = 0; d < nd; d++) fn_noinline[d] = addr[d] && in[d] && !(decls.v[d].flags & DF_INLINE);
+	free(addr); free(in); free(edges.v);
+}
+
 void prune_fns(void) {
 	free(deffmt_live); deffmt_live = xcalloc(deffmt_types.n + 1);
 	u32 nn = nodes.n, nd = decls.n;
 	/* each function's node intervals, as a list per decl: iv_head[d] is 1 + its first, 0 for none */
-	typedef struct { u32 lo, hi, next; } Iv;
 	VEC(Iv) ivs = {0};
 	u32 *iv_head = xcalloc(sizeof(u32) * (nd + 1));
 	u8 *owned = xcalloc(nn + 1);
@@ -7111,6 +7165,7 @@ void prune_fns(void) {
 		static_order.n = so;
 		free(gl); free(gw.v);
 	}
+	stack_locals_in(nd, live, dead, iv_head, ivs.v);
 	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v); free(dead);
 }
 
