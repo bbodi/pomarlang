@@ -198,6 +198,16 @@ written in one place.
   what a name already meant. A used module's function named like a builtin
   stays qualified: with `use geom`, `len(v)` is the builtin, `geom::len(v)` is
   geom's.
+- **The prelude's names.** A function call by a bare name that both the
+  prelude and a used module declare is picked by the first argument's type, as
+  `x.f()` would: with `use tui`, `fill(&mut frame, ' ')` is tui's and
+  `fill(&mut xs, 0)` the prelude's; when the type decides nothing, the use
+  wins. The same goes for the module's own function: with `fn get(b: *Bag, i:
+  int)` declared here, `get(&b, 0)` is this module's and `get(&m, "k")` on a
+  `Map` is `map::get`. When the first argument is a place whose type is
+  `Str`, `Array`, `Map` or `String` and this module's function does not take
+  that type, the prelude's is called; otherwise this module's (a function that
+  takes `*[int]` or a type parameter first counts as taking anything).
 - **No silent pick.** A name both declared in this module and in a used module is
   an error at the `use`. A name in two used modules is an error where it is
   written bare; `geom::add` still works there, so overlapping modules can both

@@ -580,7 +580,9 @@ names and imports, so `sys.pmr` calls a private `fn family()` that each OS file 
 private unless `pub`. `v.length()` finds `length` in the current module or in
 the module that declares the type of `v`. An import takes its last path segment as a name, like a declaration;
 `import "scenes/scene" as sc` names it `sc` instead (`sc::new()`, `sc::Scene`, `use sc`), so the file may declare
-its own `fn scene`.
+its own `fn scene`. A function of this module named like the prelude's (`get`, `push`, `clear`) does not hide it:
+a bare call picks by the first argument's type, so `get(&bag, 0)` is yours and `get(&m, "k")` on a Map the
+prelude's. When yours takes that type too, yours wins; `map::get(&m, "k")` reaches the prelude's.
 
 ## Build constants
 
