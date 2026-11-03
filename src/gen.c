@@ -1201,6 +1201,7 @@ static int deep_needed(TypeId t) {
 	case TY_STR: case TY_STRING: case TY_ARRAY: case TY_MAP: case TY_POOL: return 1;
 	case TY_PTR: case TY_SLICE: case TY_THREAD: case TY_CHANNEL: return dt_reloc;
 	case TY_OPT: case TY_FIXED: return deep_needed(ty->a);
+	case TY_RESULT: return deep_needed(ty->a) || deep_needed(ty->b);
 	case TY_STRUCT:
 		for (u32 i = 0; i < ty->count; i++) if (deep_needed(tfields.v[ty->fields + i].type)) return 1;
 		return 0;
@@ -1272,6 +1273,20 @@ static u32 dt_node(DeepTab *d, TypeId t) {
 			if (!deep_needed(vt)) continue;
 			u32 e = dt_node(d, vt);
 			d->w[at + 3 + 2 * k] = ty->kind == TY_ERRSET ? types.v[vt].tag : i; d->w[at + 4 + 2 * k] = e; k++;
+		}
+		break;
+	}
+	case TY_RESULT: {
+		/* a union node: tag 0 is ok (a), tag 1 is err (b) */
+		TypeId pt[2] = { ty->a, ty->b };
+		u32 n = deep_needed(pt[0]) + deep_needed(pt[1]);
+		dt_put(d, DC_UNION); dt_put(d, ty->payload_off); dt_put(d, n);
+		for (u32 i = 0; i < 2 * n; i++) dt_put(d, 0);
+		u32 k = 0;
+		for (u32 i = 0; i < 2; i++) {
+			if (!deep_needed(pt[i])) continue;
+			u32 e = dt_node(d, pt[i]);
+			d->w[at + 3 + 2 * k] = i; d->w[at + 4 + 2 * k] = e; k++;
 		}
 		break;
 	}

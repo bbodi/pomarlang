@@ -384,7 +384,7 @@ i64 rt_in_begin(const void *dest, const char *file, i64 line) {
 	Arenas *a = A;
 	int r = addr_region((uintptr_t)dest), d;
 	if (r < 0) {
-		if (a->slot != 0) rt_panic("in(...) of memory outside the arenas, in a thread: its arena is not known", 72, file, line);
+		if (a->slot != 0) rt_panic("in(...) of memory outside the arenas, in a thread: its arena is not known", 73, file, line);
 		d = 0;
 	} else {
 		if (r / MAX_DEPTH != a->slot) rt_panic("in(...) of another thread's memory: allocate in your own arena and send a clone", 79, file, line);

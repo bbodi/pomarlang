@@ -107,7 +107,8 @@ arena instead of one block up. At depth 0 `in(...)` changes nothing.
 
 ```
 fn load_assets(app: *mut App) {
-    set app.font = in(app) load_font("mono.ttf")
+    set app.font = in(app.font.sizes) load_font("mono.ttf")
+    set *list = in(*list) load_list("a.txt")
 }
 ```
 
@@ -124,7 +125,11 @@ and `in(...)` are not fresh. Storing a fresh value through a pointer,
 into a global, or into a buffer the function was handed (`set`, `push`,
 `insert_at`, `put`, `pool::insert`, `replace`, `mem::write`) is the error
 `fresh memory stored through app, whose arena this function cannot see: write
-in(app) fmt(dt)`. A buffer the function made itself is its own arena's, so
+in(app.title) fmt(dt)`. The hint names the buffer the store replaces: `in(*p)`
+when `*p` is an `Array`, `Slice`, `Map`, `String`, `Str` or `Pool`, `in(p.f)`
+for such a field, a buffer field of a struct being replaced, and `in(p)` only
+when there is none. The buffer lives where the caller's data lives; `p` itself
+may point at a struct on the caller's stack, which is in no arena. A buffer the function made itself is its own arena's, so
 `push(&mut local, fmt(x))` is fine. Like the stack taints the check is lexical
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
@@ -251,7 +256,7 @@ A frame loop is the same loop written for you: `web::run(&mut state, frame)` (`s
 of `frame` in an `arena` block of its own, natively, under node and in a browser, where the
 page calls it once per animation frame after `main` has handed over. A frame's allocations are
 gone before the next frame, and what lasts lives in the state, so the escape rule's runtime half,
-the depth check, catches a frame that keeps its own memory without `in(state)`. In a browser `main`
+the depth check, catches a frame that keeps its own memory without `in(state.field)`. In a browser `main`
 never resumes: its frames and its arena depth stay as they were at the call, so a frame sees the
 same depth as natively.
 
@@ -386,7 +391,7 @@ the global arena.
 | Message                                          | Section |
 |--------------------------------------------------|---------|
 | `this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)` | 3 |
-| `fresh memory stored through app, whose arena this function cannot see: write in(app) fmt(dt)` | 3a |
+| `fresh memory stored through app, whose arena this function cannot see: write in(app.title) fmt(dt)` | 3a |
 | `fresh memory stored into the global current, which outlives every arena block: write in(current) f` | 3a |
 | `in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int` | 3a |
 | `in(...) of memory whose arena block has ended` (runtime panic) | 3a |

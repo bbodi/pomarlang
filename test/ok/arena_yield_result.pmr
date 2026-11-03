@@ -1,0 +1,65 @@
+// an arena block moves a T or E out of itself: the memory in the ok value or in the err value, whichever the tag says.
+import "std/thread"
+error Bad { why: String, at: int }
+
+fn make(n: int) -> Array(int) or Bad {
+    if n < 0 { return err(Bad(why = fmt("negative ", n), at = n)) }
+    let mut a = Array(int).with_cap(n)
+    for i in 0..n { push(&mut a, i * 10) }
+    return ok(a)
+}
+
+fn names(n: int) -> Map(Str, String) or Bad {
+    if n == 0 { return err(Bad(why = fmt("no names"), at = 0)) }
+    let mut m = Map(Str, String).with_cap(8)
+    for i in 0..n { set m[fmt("k", i).as_str()] = fmt("v", i * i) }
+    return ok(m)
+}
+
+fn show(own r: Array(int) or Bad) {
+    if let a = own r {
+        let mut s = 0
+        for x in a { set s += x }
+        println("ok len ", a.len(), " sum ", s)
+    } else e {
+        println("err ", e.why, " at ", e.at)
+    }
+}
+
+fn junk() {
+    arena {
+        let mut j = Array(int).with_len(1000)
+        for i in 0..1000 { set j[i] = -1 }
+    }
+}
+
+fn main() {
+    let own a = arena { make(50) }
+    let own b = arena { make(-3) }
+    junk()
+    show(own a)
+    show(own b)
+    let own c = arena {
+        let own inner = arena { make(7) }
+        let mut t = Array(int).with_cap(100)
+        for i in 0..100 { push(&mut t, i) }
+        own inner
+    }
+    let own d = arena {
+        let own x = arena { make(-9) }
+        own x
+    }
+    junk()
+    show(own c)
+    show(own d)
+    for round in 0..3 {
+        let own m = arena { names(round) }
+        junk()
+        if let v = own m { println("map ", v.len(), " k0 ", v["k0"]) } else e { println("err ", e.why) }
+    }
+    // a thread's Result comes back through the same relocation
+    let own t1 = thread::spawn(make, 5)
+    show(own thread::join(own t1))
+    let own t2 = thread::spawn(make, -2)
+    show(own thread::join(own t2))
+}

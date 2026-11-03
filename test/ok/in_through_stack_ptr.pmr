@@ -1,0 +1,25 @@
+// in(*o) for a pointer to a local: the allocation goes where the local's buffer lives, also in a thread.
+import "std/thread"
+import "std/mem"
+
+fn fill(o: *mut Array(int), n: int) {
+    set *o = in(*o) Array(int).with_len(n)
+}
+
+fn work(n: int) -> int {
+    let mut total = 0
+    arena {
+        let mut a = Array(int).with_len(1)
+        let before = mem::used()
+        fill(&mut a, n)
+        set total = a.len()
+        if mem::used() - before >= n * 8 then println("in the block")
+    }
+    return total
+}
+
+fn main() {
+    println(work(1000))
+    let own t = thread::spawn(work, 500)
+    println(thread::join(own t))
+}

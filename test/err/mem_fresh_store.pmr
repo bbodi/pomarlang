@@ -12,13 +12,13 @@ struct Cfg { path: Str }
 fn load_font(path: Str) -> Font { return Font(name = path, sizes = [8, 12]) }
 
 fn through_pointer(app: *mut App, dt: f64) {
-    set app.title = fmt("dt ", dt)                                  // error: fresh memory stored through app, whose arena this function cannot see: write in(app) fmt("dt ", dt)
-    set app.font = load_font("mono.ttf")                            // error: write in(app) load_font("mono.ttf")
+    set app.title = fmt("dt ", dt)                                  // error: fresh memory stored through app, whose arena this function cannot see: write in(app.title) fmt("dt ", dt)
+    set app.font = load_font("mono.ttf")                            // error: write in(app.font.sizes) load_font("mono.ttf")
     let sizes = [1, 2, 3]
-    set app.font.sizes = sizes                                      // error: write in(app) sizes
-    set app.font = Font(name = "x", sizes = sizes)                  // error: write in(app) Font(name = "x", sizes = sizes)
-    set app.cfg.path = fmt("p")                                     // error: fresh memory stored through app.cfg, whose arena this function cannot see: write in(app.cfg) fmt("p")
-    set app.title = if dt > 1.0 then fmt("slow") else fmt("fast")   // error: write in(app) if dt > 1.0
+    set app.font.sizes = sizes                                      // error: write in(app.font.sizes) sizes
+    set app.font = Font(name = "x", sizes = sizes)                  // error: write in(app.font.sizes) Font(name = "x", sizes = sizes)
+    set app.cfg.path = fmt("p")                                     // error: fresh memory stored through app.cfg, whose arena this function cannot see: write in(app.cfg.path) fmt("p")
+    set app.title = if dt > 1.0 then fmt("slow") else fmt("fast")   // error: write in(app.title) if dt > 1.0
 }
 
 fn into_containers(app: *mut App, names: *mut Array(Str)) {
@@ -26,6 +26,19 @@ fn into_containers(app: *mut App, names: *mut Array(Str)) {
     push(mut names, fmt("b"))          // error: write in(names) fmt("b")
     set app.names[0] = fmt("c")        // error: write in(app.names) fmt("c")
     put(&mut app.cache, fmt("k"), 1)   // error: write in(app.cache) fmt("k")
+}
+
+struct Box { font: Font, n: int }
+
+// in(...) names the buffer the store replaces: it lives where the caller's data lives,
+// while the pointer may point at a struct on the caller's stack
+fn through_buffer_pointer(o: *mut Array(int), s: *mut String, b: *mut Box) {
+    set *o = [1, 2]                                    // error: fresh memory stored through o, whose arena this function cannot see: write in(*o) [1, 2]
+    set *s = fmt("s")                                  // error: write in(*s) fmt("s")
+    set b.font.sizes = [3]                             // error: write in(b.font.sizes) [3]
+    set *b = Box(font = load_font("m"), n = 1)         // error: write in(b) Box(font = load_font("m"), n = 1)
+    #unsafe mem::write(o, [4])                         // error: write in(*o) [4]
+    set *o = in(*o) [5]                                // no error: write in(*o) [5]
 }
 
 fn into_global() {

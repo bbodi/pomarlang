@@ -2250,7 +2250,38 @@ static u32 store_dest(u32 n) {
 	}
 	return n;
 }
-static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
+static int is_buffer_type(TypeId t) {
+	if (t == NONE || t >= types.n) return 0;
+	switch (types.v[t].kind) { case TY_ARRAY: case TY_SLICE: case TY_STR: case TY_STRING: case TY_MAP: case TY_POOL: return 1; }
+	return 0;
+}
+/* what in(...) should name for a store into the place with text pt and type t: the buffer it replaces,
+   which lives where the caller's data lives (the pointer itself may point at a stack struct); 0 when there is none */
+static COLD const char *in_hint(const char *pt, TypeId t) {
+	static char b[256];
+	if (is_buffer_type(t)) return pt;
+	if (t == NONE || t >= types.n || types.v[t].kind != TY_STRUCT) return 0;
+	/* a struct: one of its own buffers, a Str last since it may be a literal */
+	u32 d = types.v[t].decl;
+	int vis = d == NONE || decls.v[d].mod == cur_mod;
+	for (int pass = 0; pass < 2; pass++)
+		for (u32 i = 0; i < types.v[t].count; i++) {
+			TField f = tfields.v[types.v[t].fields + i];
+			if ((f.priv && !vis) || !is_buffer_type(f.type) || (types.v[f.type].kind == TY_STR) != pass) continue;
+			snprintf(b, sizeof b, "%s.%s", pt, str_of(f.name));
+			return b;
+		}
+	return 0;
+}
+/* the in(...) hint for a store into place, when it goes through a pointer */
+static COLD const char *place_hint(u32 place, u32 dest) {
+	while (NK(dest) == N_MARK || NK(dest) == N_ADDR) dest = NA(dest);
+	TypeId dt = node_type[dest];
+	if (dt == NONE || types.v[dt].kind != TY_PTR || node_text(place, 0) == NONE) return 0;
+	return in_hint(arg_text(place), node_type[place]);
+}
+/* hint: the text to write in in(...), or 0 for dest itself */
+static void check_fresh_store(u32 val, TypeId t, u32 dest, const char *hint, u32 tok) {
 	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM) || !fresh_value(val)) return;
 	while (NK(dest) == N_MARK || NK(dest) == N_ADDR) dest = NA(dest);
 	int global = names_global(dest);
@@ -2261,11 +2292,11 @@ static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 	}
 	const char *d = arg_text(dest), *v = arg_text(val);
 	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s", d, d, v);
-	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s", d, d, v);
+	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s", d, hint ? hint : d, v);
 }
 /* a store into a container's buffer: push, insert_at, put, pool::insert */
 static void check_fresh_push(u32 cont, u32 val, TypeId t) {
-	if (buffer_outside(cont)) check_fresh_store(val, t, cont, NT(val));
+	if (buffer_outside(cont)) check_fresh_store(val, t, cont, 0, NT(val));
 }
 /* a local takes on what is stored in it */
 static void taint_local(u32 place, u32 val, TypeId t) {
@@ -4964,7 +4995,7 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		TypeId pt = check_expr(A[0], NONE);
 		TypeId t = types.v[pt].kind == TY_PTR ? types.v[pt].a : T_BAD_ID;
 		check_value(A[1], t, MV_MOVE);
-		if (NK(A[0]) == N_ADDR && place_outside(NA(A[0]))) check_fresh_store(A[1], t, store_dest(NA(A[0])), NT(A[1]));
+		if (NK(A[0]) == N_ADDR && place_outside(NA(A[0]))) check_fresh_store(A[1], t, store_dest(NA(A[0])), place_hint(NA(A[0]), store_dest(NA(A[0]))), NT(A[1]));
 		r = t; break;
 	}
 	case BI_TAKE: {
@@ -5024,7 +5055,10 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 			TypeId vt = check_value(A[1], et, type_is_own(et) ? MV_MOVE : MV_BORROW);
 			check_launder(A[1], vt, NT(A[1]));
 			check_escape(A[1], vt, 0, NT(A[1])); check_stack_escape(A[1], vt, NONE, NT(A[1]));
-			check_fresh_store(A[1], vt, A[0], NT(A[1]));
+			char tb[256];
+			int simple = NK(A[0]) == N_IDENT || NK(A[0]) == N_FIELDX;
+			if (simple) snprintf(tb, sizeof tb, "*%s", arg_text(A[0]));
+			check_fresh_store(A[1], vt, A[0], simple ? in_hint(tb, et) : 0, NT(A[1]));
 		} else {
 			/* n elements from src to dst, overlapping or not */
 			if (!argc_is(n, 3, nm)) return set_type(n, T_BAD_ID);
@@ -6155,7 +6189,7 @@ static void check_set(u32 n) {
 	check_escape(val, pt, place_root_depth(place), NT(val));
 	check_stack_escape(val, pt, place, NT(val));
 	if (n_errors == e1) {
-		if (place_outside(place)) check_fresh_store(val, pt, store_dest(place), NT(val));
+		if (place_outside(place)) check_fresh_store(val, pt, store_dest(place), place_hint(place, store_dest(place)), NT(val));
 		else taint_local(place, val, pt);
 	}
 	if (type_is_own(pt) && reach) {

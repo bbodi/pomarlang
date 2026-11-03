@@ -1139,20 +1139,7 @@ fn build(pattern: Str) -> Regex or BadRegex {
 // pattern compiled, or the place and reason it does not compile.
 // cost: the parse tree goes in an arena of its own; only the program is kept, in the current arena
 pub fn compile(pattern: Str) -> Regex or BadRegex {
-    let b = arena { built(pattern) }
-    if let r = b.re { return r }
-    return b.fail
-}
-
-// build's result as a struct: an arena block cannot move a result type out yet
-struct Built { re: ?Regex, fail: BadRegex }
-
-fn built(pattern: Str) -> Built {
-    if let r = build(pattern) {
-        return Built(re = some(r), fail = BadRegex(at = 0, why = ""))
-    } else e {
-        return Built(re = none, fail = e)
-    }
+    return arena { build(pattern) }
 }
 
 // pattern compiled, for patterns written in the program.
