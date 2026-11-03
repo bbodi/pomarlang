@@ -230,7 +230,16 @@ f32 f64`. `usize` exists for FFI only.
 - An expression made only of literals (`+ - * / % & | ^ << >> ~`, unary `-`)
   is one untyped constant. It is folded exactly, then takes the type of the
   typed value beside it or of the expected type: `10.0 * 0.69 * x` with
-  `x: f32` is `6.9 * x`, and `if c then x else 0.0` is `f32`. A folded value
+  `x: f32` is `6.9 * x`, and `if c then x else 0.0` is `f32`. This holds
+  inside larger expressions too. The other argument of `pow atan2 hypot fmod`
+  counts as the value beside it, so `2.0 * pow(x, 0.5)` is `f32`. An `if` or
+  `match` whose branches are all untyped is untyped itself:
+  `x + (if c then 6.0 else 0.0)` is `f32`. In an array literal the untyped
+  elements take the element type the context asks for (`Array(T)`,
+  `Slice(T)`, `*[T]`), else that of the first typed element:
+  `[-1.0, x, 0.0]` is `Array(f32)`, and `[255, 0]` passed for a `*[u8]` is
+  `Array(u8)`. Two typed elements of different types still need a
+  conversion. A folded value
   that does not fit the type is a compile error (`600 does not fit u8`),
   never a wrap. With no context a constant is `f64` if it has a float
   literal, else `int`.

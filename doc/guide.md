@@ -94,7 +94,8 @@ what to write instead.
   ```
 - Number literals take the type the context asks for: `let x: u8 = 200`.
   `u8 + 100` stays `u8`. Literals joined by operators (`2 * 3`, `10.0 * 0.69`)
-  fold into one constant that takes the type of what it meets, and must fit. Lossless widening is implicit (`u8` to
+  fold into one constant that takes the type of what it meets, and must fit: `2.0 * pow(x, 0.5)`,
+  `x + (if c then 1.0 else 0.0)` and `[-1.0, x]` stay `f32` for `x: f32`. Lossless widening is implicit (`u8` to
   `int`, any int to `f64`, `f32` to `f64`); everything else is written out.
 - `+ - *` on integers panic on overflow, in `--release` too; only
   `--unchecked` makes them wrap. Hashes and random generators wrap on purpose with

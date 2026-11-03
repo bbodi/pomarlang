@@ -2965,7 +2965,7 @@ static void check_ptr_arg(u32 a, TypeId pt, const char *fname) {
 		check_expr(NA(a), NONE); set_type(a, T_BAD_ID);
 		return;
 	}
-	TypeId t = check_expr(a, NONE);
+	TypeId t = check_expr(a, NK(a) == N_ARRAYLIT || (NK(a) == N_ADDR && NK(NA(a)) == N_ARRAYLIT) ? pt : NONE);
 	if (NK(a) == N_ADDR) {
 		if (m && !(NF(a) & F_MUT)) { error_at(NT(a), "%s takes *mut %s, write &mut %s", fname, ptee(P), arg_text(a)); return; }
 		if (types.v[t].kind == TY_PTR && slice_conv(a, types.v[t].a, pt, fname)) return;
@@ -4365,9 +4365,11 @@ static TypeId arith_unify(u32 a, TypeId ta, u32 b, TypeId tb, u32 tok) {
 	return T_BAD_ID;
 }
 
+static int is_untyped(u32 b);
+
 /* an operand: the hint types a literal or an untyped constant, nothing is converted yet */
 static TypeId check_operand(u32 n, TypeId hint) {
-	TypeId t = check_expr(n, is_lit(n) || NK(n) == N_IDENT || NK(n) == N_QUAL ? hint : NONE);
+	TypeId t = check_expr(n, is_untyped(n) || NK(n) == N_IDENT || NK(n) == N_QUAL ? hint : NONE);
 	if (reach && type_is_own(t) && !is_place(n) && NK(n) != N_MARK) error_at(NT(n), "result not consumed");
 	return t;
 }
@@ -4377,8 +4379,8 @@ static TypeId check_operand(u32 n, TypeId hint) {
 static TypeId check_pair(u32 a, TypeId ta, u32 b, TypeId exp, u32 tok) {
 	TypeId tb;
 	if (ta != NONE) tb = check_operand(b, type_is_num(ta) ? ta : NONE);
-	else if (is_lit(a) && is_lit(b)) { ta = check_operand(a, lit_target(exp)); tb = check_operand(b, lit_target(exp) != NONE ? lit_target(exp) : ta); }
-	else if (is_lit(a)) { tb = check_operand(b, lit_target(exp)); ta = check_operand(a, type_is_num(tb) ? tb : NONE); }
+	else if (is_untyped(a) && is_untyped(b)) { ta = check_operand(a, lit_target(exp)); tb = check_operand(b, lit_target(exp) != NONE ? lit_target(exp) : ta); }
+	else if (is_untyped(a)) { tb = check_operand(b, lit_target(exp)); ta = check_operand(a, type_is_num(tb) ? tb : NONE); }
 	else { ta = check_operand(a, lit_target(exp)); tb = check_operand(b, type_is_num(ta) ? ta : NONE); }
 	/* an int literal next to a float operand becomes a float literal of that type */
 	return arith_unify(a, ta, b, tb, tok);
@@ -5127,7 +5129,10 @@ static TypeId check_builtin(u32 n, int bi, TypeId exp) {
 		break;
 	case BI_ATAN2: case BI_POW: case BI_HYPOT: case BI_FMOD: {
 		if (!argc_is(n, 2, nm)) return set_type(n, T_BAD_ID);
-		TypeId a = float_arg(A[0], exp), b = float_arg(A[1], exp);
+		/* an untyped argument takes the other one's type, as an operand does: pow(x, 0.5) */
+		TypeId a, b;
+		if (is_untyped(A[0]) && !is_untyped(A[1])) { b = float_arg(A[1], exp); a = float_arg(A[0], b); }
+		else { a = float_arg(A[0], exp); b = float_arg(A[1], is_untyped(A[1]) && !is_untyped(A[0]) ? a : exp); }
 		r = arith_unify(A[0], a, A[1], b, NT(n));
 		break;
 	}
@@ -5645,13 +5650,18 @@ static TypeId check_arraylit(u32 n, TypeId exp) {
 		for (u32 i = 0; i < NB(n); i++) check_value(extra.v[NA(n) + i], fe, MV_MOVE);
 		return set_type(n, exp);
 	}
-	TypeId et = NONE;
-	if (exp != NONE && types.v[exp].kind == TY_ARRAY) et = types.v[exp].a;
-	for (u32 i = 0; i < NB(n); i++) {
-		u32 e = extra.v[NA(n) + i];
-		if (et == NONE) { TypeId t0 = check_value(e, NONE, MV_MOVE); et = decay(t0); if (et != t0) coerce(e, t0, et, NT(e)); }
-		else check_value(e, et, MV_MOVE);
-	}
+	/* the element type the context asks for: Array(T), Slice(T), *[T], *mut [T] */
+	TypeId et = NONE, ex = exp != NONE && types.v[exp].kind == TY_PTR ? types.v[exp].a : exp;
+	if (ex != NONE && (types.v[ex].kind == TY_ARRAY || types.v[ex].kind == TY_SLICE) && types.v[types.v[ex].a].kind != TY_TPARAM) et = types.v[ex].a;
+	/* else the first typed element decides it, and untyped constants take it: [-1.0, t, 0.0] */
+	int ctx = et != NONE;
+	for (int pass = 0; pass < 2; pass++)
+		for (u32 i = 0; i < NB(n); i++) {
+			u32 e = extra.v[NA(n) + i];
+			if ((!ctx && is_untyped(e)) != pass) continue;
+			if (et == NONE) { TypeId t0 = check_value(e, NONE, MV_MOVE); et = decay(t0); if (et != t0) coerce(e, t0, et, NT(e)); }
+			else check_value(e, et, MV_MOVE);
+		}
 	if (et == NONE) { error_at(NT(n), "cannot infer the element type of []"); return set_type(n, T_BAD_ID); }
 	if (types.v[et].kind == TY_NONE_LIT) error_at(NT(n), "cannot infer the element type");
 	return set_type(n, type_array(et));
@@ -5822,7 +5832,7 @@ static TypeId check_bin(u32 n, TypeId exp) {
 	default: {
 		int bitwise = op == T_AMP || op == T_PIPE || op == T_CARET || op == T_SHL || op == T_SHR;
 		TypeId ta = NONE;
-		if (!is_lit(a)) {
+		if (!is_untyped(a)) {
 			ta = check_operand(a, lit_target(exp));
 			if (op_overloadable(ta)) {
 				const char *fn = op_fn_name(op);
@@ -5891,7 +5901,7 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		write_ctx = m;
 		int gsave = global_ok;
 		global_ok = marked || gsave;
-		TypeId it = check_expr(in, NONE);
+		TypeId it = check_expr(in, NK(in) == N_ARRAYLIT ? exp : NONE);   /* &[1.0, 2.0] for a *[f32] */
 		global_ok = gsave;
 		write_ctx = 0;
 		u32 g = m && is_place(in) ? global_root(in) : NONE;
