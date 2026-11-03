@@ -50,9 +50,20 @@ test: all
 quick: all
 	sh test/quick.sh
 
+# the language server; ~/.local/bin/pomar-lsp can link here
+build/pomar-lsp: build/pomar build/rt.o tools/lsp/*.pmr tools/pomarc/*.pmr std/*.pmr
+	./build/pomar build tools/lsp/lsp.pmr -o $@ --release
+
+lsp: build/pomar-lsp
+
+# pull main, then rebuild the compiler and the language server (a second make, so a pulled Makefile is used)
+update:
+	git pull --ff-only
+	$(MAKE) all lsp
+
 clean:
 	rm -rf build
 
 lib: build/libpomarc.a
 
-.PHONY: all test quick clean wasm asan lib
+.PHONY: all test quick clean wasm asan lib lsp update
