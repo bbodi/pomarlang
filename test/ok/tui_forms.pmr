@@ -122,10 +122,10 @@ fn dialog_draw(f: *mut tui::Frame, a: *mut App) {
     let r = tui::dialog(mut f, "Careful", body, ["Delete", "Keep", "Later"], &mut a.open, width = 24)
     if r as tui::Reply.{
         Pending   {}
-        Picked    { set a.said = fmt("picked ", r.value) }
+        Picked    { set a.said = in(a) fmt("picked ", r.value) }
         Cancelled { set a.said = "cancelled" }
     }
-    if let q = tui::confirm(mut f, "Quit?", "Leave without saving?", &mut a.ask) { set a.said = fmt("quit ", q) }
+    if let q = tui::confirm(mut f, "Quit?", "Leave without saving?", &mut a.ask) { set a.said = in(a) fmt("quit ", q) }
 }
 
 fn dialogs() {
@@ -249,7 +249,7 @@ fn list_draw(f: *mut tui::Frame, a: *mut App) {
     let r = tui::Rect(x = 0, y = 1, w = 20, h = 5)
     let hit = tui::list(mut f, r, FILES, &mut a.sel, filter = a.filter.as_str(), rank = true)
     let view = tui::filtered(FILES, a.filter.as_str(), rank = true)
-    if hit and (len(view) > 0) then set a.said = fmt("enter ", FILES[view[a.sel.sel]])
+    if hit and (len(view) > 0) then set a.said = in(a) fmt("enter ", FILES[view[a.sel.sel]])
 }
 
 fn fuzzy_list() {

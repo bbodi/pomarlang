@@ -5,25 +5,25 @@ struct Holder { items: Array(int), label: Str }
 #unsafe let mut holder = Holder(items = Array(int).with_cap(0), label = "")
 #unsafe let mut names  = Array(Str).with_cap(4)
 
-// allocates in the caller's arena, which is depth 0 here
-fn remember() {
-    let mut tmp = Array(int).with_cap(4)
-    push(&mut tmp, 7)
+// handed values from the caller's arena, which is depth 0 here
+fn remember(tmp: Array(int), label: Str, name: Str) {
     #unsafe set cache = tmp
-    #unsafe set holder = Holder(items = tmp, label = fmt("l", 1))
-    push(#unsafe &mut names, fmt("n", 1))
+    #unsafe set holder = Holder(items = tmp, label = label)
+    push(#unsafe &mut names, name)
 }
 
-// clone() goes to the enclosing arena, so the static may keep it
+// in(global) allocates at depth 0, so the static may keep it
 fn remember_copy() {
     let mut tmp = Array(int).with_cap(4)
     push(&mut tmp, 9)
-    #unsafe set cache = clone(tmp)
-    push(#unsafe &mut names, clone(fmt("c", 2)))
+    #unsafe set cache = in(cache) clone(tmp)
+    push(#unsafe &mut names, in(names) clone(fmt("c", 2)))
 }
 
 fn main() {
-    remember()
+    let mut tmp = Array(int).with_cap(4)
+    push(&mut tmp, 7)
+    remember(tmp, fmt("l", 1), fmt("n", 1))
     println(cache[0], " ", holder.items[0], " ", holder.label, " ", names[0])
     arena {
         remember_copy()
@@ -38,7 +38,7 @@ fn main() {
         arena {
             let mut deep = Array(Str).with_cap(1)
             push(&mut deep, clone(fmt("d", 4)))
-            push(&mut inner, clone(deep[0]))
+            push(&mut inner, in(inner) clone(deep[0]))
         }
         println(inner[1])
     }

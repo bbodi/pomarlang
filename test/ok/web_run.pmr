@@ -7,9 +7,9 @@ struct Run { count: int, names: Array(Str) }
 fn frame(r: *mut Run, dt: f64) -> bool {
     if dt < 0.0 then panic("negative dt")
     if let e = web::poll_event() { panic("an event natively") }
-    // allocated in the frame's arena: kept only through copy
+    // allocated in the frame's arena: kept only through in(r.names)
     let name = fmt("frame ", r.count)
-    push(&mut r.names, clone(name))
+    push(&mut r.names, in(r.names) clone(name))
     set r.count += 1
     return r.count < 5
 }

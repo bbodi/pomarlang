@@ -1,6 +1,6 @@
 // Nothing in these constructors points into the arena block: every memory-holding
-// field is a clone(), a value from outside, or a literal. Compile acceptance mostly; the
-// copied values are checked field by field.
+// field is allocated with in(...) of an outer place, a value from outside, or a literal.
+// Compile acceptance mostly; the copied values are checked field by field.
 struct Font { name: Str, size: int }
 struct Face { font: Font, tag: Str }
 struct Bag { items: Array(int), n: int }
@@ -11,16 +11,17 @@ enum Shape {
 }
 
 fn make_font(s: Str) -> Font {
-    arena {
+    // an arena expression: the Font moves out, tmp dies with the block
+    return arena {
         let tmp = fmt(s, "!")
-        return Font(name = clone(tmp), size = 12)
+        Font(name = tmp.as_str(), size = 12)
     }
 }
 
 fn make_opt(s: Str) -> ?Str {
-    arena {
+    return arena {
         let tmp = fmt("<", s, ">")
-        return some(clone(tmp.as_str()))
+        some(tmp.as_str())
     }
 }
 
@@ -34,23 +35,23 @@ fn main() {
     arena {
         let tmp = fmt(base, "-", 1)
         // a copied Str field, set into an outer binding
-        set outer = Font(name = clone(tmp), size = 12)
+        set outer = Font(name = in(outer.name) clone(tmp), size = 12)
         // through a let binding of a copy
-        let name = clone(tmp.as_str())
+        let name = in(faces) clone(tmp.as_str())
         let f = Font(name = name, size = 13)
         push(&mut faces, Face(font = f, tag = name))
         // nested struct built from outer values only
-        push(&mut faces, Face(font = Font(name = clone(tmp), size = 1), tag = base))
+        push(&mut faces, Face(font = Font(name = in(faces) clone(tmp), size = 1), tag = base))
         // enum variants
-        push(&mut shapes, Shape.Named(clone(tmp)))
+        push(&mut shapes, Shape.Named(in(shapes) clone(tmp)))
         push(&mut shapes, Shape.Boxed(label = name, w = 3))
         push(&mut shapes, Shape.Empty)
         // a copied Array field
         let mut local = Array(int).with_cap(2)
         push(&mut local, 7)
-        set bag = Bag(items = clone(local), n = 1)
+        set bag = Bag(items = in(bag.items) clone(local), n = 1)
         // Maybe
-        set maybe = some(clone(tmp.as_str()))
+        set maybe = some(in(outer.name) clone(tmp.as_str()))
         let m = some(name)
         set maybe = m
     }

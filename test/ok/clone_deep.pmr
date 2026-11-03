@@ -35,7 +35,7 @@ fn copied_out(n: int) -> Outer {
             label = fmt("L", n),
             extra = some(make_inner(fmt("x", n), n * 10)),
         )
-        set result = clone(o)
+        set result = in(result.label) clone(o)
     }
     return result
 }
@@ -180,12 +180,12 @@ fn main() {
             let deep = Names(list = Array(Str).with_cap(2), best = some(fmt("deep", 1)))
             let mut d = deep
             push(&mut d.list, fmt("d", 1))
-            let in_mid = clone(d)
+            let in_mid = in(mid_kept.nums) clone(d)
             println("8 in mid ", in_mid.list[0], " ", len(in_mid.list))
-            set mid_kept = clone(Inner(tag = in_mid.list[0], nums = mid_kept.nums))
+            set mid_kept = in(mid_kept.nums) clone(Inner(tag = in_mid.list[0], nums = mid_kept.nums))
         }
         println("8 mid ", mid_kept.tag, " ", mid_kept.nums[0])
-        set outer_kept = clone(mid_kept)
+        set outer_kept = in(&mut outer_kept) clone(mid_kept)
     }
     println("8 outer ", outer_kept.tag, " ", outer_kept.nums[0], " ", outer_kept.nums[1])
     // many iterations: every round's copy survives the round's arena
@@ -193,7 +193,7 @@ fn main() {
     for i in 0..5 {
         arena {
             let t = make_inner(fmt("r", i), i)
-            push(&mut acc, clone(t))
+            push(&mut acc, in(acc) clone(t))
         }
     }
     for x in acc { print(x.tag, ":", x.nums[0], ":", x.nums[1], " ") }

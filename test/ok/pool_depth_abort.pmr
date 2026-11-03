@@ -1,13 +1,17 @@
 // Debug builds check the arena depth of what a Pool takes in: a Str made in an inner block cannot be stored in an outer pool.
 import "std/pool"
 
+fn add(p: *mut pool::Pool(Str), s: Str) {
+    pool::insert(mut p, s)
+}
+
 fn main() {
     let mut p: pool::Pool(Str) = pool::make(2)
     pool::insert(&mut p, "outer")
     println("outer in")
     arena {
         let s = fmt("inner", 1).as_str()
-        pool::insert(&mut p, s)
+        add(&mut p, s)
         println("unreachable")
     }
 }
