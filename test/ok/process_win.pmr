@@ -69,6 +69,18 @@ fn main() {
     let ks = process::wait(own k)
     println("killed: code ", ks.code)
 
+    // a program path with forward slashes: cmd.exe would read "/windows/system32/cmd.exe" as its switches
+    let fwd = process::output(process::cmd("C:/windows/system32/cmd.exe", ["/c", "echo slashes ok"])) orelse e {
+        panic("forward slashes failed")
+    }
+    print("code ", fwd.status.code, " ", s(fwd.stdout))
+
+    // command_line: the line as given, cmd's own quoting rules, not the C runtime's
+    let mut raw = process::program("cmd")
+    set raw.command_line = some("cmd /s /c \"echo \"two words\" & echo second\"")
+    let rout = process::output(raw) orelse e { panic("command_line failed") }
+    print("code ", rout.status.code, " ", s(rout.stdout))
+
     println("which cmd: ", found(process::which("cmd")))
     println("which missing: ", not found(process::which("pomar-no-such-program")))
 }

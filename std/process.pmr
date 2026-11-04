@@ -15,7 +15,11 @@
 //     process::wait(own child)
 //
 // The program gets its arguments as they are: there is no shell, so nothing is split, quoted or
-// expanded. Write cmd("sh", ["-c", line]) for a shell and quote line yourself.
+// expanded. Write cmd("sh", ["-c", line]) for a shell and quote line yourself. Under windows a child gets
+// one command line, not arguments: it is the program's path as filepath::clean writes it (backslashes,
+// so cmd.exe does not read "/Windows" as switches) and each argument quoted the way the C runtime
+// reads it back. A program that parses its line in its own way (cmd /c with a script) gets command_line
+// instead, as given, program word included.
 //
 // A Child is own and ends with wait, so none is left behind as a zombie. Its pipes are os::File values,
 // taken out of it; wait closes the ones still in it. A program that exits with a code other than 0 is not
@@ -29,6 +33,7 @@
 // What differs by OS is in process_unix.pmr (with process_linux.pmr and process_macos.pmr),
 // process_windows.pmr and process_wasm.pmr. Each declares: start, reap, terminate, release, find_exe and
 // PATH_SEP.
+import "std/filepath"
 import "std/os"
 import "std/thread"
 
@@ -48,14 +53,15 @@ pub enum Stdio { Inherit, Pipe, Null }
 // What to run.
 // Make one with cmd and set the fields that differ.
 pub struct Cmd {
-    pub program:   Str,          // a path, or a name looked up on this program's PATH
-    pub args:      Array(Str),   // without the program name
-    pub dir:       ?Str,         // the child's working folder; none: this program's. A relative program path starts there
-    pub env:       Array(Str),   // NAME=value entries, set on top of this program's environment
-    pub clear_env: bool,         // true: the child gets env and nothing else
-    pub stdin:     Stdio,
-    pub stdout:    Stdio,
-    pub stderr:    Stdio,
+    pub program:      Str,          // a path, or a name looked up on this program's PATH
+    pub args:         Array(Str),   // without the program name
+    pub dir:          ?Str,         // the child's working folder; none: this program's. A relative program path starts there
+    pub command_line: ?Str,         // windows only: the whole command line, program word included, in place of program and args
+    pub env:          Array(Str),   // NAME=value entries, set on top of this program's environment
+    pub clear_env:    bool,         // true: the child gets env and nothing else
+    pub stdin:        Stdio,
+    pub stdout:       Stdio,
+    pub stderr:       Stdio,
 }
 
 // How a program ended: code is its exit code, or -1 when signal (linux and macos) ended it.
@@ -84,14 +90,15 @@ pub fn cmd(program: Str, args: *[Str]) -> Cmd {
     let mut a = Array(Str).with_cap(args.len())
     for x in args { push(&mut a, x) }
     return Cmd(
-        program   = program,
-        args      = a,
-        dir       = none,
-        env       = Array(Str).with_cap(0),
-        clear_env = false,
-        stdin     = Stdio.Inherit,
-        stdout    = Stdio.Inherit,
-        stderr    = Stdio.Inherit,
+        program      = program,
+        args         = a,
+        dir          = none,
+        command_line = none,
+        env          = Array(Str).with_cap(0),
+        clear_env    = false,
+        stdin        = Stdio.Inherit,
+        stdout       = Stdio.Inherit,
+        stderr       = Stdio.Inherit,
     )
 }
 

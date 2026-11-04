@@ -151,6 +151,20 @@ fn quote_arg(out: *mut String, a: Str) {
     mut out.push(34)
 }
 
+// the line the C runtime splits back into the program's argv: the program's path as windows writes it, then
+// each argument quoted. cmd.exe takes the switches of its own first word, so "C:/Windows" must not stay
+fn command_line(c: *Cmd) -> Str {
+    let mut size = (2 * c.program.len()) + 3
+    for a in c.args { set size += (2 * a.len()) + 3 }
+    let mut line = String.with_cap(size)
+    quote_arg(&mut line, filepath::clean(c.program))
+    for a in c.args {
+        mut line.push(32)
+        quote_arg(&mut line, a)
+    }
+    return line.as_str()
+}
+
 fn is_relative(p: Str) -> bool {
     if p.len() == 0 then return true
     if (p.as_bytes()[0] == 47) or (p.as_bytes()[0] == 92) then return false
@@ -211,14 +225,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
     }
     let found = which(exe) orelse { return err(NoProgram(program = c.program)) }
 
-    let mut size = (2 * c.program.len()) + 3
-    for a in c.args { set size += (2 * a.len()) + 3 }
-    let mut line = String.with_cap(size)
-    quote_arg(&mut line, c.program)
-    for a in c.args {
-        mut line.push(32)
-        quote_arg(&mut line, a)
-    }
+    let line = c.command_line orelse command_line(c)
 
     let sa = SecAttr(len = 24, desc = 0, inherit = 1)
     let me = #unsafe win_current_process()
@@ -294,7 +301,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
             std_err    = theirs[2],
         )
         let app = wide_z(found, 2)
-        let mut cmdline = wide_z(line.as_str(), 2)   // CreateProcessW may write to it
+        let mut cmdline = wide_z(line, 2)   // CreateProcessW may write to it
         let custom = c.clear_env or (c.env.len() > 0)
         let env = if custom then env_block(c) else Array(u8).with_len(0)
         let dir = wide_z(c.dir orelse "", 2)
