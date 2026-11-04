@@ -6,6 +6,10 @@
 cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"
 export POMAR FLAGS RUN
+case "$FLAGS" in
+	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; MINGW*|MSYS*|CYGWIN*) tos=windows ;; *) tos=linux ;; esac ;;
+esac
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 tmp=$(mktemp -d)
 t0=$(date +%s)
@@ -41,13 +45,16 @@ read pass fail skip < "$tmp/counts"
 
 # pomar test: the whole project, Go-style report; the time of a failure and call chains vary
 d=test/project_test
+# on Windows the lib's _windows_test file joins in, and its test fails on purpose
 { $POMAR test $d $FLAGS 2>&1; echo "exit $?"; } | sed 's/  ([0-9.]*s)$//' | grep -v '^      at ' > "$tmp/t.got"
-{ cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t.want"
+exp=$d/expected_test.out; [ -f "$d/expected_test.$tos.out" ] && exp="$d/expected_test.$tos.out"
+{ cat $exp; echo "exit 1"; } > "$tmp/t.want"
 if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test $d"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
 
 # several paths: each built and run on its own, one summary; a path that does not build is counted
 { $POMAR test $d/lib $d/missing $d/main.pmr $FLAGS 2>&1; echo "exit $?"; } | sed 's/  ([0-9.]*s)$//' | grep -v '^      at ' > "$tmp/t.got"
-{ cat $d/expected_multi.out; echo "exit 1"; } > "$tmp/t.want"
+exp=$d/expected_multi.out; [ -f "$d/expected_multi.$tos.out" ] && exp="$d/expected_multi.$tos.out"
+{ cat $exp; echo "exit 1"; } > "$tmp/t.want"
 if cmp -s "$tmp/t.want" "$tmp/t.got"; then pass=$((pass+1)); else echo "FAIL pomar test with several paths"; diff "$tmp/t.want" "$tmp/t.got" | head -20; fail=$((fail+1)); fi
 
 # pomar api: a module's surface, one name's whole doc

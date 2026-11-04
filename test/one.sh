@@ -2,7 +2,7 @@
 # Runs one test: sh test/one.sh KIND PATH. Prints what went wrong, then a last line
 # "@@ pass|fail|skip PATH". run.sh and quick.sh both run their tests through here.
 #   ok FILE      test/ok/FILE.pmr builds, runs and prints its .out (see run.sh for .aborts, .skip)
-#   err FILE     the file fails to compile with every "// error: text" it lists, and none of its "// no error: text"
+#   err FILE     the file fails to compile with every "// error: text" it lists, and none of its "// no error: text" (.skip as for ok)
 #   fmt FILE     pomar fmt formats the file to a fixed point
 #   fmtin FILE   pomar fmt formats x.input to x.pmr
 #   project DIR  pomar build DIR runs and prints DIR/expected.out
@@ -13,7 +13,7 @@ kind=$1; f=$2
 tmp=$(mktemp -d)
 case "$FLAGS" in
 	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
-	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; MINGW*|MSYS*|CYGWIN*) tos=windows ;; *) tos=linux ;; esac ;;
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
 
@@ -51,6 +51,8 @@ t_ok() {
 }
 
 t_err() {
+	name=$(basename "$f" .pmr)
+	if [ -f "test/err/$name.skip" ] && grep -qxE "$skips" "test/err/$name.skip"; then return 2; fi
 	if $POMAR check "$f" --quiet 2> "$tmp/err.txt"; then echo "FAIL $f: compiled but should not"; return 1; fi
 	bad=0
 	grep -o '// error: .*' "$f" | sed 's|// error: ||' > "$tmp/want.txt"

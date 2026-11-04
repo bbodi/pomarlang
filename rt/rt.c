@@ -958,6 +958,10 @@ static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *st
 static u32 uw_rd32(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8 | (u32)p[2] << 16 | (u32)p[3] << 24; }
 static unsigned uw_rd16(const u8 *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
 static wchar_t uw_path[32768];        /* static: the overflow handler runs on what is left of the stack */
+/* MSVC's link keeps the first 8 bytes of a long section name: ".debug_i" is .debug_info */
+static int uw_section(const char *name, const char *want) {
+	return !strcmp(name, want) || (strlen(name) == 8 && !strncmp(name, want, 8));
+}
 /* maps the running executable and finds its DWARF: .debug_info and .debug_abbrev for the
  * functions, .debug_line for the lines. No symbol table: zig's linker writes none. */
 static int uw_img(UwImg *im) {
@@ -997,10 +1001,10 @@ static int uw_img(UwImg *im) {
 		u32 vsize = uw_rd32(sh + 8), rawsz = uw_rd32(sh + 16), raw = uw_rd32(sh + 20);
 		u32 n = vsize && vsize < rawsz ? vsize : rawsz;   /* the raw size is padded to the file alignment */
 		if (!uw_in(im, raw, n)) continue;
-		if (!strcmp(name, ".debug_info")) { im->info = b + raw; im->infosz = n; }
-		else if (!strcmp(name, ".debug_abbrev")) { im->abbrev = b + raw; im->abbrevsz = n; }
-		else if (!strcmp(name, ".debug_line")) { im->line = b + raw; im->linesz = n; }
-		else if (!strcmp(name, ".debug_str")) { im->dstr = b + raw; im->dstrsz = n; }
+		if (uw_section(name, ".debug_info")) { im->info = b + raw; im->infosz = n; }
+		else if (uw_section(name, ".debug_abbrev")) { im->abbrev = b + raw; im->abbrevsz = n; }
+		else if (uw_section(name, ".debug_line")) { im->line = b + raw; im->linesz = n; }
+		else if (uw_section(name, ".debug_str")) { im->dstr = b + raw; im->dstrsz = n; }
 	}
 	im->bias = (uintptr_t)GetModuleHandleW(NULL) - (uintptr_t)imagebase;
 	return im->info && im->abbrev;

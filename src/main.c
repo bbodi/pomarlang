@@ -1436,6 +1436,8 @@ int main(int argc, char **argv) {
 	gen_release = release;
 	gen_unchecked = unchecked;
 	gen_trace = trace >= 0 ? trace : !release;   /* panics print the call chain: on in debug, off in release */
+	/* the runtime names the frames from DWARF, which MSVC's link keeps too, as .debug_i and so on */
+	if (gen_trace && !wasm && !strcmp(target_os, "windows")) gen_dwarf = 1;
 	gen_shadow = gen_trace && wasm;              /* wasm keeps a shadow stack; native walks the frame pointers at panic time */
 	gen_trace_slots = 65536;                     /* the size of the runtime's frame array under wasm */
 	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;

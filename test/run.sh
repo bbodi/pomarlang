@@ -36,7 +36,7 @@ done_part() {
 # the OS the programs are built for: the --target in FLAGS, else this machine's
 case "$FLAGS" in
 	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
-	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; MINGW*|MSYS*|CYGWIN*) tos=windows ;; *) tos=linux ;; esac ;;
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
 jobs=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
@@ -102,7 +102,9 @@ pcheck() {   # name, args, expected output (exit line included)
 	if ptest "$@" | pfilter | cmp -s - "$want"; then pass=$((pass+1)); else say "FAIL pomar test: $name"; ptest "$@" | pfilter | diff "$want" - | head -20; fail=$((fail+1)); fi
 }
 d=test/project_test
-{ cat $d/expected_test.out; echo "exit 1"; } > "$tmp/t_all.out"
+# on Windows the lib's _windows_test file joins in, and its test fails on purpose
+exp=$d/expected_test.out; [ -f "$d/expected_test.$tos.out" ] && exp="$d/expected_test.$tos.out"
+{ cat $exp; echo "exit 1"; } > "$tmp/t_all.out"
 pcheck "the project" "$tmp/t_all.out" $d
 printf 'ok    test_blank\n1 passed, 0 failed\nexit 0\n' > "$tmp/t_run.out"
 pcheck "--run" "$tmp/t_run.out" $d --run test_blank
@@ -111,6 +113,7 @@ pcheck "-v" "$tmp/t_v.out" $d --run test_verbose -v
 printf 'ok    test_twice\nok    test_shared_name\n2 passed, 0 failed\nexit 0\n' > "$tmp/t_main.out"
 pcheck "the main module's tests, main not run" "$tmp/t_main.out" $d/main_test.pmr
 printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\n      word_count("a b") = 2\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\n5 passed, 3 failed\nexit 1\n' $d $d $d > "$tmp/t_file.out"
+[ $tos = windows ] && printf 'ok    test_count\nok    test_blank\nok    test_shared_name\nok    test_verbose_output\nFAIL  test_assert_fails\n    before\n    %s/lib/words_test.pmr:20: panic: want 3 words\n      word_count("a b") = 2\nFAIL  test_panics\n    index 4\n    %s/lib/words_test.pmr:28: panic: index 4 out of range for length 3\nok    test_result_ok\nFAIL  test_result_err\n    %s/lib/words_test.pmr:35: panic: test returned an error\nFAIL  test_windows_only\n    %s/lib/words_windows_test.pmr:2: panic: ran the windows test file\n5 passed, 4 failed\nexit 1\n' $d $d $d $d > "$tmp/t_file.out"
 pcheck "a file: its module only" "$tmp/t_file.out" $d/lib/words.pmr
 # --timeout: the hung test fails with what it printed, the next still runs; 2s, as a fresh program starts slowly on macOS
 dt=test/project_timeout
