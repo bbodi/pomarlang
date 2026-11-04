@@ -2952,7 +2952,7 @@ static u32 mk_node(int kind, int flags, int aux, u32 tok, u32 a, u32 b) {
 /* a name token for a call the checker writes itself; it points at the source position of `like` */
 static u32 synth_tok(u32 like, const char *name) {
 	Tok t = toks.v[like];
-	t.kind = T_IDENT;
+	t.kind = T_IDENT; t.pad = 1;   /* not source: node_text skips it */
 	vpush(toks, t);
 	vpush(tok_val, intern_c(name));
 	return toks.n - 1;
@@ -4805,7 +4805,18 @@ static void check_print_args(u32 *call_args, u32 call_nargs, u32 *ops) {
 typedef struct { u32 node, op, cond, text; } ACap;
 typedef struct { ACap v[ACAP_MAX]; u32 n; u32 root; } ACaps;
 
-static int tok_real(u32 t) { return t < toks.n && t >= mods.v[toks.v[t].mod].tok_first && t < mods.v[toks.v[t].mod].tok_end; }
+static int tok_real(u32 t) { return t < toks.n && !toks.v[t].pad; }
+/* The run of source tokens t is in: a module's, or a lazily lexed std body's. Each ends with its own EOF. */
+static u32 run_start(u32 t) {
+	u32 mi = toks.v[t].mod;
+	while (t > 0 && toks.v[t - 1].mod == mi && tok_real(t - 1) && toks.v[t - 1].kind != T_EOF) t--;
+	return t;
+}
+static u32 run_end(u32 t) {
+	u32 mi = toks.v[t].mod;
+	while (t + 1 < toks.n && toks.v[t + 1].mod == mi && tok_real(t + 1) && toks.v[t].kind != T_EOF) t++;
+	return t + 1;
+}
 static void span_tok(u32 t, u32 *lo, u32 *hi) {
 	if (!tok_real(t)) return;   /* the checker's own tokens, from a rewrite */
 	if (*lo == NONE || t < *lo) *lo = t;
@@ -4840,18 +4851,19 @@ static StrId node_text(u32 n, int whole) {
 	span_of(n, &lo, &hi);
 	if (lo == NONE) return NONE;
 	Module *m = &mods.v[toks.v[lo].mod];
+	u32 start = run_start(lo), end = run_end(hi);
 	int depth = 0, unopened = 0;
 	for (u32 t = lo; t <= hi; t++) {
 		if (tk_open(t)) depth++;
 		else if (tk_close(t)) { if (depth) depth--; else unopened++; }
 	}
-	while (unopened && lo > m->tok_first) { lo--; if (tk_close(lo)) unopened++; else if (tk_open(lo)) unopened--; }
+	while (unopened && lo > start) { lo--; if (tk_close(lo)) unopened++; else if (tk_open(lo)) unopened--; }
 	/* a call without arguments has no token inside its parentheses */
-	if (!depth && (NK(n) == N_CALL || NK(n) == N_DOTCALL) && hi + 1 < m->tok_end && toks.v[hi + 1].kind == T_LPAREN) { hi++; depth++; }
-	while (depth && hi + 1 < m->tok_end) { hi++; if (tk_open(hi)) depth++; else if (tk_close(hi)) depth--; }
+	if (!depth && (NK(n) == N_CALL || NK(n) == N_DOTCALL) && hi + 1 < end && toks.v[hi + 1].kind == T_LPAREN) { hi++; depth++; }
+	while (depth && hi + 1 < end) { hi++; if (tk_open(hi)) depth++; else if (tk_close(hi)) depth--; }
 	if (whole) {
 		depth = tk_open(lo) || toks.v[lo].kind == T_LBRACE;
-		for (hi = lo; hi + 1 < m->tok_end; hi++) {
+		for (hi = lo; hi + 1 < end; hi++) {
 			u32 t = hi + 1;
 			int k = toks.v[t].kind;
 			if (tk_open(t) || k == T_LBRACE) depth++;
