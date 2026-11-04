@@ -18,6 +18,35 @@ typedef uint32_t u32;
 /* ======================================================================
  * Platform layer
  * ====================================================================== */
+/* ---- the C compiler: gcc or clang, or MSVC, whose spellings differ ---- */
+#ifdef _MSC_VER
+#include <intrin.h>
+#if defined(_M_X64) && !defined(__x86_64__)
+#define __x86_64__ 1   /* the arch checks below read gcc's name */
+#endif
+#define NOINLINE __declspec(noinline)
+#define __builtin_frame_address(level) ((void *)_AddressOfReturnAddress())   /* where this frame starts, near enough: a bound for the walk */
+#pragma comment(lib, "shell32.lib")   /* CommandLineToArgvW */
+static u64 mul128(u64 a, u64 b, u64 *hi) { return _umul128(a, b, hi); }
+static int clz64(u64 x) { unsigned long i; _BitScanReverse64(&i, x); return 63 - (int)i; }
+static int atomic_load_int(int *p) { return _InterlockedOr((volatile long *)p, 0); }
+static int atomic_xchg_int(int *p, int v) { return _InterlockedExchange((volatile long *)p, v); }
+static void atomic_add_int(int *p, int d) { _InterlockedExchangeAdd((volatile long *)p, d); }
+static i64 atomic_fetch_add64(i64 *p, i64 n) { return _InterlockedExchangeAdd64((volatile long long *)p, n); }
+static i64 atomic_load64(const i64 *p) { return _InterlockedOr64((volatile long long *)p, 0); }
+static void atomic_store64(i64 *p, i64 v) { _InterlockedExchange64((volatile long long *)p, v); }
+#else
+#define NOINLINE __attribute__((noinline))
+/* a * b in 128 bits: the low half, and the high half in *hi */
+static u64 mul128(u64 a, u64 b, u64 *hi) { unsigned __int128 x = (unsigned __int128)a * b; *hi = (u64)(x >> 64); return (u64)x; }
+static int clz64(u64 x) { return __builtin_clzll(x); }
+static int atomic_load_int(int *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+static int atomic_xchg_int(int *p, int v) { return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST); }
+static void atomic_add_int(int *p, int d) { __atomic_add_fetch(p, d, __ATOMIC_ACQ_REL); }
+static i64 atomic_fetch_add64(i64 *p, i64 n) { return __atomic_fetch_add(p, n, __ATOMIC_SEQ_CST); }
+static i64 atomic_load64(const i64 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
+static void atomic_store64(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+#endif
 #ifdef __wasm__
 #define HOST(name) __attribute__((import_module("env"), import_name(#name)))
 HOST(host_write) void host_write(i64 fd, const u8 *p, i64 n);
@@ -99,19 +128,45 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) { return host_parse_f64(s, n
 #include <time.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <io.h>
+#include <process.h>
 #else
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
-#include <signal.h>
 #include <sys/wait.h>
 #endif
 #ifdef __linux__
 #include <elf.h>
+#endif
+/* threads, a mutex and a condition variable: Win32's own on Windows, else pthreads */
+#ifdef _WIN32
+typedef SRWLOCK rt_mutex;
+typedef CONDITION_VARIABLE rt_cond;
+typedef HANDLE rt_thread;
+#define RT_MUTEX_INIT SRWLOCK_INIT
+static void mu_init(rt_mutex *m) { InitializeSRWLock(m); }
+static void mu_lock(rt_mutex *m) { AcquireSRWLockExclusive(m); }
+static void mu_unlock(rt_mutex *m) { ReleaseSRWLockExclusive(m); }
+static void cv_init(rt_cond *c) { InitializeConditionVariable(c); }
+static void cv_wait(rt_cond *c, rt_mutex *m) { SleepConditionVariableSRW(c, m, INFINITE, 0); }
+static void cv_broadcast(rt_cond *c) { WakeAllConditionVariable(c); }
+#else
+#include <pthread.h>
+typedef pthread_mutex_t rt_mutex;
+typedef pthread_cond_t rt_cond;
+typedef pthread_t rt_thread;
+#define RT_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+static void mu_init(rt_mutex *m) { pthread_mutex_init(m, NULL); }
+static void mu_lock(rt_mutex *m) { pthread_mutex_lock(m); }
+static void mu_unlock(rt_mutex *m) { pthread_mutex_unlock(m); }
+static void cv_init(rt_cond *c) { pthread_cond_init(c, NULL); }
+static void cv_wait(rt_cond *c, rt_mutex *m) { pthread_cond_wait(c, m); }
+static void cv_broadcast(rt_cond *c) { pthread_cond_broadcast(c); }
 #endif
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -220,16 +275,14 @@ static int fmt_fixed(double v, i64 prec, char *b) {
 /* Eisel-Lemire: w * 10^e10 correctly rounded, w != 0. 0 when it cannot be sure (then strtod decides). */
 static int eisel_lemire(u64 w, i64 e10, int neg, double *out) {
 	if (e10 < POW10_MIN || e10 > POW10_MAX) return 0;
-	int clz = __builtin_clzll(w);
+	int clz = clz64(w);
 	w <<= clz;
 	u64 exp2 = (u64)(((217706 * e10) >> 16) + 64 + 1023) - (u64)clz;   /* 217706/2^16 is log2(10) */
 	const unsigned long long *p = pow10_128[e10 - POW10_MIN];
-	unsigned __int128 x = (unsigned __int128)w * p[0];
-	u64 hi = (u64)(x >> 64), lo = (u64)x;
+	u64 hi, lo = mul128(w, p[0], &hi);
 	/* the table is rounded down, so the true product is below x + w: widen when that can carry into the bits kept */
 	if ((hi & 0x1FF) == 0x1FF && lo + w < w) {
-		unsigned __int128 y = (unsigned __int128)w * p[1];
-		u64 yhi = (u64)(y >> 64), ylo = (u64)y;
+		u64 yhi, ylo = mul128(w, p[1], &yhi);
 		u64 mhi = hi, mlo = lo + yhi;
 		if (mlo < lo) mhi++;
 		if ((mhi & 0x1FF) == 0x1FF && mlo + 1 == 0 && ylo + w < w) return 0;
@@ -307,8 +360,10 @@ i64 rt_parse_float(const u8 *s, i64 n, double *out) {
  * Arenas: one region of the image per depth, a bump pointer in each. Every thread
  * has a slot of MAX_DEPTH regions (main's is slot 0); A is the calling thread's.
  * ====================================================================== */
-#ifdef __wasm__
+#if defined(__wasm__)
 #define TLS
+#elif defined(_MSC_VER)
+#define TLS __declspec(thread)
 #else
 #define TLS __thread
 #endif
@@ -368,6 +423,9 @@ void rt_arena_push_at(uintptr_t sp, uintptr_t top);
 #if defined(__wasm__)
 /* the shadow stack holds no return addresses, and this function makes no frame: this is the caller's pointer */
 void rt_arena_push(const void *top) { rt_arena_push_at((uintptr_t)__builtin_frame_address(0), (uintptr_t)top); }
+#elif defined(_MSC_VER)
+/* no inline assembly on x64: the slot of the return address is the stack pointer at entry, the caller's is one above */
+NOINLINE void rt_arena_push(const void *top) { rt_arena_push_at((uintptr_t)_AddressOfReturnAddress() + 8, (uintptr_t)top); }
 #elif defined(__x86_64__) || defined(__aarch64__)
 #ifdef __APPLE__
 #define ASM_SYM(s) "_" s
@@ -386,7 +444,7 @@ void rt_arena_push(const void *top);
 #else
 void rt_arena_push(const void *top) { rt_arena_push_at((uintptr_t)__builtin_dwarf_cfa(), (uintptr_t)top); }
 #endif
-__attribute__((noinline)) void rt_arena_push_at(uintptr_t sp, uintptr_t top) {
+NOINLINE void rt_arena_push_at(uintptr_t sp, uintptr_t top) {
 	Arenas *a = A;
 	if (a->depth + 1 >= MAX_DEPTH) rt_panic("arena blocks nested too deep", 28, "", 0);
 	a->depth++;
@@ -477,27 +535,26 @@ static int multi(void) { return 0; }
 static void tput(int fd, const void *p, size_t n) { (void)fd; (void)p; (void)n; }
 static void tflush(void) {}
 #else
-#include <pthread.h>
-static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+static rt_mutex out_lock = RT_MUTEX_INIT;
 static TLS char tbuf[4096];
 static TLS size_t tlen;
 static TLS int tfd = 1;           /* the stream the collected text is for */
-static int multi(void) { return __atomic_load_n(&threads_live, __ATOMIC_ACQUIRE) > 0; }
+static int multi(void) { return atomic_load_int(&threads_live) > 0; }
 static void temit(int fd, const void *p, size_t n) {
 	if (fd == 1) owrite(p, n);
 	else { oflush(); plat_write(2, p, n); }
 }
 static void tflush(void) {
 	if (!tlen) return;
-	pthread_mutex_lock(&out_lock);
+	mu_lock(&out_lock);
 	temit(tfd, tbuf, tlen);
-	pthread_mutex_unlock(&out_lock);
+	mu_unlock(&out_lock);
 	tlen = 0;
 }
 static void tput(int fd, const void *p, size_t n) {
 	if (fd != tfd) { tflush(); tfd = fd; }
 	if (tlen + n > sizeof tbuf) tflush();
-	if (n > sizeof tbuf) { pthread_mutex_lock(&out_lock); temit(fd, p, n); pthread_mutex_unlock(&out_lock); return; }
+	if (n > sizeof tbuf) { mu_lock(&out_lock); temit(fd, p, n); mu_unlock(&out_lock); return; }
 	memcpy(tbuf + tlen, p, n); tlen += n;
 }
 #endif
@@ -515,12 +572,12 @@ static void out_final(void) {
 #ifndef __wasm__
 	static int ending;
 #ifdef _WIN32
-	if (__atomic_exchange_n(&ending, 1, __ATOMIC_SEQ_CST)) for (;;) Sleep(INFINITE);
+	if (atomic_xchg_int(&ending, 1)) for (;;) Sleep(INFINITE);
 #else
-	if (__atomic_exchange_n(&ending, 1, __ATOMIC_SEQ_CST)) for (;;) pause();
+	if (atomic_xchg_int(&ending, 1)) for (;;) pause();
 #endif
 	if (multi()) {
-		pthread_mutex_lock(&out_lock);
+		mu_lock(&out_lock);
 		if (tlen) { temit(tfd, tbuf, tlen); tlen = 0; }
 	}
 #endif
@@ -559,7 +616,6 @@ static int fmt_i64(i64 v, char *b) {
  * the Java reference. f32 gets its own shortest digits, not those of the f64 it widens to.
  * ---------------------------------------------------------------------- */
 #include "g10.h"
-typedef unsigned __int128 u128;
 
 /* floor(log10(2^e)), floor(log10(3/4 * 2^e)) and floor(log2(10^e)) */
 static int flog10pow2(int e) { return (int)(((i64)e * 661971961083LL) >> 41); }
@@ -568,9 +624,8 @@ static int flog2pow10(int e) { return (int)(((i64)e * 1741647LL) >> 19); }
 
 /* cp * g / 2^128 rounded to odd, with g = g1 * 2^63 + g0 */
 static u64 rop(u64 g1, u64 g0, u64 cp) {
-	u64 x1 = (u64)(((u128)g0 * cp) >> 64);
-	u128 y = (u128)g1 * cp;
-	u64 y0 = (u64)y, y1 = (u64)(y >> 64);
+	u64 x1; mul128(g0, cp, &x1);
+	u64 y1, y0 = mul128(g1, cp, &y1);
 	u64 z = (y0 >> 1) + x1;
 	u64 vbp = y1 + (z >> 63);
 	return vbp | (((z & 0x7fffffffffffffffULL) + 0x7fffffffffffffffULL) >> 63);
@@ -812,7 +867,7 @@ extern int main(int argc, char **argv);
 /* the table gen writes: nfn records "symbol\0file\0name\0", one per function with a body */
 static const char *ss_tab;
 static i64 ss_nfn;
-static __thread uintptr_t uw_main_fp; /* main's frame (a thread's entry): the walk stops below it, at pmr_entry (the thunk) */
+static TLS uintptr_t uw_main_fp; /* main's frame (a thread's entry): the walk stops below it, at pmr_entry (the thunk) */
 
 typedef struct {
 	const u8 *base; size_t size;
@@ -1115,7 +1170,7 @@ static int uw_sym(const UwImg *im, u64 la, const char **nm, size_t *len, u64 *st
 		u64 aoff = uw_u(&c, 4); int asz = (int)uw_u(&c, 1);
 		if (aoff >= im->abbrevsz) continue;
 		/* an abbreviation: its code, tag, a children byte, then (attribute, form) pairs up to 0, 0 */
-		memset(uw_abbr, 0, sizeof uw_abbr);
+		memset((void *)uw_abbr, 0, sizeof uw_abbr);
 		UwCur ac = { im->abbrev + aoff, im->abbrev + im->abbrevsz };
 		for (;;) {
 			u64 code = uw_uleb(&ac);
@@ -1234,7 +1289,7 @@ static void uw_add(const UwImg *im, u64 la) {
 	uw_pend = la; uw_havep = 1;
 }
 #ifdef _WIN32
-static __thread uintptr_t uw_stop;    /* main, or thr_main in a thread: the walk ends at its frame */
+static TLS uintptr_t uw_stop;    /* main, or thr_main in a thread: the walk ends at its frame */
 /* ctx's callers, through the unwind tables (.pdata): a Win64 prologue saves rbp but does not
  * leave it pointing at the saved one, so there is no frame chain to follow */
 static void uw_unwind(const UwImg *im, CONTEXT *ctx) {
@@ -2161,7 +2216,7 @@ typedef struct RtThread {
 	i64 roff;
 	i64 slot;
 #ifndef __wasm__
-	pthread_t th;
+	rt_thread th;
 #endif
 } RtThread;
 typedef char rt_thread_fits[sizeof(RtThread) <= 64 ? 1 : -1];
@@ -2204,7 +2259,7 @@ i64 rt_atomic_add(i64 *p, i64 n) { i64 o = *p; *p = o + n; return o; }
 i64 rt_atomic_load(const i64 *p) { return *p; }
 void rt_atomic_store(i64 *p, i64 v) { *p = v; }
 #else
-static pthread_mutex_t slot_lock = PTHREAD_MUTEX_INITIALIZER;
+static rt_mutex slot_lock = RT_MUTEX_INIT;
 static u8 slot_busy[MAX_SLOTS];
 static void *thr_main(void *p) {
 	RtThread *t = p;
@@ -2233,27 +2288,47 @@ static void *thr_main(void *p) {
 #endif
 	return NULL;
 }
-void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i64 line) {
-	RtThread *t = (RtThread *)rec;
-	t->thunk = (void (*)(RtThread *))thunk; t->tab = tab; t->roff = roff;
-	int s = -1;
-	pthread_mutex_lock(&slot_lock);
-	for (int i = 1; i < nslots; i++) if (!slot_busy[i]) { slot_busy[i] = 1; s = i; break; }
-	pthread_mutex_unlock(&slot_lock);
-	if (s < 0) msg_panic("too many threads: ", nslots - 1, " are running, join one first", 0, 0, file, line);
-	t->slot = s;
-	__atomic_add_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
+#ifdef _WIN32
+static unsigned __stdcall thr_entry(void *p) { thr_main(p); return 0; }
+#endif
+/* starts thr_main(t) on a 64 MB stack; false when the system refuses */
+static int thr_start(RtThread *t) {
+#ifdef _WIN32
+	t->th = (HANDLE)_beginthreadex(NULL, 64u << 20, thr_entry, t, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
+	return t->th != NULL;
+#else
 	pthread_attr_t at;
 	pthread_attr_init(&at);
 	pthread_attr_setstacksize(&at, (size_t)64 << 20);
 	int err = pthread_create(&t->th, &at, thr_main, t);
 	pthread_attr_destroy(&at);
-	if (err) rt_panic("cannot start a thread", 21, file, line);
+	return err == 0;
+#endif
+}
+static void thr_wait(RtThread *t) {
+#ifdef _WIN32
+	WaitForSingleObject(t->th, INFINITE);
+	CloseHandle(t->th);
+#else
+	pthread_join(t->th, NULL);
+#endif
+}
+void rt_spawn(u8 *rec, void *thunk, i64 roff, const u8 *tab, const char *file, i64 line) {
+	RtThread *t = (RtThread *)rec;
+	t->thunk = (void (*)(RtThread *))thunk; t->tab = tab; t->roff = roff;
+	int s = -1;
+	mu_lock(&slot_lock);
+	for (int i = 1; i < nslots; i++) if (!slot_busy[i]) { slot_busy[i] = 1; s = i; break; }
+	mu_unlock(&slot_lock);
+	if (s < 0) msg_panic("too many threads: ", nslots - 1, " are running, join one first", 0, 0, file, line);
+	t->slot = s;
+	atomic_add_int(&threads_live, 1);
+	if (!thr_start(t)) rt_panic("cannot start a thread", 21, file, line);
 }
 /* waits for the thread, moves its result into the caller's arena, and frees its slot */
 u8 *rt_join(u8 *rec, const char *file, i64 line) {
 	RtThread *t = (RtThread *)rec;
-	pthread_join(t->th, NULL);
+	thr_wait(t);
 	int s = (int)t->slot;
 	Arenas *w = &arenas[s];
 	thr_relocate(t, (uintptr_t)slot_region(s, 0), (uintptr_t)slot_region(s + 1, 0), file, line);
@@ -2263,13 +2338,13 @@ u8 *rt_join(u8 *rec, const char *file, i64 line) {
 		w->bump[d] = base;
 	}
 	w->depth = 0; w->tgt1 = 0;
-	pthread_mutex_lock(&slot_lock); slot_busy[s] = 0; pthread_mutex_unlock(&slot_lock);
-	__atomic_sub_fetch(&threads_live, 1, __ATOMIC_ACQ_REL);
+	mu_lock(&slot_lock); slot_busy[s] = 0; mu_unlock(&slot_lock);
+	atomic_add_int(&threads_live, -1);
 	return rec + t->roff;
 }
-i64 rt_atomic_add(i64 *p, i64 n) { return __atomic_fetch_add(p, n, __ATOMIC_SEQ_CST); }
-i64 rt_atomic_load(const i64 *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
-void rt_atomic_store(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
+i64 rt_atomic_add(i64 *p, i64 n) { return atomic_fetch_add64(p, n); }
+i64 rt_atomic_load(const i64 *p) { return atomic_load64(p); }
+void rt_atomic_store(i64 *p, i64 v) { atomic_store64(p, v); }
 #endif
 
 /* A Channel(T) is the address of this record, in the arena it was made in. Messages are copied
@@ -2277,8 +2352,8 @@ void rt_atomic_store(i64 *p, i64 v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); 
  * send order, and out of it into the receiver's arena. */
 typedef struct {
 #ifndef __wasm__
-	pthread_mutex_t mu;
-	pthread_cond_t can_recv, can_send;
+	rt_mutex mu;
+	rt_cond can_recv, can_send;
 #endif
 	u8 *slots;          /* cap messages of esize bytes, the oldest at head */
 	i64 cap, esize, head, count;
@@ -2294,9 +2369,9 @@ typedef struct {
 #define ch_unlock(c) ((void)0)
 #define ch_wake(c, cv) ((void)0)
 #else
-#define ch_lock(c) pthread_mutex_lock(&(c)->mu)
-#define ch_unlock(c) pthread_mutex_unlock(&(c)->mu)
-#define ch_wake(c, cv) pthread_cond_broadcast(&(c)->cv)
+#define ch_lock(c) mu_lock(&(c)->mu)
+#define ch_unlock(c) mu_unlock(&(c)->mu)
+#define ch_wake(c, cv) cv_broadcast(&(c)->cv)
 #endif
 
 void *rt_chan_make(i64 cap, i64 esize, i64 bytes, const u8 *tab, const char *file, i64 line) {
@@ -2309,9 +2384,9 @@ void *rt_chan_make(i64 cap, i64 esize, i64 bytes, const u8 *tab, const char *fil
 	c->ring = bytes ? rt_alloc(bytes, 16) : 0;
 	c->cap = cap; c->esize = esize; c->bytes = bytes; c->tab = tab;
 #ifndef __wasm__
-	pthread_mutex_init(&c->mu, NULL);
-	pthread_cond_init(&c->can_recv, NULL);
-	pthread_cond_init(&c->can_send, NULL);
+	mu_init(&c->mu);
+	cv_init(&c->can_recv);
+	cv_init(&c->can_send);
 #endif
 	return c;
 }
@@ -2355,7 +2430,7 @@ void rt_chan_send(RtChan *c, const u8 *v, const char *file, i64 line) {
 #ifdef __wasm__
 		rt_panic("deadlock: the channel is full and no other thread can run", 57, file, line);
 #else
-		pthread_cond_wait(&c->can_send, &c->mu);
+		cv_wait(&c->can_send, &c->mu);
 #endif
 	}
 	i64 i = (c->head + c->count) % c->cap;
@@ -2380,7 +2455,7 @@ i64 rt_chan_recv(RtChan *c, u8 *dst, i64 wait, const char *file, i64 line) {
 #ifdef __wasm__
 		rt_panic("deadlock: the channel is empty and no other thread can run", 58, file, line);
 #else
-		pthread_cond_wait(&c->can_recv, &c->mu);
+		cv_wait(&c->can_recv, &c->mu);
 #endif
 	}
 	i64 i = c->head;

@@ -22,6 +22,8 @@ make wasm       # also the wasm32 runtime (needs clang with the wasm32 target)
 make quick      # the fast suite, a few seconds: run this while developing
 make test       # the full suite, minutes: only once, at the very end of a task
 TINYGEN=/path/to/tinygen make
+build.bat       # Windows, with Visual Studio's cl: build\pomar.exe and build\rt.o; tinygen is read from ..\tinygen
+build.bat C:\path\to\tinygen
 ```
 
 While working on a change, run `make quick` (test/quick.sh): every test/ok program, test/err

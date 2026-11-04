@@ -1,7 +1,10 @@
 /* Loading a program: the files of each module, the imports they name, the prelude, the import order,
    and the build constants #build reads. */
 #include "load.h"
+#include "os.h"
+#ifndef _MSC_VER
 #include <unistd.h>
+#endif
 
 VecModule mods;
 VecU32 module_init_order;

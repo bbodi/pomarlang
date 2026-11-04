@@ -2,7 +2,7 @@
  * the ownership state, and the side tables the code generator reads. */
 #include "sema.h"
 #include "load.h"
-#include <dirent.h>
+#include "os.h"
 
 u32 *node_type, *node_ref, *node_conv, *node_cfl, *node_aux;
 static u32 tables_n;
@@ -170,7 +170,6 @@ static VEC(ModUse) mod_uses;
 static u8 *mod_has_use;       /* per module: it has a top-level use */
 static u32 block_uses;        /* use statements met in the function being checked */
 static u32 use_floor;         /* block uses below this locals index belong to the function an instantiation interrupted */
-#define COLD __attribute__((cold, noinline))
 static COLD int use_lookup(u32 mod, StrId name, u32 tok);
 enum { NEAR_VALUE, NEAR_FN, NEAR_TYPE, NEAR_MODULE, NEAR_CTOR /* Type.f: a fn of the type's module only */ };
 static COLD const char *did_you_mean(StrId name, int kind, u32 mod);
@@ -661,9 +660,9 @@ static int const_int(u32 m, u32 n, int depth, i64 *out, u32 *bad) {
 		if (!const_int(m, NA(n), depth, &a, bad) || !const_int(m, NB(n), depth, &b, bad)) return 0;
 		*bad = n;
 		switch (NX(n)) {
-		case T_PLUS: if (__builtin_add_overflow(a, b, &r)) return 0; break;
-		case T_MINUS: if (__builtin_sub_overflow(a, b, &r)) return 0; break;
-		case T_STAR: if (__builtin_mul_overflow(a, b, &r)) return 0; break;
+		case T_PLUS: if (add_ovf64(a, b, &r)) return 0; break;
+		case T_MINUS: if (sub_ovf64(a, b, &r)) return 0; break;
+		case T_STAR: if (mul_ovf64(a, b, &r)) return 0; break;
 		case T_SLASH: if (b == 0) return 0; r = a / b; break;
 		case T_PERCENT: if (b == 0) return 0; r = a % b; break;
 		case T_SHL: if (b < 0 || b > 62) return 0; r = a * ((i64)1 << b); break;
@@ -2584,13 +2583,28 @@ static TypeId check_int_lit(u32 n, TypeId exp, int neg) {
 
 /* ---- folding untyped constants ---- */
 
-__extension__ typedef __int128 i128;
+/* An untyped integer constant on its way to a value: a two's complement 128-bit number in two
+   limbs, as not every C compiler has __int128. A value kept has a magnitude under 2^64 (cint_ok,
+   or the negation of one), so sums reach 2^65 at most and products are checked in 64 bits first. */
+typedef struct { u64 lo, hi; } i128;
 typedef struct { double d; i128 i; } CVal;
+static i128 i128_of(u64 lo, u64 hi) { i128 r = {lo, hi}; return r; }
+static int i128_neg_p(i128 a) { return (i64)a.hi < 0; }
+static i128 i128_not(i128 a) { return i128_of(~a.lo, ~a.hi); }
+static i128 i128_add(i128 a, i128 b) { u64 lo = a.lo + b.lo; return i128_of(lo, a.hi + b.hi + (lo < a.lo)); }
+static i128 i128_neg(i128 a) { return i128_add(i128_not(a), i128_of(1, 0)); }
+static i128 i128_sub(i128 a, i128 b) { return i128_add(a, i128_neg(b)); }
+static int i128_zero_p(i128 a) { return !a.lo && !a.hi; }
+static int i128_lt(i128 a, i128 b) { return (i64)a.hi < (i64)b.hi || (a.hi == b.hi && a.lo < b.lo); }
+static u64 i128_mag(i128 a) { return i128_neg_p(a) ? i128_neg(a).lo : a.lo; }   /* |a|, which fits */
+static i128 i128_sign(i128 m, int neg) { return neg ? i128_neg(m) : m; }
+static i128 i128_shl(i128 a, int n) { return n ? i128_of(a.lo << n, (a.hi << n) | (a.lo >> (64 - n))) : a; }   /* 0 <= n < 64 */
+static i128 i128_sar(i128 a, int n) { return n ? i128_of((a.lo >> n) | (a.hi << (64 - n)), (u64)((i64)a.hi >> n)) : a; }
 
-static int cint_ok(i128 v) { return v >= -((i128)1 << 63) && v <= (((i128)1 << 64) - 1); }
+/* -2^63 to 2^64 - 1: what some integer type can hold */
+static int cint_ok(i128 v) { return v.hi == 0 || (v.hi == UINT64_MAX && (i64)v.lo < 0); }
 static void cprint(char *buf, i128 v) {
-	u64 m = (u64)(v < 0 ? -v : v);
-	snprintf(buf, 32, "%s%llu", v < 0 ? "-" : "", (unsigned long long)m);
+	snprintf(buf, 32, "%s%llu", i128_neg_p(v) ? "-" : "", (unsigned long long)i128_mag(v));
 }
 /* a float constant must be finite and fit its type */
 static int float_fits(double d, TypeId t) {
@@ -2605,7 +2619,7 @@ static int const_eval(u32 n, int fl, TypeId t, CVal *r) {
 	switch (NK(n)) {
 	case N_INT: {
 		u64 v = nums.v[NA(n)];
-		if (fl) r->d = (double)v; else r->i = (i128)v;
+		if (fl) r->d = (double)v; else r->i = i128_of(v, 0);
 		return 0;
 	}
 	case N_FLOAT:
@@ -2616,10 +2630,11 @@ static int const_eval(u32 n, int fl, TypeId t, CVal *r) {
 		CVal a;
 		int s = const_eval(NA(n), fl, t, &a);
 		if (s) return s;
-		if (NX(n) == T_MINUS) { if (fl) r->d = -a.d; else r->i = -a.i; return 0; }
+		if (NX(n) == T_MINUS) { if (fl) r->d = -a.d; else r->i = i128_neg(a.i); return 0; }
 		if (fl) return 1;
 		/* ~ keeps the width of an unsigned type: ~0 is the largest u8 for u8 */
-		r->i = type_is_signed(t) ? ~a.i : (~a.i & (type_bits(t) == 64 ? (i128)UINT64_MAX : (((i128)1 << type_bits(t)) - 1)));
+		r->i = i128_not(a.i);
+		if (!type_is_signed(t)) r->i = i128_of(r->i.lo & (type_bits(t) == 64 ? UINT64_MAX : (((u64)1 << type_bits(t)) - 1)), 0);
 		return 0;
 	}
 	case N_BIN: {
@@ -2640,25 +2655,26 @@ static int const_eval(u32 n, int fl, TypeId t, CVal *r) {
 			/* 1.0 / 0.0 is infinity at run time, as it always was: not folded */
 			return float_fits(r->d, T_F64_ID) ? 0 : 1;
 		}
-		i128 v = 0;
+		i128 v = i128_of(0, 0);
+		u64 ua = i128_mag(a.i), ub = i128_mag(b.i);
+		int na = i128_neg_p(a.i), nb = i128_neg_p(b.i);
 		switch (op) {
-		case T_PLUS: v = a.i + b.i; break;
-		case T_MINUS: v = a.i - b.i; break;
-		case T_STAR: {
-			u64 ua = (u64)(a.i < 0 ? -a.i : a.i), ub = (u64)(b.i < 0 ? -b.i : b.i);
+		case T_PLUS: v = i128_add(a.i, b.i); break;
+		case T_MINUS: v = i128_sub(a.i, b.i); break;
+		case T_STAR:
 			if (ua && ub > UINT64_MAX / ua) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
-			v = a.i * b.i; break;
-		}
+			v = i128_sign(i128_of(ua * ub, 0), na != nb); break;
 		case T_SLASH: case T_PERCENT:
-			if (b.i == 0) { error_at(NT(n), "division by zero in a constant"); return 2; }
-			v = op == T_SLASH ? a.i / b.i : a.i % b.i; break;
-		case T_AMP: v = a.i & b.i; break;
-		case T_PIPE: v = a.i | b.i; break;
-		case T_CARET: v = a.i ^ b.i; break;
+			if (i128_zero_p(b.i)) { error_at(NT(n), "division by zero in a constant"); return 2; }
+			/* as C divides: the quotient truncates, the remainder takes the sign of a */
+			v = op == T_SLASH ? i128_sign(i128_of(ua / ub, 0), na != nb) : i128_sign(i128_of(ua % ub, 0), na); break;
+		case T_AMP: v = i128_of(a.i.lo & b.i.lo, a.i.hi & b.i.hi); break;
+		case T_PIPE: v = i128_of(a.i.lo | b.i.lo, a.i.hi | b.i.hi); break;
+		case T_CARET: v = i128_of(a.i.lo ^ b.i.lo, a.i.hi ^ b.i.hi); break;
 		case T_SHL: case T_SHR:
-			if (b.i < 0 || b.i > 63) { error_at(NT(n), "a shift count must be 0 to 63"); return 2; }
-			v = op == T_SHL ? a.i * ((i128)1 << (int)b.i) : a.i >> (int)b.i;
-			if (op == T_SHL && a.i != 0 && (v / ((i128)1 << (int)b.i)) != a.i) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
+			if (nb || b.i.hi || b.i.lo > 63) { error_at(NT(n), "a shift count must be 0 to 63"); return 2; }
+			/* a << 63 stays under 2^127 for |a| < 2^64: the check that follows is what catches it */
+			v = op == T_SHL ? i128_shl(a.i, (int)b.i.lo) : i128_sar(a.i, (int)b.i.lo);
 			break;
 		}
 		if (!cint_ok(v)) { error_at(NT(n), "constant overflows 64 bits"); return 2; }
@@ -2687,14 +2703,14 @@ static int fold_const(u32 n, TypeId exp, TypeId *out) {
 		if (fl) {
 			if (!float_fits(v.d, t)) { snprintf(buf, sizeof buf, "%g", v.d); error_at(NT(n), "%s does not fit %s", buf, type_str(t)); s = 2; }
 			else if (types.v[t].kind == TY_F32) v.d = (double)(float)v.d;
-		} else if (!fits((u64)(v.i < 0 ? -v.i : v.i), t, v.i < 0)) {
+		} else if (!fits(i128_mag(v.i), t, i128_neg_p(v.i))) {
 			cprint(buf, v.i);
 			error_at(NT(n), "%s does not fit %s", buf, type_str(t));
 			s = 2;
 		}
 	}
 	u64 bits = 0;
-	if (s == 0) { if (fl) memcpy(&bits, &v.d, 8); else bits = (u64)(i64)v.i; }
+	if (s == 0) { if (fl) memcpy(&bits, &v.d, 8); else bits = v.i.lo; }
 	vpush(nums, bits);
 	node_aux[n] = nums.n - 1;
 	node_cfl[n] |= C_FOLD;
@@ -2819,12 +2835,12 @@ static TypeId static_use(u32 n, u32 d, TypeId exp) {
 			if (fl) {
 				if (!float_fits(v.d, want)) { snprintf(buf, sizeof buf, "%g", v.d); error_at(NT(n), "%s does not fit %s", buf, type_str(want)); }
 				else if (types.v[want].kind == TY_F32) v.d = (double)(float)v.d;
-			} else if (!fits((u64)(v.i < 0 ? -v.i : v.i), want, v.i < 0)) {
+			} else if (!fits(i128_mag(v.i), want, i128_neg_p(v.i))) {
 				cprint(buf, v.i);
 				error_at(NT(n), "%s does not fit %s", buf, type_str(want));
 			}
 			u64 bits = 0;
-			if (fl) memcpy(&bits, &v.d, 8); else bits = (u64)(i64)v.i;
+			if (fl) memcpy(&bits, &v.d, 8); else bits = v.i.lo;
 			vpush(nums, bits);
 			node_aux[n] = nums.n - 1;
 			node_cfl[n] |= C_FOLD;
@@ -2856,7 +2872,7 @@ static COLD TypeId ident_missing(u32 n, TypeId exp) {
 	return set_type(n, T_BAD_ID);
 }
 
-static inline __attribute__((always_inline)) TypeId check_ident(u32 n, TypeId exp) {
+static ALWAYS_INLINE TypeId check_ident(u32 n, TypeId exp) {
 	StrId name = NA(n);
 	int d = lookup_local(name);
 	if (d < 0) d = module_lookup(cur_mod, name);
@@ -4957,7 +4973,7 @@ static u32 fmt_probe(TypeId t, u32 tok) {
 }
 /* assert(cond) and assert(cond, msg): store_args, then the record; store_args itself stays with its one caller */
 static u32 *assert_record(u32 cond);
-static __attribute__((noinline)) TypeId check_assert(u32 n, const u32 *args, u32 nargs) {
+static NOINLINE TypeId check_assert(u32 n, const u32 *args, u32 nargs) {
 	check_value(args[0], T_BOOL_ID, MV_BORROW);
 	if (nargs == 2) check_value(args[1], T_STR_ID, MV_BORROW);
 	u32 *rec = assert_record(args[0]);
@@ -4969,7 +4985,7 @@ static __attribute__((noinline)) TypeId check_assert(u32 n, const u32 *args, u32
 	return set_type(n, T_NOTHING_ID);
 }
 /* the record that follows the assert's arguments, built before them, pushed after */
-static __attribute__((cold, noinline)) u32 *assert_record(u32 cond) {
+static COLD u32 *assert_record(u32 cond) {
 	print_init();
 	ACaps *c = xcalloc(sizeof *c);
 	c->root = cond;
@@ -6826,7 +6842,7 @@ static void check_for(u32 n) {
 		if (!type_is_int(t) && types.v[t].kind != TY_BAD) error_at(NT(iter), "a range needs integers");
 		if (type_is_int(t) && is_lit(NA(iter)) && is_lit(NB(iter))) {
 			CVal lo, hi;
-			if (!const_eval(NA(iter), 0, t, &lo) && !const_eval(NB(iter), 0, t, &hi) && lo.i > hi.i)
+			if (!const_eval(NA(iter), 0, t, &lo) && !const_eval(NB(iter), 0, t, &hi) && i128_lt(hi.i, lo.i))
 				error_at(NT(iter), "a range counts upward; descending literal bounds are empty: use let mut i = start; while i > end { set i -= 1; ... }");
 		}
 		set_type(iter, t);

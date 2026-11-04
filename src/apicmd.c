@@ -1,9 +1,10 @@
 /* pomar api: a module's surface, its pub declarations with their signatures and doc comments.
  * Parse only, no checking: a module with type errors still lists. */
 #include "load.h"
-#include <dirent.h>
-#include <sys/stat.h>
+#include "os.h"
+#ifndef _MSC_VER
 #include <unistd.h>
+#endif
 
 static int show_all;   /* --all: private declarations too */
 

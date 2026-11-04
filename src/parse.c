@@ -80,7 +80,6 @@ static u32 parse_stmt(void);
 static int redo_as_use(void);
 static u32 parse_unary(void);
 
-#define COLD __attribute__((cold, noinline))
 /* What a token does after an operand: nothing (the expression ends there), a tier 1..6, highest first: * / %,
    + -, .., comparisons, and, or, the tiers every language agrees on; or a bit operator or orelse, which mix
    with no other operator without parentheses; or a ? or as to repair. One load per operand. */
@@ -223,7 +222,7 @@ static int builtin_sig;
 
 /* *[T] is *Slice(T), *mut [T] is *mut Slice(T); *[N]T (a number or CONST inside) is a pointer to a fixed array.
    Kept out of line so the common type path stays small. */
-__attribute__((noinline)) static u32 parse_slice_ptr(u32 t, int m) {
+NOINLINE static u32 parse_slice_ptr(u32 t, int m) {
 	u32 lb = adv();
 	u32 el = parse_type();
 	expect(T_RBRACK, "]");
@@ -426,7 +425,7 @@ static u32 parse_embed(u32 t) {
 	FILE *f = fopen(path, "rb");
 	long n = -1;
 	if (f && fseek(f, 0, SEEK_END) == 0) { n = ftell(f); fseek(f, 0, SEEK_SET); }
-	char *b = n >= 0 && n < (long)UINT32_MAX ? xrealloc(NULL, (size_t)n + 1) : NULL;
+	char *b = n >= 0 && (u64)n < UINT32_MAX ? xrealloc(NULL, (size_t)n + 1) : NULL;   /* long is 32 bits on Windows: not (long)UINT32_MAX */
 	if (b && fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); b = NULL; }
 	if (f) fclose(f);
 	if (!b) { error_at(t, "#embed cannot read %s", path); return mk(N_BOOL, t, 0, 0); }
@@ -488,7 +487,7 @@ static COLD u32 paren_mut_recv(u32 e) {
 	return mkf(N_MARK, NT(e), in, 0, F_RECVMUT | (uns ? F_UNSAFEFN : 0), MARK_MUT);
 }
 
-__attribute__((cold, noinline)) static u32 primary_error(u32 t) {
+COLD static u32 primary_error(u32 t) {
 	if (at(T_PIPE)) error_at(P, "there are no |a, b| lambdas: write { a, b => a < b }");
 	else if (at(T_DOT) && K(P + 1) == T_INT) error_at(P, "a float needs a leading digit: write 0.5 instead of .5");
 	else if ((at(T_INT_T) || at(T_I64_T)) && (K(P + 1) == T_DOT || K(P + 1) == T_COLONCOLON))
@@ -915,7 +914,7 @@ static u32 parse_expr_mixed(u32 lhs, u32 start, u32 pt, int pk, int pc, u32 rhs,
 
 /* an operand, or a chain of operators of one tier, flat and left to right: the common case. Anything else
    goes to parse_expr_mixed the moment it shows. */
-static inline __attribute__((always_inline)) u32 parse_expr_in(void) {
+static ALWAYS_INLINE u32 parse_expr_in(void) {
 	u32 start = P, lhs = parse_unary();
 	int k = cur();
 	int c = op_class[k];
@@ -1023,7 +1022,7 @@ static int is_use_tok(u32 t) {
 }
 static int at_use(void) { return K(P + 1) == T_IDENT && is_use_tok(P); }
 int parsed_use;
-__attribute__((cold, noinline)) static u32 parse_use(void) {
+COLD static u32 parse_use(void) {
 	u32 t = adv();
 	parsed_use = 1;
 	u32 start = extra.n, n = 0;
@@ -1052,13 +1051,13 @@ static COLD u32 repair_body(u32 head) {
 static int body_ahead(void) { return !at(T_LBRACE) && !at(T_NL) && !at(T_RBRACE) && !at(T_EOF) && !at(T_SEMI); }
 
 /* the body of an if: a block, or then and one statement */
-static inline __attribute__((always_inline)) u32 parse_if_body(u32 head, int *then_form) {
+static ALWAYS_INLINE u32 parse_if_body(u32 head, int *then_form) {
 	if (accept(T_THEN)) { *then_form = 1; return parse_then_body(); }
 	if (body_ahead()) return repair_body(head);
 	return parse_block();
 }
 /* after else: another if, a block, or in the then form one statement */
-static inline __attribute__((always_inline)) u32 parse_else_body(u32 head, int then_form) {
+static ALWAYS_INLINE u32 parse_else_body(u32 head, int then_form) {
 	if (at(T_IF)) return parse_if(0);
 	if (then_form) return parse_then_body();
 	if (body_ahead()) return repair_body(head);
@@ -1255,7 +1254,7 @@ static u32 parse_if(int as_expr) {
 	if (at(T_OWN) && K(P + 1) != T_LPAREN) { adv(); fl = F_OWN; }            /* if own x as */
 	else if (at(T_MUT) && K(P + 1) == T_IDENT) { adv(); fl = F_MUT; }        /* if mut p as */
 	u32 cond = parse_expr();
-	if (__builtin_expect(value_cases_seen, 0)) { value_cases_seen = 0; if (NK(cond) == N_BIN && NK(NB(cond)) == N_VSWITCH) return lower_value_cases(t, NA(cond), NB(cond), as_expr); }
+	if (UNLIKELY(value_cases_seen)) { value_cases_seen = 0; if (NK(cond) == N_BIN && NK(NB(cond)) == N_VSWITCH) return lower_value_cases(t, NA(cond), NB(cond), as_expr); }
 	if (at(T_IN)) { error_at(P, "there is no membership in: write xs.contains(value)"); adv(); parse_expr(); }
 	if (accept(T_AS)) {
 		u32 ty;
@@ -1318,7 +1317,7 @@ static u32 parse_loopish(StrId label) {
 
 /* A block statement `use a` first parses as the expression `use`, then trips over `a`: only there, off
    the path of every other statement, is it taken apart again. Returns 1 when it was a use. */
-__attribute__((cold, noinline)) static int redo_as_use(void) {
+COLD static int redo_as_use(void) {
 	u32 last = scratch.v[scratch.n - 1];
 	if (!at(T_IDENT) || !is_use_tok(P - 1)) return 0;
 	if (NK(last) == N_EXPRSTMT && NK(NA(last)) == N_IDENT && NT(last) == P - 1) {

@@ -22,14 +22,51 @@ char *xfmt(const char *f, ...) {
 /* ---- interner: open addressing; the bytes live in blocks that never move, and the
    id -> pointer table is chunked so it never moves either: str_of needs no lock while
    code generator threads intern under the mutex ---- */
-#include <pthread.h>
+#include "os.h"
 const char **sptr_chunks[SCHUNKS];
 u32 *slen_chunks[SCHUNKS];
 static u32 nstr;
 static char *blk; static size_t blk_left;
 static u32 *stab, *shash; static u32 stab_cap;   /* open addressing: the id, and its full hash to skip the compare */
-static pthread_mutex_t intern_lock = PTHREAD_MUTEX_INITIALIZER;
+static pmr_mutex intern_lock = PMR_MUTEX_INIT;
 int intern_threads;   /* set while codegen workers run, the only time intern is entered from more than one thread */
+
+/* ---- os.h: the mutex, threads and directory listing ---- */
+#ifdef _MSC_VER
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <process.h>
+void pmr_mutex_lock(pmr_mutex *m) { AcquireSRWLockExclusive((PSRWLOCK)m); }
+void pmr_mutex_unlock(pmr_mutex *m) { ReleaseSRWLockExclusive((PSRWLOCK)m); }
+typedef struct { void *(*fn)(void *); void *arg; } ThreadStart;
+static unsigned __stdcall thread_main(void *p) { ThreadStart s = *(ThreadStart *)p; free(p); s.fn(s.arg); return 0; }
+pmr_thread pmr_thread_start(void *(*fn)(void *), void *arg) {
+	ThreadStart *s = xcalloc(sizeof *s); s->fn = fn; s->arg = arg;
+	return (pmr_thread)_beginthreadex(NULL, 0, thread_main, s, 0, NULL);
+}
+void pmr_thread_join(pmr_thread t) { WaitForSingleObject((HANDLE)t, INFINITE); CloseHandle((HANDLE)t); }
+struct DIR { HANDLE h; WIN32_FIND_DATAA fd; int first; struct dirent ent; };
+DIR *opendir(const char *path) {
+	char pattern[4096]; snprintf(pattern, sizeof pattern, "%s/*", path);
+	DIR *d = xcalloc(sizeof *d);
+	d->h = FindFirstFileA(pattern, &d->fd);
+	if (d->h == INVALID_HANDLE_VALUE) { free(d); return NULL; }
+	d->first = 1;
+	return d;
+}
+struct dirent *readdir(DIR *d) {
+	if (!d->first && !FindNextFileA(d->h, &d->fd)) return NULL;
+	d->first = 0;
+	snprintf(d->ent.d_name, sizeof d->ent.d_name, "%s", d->fd.cFileName);
+	return &d->ent;
+}
+int closedir(DIR *d) { FindClose(d->h); free(d); return 0; }
+#else
+void pmr_mutex_lock(pmr_mutex *m) { pthread_mutex_lock(m); }
+void pmr_mutex_unlock(pmr_mutex *m) { pthread_mutex_unlock(m); }
+pmr_thread pmr_thread_start(void *(*fn)(void *), void *arg) { pthread_t t; pthread_create(&t, NULL, fn, arg); return t; }
+void pmr_thread_join(pmr_thread t) { pthread_join(t, NULL); }
+#endif
 
 static u32 hash_bytes(const char *s, u32 n) {
 	u32 h = 2166136261u;
@@ -51,13 +88,13 @@ static void stab_grow(void) {
 StrId intern(const char *s, u32 len) { return intern_hashed(s, len, hash_bytes(s, len)); }
 /* fh is hash_bytes(s, len), found by a caller that read the bytes already (the lexer) */
 StrId intern_hashed(const char *s, u32 len, u32 fh) {
-	if (intern_threads) pthread_mutex_lock(&intern_lock);
+	if (intern_threads) pmr_mutex_lock(&intern_lock);
 	if ((nstr + 1) * 2 >= stab_cap) stab_grow();
 	u32 h = fh & (stab_cap - 1);
 	while (stab[h] != NONE) {
 		if (shash[h] == fh) {
 			u32 id = stab[h];
-			if (str_len(id) == len && memcmp(str_of(id), s, len) == 0) { if (intern_threads) pthread_mutex_unlock(&intern_lock); return id; }
+			if (str_len(id) == len && memcmp(str_of(id), s, len) == 0) { if (intern_threads) pmr_mutex_unlock(&intern_lock); return id; }
 		}
 		h = (h + 1) & (stab_cap - 1);
 	}
@@ -78,7 +115,7 @@ StrId intern_hashed(const char *s, u32 len, u32 fh) {
 	nstr++;
 	blk += len + 1; blk_left -= len + 1;
 	stab[h] = id; shash[h] = fh;
-	if (intern_threads) pthread_mutex_unlock(&intern_lock);
+	if (intern_threads) pmr_mutex_unlock(&intern_lock);
 	return id;
 }
 StrId intern_c(const char *s) { return intern(s, (u32)strlen(s)); }
@@ -144,7 +181,7 @@ void diag_reset(void) {
 	n_errors = 0;
 	n_repaired = 0;
 }
-static __attribute__((cold, noinline)) void diag_push(int kind, u32 tok, const char *fmt, va_list ap) {
+static COLD void diag_push(int kind, u32 tok, const char *fmt, va_list ap) {
 	char buf[4096];
 	vsnprintf(buf, sizeof buf, fmt, ap);
 	Diag d = {(u8)kind, NONE, 0, 0, xstrdup(buf)};

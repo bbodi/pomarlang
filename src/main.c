@@ -1,17 +1,39 @@
 /* The driver: load the modules a program imports, check them, generate code, link. */
 #include "load.h"
 #include "tinygen.h"
-#include <sys/stat.h>
+#include "os.h"
+#ifndef _MSC_VER
 #include <sys/time.h>
 #include <unistd.h>
-#include <sys/wait.h>
-#include <dirent.h>
+#endif
 #include <fcntl.h>
-#include <glob.h>
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
 #include <time.h>
+#include <ctype.h>
+#ifdef _WIN32
+/* children are CreateProcess handles and the shell is cmd.exe: no fork, signals or glob */
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define NOGDI
+#include <windows.h>
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#define mkdir(path, mode) _mkdir(path)
+#define getpid _getpid
+#define isatty _isatty
+#undef PATH_MAX
+#define PATH_MAX 4096   /* MinGW says 260, the old MAX_PATH; paths are longer, and the buffers here are sized as on Linux */
+typedef HANDLE Proc;
+#define NO_PROC NULL
+#else
+#include <sys/wait.h>
+#include <glob.h>
+typedef pid_t Proc;
+#define NO_PROC ((pid_t)-1)
+#endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -27,6 +49,58 @@ static char exe_dir[4096];
 /* snprintf into a fixed buffer, false when it did not fit: a cut path or command points somewhere else */
 #define FITS(buf, cap, ...) (snprintf(buf, cap, __VA_ARGS__) < (int)(cap))
 static int too_long(const char *s) { fprintf(stderr, "pomar: path too long: %.200s...\n", s); return 1; }
+
+typedef struct { char **v; u32 n, cap; } StrList;
+static void list_push(StrList *l, const char *s) {
+	if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 16; l->v = xrealloc(l->v, l->cap * sizeof *l->v); }
+	l->v[l->n++] = xstrdup(s);
+}
+static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* the quote around a path in a shell command: cmd.exe knows only double quotes */
+#ifdef _WIN32
+#define Q "\""
+static void slashes(char *p) { for (; *p; p++) if (*p == '\\') *p = '/'; }
+#else
+#define Q "'"
+#endif
+
+/* where pomar run and pomar test keep their programs and output */
+static const char *tmp_dir(void) {
+#ifdef _WIN32
+	static char dir[PATH_MAX];
+	if (!dir[0]) {
+		DWORD n = GetTempPathA(sizeof dir, dir);
+		if (n == 0 || n >= sizeof dir) strcpy(dir, ".");
+		slashes(dir);
+		size_t l = strlen(dir);
+		while (l > 1 && dir[l - 1] == '/') dir[--l] = 0;
+	}
+	return dir;
+#else
+	return "/tmp";
+#endif
+}
+
+/* the absolute path, '/' separated; NULL when there is no such file */
+static char *real_path(const char *path, char *out) {
+#ifdef _WIN32
+	struct stat sb;
+	if (stat(path, &sb) || !_fullpath(out, path, PATH_MAX)) return NULL;
+	slashes(out);
+	return out;
+#else
+	return realpath(path, out);
+#endif
+}
+
+/* a finished object moved to its name; another build may have put the same object there first */
+static int move_file(const char *from, const char *to) {
+	if (rename(from, to) == 0) return 0;
+	struct stat sb;
+	if (stat(to, &sb) == 0) { remove(from); return 0; }
+	return -1;
+}
 
 static u32 total_lines(void) {
 	u32 n = 0;
@@ -81,9 +155,15 @@ typedef struct { char cc[512]; int msvc; char ld[64]; } Toolchain;
 
 static Toolchain toolchain(const char *name) {
 	Toolchain t; memset(&t, 0, sizeof t);
-	snprintf(t.cc, sizeof t.cc, "%s", name && *name ? name : "cc");
+#ifdef _WIN32
+	const char *dflt = "cl";
+#else
+	const char *dflt = "cc";
+#endif
+	snprintf(t.cc, sizeof t.cc, "%s", name && *name ? name : dflt);
 	const char *base = strrchr(t.cc, '/'); base = base ? base + 1 : t.cc;
 	t.msvc = !strcmp(base, "cl") || !strcmp(base, "cl.exe");
+#ifndef _WIN32
 	/* the fastest linker on PATH; mold, then lld, else the compiler's default.
 	   Both link ELF only, so a macOS program keeps the system ld64. */
 	if (!t.msvc && strcmp(target_os, "macos") && !getenv("POMAR_NO_FAST_LD")) {
@@ -100,6 +180,7 @@ static Toolchain toolchain(const char *name) {
 			}
 		}
 	}
+#endif
 	return t;
 }
 
@@ -166,8 +247,6 @@ static int declares_main(const char *path) {
 	free(s);
 	return found;
 }
-
-static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* pomar build dir: the project is the directory; its one file with fn main is the program */
 static char *find_main(const char *dir) {
@@ -237,11 +316,17 @@ static u64 fnv64(const void *p, size_t n, u64 h) {
 	return h;
 }
 
-/* ~/.cache/pomar/c, where compiled C objects are kept */
+/* ~/.cache/pomar/c (%LOCALAPPDATA%/pomar/c on Windows), where compiled C objects are kept */
 static void c_cache_dir(char *cache, size_t cap) {
+#ifdef _WIN32
+	const char *local = getenv("LOCALAPPDATA");
+	snprintf(cache, cap, "%s/pomar", local && *local ? local : tmp_dir());
+	slashes(cache);
+#else
 	const char *xdg = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
 	if (xdg && *xdg) snprintf(cache, cap, "%s/pomar", xdg);
 	else snprintf(cache, cap, "%s/.cache/pomar", home ? home : "/tmp");
+#endif
 	mkdir(cache, 0755);
 	strncat(cache, "/c", cap - strlen(cache) - 1);
 	mkdir(cache, 0755);
@@ -260,10 +345,11 @@ static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 	if (!FITS(obj, cap, "%s/rt-%016llx.o", cache, (unsigned long long)h)) return too_long(cache);
 	struct stat sb;
 	if (stat(obj, &sb) == 0) return 0;
-	char cmd[16384];
+	char cmd[16384], tmp[PATH_MAX + 16];
 	/* the temp name carries the pid: two builds of the same source at once (test jobs in parallel) must not share it */
-	if (!FITS(cmd, sizeof cmd, "%s -c%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, flags, src, obj, (int)getpid(), obj, (int)getpid(), obj)) return too_long(obj);
-	if (system(cmd) != 0) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
+	snprintf(tmp, sizeof tmp, "%s.%d.tmp", obj, (int)getpid());
+	if (!FITS(cmd, sizeof cmd, "%s -c%s " Q "%s" Q " -o " Q "%s" Q, tc->cc, flags, src, tmp)) return too_long(obj);
+	if (system(cmd) != 0 || move_file(tmp, obj)) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
 	return 0;
 }
 
@@ -315,9 +401,158 @@ static u64 hash_includes(const char *src, u32 len, const char *fdir, char **idir
 	return h;
 }
 
+/* ---- child processes: a shell command, or a program with its arguments ---- */
+
+/* how a child ended: by exit with a code, or by a signal (on Windows, a crash status) */
+typedef struct { int exited, code, sig; } Ended;
+
+#ifdef _WIN32
+/* one command line from the arguments, quoted the way a C runtime splits it again */
+static char *win_cmdline(char **av) {
+	size_t cap = 2;
+	for (int i = 0; av[i]; i++) cap += strlen(av[i]) * 2 + 3;
+	char *line = xcalloc(cap); size_t k = 0;
+	for (int i = 0; av[i]; i++) {
+		const char *a = av[i];
+		if (i) line[k++] = ' ';
+		if (*a && !strpbrk(a, " \t\"")) { k += (size_t)sprintf(line + k, "%s", a); continue; }
+		line[k++] = '"';
+		for (size_t bs = 0;; a++) {
+			if (*a == '\\') { bs++; continue; }
+			size_t rep = *a == '"' || !*a ? bs * 2 : bs;   /* backslashes before a quote or the end are doubled */
+			for (size_t b = 0; b < rep; b++) line[k++] = '\\';
+			bs = 0;
+			if (!*a) break;
+			if (*a == '"') line[k++] = '\\';
+			line[k++] = *a;
+		}
+		line[k++] = '"';
+	}
+	return line;
+}
+
+/* starts the command line; with out_file the child's output goes there and it reads nothing */
+static Proc win_spawn(const char *cmdline, const char *out_file) {
+	STARTUPINFOA si; memset(&si, 0, sizeof si); si.cb = sizeof si;
+	PROCESS_INFORMATION pi;
+	HANDLE in = INVALID_HANDLE_VALUE, out = INVALID_HANDLE_VALUE;
+	if (out_file) {
+		SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+		in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, NULL);
+		out = CreateFileA(out_file, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+		if (out == INVALID_HANDLE_VALUE) { if (in != INVALID_HANDLE_VALUE) CloseHandle(in); return NO_PROC; }
+		si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = in; si.hStdOutput = out; si.hStdError = out;
+	}
+	char *line = xstrdup(cmdline);   /* CreateProcess may edit it */
+	BOOL ok = CreateProcessA(NULL, line, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+	free(line);
+	if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
+	if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+	if (!ok) return NO_PROC;
+	CloseHandle(pi.hThread);
+	return pi.hProcess;
+}
+#endif
+
+/* runs cmd in the shell, without waiting */
+static Proc spawn_shell(const char *cmd) {
+#ifdef _WIN32
+	const char *comspec = getenv("COMSPEC");
+	char *line = xfmt("\"%s\" /s /c \"%s\"", comspec && *comspec ? comspec : "cmd.exe", cmd);
+	Proc p = win_spawn(line, NULL);
+	free(line);
+	return p;
+#else
+	pid_t pid = fork();
+	if (pid == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127); }
+	return pid;
+#endif
+}
+
+/* waits for the child; false when there was none to wait for */
+static int wait_proc(Proc p, Ended *e) {
+	memset(e, 0, sizeof *e);
+	if (p == NO_PROC) return 0;
+#ifdef _WIN32
+	WaitForSingleObject(p, INFINITE);
+	DWORD code = 1;
+	GetExitCodeProcess(p, &code);
+	CloseHandle(p);
+	e->exited = code < 0xC0000000u;   /* an NTSTATUS: the program crashed */
+	e->code = (int)code; e->sig = e->exited ? 0 : (int)code;
+#else
+	int st = 0;
+	while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+	e->exited = WIFEXITED(st);
+	e->code = e->exited ? WEXITSTATUS(st) : -1;
+	e->sig = WIFSIGNALED(st) ? WTERMSIG(st) : 0;
+#endif
+	return 1;
+}
+/* a finished child that did what it was asked */
+static int ended_ok(Ended *e) { return e->exited && e->code == 0; }
+
+#ifdef _WIN32
+/* FindFirstFile matches short names too (a *.c pattern takes foo.cpp): the long name against the pattern, case-insensitively */
+static int wild_match(const char *pat, const char *name) {
+	for (; *pat; pat++, name++) {
+		if (*pat == '*') { for (; *name; name++) if (wild_match(pat + 1, name)) return 1; return wild_match(pat + 1, name); }
+		if (!*name || (*pat != '?' && tolower((unsigned char)*pat) != tolower((unsigned char)*name))) return 0;
+	}
+	return !*name;
+}
+#endif
+#ifdef _WIN32
+/* the files under dir that match the rest of the pattern, one path part at a time; a part with a
+   wildcard lists the folder, and only the last part names files */
+static void win_glob(const char *dir, const char *rest, StrList *out) {
+	const char *slash = strchr(rest, '/');
+	size_t n = slash ? (size_t)(slash - rest) : strlen(rest);
+	char part[PATH_MAX]; snprintf(part, sizeof part, "%.*s", (int)n, rest);
+	char path[PATH_MAX];
+	if (!strpbrk(part, "*?")) {
+		snprintf(path, sizeof path, "%s%s%s", dir, *dir ? "/" : "", part);
+		struct stat sb;
+		if (stat(path, &sb)) return;
+		if (slash) win_glob(path, slash + 1, out);
+		else if (!S_ISDIR(sb.st_mode)) list_push(out, path);
+		return;
+	}
+	snprintf(path, sizeof path, "%s%s*", dir, *dir ? "/" : "");
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(path, &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		int is_dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		if (fd.cFileName[0] == '.' || is_dir != (slash != NULL) || !wild_match(part, fd.cFileName)) continue;
+		snprintf(path, sizeof path, "%s%s%s", dir, *dir ? "/" : "", fd.cFileName);
+		if (slash) win_glob(path, slash + 1, out); else list_push(out, path);
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+}
+#endif
+/* the files a pattern names, in name order, as glob(3) finds them */
+static u32 glob_files(const char *pattern, StrList *out) {
+	u32 start = out->n;
+#ifdef _WIN32
+	/* a drive or root keeps its place in front of the first part */
+	const char *rest = pattern; char dir[PATH_MAX] = "";
+	if (rest[0] == '/') { strcpy(dir, "/"); rest++; }
+	else if (rest[0] && rest[1] == ':' && rest[2] == '/') { snprintf(dir, sizeof dir, "%.2s", rest); rest += 3; }
+	win_glob(dir, rest, out);
+	qsort(out->v + start, out->n - start, sizeof *out->v, cmp_str);
+#else
+	glob_t g;
+	if (glob(pattern, 0, NULL, &g) != 0) return 0;
+	for (size_t f = 0; f < g.gl_pathc; f++) list_push(out, g.gl_pathv[f]);
+	globfree(&g);
+#endif
+	return out->n - start;
+}
+
 static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, size_t cap) {
 	char cache[PATH_MAX]; c_cache_dir(cache, sizeof cache);
-	char *cmds[256]; int ncmd = 0;
+	char *cmds[256], *tmps[256], *outs[256]; int ncmd = 0;
 	for (u32 mi = 0; mi < mods.n; mi++) {
 		u32 root = mods.v[mi].root;
 		char *mdir = dir_of(mods.v[mi].path);
@@ -343,17 +578,18 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 			if (!wasm) { size_t l = strlen(flags); snprintf(flags + l, sizeof flags - l, "%s", tc->msvc ? " /Gy" : " -ffunction-sections -fdata-sections"); }
 			char pattern[PATH_MAX];
 			snprintf(pattern, sizeof pattern, "%s/%s", mdir, str_of(NA(d)));
-			glob_t g;
-			if (glob(pattern, 0, NULL, &g) != 0 || g.gl_pathc == 0) { error_at(NT(d), "no C file matches %s", pattern); continue; }
-			for (size_t f = 0; f < g.gl_pathc; f++) {
-				u32 len; char *src = read_file(g.gl_pathv[f], &len);
-				if (!src) { error_at(NT(d), "cannot read %s", g.gl_pathv[f]); continue; }
+			StrList files = {0};
+			if (!glob_files(pattern, &files)) { error_at(NT(d), "no C file matches %s", pattern); continue; }
+			for (u32 f = 0; f < files.n; f++) {
+				const char *cfile = files.v[f];
+				u32 len; char *src = read_file(cfile, &len);
+				if (!src) { error_at(NT(d), "cannot read %s", cfile); continue; }
 				/* the object depends on the source, the flags, the compiler and the mode */
 				const char *mode = wasm ? "wasm" : release ? "release" : "debug";
 				u64 h = fnv64(src, len, 1469598103934665603ull);
 				h = fnv64(flags, strlen(flags), h); h = fnv64(tc->cc, strlen(tc->cc), h); h = fnv64(mode, strlen(mode), h);
-				h = fnv64(g.gl_pathv[f], strlen(g.gl_pathv[f]), h);
-				char *fdir = dir_of(g.gl_pathv[f]);
+				h = fnv64(cfile, strlen(cfile), h);
+				char *fdir = dir_of(cfile);
 				h = hash_includes(src, len, fdir, idirs, nid, h, 0);
 				free(fdir); free(src);
 				char obj[PATH_MAX];
@@ -362,33 +598,33 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 				snprintf(objs + l, cap - l, " %s", obj);
 				struct stat sb;
 				if (stat(obj, &sb) == 0) continue;  /* cached */
-				char cmd[16384];
+				/* compiled under a temp name, moved into place once whole */
+				char cmd[16384], tmp[PATH_MAX + 16];
+				snprintf(tmp, sizeof tmp, "%s.%d.tmp", obj, (int)getpid());
 				if (wasm)
-					snprintf(cmd, sizeof cmd, "clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -I%s/../rt/wasm/include%s -c '%s' -o '%s.tmp' && mv '%s.tmp' '%s'",
-						exe_dir, flags, g.gl_pathv[f], obj, obj, obj);
+					snprintf(cmd, sizeof cmd, "clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -I%s/../rt/wasm/include%s -c " Q "%s" Q " -o " Q "%s" Q,
+						exe_dir, flags, cfile, tmp);
 				else if (tc->msvc)
-					snprintf(cmd, sizeof cmd, "%s /nologo /c %s%s '%s' /Fo'%s'", tc->cc, release ? "/O2" : "/Od /Zi", flags, g.gl_pathv[f], obj);
+					snprintf(cmd, sizeof cmd, "%s /nologo /std:clatest /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE /c %s%s " Q "%s" Q " /Fo" Q "%s" Q, tc->cc, release ? "/O2" : "/Od /Z7", flags, cfile, tmp);
 				else
-					snprintf(cmd, sizeof cmd, "%s -c %s -w%s '%s' -o '%s.%d.tmp' && mv '%s.%d.tmp' '%s'", tc->cc, release ? "-O2" : "-O0 -g", flags, g.gl_pathv[f], obj, (int)getpid(), obj, (int)getpid(), obj);
-				if (ncmd < 256) cmds[ncmd++] = xstrdup(cmd);
+					snprintf(cmd, sizeof cmd, "%s -c %s -w%s " Q "%s" Q " -o " Q "%s" Q, tc->cc, release ? "-O2" : "-O0 -g", flags, cfile, tmp);
+				if (ncmd < 256) { cmds[ncmd] = xstrdup(cmd); tmps[ncmd] = xstrdup(tmp); outs[ncmd] = xstrdup(obj); ncmd++; }
 			}
-			globfree(&g);
+			for (u32 f = 0; f < files.n; f++) free(files.v[f]);
+			free(files.v);
 			for (int k = 0; k < nid; k++) free(idirs[k]);
 		}
 		free(mdir);
 	}
 	if (n_errors) return 1;
 	/* one process per file, all at once */
-	pid_t pids[256];
-	for (int i = 0; i < ncmd; i++) {
-		pids[i] = fork();
-		if (pids[i] == 0) { execl("/bin/sh", "sh", "-c", cmds[i], (char *)NULL); _exit(127); }
-	}
+	Proc procs[256];
+	for (int i = 0; i < ncmd; i++) procs[i] = spawn_shell(cmds[i]);
 	int failed = 0;
 	for (int i = 0; i < ncmd; i++) {
-		int st = 0;
-		waitpid(pids[i], &st, 0);
-		if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { fprintf(stderr, "pomar: compiling C failed:\n  %s\n", cmds[i]); failed = 1; }
+		Ended e;
+		wait_proc(procs[i], &e);
+		if (!ended_ok(&e) || move_file(tmps[i], outs[i])) { fprintf(stderr, "pomar: compiling C failed:\n  %s\n", cmds[i]); failed = 1; }
 	}
 	return failed;
 }
@@ -409,7 +645,7 @@ static int write_all(const char *path, const char *data, size_t n) {
 }
 static int copy_to(const char *src, const char *dst) {
 	char a[PATH_MAX], b[PATH_MAX];
-	if (realpath(src, a) && realpath(dst, b) && !strcmp(a, b)) return 0;
+	if (real_path(src, a) && real_path(dst, b) && !strcmp(a, b)) return 0;
 	u32 n; char *d = read_file(src, &n);
 	if (!d) { fprintf(stderr, "pomar: cannot read %s\n", src); return 1; }
 	int r = write_all(dst, d, n);
@@ -418,11 +654,6 @@ static int copy_to(const char *src, const char *dst) {
 }
 
 /* a --preload path, and the files under it: the program opens them by these paths */
-typedef struct { char **v; u32 n, cap; } StrList;
-static void list_push(StrList *l, const char *s) {
-	if (l->n == l->cap) { l->cap = l->cap ? l->cap * 2 : 16; l->v = xrealloc(l->v, l->cap * sizeof *l->v); }
-	l->v[l->n++] = xstrdup(s);
-}
 static int preload_walk(const char *path, StrList *out) {
 	struct stat st;
 	if (stat(path, &st) != 0) { fprintf(stderr, "pomar: --preload %s: no such file or directory\n", path); return 1; }
@@ -522,26 +753,56 @@ static int write_web(const char *outdir, const char *name, char **preloads, int 
 
 static double now_ms(void);
 
-/* In a forked child: run the program av[0] with av[1..]. wasm: under node; another machine's
-   program: under wine or qemu. Never returns. */
-static void exec_program(char **av, int wasm, const Target *cross) {
+/* the command that runs the program av[0] with av[1..]: wasm under node; another machine's
+   program under wine or qemu, which this machine may not have */
+static char **program_argv(char **av, int wasm, const Target *cross, const char **runner) {
 	int argc = 0; while (av[argc]) argc++;
+	*runner = NULL;
 	if (wasm) {
-		char host[4200]; snprintf(host, sizeof host, "%s/../rt/wasm/host.mjs", exe_dir);
+		char *host = xfmt("%s/../rt/wasm/host.mjs", exe_dir);
 		char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 4));
 		/* the program's recursion uses V8's stack; give it most of the 8 MB main thread */
 		int j = 0; nav[j++] = "node"; nav[j++] = "--stack-size=7800"; nav[j++] = host;
 		for (int i = 0; av[i]; i++) nav[j++] = av[i];
-		execvp("node", nav); perror("exec node"); _exit(127);
+		*runner = "node";
+		return nav;
 	}
 	if (cross) {
-		const char *runner = cross->tos == TYG_OS_WINDOWS ? "wine" : cross->arch == TYG_ARCH_ARM64 ? "qemu-aarch64" : "qemu-x86_64";
+		*runner = cross->tos == TYG_OS_WINDOWS ? "wine" : cross->arch == TYG_ARCH_ARM64 ? "qemu-aarch64" : "qemu-x86_64";
 		char **nav = xcalloc(sizeof(char *) * (size_t)(argc + 3));
-		int j = 0; nav[j++] = (char *)runner;
+		int j = 0; nav[j++] = (char *)*runner;
 		for (int i = 0; av[i]; i++) nav[j++] = av[i];
-		execvp(runner, nav); fprintf(stderr, "pomar: running a %s program needs %s: ", cross->name, runner); perror(""); _exit(127);
+		return nav;
 	}
-	execv(av[0], av); perror("exec"); _exit(127);
+	return av;
+}
+
+/* starts the program av[0] with av[1..]; with out_file its output is written there and it reads nothing */
+static Proc spawn_program(char **av, int wasm, const Target *cross, const char *out_file) {
+	const char *runner;
+	char **nav = program_argv(av, wasm, cross, &runner);
+#ifdef _WIN32
+	if (cross) { fprintf(stderr, "pomar: a %s program can't run on this machine\n", cross->name); return NO_PROC; }
+	char *line = win_cmdline(nav);
+	Proc p = win_spawn(line, out_file);
+	if (p == NO_PROC) fprintf(stderr, "pomar: cannot start %s\n", nav[0]);
+	free(line);
+	return p;
+#else
+	pid_t pid = fork();
+	if (pid < 0) { perror("pomar: fork"); return NO_PROC; }
+	if (pid == 0) {
+		if (out_file) {
+			int nul = open("/dev/null", O_RDONLY), fd = open(out_file, O_WRONLY | O_TRUNC);
+			if (nul >= 0) dup2(nul, 0);
+			if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+		}
+		if (runner) execvp(runner, nav); else execv(nav[0], nav);
+		if (cross) fprintf(stderr, "pomar: running a %s program needs %s: ", cross->name, runner);
+		perror(runner ? runner : "exec"); _exit(127);
+	}
+	return pid;
+#endif
 }
 
 /* ---- pomar test ---- */
@@ -572,8 +833,9 @@ static void find_test_modules(const char *dir, StrList *out) {
 }
 
 /* the running test, which the timer kills when it runs past --timeout */
-static volatile pid_t test_pid;
 static volatile sig_atomic_t test_timed_out;
+#ifndef _WIN32
+static volatile pid_t test_pid;
 /* first SIGTERM, which a test binary answers by flushing its output; a second later SIGKILL */
 static void test_alarm(int sig) {
 	(void)sig;
@@ -583,6 +845,23 @@ static void test_alarm(int sig) {
 	kill(test_pid, SIGTERM);
 	struct itimerval grace = {{0, 0}, {1, 0}};
 	setitimer(ITIMER_REAL, &grace, NULL);
+}
+#endif
+/* waits for the test; past the timeout it is killed and test_timed_out says so */
+static void wait_test(Proc p, long timeout_ms, Ended *e) {
+	test_timed_out = 0;
+#ifdef _WIN32
+	if (WaitForSingleObject(p, timeout_ms > 0 ? (DWORD)timeout_ms : INFINITE) == WAIT_TIMEOUT) { test_timed_out = 1; TerminateProcess(p, 1); }
+	wait_proc(p, e);
+#else
+	test_pid = p;
+	struct itimerval it = {{0, 0}, {timeout_ms / 1000, (timeout_ms % 1000) * 1000}};
+	setitimer(ITIMER_REAL, &it, NULL);
+	wait_proc(p, e);
+	struct itimerval off = {{0, 0}, {0, 0}};
+	setitimer(ITIMER_REAL, &off, NULL);
+	test_pid = 0;
+#endif
 }
 
 /* --timeout: 30s, 500ms, 2m, or bare seconds; 0 is no limit. -1 when it isn't one of those */
@@ -596,46 +875,41 @@ static long parse_duration_ms(const char *s) {
 	return -1;
 }
 
-/* pomar test with several paths: each runs in a child, which sends "passed failed" down this pipe instead of its summary */
-static int test_counts_fd = -1;
+/* pomar test with several paths: each runs in a child, which sends "passed failed" here (a pipe; on Windows a file) instead of its summary */
+static FILE *test_counts;
 
 /* Runs each test in a process of its own, output captured. Go-style report; returns the exit code. */
 static int run_tests(const char *exe, int wasm, const Target *cross, char **ids, char **names, u32 n, const char *filter, int verbose, long timeout_ms) {
 	u32 passed = 0, failed = 0;
+#ifndef _WIN32
 	struct sigaction sa; memset(&sa, 0, sizeof sa);
 	sa.sa_handler = test_alarm; sa.sa_flags = SA_RESTART;
 	sigaction(SIGALRM, &sa, NULL);
+#endif
 	for (u32 t = 0; t < n; t++) {
 		if (filter && !strstr(ids[t], filter)) continue;
-		char tmpl[] = "/tmp/pomar-testout-XXXXXX";
+		/* the test's output, read back once it has ended */
+		char tmpl[PATH_MAX];
+#ifdef _WIN32
+		snprintf(tmpl, sizeof tmpl, "%s/pomar-testout-%d-%u", tmp_dir(), (int)getpid(), t);
+#else
+		snprintf(tmpl, sizeof tmpl, "%s/pomar-testout-XXXXXX", tmp_dir());
 		int fd = mkstemp(tmpl);
 		if (fd < 0) { perror("pomar: mkstemp"); return 1; }
+		close(fd);
+#endif
 		char *av[3] = {(char *)exe, ids[t], NULL};
 		fflush(stdout);
 		double t0 = now_ms();
-		pid_t pid = fork();
-		if (pid == 0) {
-			int nul = open("/dev/null", O_RDONLY);
-			if (nul >= 0) dup2(nul, 0);
-			dup2(fd, 1); dup2(fd, 2); close(fd);
-			exec_program(av, wasm, cross);
-		}
-		test_timed_out = 0; test_pid = pid;
-		struct itimerval it = {{0, 0}, {timeout_ms / 1000, (timeout_ms % 1000) * 1000}};
-		setitimer(ITIMER_REAL, &it, NULL);
-		int status = 0;
-		while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-		struct itimerval off = {{0, 0}, {0, 0}};
-		setitimer(ITIMER_REAL, &off, NULL);
-		test_pid = 0;
+		Proc pid = spawn_program(av, wasm, cross, tmpl);
+		if (pid == NO_PROC) { remove(tmpl); return 1; }
+		Ended status;
+		wait_test(pid, timeout_ms, &status);
 		double secs = (now_ms() - t0) / 1000.0;
-		off_t len = lseek(fd, 0, SEEK_END);
-		lseek(fd, 0, SEEK_SET);
-		char *out = xcalloc((size_t)len + 1);
-		if (read(fd, out, (size_t)len) != len) len = 0;
-		out[len > 0 ? len : 0] = 0;
-		close(fd); unlink(tmpl);
-		int ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+		u32 len; char *out = read_file(tmpl, &len);
+		if (!out) out = xcalloc(1);
+		remove(tmpl);
+		int ok = ended_ok(&status);
 		if (ok) { passed++; printf("ok    %s\n", names[t]); }
 		else if (test_timed_out) {
 			failed++;
@@ -652,17 +926,25 @@ static int run_tests(const char *exe, int wasm, const Target *cross, char **ids,
 			}
 		}
 		if (!ok && test_timed_out) {}
-		else if (!ok && WIFSIGNALED(status)) printf("    killed by signal %d\n", WTERMSIG(status));
-		else if (!ok && WEXITSTATUS(status) != 101) printf("    exit status %d\n", WEXITSTATUS(status));   /* 101 is a panic, which printed itself */
+#ifdef _WIN32
+		else if (!ok && !status.exited) printf("    crashed (status 0x%08x)\n", (unsigned)status.sig);
+#else
+		else if (!ok && status.sig) printf("    killed by signal %d\n", status.sig);
+#endif
+		else if (!ok && status.code != 101) printf("    exit status %d\n", status.code);   /* 101 is a panic, which printed itself */
 		free(out);
 	}
-	if (test_counts_fd >= 0) { fflush(stdout); dprintf(test_counts_fd, "%u %u\n", passed, failed); }
+	if (test_counts) { fflush(stdout); fprintf(test_counts, "%u %u\n", passed, failed); fclose(test_counts); test_counts = NULL; }
 	else printf("%u passed, %u failed\n", passed, failed);
 	return failed ? 1 : 0;
 }
 
 
+#ifdef _WIN32
+static double now_ms(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&c); return (double)c.QuadPart * 1000.0 / (double)f.QuadPart; }
+#else
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
+#endif
 
 /* the front end: load the program, order its modules, check it; 0, or 1 after errors */
 static int front_end(const char *file, const char *root_dir, StrList *test_mods, int is_testcmd, int wasm_ffi, double *t1) {
@@ -719,14 +1001,12 @@ static const char *snapshot_diff(Snapshot *a, Snapshot *b) {
 
 /* pomar check --watch: each run is a forked child doing a plain pomar check. The child sends the
    files it loaded down a pipe ("!n" ends with its error count); the parent stats them and their folders */
-static int watch_fd = -1;
+static FILE *watch_out;
 static void watch_send(void) {
-	if (watch_fd < 0) return;
-	FILE *f = fdopen(watch_fd, "w");
-	if (!f) return;
-	for (u32 m = 0; m < mods.n; m++) fprintf(f, "%s\n", mods.v[m].path);
-	fprintf(f, "!%d\n", n_errors);
-	fclose(f); watch_fd = -1;
+	if (!watch_out) return;
+	for (u32 m = 0; m < mods.n; m++) fprintf(watch_out, "%s\n", mods.v[m].path);
+	fprintf(watch_out, "!%d\n", n_errors);
+	fclose(watch_out); watch_out = NULL;
 }
 static u64 watch_print(StrList *paths) {
 	u64 h = 1469598103934665603ull;
@@ -746,8 +1026,10 @@ static u64 watch_print(StrList *paths) {
 			}
 			if (d) closedir(d);
 		} else if (stat(paths->v[i], &st) == 0) {
-#ifdef __APPLE__
+#if defined(__APPLE__)
 			long ns = st.st_mtimespec.tv_nsec;
+#elif defined(_WIN32)
+			long ns = 0;
 #else
 			long ns = st.st_mtim.tv_nsec;
 #endif
@@ -762,34 +1044,66 @@ static void watch_add(StrList *l, const char *p) {
 	l->v = xrealloc(l->v, sizeof(char *) * (l->n + 1)); l->v[l->n++] = xstrdup(p);
 }
 static void watch_quit(int sig) { (void)sig; _exit(0); }
+#ifdef _WIN32
+static void sleep_ms(int ms) { Sleep((DWORD)ms); }
+#else
 static void sleep_ms(int ms) { struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000}; nanosleep(&t, NULL); }
+#endif
+/* the child's list of files; without one (it exited early) errs stays -1 and the last list stays */
+static void watch_read(FILE *f, StrList *got, int *errs) {
+	char line[PATH_MAX + 2];
+	while (f && fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\n")] = 0;
+		if (line[0] == '!') *errs = atoi(line + 1); else watch_add(got, line);
+	}
+	if (f) fclose(f);
+}
+#ifdef _WIN32
+static char exe_path[4096];
+#endif
+/* one check. On Unix a forked child does it, and this returns true in the child, which goes on to
+   check; on Windows pomar runs itself again without --watch, the list coming back through a file */
+static int watch_run(int argc, char **argv, StrList *got, int *errs, Ended *st) {
+#ifdef _WIN32
+	char list[PATH_MAX]; snprintf(list, sizeof list, "%s/pomar-watch-%d", tmp_dir(), (int)getpid());
+	SetEnvironmentVariableA("POMAR_WATCH_OUT", list);
+	char **av = xcalloc(sizeof(char *) * (size_t)(argc + 1)); int j = 0;
+	av[j++] = exe_path;
+	for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--watch")) av[j++] = argv[i];
+	char *line = win_cmdline(av);
+	Proc p = win_spawn(line, NULL);
+	free(line); free(av);
+	if (p == NO_PROC) { fprintf(stderr, "pomar: cannot start %s\n", exe_path); exit(1); }
+	wait_proc(p, st);
+	watch_read(fopen(list, "r"), got, errs);
+	remove(list);
+	return 0;
+#else
+	(void)argc; (void)argv;
+	int fds[2];
+	if (pipe(fds)) { perror("pomar: pipe"); exit(1); }
+	pid_t pid = fork();
+	if (pid < 0) { perror("pomar: fork"); exit(1); }
+	if (pid == 0) { signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); close(fds[0]); watch_out = fdopen(fds[1], "w"); return 1; }
+	close(fds[1]);
+	watch_read(fdopen(fds[0], "r"), got, errs);
+	wait_proc(pid, st);
+	return 0;
+#endif
+}
 /* returns only in a child, which goes on to check */
-static void watch_loop(const char *target) {
+static void watch_loop(const char *target, int argc, char **argv) {
 	int tty = isatty(2);
 	StrList paths = {0};
 	u32 nfiles = 0;
 	signal(SIGINT, watch_quit); signal(SIGTERM, watch_quit);
 	for (int run = 0;; run++) {
-		int fds[2];
-		if (pipe(fds)) { perror("pomar: pipe"); exit(1); }
 		if (tty) fprintf(stderr, "\033[H\033[2J\033[3J");
 		else if (run) fprintf(stderr, "----\n");
-		pid_t pid = fork();
-		if (pid < 0) { perror("pomar: fork"); exit(1); }
-		if (pid == 0) { signal(SIGINT, SIG_DFL); signal(SIGTERM, SIG_DFL); close(fds[0]); watch_fd = fds[1]; return; }
-		close(fds[1]);
-		/* the child's list; without one (it exited early) the last list stays */
 		StrList got = {0};
 		int errs = -1;
-		FILE *f = fdopen(fds[0], "r");
-		char line[PATH_MAX + 2];
-		while (fgets(line, sizeof line, f)) {
-			line[strcspn(line, "\n")] = 0;
-			if (line[0] == '!') errs = atoi(line + 1); else watch_add(&got, line);
-		}
-		fclose(f);
-		int st = 0;
-		waitpid(pid, &st, 0);
+		Ended st;
+		if (watch_run(argc, argv, &got, &errs, &st)) return;
 		if (errs >= 0) {
 			paths.n = 0; nfiles = got.n;
 			for (u32 i = 0; i < got.n; i++) { watch_add(&paths, got.v[i]); watch_add(&paths, dir_of(got.v[i])); }
@@ -799,8 +1113,8 @@ static void watch_loop(const char *target) {
 		watch_add(&paths, target);
 		if (stat(target, &ts) || !S_ISDIR(ts.st_mode)) watch_add(&paths, dir_of(target));
 		time_t now = time(NULL); char hms[16]; strftime(hms, sizeof hms, "%H:%M:%S", localtime(&now));
-		if (WIFSIGNALED(st)) fprintf(stderr, "pomar: check crashed (signal %d) · %s\n", WTERMSIG(st), hms);
-		else if (WEXITSTATUS(st) == 0) fprintf(stderr, "pomar: ok · %s · %u files watched\n", hms, nfiles);
+		if (!st.exited) fprintf(stderr, "pomar: check crashed (%d) · %s\n", st.sig, hms);
+		else if (st.code == 0) fprintf(stderr, "pomar: ok · %s · %u files watched\n", hms, nfiles);
 		else if (errs > 0) fprintf(stderr, "pomar: %d error%s · %s\n", errs, errs == 1 ? "" : "s", hms);
 		else fprintf(stderr, "pomar: failed · %s\n", hms);
 		/* wait for a change, then until nothing moved for 150 ms: editors save by temp file and rename */
@@ -847,6 +1161,18 @@ int main(int argc, char **argv) {
 	if (realpath(exe_dir, resolved)) snprintf(exe_dir, sizeof exe_dir, "%s", resolved);
 	char *slash = strrchr(exe_dir, '/');
 	if (slash) *slash = 0; else strcpy(exe_dir, ".");
+#elif defined(_WIN32)
+	DWORD n = GetModuleFileNameA(NULL, exe_path, sizeof exe_path);
+	if (n == 0 || n >= sizeof exe_path) { fprintf(stderr, "pomar: executable path exceeds %zu bytes\n", sizeof exe_path); return 1; }
+	slashes(exe_path);
+	_setmode(_fileno(stdout), _O_BINARY); _setmode(_fileno(stderr), _O_BINARY);   /* lines end in \n everywhere: no \r\n from the text mode */
+	snprintf(exe_dir, sizeof exe_dir, "%s", exe_path);
+	char *slash = strrchr(exe_dir, '/');
+	if (slash) *slash = 0; else strcpy(exe_dir, ".");
+	/* a child of --watch or of pomar test with several paths: where its list or counts go */
+	const char *watch_file = getenv("POMAR_WATCH_OUT"), *counts_file = getenv("POMAR_TEST_COUNTS");
+	if (watch_file) { watch_out = fopen(watch_file, "w"); SetEnvironmentVariableA("POMAR_WATCH_OUT", NULL); }
+	if (counts_file) { test_counts = fopen(counts_file, "w"); SetEnvironmentVariableA("POMAR_TEST_COUNTS", NULL); }
 #else
 	ssize_t n = readlink("/proc/self/exe", exe_dir, sizeof exe_dir - 1);
 	if (n > 0) { exe_dir[n] = 0; char *s = strrchr(exe_dir, '/'); if (s) *s = 0; } else strcpy(exe_dir, ".");
@@ -877,6 +1203,7 @@ int main(int argc, char **argv) {
 	long timeout_ms = -2;   /* -2: not given */
 	int cc_given = 0;  /* --cc=name: used for a --target build too, instead of zig cc */
 	char **test_paths = xcalloc(sizeof(char *) * (size_t)argc); int ntest_paths = 0;
+	char *is_test_path = xcalloc((size_t)argc);   /* by argv index: a child of pomar test gets the rest of the arguments */
 	test_paths[ntest_paths++] = (char *)file;
 	for (int i = 3; i < argc; i++) {
 		if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
@@ -916,14 +1243,17 @@ int main(int argc, char **argv) {
 		else if (!strcmp(argv[i], "--list")) list_only = 1;
 		else if (!strcmp(argv[i], "--watch")) watch = 1;
 		else if (!strcmp(argv[i], "--")) { run_args = i + 1; break; }
-		else if (!strcmp(cmd, "test") && argv[i][0] != '-') test_paths[ntest_paths++] = argv[i];
+		else if (!strcmp(cmd, "test") && argv[i][0] != '-') { test_paths[ntest_paths++] = argv[i]; is_test_path[i] = 1; }
 		else usage();
 	}
+#ifdef _WIN32
+	for (int i = 2; i < run_args; i++) if (argv[i][0] != '-') slashes(argv[i]);   /* paths as cmd.exe spells them */
+#endif
 	int is_run = !strcmp(cmd, "run"), is_check = !strcmp(cmd, "check"), is_testcmd = !strcmp(cmd, "test");
 	if (!is_run && !is_check && !is_testcmd && strcmp(cmd, "build")) usage();
 	if (watch && !is_check) { fprintf(stderr, "pomar: --watch is for pomar check\n"); return 2; }
 	if (watch && getenv("POMAR_CHECK_TWICE")) { fprintf(stderr, "pomar: --watch and POMAR_CHECK_TWICE do not go together\n"); return 2; }
-	if (watch) watch_loop(file);
+	if (watch) watch_loop(file, argc, argv);
 	if (!is_testcmd && (run_filter || verbose || list_only || timeout_ms != -2)) { fprintf(stderr, "pomar: --run, -v, --list and --timeout are for pomar test\n"); return 2; }
 	if (timeout_ms == -2) timeout_ms = 10000;
 	if (is_testcmd && web) { fprintf(stderr, "pomar: pomar test does not run for --target web\n"); return 2; }
@@ -931,23 +1261,41 @@ int main(int argc, char **argv) {
 		/* one child per path; a child that sends no counts and fails did not build, and its errors are on stderr */
 		u32 passed = 0, failed = 0, broken = 0;
 		for (int k = 0; k < ntest_paths; k++) {
+			fflush(stdout); fflush(stderr);
+			char buf[64] = "";
+			Ended st;
+#ifdef _WIN32
+			/* pomar runs itself for the one path, the counts coming back through a file */
+			char counts[PATH_MAX]; snprintf(counts, sizeof counts, "%s/pomar-counts-%d-%d", tmp_dir(), (int)getpid(), k);
+			SetEnvironmentVariableA("POMAR_TEST_COUNTS", counts);
+			char **av = xcalloc(sizeof(char *) * (size_t)(argc + 1)); int j = 0;
+			av[j++] = exe_path; av[j++] = argv[1]; av[j++] = test_paths[k];
+			for (int i = 3; i < argc; i++) if (!is_test_path[i]) av[j++] = argv[i];
+			char *line = win_cmdline(av);
+			Proc pid = win_spawn(line, NULL);
+			free(line); free(av);
+			if (pid == NO_PROC) { fprintf(stderr, "pomar: cannot start %s\n", exe_path); return 1; }
+			wait_proc(pid, &st);
+			u32 n; char *text = read_file(counts, &n);
+			if (text) snprintf(buf, sizeof buf, "%s", text);
+			remove(counts);
+#else
 			int fds[2];
 			if (pipe(fds)) { perror("pomar: pipe"); return 1; }
-			fflush(stdout); fflush(stderr);
 			pid_t pid = fork();
 			if (pid < 0) { perror("pomar: fork"); return 1; }
-			if (pid == 0) { close(fds[0]); test_counts_fd = fds[1]; file = test_paths[k]; break; }
+			if (pid == 0) { close(fds[0]); test_counts = fdopen(fds[1], "w"); file = test_paths[k]; break; }
 			close(fds[1]);
-			char buf[64] = ""; ssize_t got = 0, r;
+			ssize_t got = 0, r;
 			while (got < (ssize_t)sizeof buf - 1 && (r = read(fds[0], buf + got, sizeof buf - 1 - (size_t)got)) > 0) got += r;
 			close(fds[0]);
-			int st = 0;
-			while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
+			wait_proc(pid, &st);
+#endif
 			unsigned p = 0, f = 0;
-			if (got > 0 && sscanf(buf, "%u %u", &p, &f) == 2) { passed += p; failed += f; }
-			else if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) { broken++; printf("FAIL  %s  (does not build)\n", test_paths[k]); }
+			if (sscanf(buf, "%u %u", &p, &f) == 2) { passed += p; failed += f; }
+			else if (!ended_ok(&st)) { broken++; printf("FAIL  %s  (does not build)\n", test_paths[k]); }
 		}
-		if (test_counts_fd < 0) {
+		if (!test_counts) {
 			if (list_only) return broken ? 1 : 0;
 			if (broken) printf("%u passed, %u failed, %u did not build\n", passed, failed, broken);
 			else printf("%u passed, %u failed\n", passed, failed);
@@ -972,6 +1320,9 @@ int main(int argc, char **argv) {
 		gen_dwarf = cross->tos == TYG_OS_WINDOWS;  /* zig links with MinGW's lld, which reads DWARF, not CodeView */
 		if ((is_run || is_testcmd) && cross->tos == TYG_OS_DARWIN) { fprintf(stderr, "pomar: a %s program can't run on this machine; pomar build it and copy it to a Mac\n", cross->name); return 1; }
 	}
+#ifdef _WIN32
+	else gen_dwarf = !toolchain(cc_name).msvc;   /* gcc's ld and the runtime's unwinder read DWARF, like zig's lld */
+#endif
 	if (os_flag) {
 		if (!is_check) { fprintf(stderr, "pomar: --os is for pomar check: a build is for its --target\n"); return 2; }
 		if (strcmp(os_flag, "linux") && strcmp(os_flag, "macos") && strcmp(os_flag, "windows") && strcmp(os_flag, "wasm")) {
@@ -987,7 +1338,7 @@ int main(int argc, char **argv) {
 	if (stat(file, &sb) == 0 && S_ISDIR(sb.st_mode)) {
 		/* a directory: the output is named after it, like go build */
 		char real[PATH_MAX];
-		if (!realpath(file, real)) snprintf(real, sizeof real, "%s", file);
+		if (!real_path(file, real)) snprintf(real, sizeof real, "%s", file);
 		const char *b = strrchr(real, '/');
 		snprintf(project_name, sizeof project_name, "%s", b && b[1] ? b + 1 : "main");
 		if (is_testcmd) {
@@ -1053,15 +1404,15 @@ int main(int argc, char **argv) {
 		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
 		const char *nm = project_name[0] ? project_name : base;
 		int nl = project_name[0] ? (int)strlen(nm) : (int)strlen(nm) - 4;   /* a file's name without .pmr */
-		snprintf(exe, sizeof exe, "/tmp/pomar-test-%d-%.*s%s", (int)getpid(), nl, nm, ext);
+		snprintf(exe, sizeof exe, "%s/pomar-test-%d-%.*s%s", tmp_dir(), (int)getpid(), nl, nm, ext);
 	}
 	else if (project_name[0]) {
-		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%s%s", (int)getpid(), project_name, ext);
+		if (is_run) snprintf(exe, sizeof exe, "%s/pomar-run-%d-%s%s", tmp_dir(), (int)getpid(), project_name, ext);
 		else snprintf(exe, sizeof exe, "%s%s", project_name, ext);
 	} else {
 		const char *base = strrchr(file, '/'); base = base ? base + 1 : file;
 		const char *dot = strrchr(base, '.');
-		if (is_run) snprintf(exe, sizeof exe, "/tmp/pomar-run-%d-%.*s%s", (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, ext);
+		if (is_run) snprintf(exe, sizeof exe, "%s/pomar-run-%d-%.*s%s", tmp_dir(), (int)getpid(), dot ? (int)(dot - base) : (int)strlen(base), base, ext);
 		else snprintf(exe, sizeof exe, "%.*s%s", dot ? (int)(dot - file) : (int)strlen(file), file, ext);
 	}
 	/* --target web: exe is outdir/name.wasm, the page goes beside it */
@@ -1096,7 +1447,7 @@ int main(int argc, char **argv) {
 		snprintf(tc.cc, sizeof tc.cc, "zig cc -target %s -fno-sanitize=undefined", cross->zig);
 	} else tc = toolchain(cc_name);
 	/* Linux raises the stack limit at start for the trace's deep recursion; Windows sets it at link time */
-	if (!strcmp(target_os, "windows") && gen_trace && !wasm && !tc.msvc) strncat(tc.ld, " -Wl,--stack,268435456", sizeof tc.ld - strlen(tc.ld) - 1);
+	if (!strcmp(target_os, "windows") && gen_trace && !wasm) strncat(tc.ld, tc.msvc ? " /STACK:268435456" : " -Wl,--stack,268435456", sizeof tc.ld - strlen(tc.ld) - 1);
 	/* the panic-time walk needs frame pointers, no tail calls, and a DWARF 4 line table (the C
 	   compiler's, from tinygen's #line); inlining by -O2 still merges frames */
 	char tflags[160] = "";
@@ -1124,21 +1475,18 @@ int main(int argc, char **argv) {
 	int rc = 0;
 	if (via_c && !wasm) {
 		/* compile the C files in parallel, then link */
-		pid_t pids[16];
+		Proc procs[16];
 		for (int k = 0; k < ngf; k++) {
 			char cmd[16384];
-			if (tc.msvc) snprintf(cmd, sizeof cmd, "%s /nologo /c /w %s '%s' /Fo'%s.o'", tc.cc, release ? "/O2" : "/Od /Zi", gfiles[k], gfiles[k]);
-			else snprintf(cmd, sizeof cmd, "%s -c -w %s%s '%s' -o '%s.o'", tc.cc, release ? "-O2" : "-O0 -g", tflags, gfiles[k], gfiles[k]);
-			pids[k] = fork();
-			if (pids[k] == 0) {
-				if (gen_trace) repeat_line_directives(gfiles[k]);
-				execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127);
-			}
+			if (tc.msvc) snprintf(cmd, sizeof cmd, "%s /nologo /c /w %s " Q "%s" Q " /Fo" Q "%s.o" Q, tc.cc, release ? "/O2" : "/Od /Z7", gfiles[k], gfiles[k]);
+			else snprintf(cmd, sizeof cmd, "%s -c -w %s%s " Q "%s" Q " -o " Q "%s.o" Q, tc.cc, release ? "-O2" : "-O0 -g", tflags, gfiles[k], gfiles[k]);
+			if (gen_trace) repeat_line_directives(gfiles[k]);
+			procs[k] = spawn_shell(cmd);
 			size_t l = strlen(objs);
-			snprintf(objs + l, sizeof objs - l, " '%s.o'", gfiles[k]);
+			snprintf(objs + l, sizeof objs - l, " " Q "%s.o" Q, gfiles[k]);
 		}
-		for (int k = 0; k < ngf; k++) { int st = 0; waitpid(pids[k], &st, 0); if (!WIFEXITED(st) || WEXITSTATUS(st)) rc = 1; }
-	} else for (int k = 0; k < ngf; k++) { size_t l = strlen(objs); snprintf(objs + l, sizeof objs - l, " '%s'", gfiles[k]); }
+		for (int k = 0; k < ngf; k++) { Ended st; wait_proc(procs[k], &st); if (!ended_ok(&st)) rc = 1; }
+	} else for (int k = 0; k < ngf; k++) { size_t l = strlen(objs); snprintf(objs + l, sizeof objs - l, " " Q "%s" Q, gfiles[k]); }
 	char cmdline[32768];
 	if (rc) snprintf(cmdline, sizeof cmdline, "(C compile of the generated files)");
 	else if (wasm) {
@@ -1146,14 +1494,17 @@ int main(int argc, char **argv) {
 		snprintf(cmdline, sizeof cmdline,
 			"clang --target=wasm32 -O2 -w -ffreestanding -nostdlibinc -D__x86_64__ -I%s/../rt/wasm/include -c %s -o %s.o && "
 			"clang --target=wasm32 -nostdlib -Wl,--no-entry -Wl,--allow-undefined -Wl,--export=pmr_start -Wl,--max-memory=4294967296 "
-			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o%s -o %s && rm -f %s.o",
-			exe_dir, gfiles[0], gfiles[0], gfiles[0], exe_dir, cobjs, exe, gfiles[0]);
+			"-Wl,-z,stack-size=8388608 %s.o %s/rt_wasm.o%s -o %s",
+			exe_dir, gfiles[0], gfiles[0], gfiles[0], exe_dir, cobjs, exe);
 		rc = system(cmdline);
+		char o[4200]; snprintf(o, sizeof o, "%s.o", gfiles[0]); remove(o);
 	} else {
 		/* release links the runtime compiled at -O2 with the program; otherwise the prebuilt one */
 		/* drop the C sections nothing calls: most of BearSSL in a program with no TLS */
 		const char *gc = tc.msvc ? "" : !strcmp(target_os, "macos") ? " -Wl,-dead_strip" : " -Wl,--gc-sections";
-		if (tc.msvc) snprintf(cmdline, sizeof cmdline, "%s /nologo %s %s/../rt/rt.c /Fe:%s /link%s", tc.cc, objs, exe_dir, exe, libs);
+		/* the objects go after /link: cl would warn about each .o name, the linker takes any */
+		if (tc.msvc && release) snprintf(cmdline, sizeof cmdline, "%s /nologo /O2 /w /DPMR_RELEASE%s %s/../rt/rt.c /Fo" Q "%s.rt.obj" Q " /Fe:%s /link%s%s%s", tc.cc, gen_trace ? " /DPMR_TRACE" : "", exe_dir, exe, exe, tc.ld, objs, libs);
+		else if (tc.msvc) snprintf(cmdline, sizeof cmdline, "link /nologo%s /out:%s%s %s%s", tc.ld, exe, objs, rt_obj, libs);
 		else if (release) snprintf(cmdline, sizeof cmdline, "%s%s%s -O2 -w -DPMR_RELEASE%s%s %s %s/../rt/rt.c -lm -lpthread%s -o %s", tc.cc, tc.ld, gc, gen_trace ? " -DPMR_TRACE" : "", tflags, objs, exe_dir, libs, exe);
 		else snprintf(cmdline, sizeof cmdline, "%s%s%s %s %s -lm -lpthread%s -o %s", tc.cc, tc.ld, gc, objs, rt_obj, libs, exe);
 		rc = system(cmdline);
@@ -1179,6 +1530,7 @@ int main(int argc, char **argv) {
 		if (!emit_c) remove(gfiles[k]);
 		if (via_c && !wasm) { char o[4200]; snprintf(o, sizeof o, "%s.o", gfiles[k]); remove(o); }
 	}
+	if (tc.msvc && release) { char o[4200]; snprintf(o, sizeof o, "%s.rt.obj", exe); remove(o); }
 	if (web) {
 		if (write_web(webdir, webname, preloads, npre)) return 1;
 		if (is_run) printf("built %s/index.html; serve the folder and open it, e.g. python3 -m http.server -d %s\n", webdir, webdir);
@@ -1196,13 +1548,16 @@ int main(int argc, char **argv) {
 		for (int i = run_args; i < argc; i++) av[k++] = argv[i];
 		av[k] = NULL;
 		fflush(stdout);
-		pid_t pid = fork();
-		if (pid == 0) exec_program(av, wasm, cross);
-		int status = 0;
-		waitpid(pid, &status, 0);
+		Proc pid = spawn_program(av, wasm, cross, NULL);
+		Ended status;
+		int started = wait_proc(pid, &status);
 		remove_exe(exe, dsym);
-		if (WIFEXITED(status)) return WEXITSTATUS(status);
-		return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+		if (!started) return 1;
+#ifdef _WIN32
+		return status.code;
+#else
+		return status.exited ? status.code : 128 + status.sig;
+#endif
 	}
 	return 0;
 }

@@ -96,13 +96,13 @@ static int decode_escape(const char *s, u32 *i, u32 n, u32 tokidx, int *cp) {
 /* A character the language has no use for, at start: one error, the character quoted whole when it takes
  * several bytes, a byte that starts none shown in hex. Where lexing goes on. Cold: off the lexer's loop. */
 /* &&, || or !: C's spelling, reported and taken as the word, so the checker runs in the same pass */
-static __attribute__((cold, noinline)) void c_spelling(u32 start, u32 end, const char *word) {
+static COLD void c_spelling(u32 start, u32 end, const char *word) {
 	const char *s = mods.v[toks.v[toks.n - 1].mod].src;
 	error_at(toks.n - 1, "there is no %.*s: write %s", (int)(end - start), s + start, word);
 	n_repaired++;
 }
 
-static __attribute__((cold, noinline)) u32 bad_char(u32 mi, const char *s, u32 n, u32 start) {
+static COLD u32 bad_char(u32 mi, const char *s, u32 n, u32 start) {
 	Tok t_ = {T_EOF, 0, (uint16_t)mi, start}; vpush(toks, t_); vpush(tok_val, 0);
 	u8 b = (u8)s[start];
 	u32 len = b >= 0xF0 && b < 0xF8 ? 4 : b >= 0xE0 ? 3 : b >= 0xC0 ? 2 : 1;

@@ -8,7 +8,7 @@
  * document leaves in them. Before anything is written the result is lexed and parsed again: it
  * must parse, and its tokens and comments must be the input's. */
 #include "ast.h"
-#include <dirent.h>
+#include "os.h"
 #include <setjmp.h>
 #include <sys/stat.h>
 

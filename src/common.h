@@ -17,6 +17,30 @@ typedef uint16_t u16;
 typedef int64_t i64;
 typedef uint64_t u64;
 
+/* ---- the C compiler: gcc or clang, or MSVC in its C11 mode (typeof needs /std:clatest) ---- */
+#ifdef _MSC_VER
+#define COLD __declspec(noinline)
+#define NOINLINE __declspec(noinline)
+#define ALWAYS_INLINE __forceinline
+#define UNLIKELY(x) (x)
+#define __thread __declspec(thread)
+#define __typeof__ typeof
+#define strtok_r strtok_s
+#include <intrin.h>
+/* a + b, a - b and a * b in 64 bits, true when the result does not fit */
+static inline int add_ovf64(i64 a, i64 b, i64 *r) { u64 s = (u64)a + (u64)b; *r = (i64)s; return (int)((((u64)a ^ s) & ((u64)b ^ s)) >> 63); }
+static inline int sub_ovf64(i64 a, i64 b, i64 *r) { u64 s = (u64)a - (u64)b; *r = (i64)s; return (int)((((u64)a ^ (u64)b) & ((u64)a ^ s)) >> 63); }
+static inline int mul_ovf64(i64 a, i64 b, i64 *r) { i64 hi; *r = _mul128(a, b, &hi); return hi != (*r >> 63); }
+#else
+#define COLD __attribute__((cold, noinline))
+#define NOINLINE __attribute__((noinline))
+#define ALWAYS_INLINE inline __attribute__((always_inline))
+#define UNLIKELY(x) __builtin_expect(x, 0)
+#define add_ovf64(a, b, r) __builtin_add_overflow(a, b, r)
+#define sub_ovf64(a, b, r) __builtin_sub_overflow(a, b, r)
+#define mul_ovf64(a, b, r) __builtin_mul_overflow(a, b, r)
+#endif
+
 /* Growable arrays: a pointer, a length and a capacity next to it. */
 #define VEC(T) struct { T *v; u32 n, cap; }
 /* x is evaluated first: it may itself push to the same array */
