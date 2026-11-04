@@ -355,9 +355,11 @@ test/
   ok/           programs that compile and run, with expected stdout
   err/          programs with the expected error lines
   fmt/          pomar fmt inputs (.input) and their formatted .pmr
-  quick.sh      the fast suite, a few seconds, in parallel: run while developing
+  quick.sh      the fast suite, a few seconds: builds and runs quick.pmr
+  quick.pmr     that suite as one program: the err and fmt checks through the front end in-process
+                (tools/pomarc), the ok and project tests built with pomar on JOBS threads
   run.sh        the full suite, minutes: only at the very end of a task
-  one.sh        one test, used by both
+  one.sh        one test, as run.sh runs them
 third_party/tinygen/   as a git submodule
 ```
 

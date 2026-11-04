@@ -47,8 +47,16 @@ pub error SpawnFailed { program: Str, reason: Str }
 pub error SpawnError = NoProgram | SpawnFailed
 
 // Where a stream of the child goes: this program's own, a pipe, or nowhere.
-// Pipe is taken with take_stdin and the others; Null is /dev/null, NUL.
-pub enum Stdio { Inherit, Pipe, Null }
+// Pipe is taken with take_stdin and the others; Null is /dev/null, NUL. Stdout is for stderr: it
+// goes where stdout goes, in order with it, as a shell's 2>&1 has it.
+pub enum Stdio { Inherit, Pipe, Null, Stdout }
+
+fn merged(s: Stdio) -> bool {
+    if s as Stdio.{
+        Stdout { return true }
+        else { return false }
+    }
+}
 
 // What to run.
 // Make one with cmd and set the fields that differ.
@@ -207,12 +215,19 @@ pub fn run(c: *Cmd) -> Status or SpawnError {
 }
 
 // Runs the program and collects its standard output and error; stdin is as c says, Inherit unless set.
+// With stderr Stdout, both come back as stdout, in order, and stderr is empty.
 // cost: a thread to drain stderr; both outputs in the current arena
 pub fn output(c: *Cmd) -> Output or SpawnError {
     let mut cc = *c
     set cc.stdout = Stdio.Pipe
-    set cc.stderr = Stdio.Pipe
+    if not merged(c.stderr) then set cc.stderr = Stdio.Pipe
     let own ch = spawn(cc) orelse e { return err(e) }
+    if merged(c.stderr) {
+        let own both = take_stdout(&mut ch)
+        let out = drain(own both)
+        let st = wait(own ch)
+        return ok(Output(status = st, stdout = out, stderr = Array(u8).with_len(0)))
+    }
     // stderr drains on a thread of its own: reading one pipe to its end while the child fills the
     // other would leave both waiting
     let own errs = thread::spawn(drain, own take_stderr(&mut ch))

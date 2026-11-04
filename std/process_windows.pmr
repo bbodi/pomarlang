@@ -54,6 +54,17 @@
     used: int,
 ) -> i32
 #link("_open_osfhandle") extern fn c_open_osfhandle(h: int, flags: i32) -> i32
+#link("InitializeProcThreadAttributeList") extern fn win_init_attributes(list: *mut u8, count: u32, flags: u32, size: *mut uint) -> i32
+#link("UpdateProcThreadAttribute") extern fn win_set_attribute(
+    list: *mut u8,
+    flags: u32,
+    attribute: uint,
+    value: *int,
+    size: uint,
+    previous: int,
+    returned: int,
+) -> i32
+#link("DeleteProcThreadAttributeList") extern fn win_delete_attributes(list: *mut u8)
 
 struct SecAttr { len: u32, desc: int, inherit: i32 }
 
@@ -79,6 +90,7 @@ struct StartupInfo {
 }
 
 struct ProcInfo { process: int, thread: int, pid: u32, tid: u32 }
+struct StartupInfoEx { info: StartupInfo, attributes: *mut u8 }   // STARTUPINFOEXW: the attribute list follows the info
 
 let CP_UTF8: u32                    = 65001
 let STD_HANDLES                     = [3]u32[0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF4]   // STD_INPUT_HANDLE, OUTPUT, ERROR: -10, -11, -12
@@ -90,6 +102,8 @@ let OPEN_EXISTING: u32              = 3
 let INVALID_HANDLE                  = -1
 let STARTF_USESTDHANDLES: u32       = 0x100
 let CREATE_UNICODE_ENVIRONMENT: u32 = 0x400
+let EXTENDED_STARTUPINFO_PRESENT: u32 = 0x80000
+let PROC_THREAD_ATTRIBUTE_HANDLE_LIST: uint = 0x20002
 let WAIT_OBJECT_0: u32              = 0
 let INFINITE: u32                   = 0xFFFFFFFF
 let ERROR_FILE_NOT_FOUND: u32       = 2
@@ -234,8 +248,10 @@ fn start(c: *Cmd) -> Started or SpawnError {
     let mut theirs = [3]int(fill = 0)   // the handles the child gets, closed here once it has started
     let modes = [3]Stdio[c.stdin, c.stdout, c.stderr]
     let mut failed: u32 = 0
+    let mut shared_err = false   // stderr is stdout's handle, closed once
     for i in 0..3 {
         if modes[i] as Stdio.{
+            Stdout { if i == 2 then set shared_err = true }
             Inherit {
                 // the child gets a copy that it may inherit; this program's own may not be inheritable
                 let h = #unsafe win_get_std_handle(STD_HANDLES[i])
@@ -280,8 +296,28 @@ fn start(c: *Cmd) -> Started or SpawnError {
 
     let mut pi = ProcInfo(process = 0, thread = 0, pid = 0, tid = 0)
     if failed == 0 {
+        // the child inherits these handles and no other: another thread's pipe, inheritable while its
+        // spawn is under way, would keep that pipe open for as long as this child runs
+        let mut handles = [3]int(fill = 0)
+        let mut n = 0
+        for i in 0..3 {
+            if (i == 2) and shared_err then continue
+            if theirs[i] != 0 {
+                set handles[n] = theirs[i]
+                set n += 1
+            }
+        }
+        let mut size: uint = 0
+        #unsafe win_init_attributes(mut #cast(*mut u8, 0), 1, 0, &mut size)
+        let mut attributes = Array(u8).with_len(int(size) + 1)
+        let mut listed = n > 0
+        if listed and ((#unsafe win_init_attributes(&mut attributes[0], 1, 0, &mut size)) == 0) then set listed = false
+        if listed and ((#unsafe win_set_attribute(&mut attributes[0], 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles.ptr(), uint(8 * n), 0, 0)) == 0) {
+            #unsafe win_delete_attributes(&mut attributes[0])
+            set listed = false
+        }
         let si = StartupInfo(
-            cb         = 104,
+            cb         = if listed then 112 else 104,
             reserved   = 0,
             desktop    = 0,
             title      = 0,
@@ -298,7 +334,7 @@ fn start(c: *Cmd) -> Started or SpawnError {
             reserved2  = 0,
             std_in     = theirs[0],
             std_out    = theirs[1],
-            std_err    = theirs[2],
+            std_err    = if shared_err then theirs[1] else theirs[2],
         )
         let app = wide_z(found, 2)
         let mut cmdline = wide_z(line, 2)   // CreateProcessW may write to it
@@ -308,19 +344,21 @@ fn start(c: *Cmd) -> Started or SpawnError {
         let null = #cast(*u8, 0)
         let mut dirp = null
         if let d = c.dir { set dirp = dir.ptr() }
+        let ex = StartupInfoEx(info = si, attributes = if listed then &mut attributes[0] else #cast(*mut u8, 0))
         let ok = #unsafe win_create_process(
             app.ptr(),
             &mut cmdline[0],
             0,
             0,
             1,
-            CREATE_UNICODE_ENVIRONMENT,
+            CREATE_UNICODE_ENVIRONMENT | (if listed then EXTENDED_STARTUPINFO_PRESENT else 0),
             if custom then env.ptr() else null,
             dirp,
-            si,
+            ex.info,
             &mut pi,
         )
         if ok == 0 then set failed = #unsafe win_last_error()
+        if listed then #unsafe win_delete_attributes(&mut attributes[0])
     }
     for i in 0..3 {
         if theirs[i] != 0 then #unsafe win_close(theirs[i])

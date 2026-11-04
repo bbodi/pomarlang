@@ -113,7 +113,10 @@ int64_t pmr_net_dial(const char *host, int64_t port) {
 	struct addrinfo *res = resolve(host, port, 0);
 	if (!res) return NET_FAILED;
 	int e = 0;
-	for (struct addrinfo *a = res; a; a = a->ai_next) {
+	/* the IPv4 addresses first: "localhost" resolves to ::1 before 127.0.0.1, and a connect that
+	   nobody answers costs Windows two seconds of retries */
+	for (int pass = 0; pass < 2; pass++) for (struct addrinfo *a = res; a; a = a->ai_next) {
+		if ((a->ai_family == AF_INET) != (pass == 0)) continue;
 		sock_t s = new_socket(a->ai_family);
 		if (s == BAD_SOCK) { e = sys_error(); continue; }
 		int r;

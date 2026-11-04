@@ -1,0 +1,536 @@
+// The fast suite as one program: every test/ok program, test/err file, test/project* directory and
+// pomar fmt check, plus pomar test and pomar api on their samples. The err and fmt checks run the
+// compiler's front end in this process; the ok and project tests build with pomar, in JOBS threads.
+// test/quick.sh builds and runs it. POMAR, FLAGS and RUN as in test/run.sh; JOBS is the thread count.
+//
+// A test's rules, as test/one.sh had them:
+//   ok FILE      builds, runs and prints its .out (<name>.<os>.out on that OS); with <name>.aborts it
+//                must exit nonzero, print its .out and every nonblank line of <name>.stderr
+//   err FILE     fails to compile with every "// error: text" it lists, and none of its "// no error: text"
+//   fmt FILE     pomar fmt formats the file to a fixed point
+//   fmtin FILE   pomar fmt formats x.input to x.pmr
+//   project DIR  pomar build DIR runs and prints DIR/expected.out
+// <name>.skip lists, one per line, the OSes and runners (wine) the test does not run on.
+import "std/os"
+import "std/process"
+import "std/thread"
+import "std/build"
+import "std/path"
+import "../tools/pomarc/pomarc"
+
+struct Config {
+    pomar: Str,          // the compiler
+    flags: Array(Str),   // FLAGS, split on spaces: extra build flags
+    run:   Array(Str),   // RUN, split on spaces: runs the programs (wine)
+    tos:   Str,          // the OS the programs are built for
+    skips: Array(Str),   // a .skip line among these skips the test
+    tmp:   Str,          // the programs and their output go here
+}
+struct Job { kind: Str, path: Str }
+struct Verdict { status: int, text: Str, path: Str, built: f64, ran: f64 }       // status: 0 passed, 1 failed, 2 skipped; text: what went wrong; seconds building and running
+struct Worker { cfg: Config, jobs: thread::Channel(Job), results: thread::Channel(Verdict) }
+struct Counts { passed: int, failed: int, skipped: int, built: f64, ran: f64 }   // built, ran: seconds over all threads
+
+pub let PASS = 0
+pub let FAIL = 1
+pub let SKIP = 2
+
+// one more than the newlines in s: room for its lines
+fn line_cap(s: Str) -> int {
+    let mut n = 1
+    for b in s.as_bytes() { if b == 10 then set n += 1 }
+    return n
+}
+
+// text built from pieces: a String has the capacity it was made with, this does not
+struct Text { parts: Array(Str) }
+fn text_with(n: int) -> Text { return Text(parts = Array(Str).with_cap(n)) }
+fn add(t: *mut Text, s: Str) { push(&mut t.parts, s) }
+fn text(t: *Text) -> Str { return join(t.parts, "") }
+
+fn words(s: Str) -> Array(Str) {
+    let mut out = Array(Str).with_cap(s.len() + 1)
+    for w in s.split(" ") { if w.len() > 0 then push(&mut out, w) }
+    return out
+}
+
+fn read(p: Str) -> Str { return os::read_text(p) orelse "" }
+
+// the lines of s that are not blank
+fn nonblank(s: Str) -> Array(Str) {
+    let mut out = Array(Str).with_cap(line_cap(s))
+    for l in s.split("\n") { if l.trim().len() > 0 then push(&mut out, l) }
+    return out
+}
+
+// the lines of s, without the empty one a final newline splits off
+fn split_lines(s: Str) -> Array(Str) {
+    let mut parts = s.split("\n")
+    if (parts.len() > 0) and (parts[parts.len() - 1].len() == 0) then pop(&mut parts)
+    return parts
+}
+
+// the first n lines of s, each after prefix
+fn head(s: Str, n: int, prefix: Str) -> Str {
+    let mut out = text_with(3 * n + 1)
+    for k, l in split_lines(s) {
+        if k >= n then break
+        add(&mut out, prefix)
+        add(&mut out, l)
+        add(&mut out, "\n")
+    }
+    return text(&out)
+}
+
+fn indented(s: Str, n: int) -> Str { return head(s, n, "    ") }
+
+// whether a .skip file beside the test names this OS or runner
+fn skipped(cfg: *Config, skip_file: Str) -> bool {
+    if not os::is_file(skip_file) then return false
+    for l in read(skip_file).split("\n") {
+        for s in cfg.skips { if l == s then return true }
+    }
+    return false
+}
+
+fn exe_name(cfg: *Config, name: Str) -> Str {
+    return "${cfg.tmp}/${name}${if cfg.tos == "windows" then ".exe" else ""}"
+}
+
+// pomar build f [flags] -o out: the build's stderr, or none when it built
+fn compile(cfg: *Config, f: Str, out: Str) -> ?Str {
+    let mut c = process::cmd(cfg.pomar, ["build", f, "--quiet"])
+    for a in cfg.flags { process::arg(&mut c, a) }
+    process::arg(&mut c, "-o")
+    process::arg(&mut c, out)
+    let r = process::output(c) orelse e { return "cannot start ${cfg.pomar}" }
+    if r.status.success() then return none
+    return Str.from_bytes(r.stderr)
+}
+
+// runs a built program, through RUN when set; merged: its stderr with its stdout, as 2>&1 has it
+fn execute(cfg: *Config, exe: Str, merged: bool) -> process::Output or process::SpawnError {
+    let mut c = process::program(exe)
+    if cfg.run.len() > 0 {
+        set c = process::program(cfg.run[0])
+        for i in 1..cfg.run.len() { process::arg(&mut c, cfg.run[i]) }
+        process::arg(&mut c, exe)
+    }
+    if merged then set c.stderr = process::Stdio.Stdout
+    return process::output(c)
+}
+
+// diff's first 20 lines for two texts, written to files beside the program
+fn diff(cfg: *Config, name: Str, want: Str, got: Str) -> Str {
+    let a = "${cfg.tmp}/${name}.want"
+    let b = "${cfg.tmp}/${name}.got"
+    os::write_file(a, want) orelse {}
+    os::write_file(b, got) orelse {}
+    let r = process::output(process::cmd("diff", [a, b])) orelse e { return "" }
+    return head(Str.from_bytes(r.stdout), 20, "")
+}
+
+fn fail(text: Str) -> Verdict { return Verdict(status = FAIL, text = text, path = "", built = 0.0, ran = 0.0) }
+fn passed() -> Verdict { return Verdict(status = PASS, text = "", path = "", built = 0.0, ran = 0.0) }
+fn skip() -> Verdict { return Verdict(status = SKIP, text = "", path = "", built = 0.0, ran = 0.0) }
+
+// ---- the tests that build a program: in the worker threads ----
+
+fn ok_test(cfg: *Config, f: Str) -> Verdict {
+    let name = path::stem(f)
+    if skipped(cfg, "test/ok/${name}.skip") then return skip()
+    let mut exp = "test/ok/${name}.out"
+    if os::is_file("test/ok/${name}.${cfg.tos}.out") then set exp = "test/ok/${name}.${cfg.tos}.out"
+    let exe = exe_name(cfg, "ok-${name}")
+    let t0 = os::now()
+    if let err = compile(cfg, f, exe) then return fail("FAIL ${f}: does not compile\n${indented(err, 20)}")
+    let t1 = os::now()
+    let aborts = os::is_file("test/ok/${name}.aborts")
+    let r = execute(cfg, exe, not aborts) orelse e { return fail("FAIL ${f}: cannot run ${exe}\n") }
+    let mut v = passed()
+    set v.path = f
+    set v.built = t1 - t0
+    set v.ran = os::now() - t1
+    let out = Str.from_bytes(r.stdout)
+    let err = Str.from_bytes(r.stderr)
+    if not aborts {
+        let got = out   // stdout and stderr in one stream
+        if os::is_file(exp) {
+            let want = read(exp)
+            if want != got then return fail("FAIL ${f}: output differs\n${diff(cfg, name, want, got)}")
+        }
+        return v
+    }
+    if r.status.success() then return fail("FAIL ${f}: should abort but exited 0\n")
+    if os::is_file(exp) {
+        let want = read(exp)
+        if want != out then return fail("FAIL ${f}: stdout differs\n${diff(cfg, name, want, out)}")
+    }
+    let mut out = text_with(2 * line_cap(read("test/ok/${name}.stderr")) + 1)
+    if os::is_file("test/ok/${name}.stderr") {
+        for want in nonblank(read("test/ok/${name}.stderr")) {
+            if not err.contains(want) {
+                add(&mut out, "FAIL ${f}: stderr lacks: ${want}\n")
+                add(&mut out, indented(err, 5))
+            }
+        }
+    }
+    if out.parts.len() > 0 then return fail(text(&out))
+    return v
+}
+
+fn project_test(cfg: *Config, d: Str) -> Verdict {
+    let name = path::base(d)
+    let mut exp = "${d}/expected.out"
+    if os::is_file("${d}/expected.${cfg.tos}.out") then set exp = "${d}/expected.${cfg.tos}.out"
+    let exe = exe_name(cfg, "project-${name}")
+    let t0 = os::now()
+    if let err = compile(cfg, d, exe) then return fail("FAIL ${d}\n${err}")
+    let t1 = os::now()
+    let r = execute(cfg, exe, false) orelse e { return fail("FAIL ${d}: cannot run ${exe}\n") }
+    let got = Str.from_bytes(r.stdout)
+    let want = read(exp)
+    if want != got then return fail("FAIL ${d}\n${diff(cfg, name, want, got)}")
+    let mut v = passed()
+    set v.path = d
+    set v.built = t1 - t0
+    set v.ran = os::now() - t1
+    return v
+}
+
+fn run_job(cfg: *Config, j: Job) -> Verdict {
+    if j.kind == "ok" then return ok_test(cfg, j.path)
+    if j.kind == "project" then return project_test(cfg, j.path)
+    return fail("unknown job ${j.kind} ${j.path}\n")
+}
+
+fn worker(w: Worker) -> int {
+    let mut n = 0
+    for j in w.jobs {
+        arena {
+            let r = run_job(&w.cfg, j)
+            w.results.send(r)
+        }
+        set n += 1
+    }
+    return n
+}
+
+// ---- the tests on the front end: in this thread, through the library ----
+
+// the diagnostics of the loaded program, as pomar check prints them
+fn diagnostics() -> Str {
+    let mut out = text_with(4 * pomarc::diag_count() + 1)
+    for i in 0..pomarc::diag_count() {
+        let d = pomarc::diag(i)
+        let text = pomarc::file_text(d.file)
+        let mut line = 1
+        let mut start = 0
+        for k in 0..d.off {
+            if text.as_bytes()[k] == 10 {
+                set line += 1
+                set start = k + 1
+            }
+        }
+        add(&mut out, "${pomarc::file_path(d.file)}:${line}:${d.off - start + 1}: ")
+        add(&mut out, if d.kind == pomarc::ERROR then "error: " else "note: ")
+        add(&mut out, pomarc::diag_msg(i))
+        add(&mut out, "\n")
+    }
+    return text(&out)
+}
+
+// "// error: text" and "// no error: text" of an err test
+fn marked(src: Str, mark: Str) -> Array(Str) {
+    let mut out = Array(Str).with_cap(line_cap(src))
+    for l in src.split("\n") {
+        if let at = l.index_of(mark) then push(&mut out, l.slice(at + mark.len(), l.len()))
+    }
+    return out
+}
+
+fn err_verdict(f: Str, errors: Str, src: Str) -> Verdict {
+    let mut out = text_with(2 * line_cap(src) + 1)
+    for want in marked(src, "// error: ") {
+        if not errors.contains(want) {
+            add(&mut out, "FAIL ${f}: missing error: ${want}\n")
+            add(&mut out, indented(errors, 10))
+        }
+    }
+    for not_wanted in marked(src, "// no error: ") {
+        if errors.contains(not_wanted) {
+            add(&mut out, "FAIL ${f}: unwanted error: ${not_wanted}\n")
+            add(&mut out, indented(errors, 10))
+        }
+    }
+    if out.parts.len() > 0 then return fail(text(&out))
+    return passed()
+}
+
+fn err_test(cfg: *Config, f: Str) -> Verdict {
+    let name = path::stem(f)
+    if skipped(cfg, "test/err/${name}.skip") then return skip()
+    let src = read(f)
+    pomarc::set_import_dir("")
+    let mut n = pomarc::load(f)
+    set n += pomarc::check()
+    if n > 0 {
+        let r = err_verdict(f, diagnostics(), src)
+        if r.status == PASS then return r
+    }
+    // the front end found nothing, or not what the test expects: pomar check decides, it knows
+    // the errors main.c adds
+    let p = process::output(process::cmd(cfg.pomar, ["check", f, "--quiet"])) orelse e {
+        return fail("FAIL ${f}: cannot start ${cfg.pomar}\n")
+    }
+    if p.status.success() then return fail("FAIL ${f}: compiled but should not\n")
+    return err_verdict(f, Str.from_bytes(p.stderr), src)
+}
+
+fn fmt_test(f: Str) -> Verdict {
+    let src = read(f)
+    let once = pomarc::fmt(src) orelse return fail("FAIL pomar fmt ${f}\n")
+    let again = pomarc::fmt(once) orelse return fail("FAIL pomar fmt ${f}: the formatted text does not parse\n")
+    if again != once then return fail("FAIL pomar fmt ${f}: a second run changes it\n")
+    return passed()
+}
+
+fn fmtin_test(cfg: *Config, f: Str) -> Verdict {
+    let want_file = "${f.slice(0, f.len() - 6)}.pmr"
+    let want = read(want_file)
+    let got = pomarc::fmt(read(f)) orelse return fail("FAIL pomar fmt ${f}: does not parse\n")
+    if got != want then return fail("FAIL pomar fmt ${f}\n${diff(cfg, path::base(f), want, got)}")
+    return passed()
+}
+
+fn lib_job(cfg: *Config, j: Job) -> Verdict {
+    if j.kind == "err" then return err_test(cfg, j.path)
+    if j.kind == "fmt" then return fmt_test(j.path)
+    if j.kind == "fmtin" then return fmtin_test(cfg, j.path)
+    return fail("unknown job ${j.kind} ${j.path}\n")
+}
+
+// ---- pomar test and pomar api on their samples ----
+
+// pomar test's report with what varies taken out: the times and the call chain lines
+fn report(o: process::Output) -> Str {
+    let all = Str.from_bytes(o.stdout)
+    let mut out = text_with(2 * line_cap(all) + 1)
+    for l in split_lines(all) {
+        if l.starts_with("      at ") then continue
+        let mut keep = l
+        if let at = l.index_of("  (") {
+            if l.ends_with("s)") then set keep = l.slice(0, at)
+        }
+        add(&mut out, keep)
+        add(&mut out, "\n")
+    }
+    add(&mut out, "exit ${o.status.code}\n")
+    return text(&out)
+}
+
+fn pomar_test(cfg: *Config, label: Str, args: *[Str], expected: Str) -> Verdict {
+    let mut c = process::cmd(cfg.pomar, ["test"])
+    for a in args { process::arg(&mut c, a) }
+    for a in cfg.flags { process::arg(&mut c, a) }
+    set c.stderr = process::Stdio.Stdout
+    let o = process::output(c) orelse e { return fail("FAIL pomar test ${label}: cannot start ${cfg.pomar}\n") }
+    let got = report(o)
+    let want = "${read(expected)}exit 1\n"
+    if got != want then return fail("FAIL pomar test ${label}\n${diff(cfg, "pomar-test", want, got)}")
+    return passed()
+}
+
+fn pomar_api(cfg: *Config) -> Verdict {
+    let mut got = text_with(6)
+    for args in [
+        ["api", "test/lint/api_sample.pmr"],
+        ["api", "test/lint/api_sample", "first"],
+        ["api", "test/lint/api_sample", "hidden"],
+    ] {
+        let o = process::output(process::cmd(cfg.pomar, args)) orelse e {
+            return fail("FAIL pomar api: cannot start ${cfg.pomar}\n")
+        }
+        add(&mut got, Str.from_bytes(o.stdout))
+        add(&mut got, Str.from_bytes(o.stderr))
+    }
+    let want = read("test/lint/api_sample.expected")
+    if text(&got) != want then return fail(
+        "FAIL pomar api test/lint/api_sample\n${diff(cfg, "pomar-api", want, text(&got))}",
+    )
+    return passed()
+}
+
+// ---- the job list ----
+
+fn listed(dir: Str, suffix: Str) -> Array(Str) {
+    let entries = os::read_dir(dir) orelse return Array(Str).with_cap(0)
+    let mut out = Array(Str).with_cap(entries.len())
+    for e in entries { if (not e.is_dir) and e.name.ends_with(suffix) then push(&mut out, "${dir}/${e.name}") }
+    sort(&mut out)
+    return out
+}
+
+// every .pmr under dir, in path order
+fn tree(dir: Str, out: *mut Array(Str)) {
+    let entries = os::read_dir(dir) orelse return
+    for e in entries {
+        let p = "${dir}/${e.name}"
+        if e.is_dir then tree(p, mut out) else if e.name.ends_with(".pmr") then push(mut out, in(out) clone(p))
+    }
+}
+
+// build/quick.times: "seconds path" per test of the last run, read into a map and written back
+fn last_times() -> Map(Str, f64) {
+    let text = read("build/quick.times")
+    let mut out = Map(Str, f64).with_cap(line_cap(text))
+    for l in split_lines(text) {
+        if let at = l.index_of(" ") {
+            if let v = l.slice(0, at).parse_float() then put(&mut out, l.slice(at + 1, l.len()), v)
+        }
+    }
+    return out
+}
+
+fn save_times(timed: *[Verdict]) {
+    let mut out = text_with(timed.len() + 1)
+    for v in timed { add(&mut out, "${with_decimals(v.built + v.ran, 3)} ${v.path}\n") }
+    os::write_file("build/quick.times", text(&out)) orelse {}
+}
+
+fn count(c: *mut Counts, r: *Verdict) {
+    if r.status == PASS then set c.passed += 1 else if r.status == SKIP then set c.skipped += 1 else set c.failed += 1
+    set c.built += r.built
+    set c.ran += r.ran
+    if r.text.len() > 0 then print(r.text)
+}
+
+fn main() {
+    let t0 = os::now()
+    let flags = words(os::getenv("FLAGS") orelse "")
+    let run = words(os::getenv("RUN") orelse "")
+    let mut tos = build::OS
+    for a in flags {
+        if a.contains("windows-") then set tos = "windows"
+            else if a.contains("macos-") then set tos = "macos"
+            else if a.contains("linux-") then set tos = "linux"
+    }
+    let mut skips = Array(Str).with_cap(2)
+    push(&mut skips, tos)
+    if run.len() > 0 then push(&mut skips, path::base(run[0]))
+    let tmp = "${os::temp_dir()}/pomar-quick-${int(t0)}"
+    os::make_dir_all(tmp) orelse panic("cannot create ", tmp)
+    let cfg = Config(
+        pomar = os::getenv("POMAR") orelse "./build/pomar",
+        flags = flags,
+        run   = run,
+        tos   = tos,
+        skips = skips,
+        tmp   = tmp,
+    )
+    let jobs_n = if let j = os::getenv("JOBS") then (j.parse_int() orelse thread::cpu_count()) else thread::cpu_count()
+
+    // the jobs: programs for the workers, front-end checks for this thread
+    let mut spawned = Array(Job).with_cap(4096)
+    let mut local = Array(Job).with_cap(16384)
+    for f in listed("test/ok", ".pmr") { push(&mut spawned, Job(kind = "ok", path = f)) }
+    for f in listed("test/err", ".pmr") { push(&mut local, Job(kind = "err", path = f)) }
+    let dirs = os::read_dir("test") orelse panic("cannot list test")
+    let mut projects = Array(Str).with_cap(dirs.len())
+    for e in dirs {
+        if e.is_dir and
+            ((e.name == "project") or e.name.starts_with("project_")) and
+            os::is_file("test/${e.name}/expected.out") then push(&mut projects, "test/${e.name}")
+    }
+    sort(&mut projects)
+    for d in projects { push(&mut spawned, Job(kind = "project", path = d)) }
+    // the slow ones first, by the last run's seconds: a long test started last would end the run alone
+    let times = last_times()
+    sort_by(&mut spawned, { a, b => (times.get(a.path) orelse 0.0) > (times.get(b.path) orelse 0.0) })
+    for f in listed("test/fmt", ".input") { push(&mut local, Job(kind = "fmtin", path = f)) }
+    let mut sources = Array(Str).with_cap(16384)
+    for d in ["std", "examples", "vendor", "test/ok", "test/fmt"] { tree(d, &mut sources) }
+    sort(&mut sources)
+    for f in sources { push(&mut local, Job(kind = "fmt", path = f)) }
+
+    let jobs = thread::Channel(Job).make(spawned.len() + 1, bytes = 256 * (spawned.len() + 1))
+    let results = thread::Channel(Verdict).make(spawned.len() + 1, bytes = 8 << 20)
+    let own workers = Array(own thread::Thread(int)).with_cap(jobs_n)
+    for i in 0..min(jobs_n, max(spawned.len(), 1)) {
+        push(&mut workers, own thread::spawn(worker, Worker(cfg = cfg, jobs = jobs, results = results)))
+    }
+    for j in spawned { jobs.send(j) }
+    jobs.close()
+
+    let mut c = Counts(passed = 0, failed = 0, skipped = 0, built = 0.0, ran = 0.0)
+    pomarc::set_std_dir("std")
+    pomarc::set_vendor_dir("vendor")
+    pomarc::set_os(build::OS)
+    let t1 = os::now()
+    let mut err_time = 0.0
+    for j in local {
+        arena {
+            let t = os::now()
+            let r = lib_job(&cfg, j)
+            if j.kind == "err" then set err_time += os::now() - t
+            count(&mut c, &r)
+        }
+    }
+    let t2 = os::now()
+    let mut timed = Array(Verdict).with_cap(spawned.len())
+    for i in 0..spawned.len() {
+        let r = results.recv() orelse break
+        count(&mut c, &r)
+        if r.path.len() > 0 then push(&mut timed, r)
+    }
+    for t in consume(own workers) { thread::join(own t) }
+    save_times(timed)
+    // QUICK_TIMING=1: where the time went, and the slowest tests
+    if let x = os::getenv("QUICK_TIMING") {
+        println(
+            "timing: front end ",
+            with_decimals(t2 - t1, 1),
+            "s (err ",
+            with_decimals(err_time, 1),
+            "s, fmt ",
+            with_decimals(t2 - t1 - err_time, 1),
+            "s); programs ",
+            with_decimals(os::now() - t2, 1),
+            "s more: ",
+            with_decimals(c.built, 1),
+            "s building, ",
+            with_decimals(c.ran, 1),
+            "s running, over the threads",
+        )
+        sort_by(&mut timed, { a, b => a.ran > b.ran })
+        for i in 0..min(10, timed.len()) { println("  ran   ", with_decimals(timed[i].ran, 2), "s ", timed[i].path) }
+        sort_by(&mut timed, { a, b => a.built > b.built })
+        for i in 0..min(10, timed.len()) { println("  built ", with_decimals(timed[i].built, 2), "s ", timed[i].path) }
+    }
+
+    // pomar test: the whole project, Go-style report; then several paths, each built and run on its own
+    let d = "test/project_test"
+    let mut suffix = ""
+    if os::is_file("${d}/expected_test.${tos}.out") then set suffix = ".${tos}"
+    let r1 = pomar_test(&cfg, d, [d], "${d}/expected_test${suffix}.out")
+    count(&mut c, &r1)
+    set suffix = ""
+    if os::is_file("${d}/expected_multi.${tos}.out") then set suffix = ".${tos}"
+    let r2 = pomar_test(
+        &cfg,
+        "with several paths",
+        ["${d}/lib", "${d}/missing", "${d}/main.pmr"],
+        "${d}/expected_multi${suffix}.out",
+    )
+    count(&mut c, &r2)
+    let r3 = pomar_api(&cfg)
+    count(&mut c, &r3)
+
+    if let entries = os::read_dir(tmp) {
+        for e in entries { os::remove_file("${tmp}/${e.name}") orelse {} }
+    }
+    os::remove_dir(tmp) orelse {}
+    if c.skipped > 0 then println("skipped ", c.skipped, " (their .skip files)")
+    println(c.passed, " passed, ", c.failed, " failed in ", with_decimals(os::now() - t0, 1), "s")
+    if c.failed > 0 then os::exit(1)
+}

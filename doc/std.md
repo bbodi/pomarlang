@@ -211,7 +211,7 @@ Native only: under wasm every spawn is `SpawnFailed`.
 let o = process::output(process::cmd("git", ["status", "--porcelain"])) orelse e { return err(e) }
 o.status.code  o.status.success()  o.stdout  o.stderr         // Array(u8); stderr drains on a thread
 let mut c = process::program("clangd")                         // cmd(name, []) cannot type the empty list
-set c.stdin = process::Stdio.Pipe                              // Inherit (the default), Pipe or Null
+set c.stdin = process::Stdio.Pipe                              // Inherit (the default), Pipe or Null; Stdout for stderr: with stdout, in order
 set c.stdout = process::Stdio.Pipe
 set c.dir = some("/src")                                       // also process::arg, process::set_env, clear_env
 let own ch = process::spawn(c) orelse e { return err(e) }
