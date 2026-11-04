@@ -1,0 +1,20 @@
+// a generic inline function's instance is declared after checking starts; the inline-cycle
+// check must size its buffers by the final declaration count, not the one it started with
+fn visit[T](xs: *Array(T), body: #block(x: T)) {
+    for x in xs { body(x) }
+}
+
+fn sum_twice(xs: *Array(int), body: #block(x: int)) {
+    visit(xs, { x => body(x) })
+    visit(xs, { x => body(x) })
+}
+
+fn main() {
+    let mut sum = 0
+    let mut xs = Array(int).with_len(3)
+    set xs[0] = 1
+    set xs[1] = 2
+    set xs[2] = 3
+    sum_twice(&xs, { x => set sum += x })
+    println(sum)
+}

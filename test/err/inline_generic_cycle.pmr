@@ -1,0 +1,12 @@
+// a cycle of inline functions through a generic instance is found too
+fn visit[T](x: T, body: #block(x: T)) {
+    again(x, { y => body(y) })   // error: inline function again calls itself
+}
+
+fn again(x: int, body: #block(x: int)) {
+    visit(x, { y => body(y) })   // error: inline function visit calls itself
+}
+
+fn main() {
+    again(1, { x => print(x) })
+}
