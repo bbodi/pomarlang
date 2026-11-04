@@ -140,14 +140,18 @@ starts with `if` is the statement form.
 
 The tiers every language agrees on have precedence; left to right within a tier. The bit
 operators and `orelse` have none: a chain of them holds one operator, and mixing it with
-any other needs parentheses. Two comparisons in a row (`a < b < c`) are an error, and so is
+any other needs parentheses. An operand of `and` or `or` is a value or a comparison of two values; a
+comparison with arithmetic or a range in it is wrapped as one unit, so each side of the `and` reads as one
+chunk: `a == b and (i + 1 < n)`, not `a == b and i + 1 < n` or `a == b and (i + 1) < n`.
+Two comparisons in a row (`a < b < c`) are an error, and so is
 `not` followed by a comparison or arithmetic operator (`not a == b`): write `not (a == b)` or `(not a) == b`;
 `not a and b` is fine, it reads the same everywhere.
 
 ```
 expr        = or_expr | unary { bitop unary } | unary { "orelse" orelse_rhs }
 or_expr     = and_expr { "or" and_expr }
-and_expr    = cmp_expr { "and" cmp_expr }
+and_expr    = bool_opnd { "and" bool_opnd }
+bool_opnd   = unary [ cmp_op unary ]          // wider comparisons go in parentheses
 cmp_expr    = range_expr [ cmp_op range_expr ]
 range_expr  = add_expr [ ( ".." | "..=" ) add_expr ]
 add_expr    = mul_expr { ( "+" | "-" ) mul_expr }

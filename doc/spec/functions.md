@@ -289,13 +289,15 @@ before the value.
 
 ## 6. Operators
 
-No precedence. Mixing different binary operators without parentheses is a
-syntax error: `a + b * c` is rejected, `a + (b * c)` is required. Chains of
+The tiers every language agrees on have precedence: `* / %`, then `+ -`, then
+`..`, then comparisons, then `and`, then `or`; left to right within a tier.
+The bit operators and `orelse` mix with nothing without parentheses. Chains of
 one operator are fine: `a + b + c`. Comparison chains are not: `a < b < c`
 is an error.
 
-Boolean operators are the words `and`, `or`, `not`. They follow the same
-no-mixing rule.
+Boolean operators are the words `and`, `or`, `not`. An operand of `and` or `or`
+is a value or a comparison of two values; a comparison with arithmetic in it is
+wrapped as one unit: `a == b and (i + 1 < n)`. Grammar.md, section 6.
 
 ## 7. `if` as an expression
 

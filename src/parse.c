@@ -819,17 +819,63 @@ static COLD void not_needs_parens(u32 from, u32 op) {
 		(int)(c - toks.v[op].off), m->src + toks.v[op].off);
 }
 
+/* the tokens from..to are one parenthesized group */
+static int paren_wrapped(u32 from, u32 to) {
+	if (K(from) != T_LPAREN || K(to) != T_RPAREN) return 0;
+	int depth = 0;
+	for (u32 q = from; q <= to; q++) {
+		if (K(q) == T_LPAREN) depth++;
+		else if (K(q) == T_RPAREN && --depth == 0) return q == to;
+	}
+	return 0;
+}
+
+/* an operand made by arithmetic or a range, bare (tier > 3) or in parentheses */
+static int arith_operand(u32 node, int tier) {
+	return tier > 3 || (tier == 0 && NK(node) == N_BIN && op_class[NX(node)] > 3 && op_class[NX(node)] <= 6);
+}
+
+/* a == b and i + 1 < n: an operand of and/or is a value or a comparison of values, anything wider is wrapped
+   as one unit so each side of the and reads as one chunk. op is the and/or, from..to the operand's tokens,
+   cmp its comparison or NONE; (i + 1) < n is suggested as (i + 1 < n), with the inner parentheses dropped. */
+static COLD void operand_needs_parens(u32 op, u32 from, u32 to, u32 cmp) {
+	Module *m = &mods.v[toks.v[from].mod];
+	u32 l0 = from, l1 = cmp == NONE ? to : cmp - 1, r0 = cmp + 1, r1 = to;
+	if (cmp != NONE && paren_wrapped(l0, l1)) { l0++; l1--; }
+	if (cmp != NONE && paren_wrapped(r0, r1)) { r0++; r1--; }
+	u32 a = toks.v[l0].off, b = toks.v[l1].off + tok_len(l1);
+	if (cmp == NONE) {
+		error_at(from, "an operand of %s needs parentheses: write (%.*s)", tok_name(K(op)), (int)(b - a), m->src + a);
+		return;
+	}
+	u32 c = toks.v[r0].off, d = toks.v[r1].off + tok_len(r1);
+	error_at(from, "an operand of %s needs parentheses: write (%.*s %s %.*s)", tok_name(K(op)), (int)(b - a), m->src + a,
+		tok_name(K(cmp)), (int)(d - c), m->src + c);
+}
+
 /* A chain that mixes tiers, a bit operator, orelse, a repair, or a not before an operator: the operators waiting
    for their right operand sit on a small stack, at most one per tier. Entered from parse_expr with lhs parsed and,
    when pt is a token, the operator pt (kind pk, tier pc) and its right operand rhs parsed too, the next token
    being an operator of another tier. not_at: an operand that is a not, to report when an operator follows it. */
-static u32 parse_expr_mixed(u32 lhs, u32 pt, int pk, int pc, u32 rhs) {
+static u32 parse_expr_mixed(u32 lhs, u32 start, u32 pt, int pk, int pc, u32 rhs, u32 rstart) {
 	int lhs_tier = 0;      /* the tier of the operator that made lhs here, 0 for an operand */
-	u32 sv[8], st[8]; int sop[8], stier[8]; int sp = 0;   /* waiting: left operand, token, operator, tier */
+	u32 lhs_wide = NONE;   /* lhs is a comparison with an arithmetic or range operand: its token, not a plain operand of and/or */
+	u32 lhs_start = start; /* the first token of lhs */
+	u32 sv[8], st[8], sstart[8]; int sop[8], stier[8], sltier[8]; u32 swide[8]; int sp = 0;   /* waiting: left operand, its first token, tier and wideness; token, operator, tier */
 	int chain = -1;        /* the untiered operator of this chain */
 	int tiered = 0, mixed = 0;
-	if (pt != NONE) { sv[0] = lhs; st[0] = pt; sop[0] = pk; stier[0] = pc; sp = 1; lhs = rhs; tiered = 1; }
-#define REDUCE_TO(c) while (sp && stier[sp - 1] >= (c)) { sp--; lhs = mkf(N_BIN, st[sp], sv[sp], lhs, 0, sop[sp]); lhs_tier = stier[sp]; }
+	if (pt != NONE) { sv[0] = lhs; st[0] = pt; sstart[0] = start; sop[0] = pk; stier[0] = pc; sltier[0] = 0; swide[0] = NONE; sp = 1; lhs = rhs; lhs_start = rstart; tiered = 1; }
+#define PUSH(t, k, c) do { sv[sp] = lhs; st[sp] = (t); sstart[sp] = lhs_start; sop[sp] = (k); stier[sp] = (c); sltier[sp] = lhs_tier; swide[sp] = lhs_wide; sp++; } while (0)
+#define REDUCE_TO(c) while (sp && stier[sp - 1] >= (c)) { \
+		sp--; \
+		if (stier[sp] == 3) lhs_wide = arith_operand(lhs, lhs_tier) || arith_operand(sv[sp], sltier[sp]) ? st[sp] : NONE; \
+		else if (stier[sp] <= 2) { \
+			if (lhs_tier > 3 || lhs_wide != NONE) operand_needs_parens(st[sp], lhs_start, P - 1, lhs_wide); \
+			if (sltier[sp] > 3 || swide[sp] != NONE) operand_needs_parens(st[sp], sstart[sp], st[sp] - 1, swide[sp]); \
+			lhs_wide = NONE; \
+		} else lhs_wide = NONE; \
+		lhs = mkf(N_BIN, st[sp], sv[sp], lhs, 0, sop[sp]); lhs_tier = stier[sp]; lhs_start = sstart[sp]; \
+	}
 	for (;;) {
 		int k = cur();
 		int c = op_class[k];
@@ -841,8 +887,8 @@ static u32 parse_expr_mixed(u32 lhs, u32 pt, int pk, int pc, u32 rhs) {
 			REDUCE_TO(c);
 			u32 t = adv();
 			if (c == 3 && lhs_tier == 3) error_at(t, "comparison chains are not allowed, use parentheses");
-			sv[sp] = lhs; st[sp] = t; sop[sp] = k; stier[sp] = c; sp++;
-			lhs = parse_unary(); lhs_tier = 0;
+			PUSH(t, k, c);
+			lhs_start = P; lhs = parse_unary(); lhs_tier = 0; lhs_wide = NONE;
 			tiered = 1;
 			continue;
 		}
@@ -850,6 +896,7 @@ static u32 parse_expr_mixed(u32 lhs, u32 pt, int pk, int pc, u32 rhs) {
 		REDUCE_TO(1);
 		chain = k;
 		u32 t = adv();
+		lhs_wide = NONE;
 		if (c == OP_ORELSE) {
 			u32 kind, bind;
 			u32 rhs2 = parse_orelse_rhs(&kind, &bind);
@@ -862,27 +909,28 @@ static u32 parse_expr_mixed(u32 lhs, u32 pt, int pk, int pc, u32 rhs) {
 	}
 	REDUCE_TO(1);
 #undef REDUCE_TO
+#undef PUSH
 	return lhs;
 }
 
 /* an operand, or a chain of operators of one tier, flat and left to right: the common case. Anything else
    goes to parse_expr_mixed the moment it shows. */
 static inline __attribute__((always_inline)) u32 parse_expr_in(void) {
-	u32 lhs = parse_unary();
+	u32 start = P, lhs = parse_unary();
 	int k = cur();
 	int c = op_class[k];
 	if (!c) return lhs;
-	if (c > 6) return parse_expr_mixed(lhs, NONE, 0, 0, NONE);
+	if (c > 6) return parse_expr_mixed(lhs, start, NONE, 0, 0, NONE, NONE);
 	int n_ops = 0;
 	for (;;) {
 		u32 t = adv();
 		if (c == 3 && n_ops) error_at(t, "comparison chains are not allowed, use parentheses");
-		u32 rhs = parse_unary();
+		u32 rstart = P, rhs = parse_unary();
 		int k2 = cur();
 		int c2 = op_class[k2];
 		if (c2 == c) { lhs = mkf(N_BIN, t, lhs, rhs, 0, k); n_ops++; k = k2; continue; }
 		if (!c2) return mkf(N_BIN, t, lhs, rhs, 0, k);
-		return parse_expr_mixed(lhs, t, k, c, rhs);
+		return parse_expr_mixed(lhs, start, t, k, c, rhs, rstart);
 	}
 }
 static u32 parse_expr(void) { return parse_expr_in(); }
@@ -891,7 +939,7 @@ static u32 parse_expr(void) { return parse_expr_in(); }
    operand, which is fine for a program that has an error */
 static COLD u32 not_chain(u32 t, u32 e) {
 	u32 op = P;
-	u32 r = parse_expr_mixed(e, NONE, 0, 0, NONE);
+	u32 r = parse_expr_mixed(e, t, NONE, 0, 0, NONE, NONE);
 	not_needs_parens(t, op);
 	return r;
 }

@@ -74,11 +74,11 @@ what to write instead.
 
 ## Operators
 
-- The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..` / `..=`, then comparisons, then
-  `and`, then `or`; left to right within a tier. `a + b * c`, `x % 2 == 0` and `a < b and b < c` read as in
-  C. The bit operators `& | ^ << >>` and `orelse` mix with no other operator without parentheses
-  (`a & b | c`, `a + b & 1` are errors), and a chain of comparisons `a < b < c` is an error. `not` takes
-  one operand: `not done`, `not (a == b)`, `not a and b`; `not a == b` is an error, since C and Python read it differently.
+- The known tiers have precedence, as everywhere: `* / %`, then `+ -`, then `..` / `..=`, then comparisons, then `and`,
+  then `or`; left to right within a tier. `a + b * c`, `x % 2 == 0` and `a < b and b < c` read as in C. The bit operators
+  `& | ^ << >>` and `orelse` mix with no other operator without parentheses (`a & b | c`, `a + b & 1` are errors), and a
+  chain of comparisons `a < b < c` is an error. A side of `and`/`or` with arithmetic in it goes in parentheses as a whole:
+  `a == b and (i + 1 < n)`. `not` takes one operand: `not done`, `not (a == b)`, `not a and b`; `not a == b` is an error.
 - `and or not` for booleans. `& | ^ << >> ~` for bits. Enums without payloads, `Str`
   and pool handles compare with `==`. `Str` also supports `< <= > >=`, comparing bytes lexicographically.
   Optionals compare with `none` using `==` or `!=` to test presence; their payloads are not compared. On a struct or enum an operator calls the type's function:
