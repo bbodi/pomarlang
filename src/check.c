@@ -5752,6 +5752,7 @@ static TypeId check_match(u32 n, TypeId exp, int as_value) {
 				if (NK(scrut) == N_IDENT) {
 					u32 d = declare_local(D_LOCAL, NA(scrut), vt, NT(arm), DF_MUT);
 					bind_fresh(d, scrut);
+					if (fsig) { OriginBind b = {d, scrut, 0}; vpush(origin_binds, b); }
 					node_ref[arm] = d;
 				} else node_ref[arm] = NONE;
 			} else narrow_push(scrut, vt, u, via_ptr, 1, NF(n) & F_MUT);

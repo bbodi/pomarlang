@@ -368,6 +368,13 @@ third_party/tinygen/   as a git submodule
 - No generic instantiation machinery for the builtins: they are code in
   `check.c` and `gen.c`, declared in std for documentation only.
 - No incremental checking inside a module. The unit is the module.
+- No arena parameters on types (`players: in(world) Array(Player)` with a
+  named `arena world { }`). Considered when stores into containers that came
+  from a call needed a redirect that changed nothing. It is a region type
+  system: every struct holding such a field, and every function touching it,
+  needs the parameter, and it still needs the pointer propagation. The origin
+  check (memory chapter, 3a) covers the cases that motivated it, with `in(...)`
+  for the rest.
 
 ## 15. Status of the implementation
 

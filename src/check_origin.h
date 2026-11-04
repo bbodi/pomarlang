@@ -160,8 +160,15 @@ static int og_summary(u32 d, u32 fuel) {
 static u32 og_param(u32 n, u32 fuel);
 static u32 og_pbuf(u32 n, u32 fuel);
 static int og_ptrtype(TypeId t) {
-	while (types.v[t].kind == TY_OPT) t = types.v[t].a;
+	if (t == NONE || t >= types.n) return 0;
+	while (types.v[t].kind == TY_OPT || types.v[t].kind == TY_RESULT) t = types.v[t].a;
 	return types.v[t].kind == TY_PTR;
+}
+/* an orelse branch that leaves: the value is the subject's */
+static int og_diverges(u32 rhs) {
+	if (NK(rhs) == N_RETURN || NK(rhs) == N_BREAK || NK(rhs) == N_CONTINUE) return 1;
+	TypeId t = node_type[rhs];
+	return t != NONE && t < types.n && types.v[t].kind == TY_NEVER;
 }
 static u32 og_pjoin(u32 a, u32 b) {
 	if (a == OGP_NONE) return b;
@@ -218,8 +225,11 @@ static u32 og_psummary(u32 d, u32 fuel) {
 	if (og_pstate[d]) return OGP_UNKNOWN;
 	og_pstate[d] = 1;
 	u32 r = OGP_NONE;
-	for (u32 i = og_ret[d]; i; i = og_ret[decls.n + i])
-		r = og_pjoin(r, origin_returns.v[i - 1].redirect ? OGP_UNKNOWN : og_param(origin_returns.v[i - 1].val, fuel - 1));
+	for (u32 i = og_ret[d]; i; i = og_ret[decls.n + i]) {
+		OriginReturn *ret = &origin_returns.v[i - 1];
+		/* an error returned as a Result carries no pointer */
+		r = og_pjoin(r, ret->redirect ? OGP_UNKNOWN : !og_ptrtype(node_type[ret->val]) ? OGP_NONE : og_param(ret->val, fuel - 1));
+	}
 	og_pstate[d] = 2; return og_pcache[d] = r;
 }
 static u32 og_param(u32 n, u32 fuel) {
@@ -244,8 +254,8 @@ static u32 og_param(u32 n, u32 fuel) {
 		if (rec == NONE) return OGP_UNKNOWN;
 		if (node_cfl[n] & C_BUILTIN) {
 			switch (node_ref[n]) {
-			case BI_NONE_V: return OGP_NONE;
-			case BI_SOME: return og_param(extra.v[rec + 1], fuel - 1);
+			case BI_NONE_V: case BI_ERR: return OGP_NONE;
+			case BI_SOME: case BI_OK: return og_param(extra.v[rec + 1], fuel - 1);
 			case BI_POOL_INDEX: case BI_POOL_INDEX_MUT: case BI_PTR_AT: case BI_PTR_AT_MUT: {
 				u32 a = extra.v[rec + 1];
 				while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);
@@ -268,10 +278,14 @@ static u32 og_param(u32 n, u32 fuel) {
 		}
 		return OGP_UNKNOWN;
 	}
+	case N_ORELSE: {
+		u32 rhs = extra.v[NB(n) + 2];
+		return og_pjoin(og_param(NA(n), fuel - 1), og_diverges(rhs) ? OGP_NONE : og_param(rhs, fuel - 1));
+	}
 	default: return OGP_UNKNOWN;
 	}
 }
-/* a call returning a pointer, or a Maybe of one: where it points, from the callee's summary */
+/* a call returning a pointer, or a Maybe or Result of one: where it points, from the callee's summary */
 static int og_ptr_call(u32 n, int depth, u32 fuel) {
 	u32 fn = node_ref[n], rec = node_aux[n], s = og_psummary(fn, fuel);
 	if (s == OGP_FRESH) return depth;
@@ -334,7 +348,7 @@ static int og_value(u32 n, int depth, u32 fuel) {
 				return types.v[node_type[a]].kind == TY_PTR ? -1 : og_value(a, depth, fuel - 1);
 			}
 			case BI_NONE_V: return -2;
-			case BI_SOME: return og_value(extra.v[rec + 1], depth, fuel - 1);
+			case BI_SOME: case BI_OK: case BI_ERR: return og_value(extra.v[rec + 1], depth, fuel - 1);
 			default: return -1;
 			}
 		}
@@ -350,6 +364,10 @@ static int og_value(u32 n, int depth, u32 fuel) {
 		if (og_ptrtype(t)) return og_ptr_call(n, depth, fuel - 1);
 		int r = og_summary(node_ref[n], fuel - 1);
 		return r == 0 ? depth : r == -2 ? -2 : -1;
+	}
+	case N_ORELSE: {
+		u32 rhs = extra.v[NB(n) + 2];
+		return og_join(og_value(NA(n), depth, fuel - 1), og_diverges(rhs) ? -2 : og_value(rhs, depth, fuel - 1));
 	}
 	default: return -1;
 	}

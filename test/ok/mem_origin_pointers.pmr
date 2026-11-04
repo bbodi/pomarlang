@@ -38,10 +38,21 @@ fn main() {
     // a fixed array's elements live in its place
     let mut fixed = [Texture(image = Image(data = []), name = "f")]
     for mut f in &mut fixed { set f.image = checker }
+    // a Result of a pointer, unwrapped by orelse
+    let mut located = locate(&mut w, "tex0") orelse panic("missing")
+    set located.image = checker
+    let mut either = locate(&mut w, "nope") orelse by_handle(&mut w, h0)
+    set either.image = checker
+    // x[i] on a user type calls its index_mut, whose result points into the argument
+    let mut g = make_grid(2)
+    let cells = [Cell(tag = "shared")]
+    set g[0].cells = cells
+    set g[1].cells = cells
     set checker.data[0] = 7
     let mut n = 0
     for h, t in &w.textures { if t.image.data[0] == 7 { set n += 1 } }
     for p in &w.players { if p.tags.len() == 2 { set n += 1 } }
+    if g[1].cells[0].tag == "shared" { set n += 1 }
     println("shared into ", n)
 }
 
@@ -65,6 +76,21 @@ fn find(w: *mut World, name: Str) -> ?*mut Texture {
     return none
 }
 fn pass(t: ?*mut Texture) -> ?*mut Texture { return t }
+error NotFound
+fn locate(w: *mut World, name: Str) -> *mut Texture or NotFound {
+    for h, mut t in &mut w.textures { if t.name == name { return ok(t) } }
+    return NotFound
+}
+struct Cell { tag: Str }
+struct Row { cells: Array(Cell) }
+struct Grid { rows: Array(Row) }
+fn make_grid(h: int) -> Grid {
+    let mut rows = Array(Row).with_cap(h)
+    for y in 0..h { push(&mut rows, Row(cells = [])) }
+    return Grid(rows = rows)
+}
+fn index_mut(g: *mut Grid, y: int) -> *mut Row { return &mut g.rows[y] }
+fn index(g: *Grid, y: int) -> *Row { return &g.rows[y] }
 fn fresh_texture() -> *mut Texture {
     let mut p: pool::Pool(Texture) = pool::make(1)
     let h = pool::insert(&mut p, Texture(image = Image(data = []), name = "fresh"))

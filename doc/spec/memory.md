@@ -189,8 +189,10 @@ is summarized like a constructor. The pointer may be `&mut w.textures[h]`, the `
 a loop over `w.textures`, or a parameter handed back, with `w: *mut World` or
 `w: World`. At the call the result takes the origin of that argument, so with `w`
 proven, `if let mut wall = find(&mut w, "wall") { set wall.image = checker }` passes.
-A pointer into a buffer the helper allocated itself is in the caller's arena. These
-stay unknown: a pointer into an element's own buffer, returns into different
+A pointer into a buffer the helper allocated itself is in the caller's arena. `ok`,
+`err`, `some` and `x orelse e` are transparent: the result of `locate(&mut w, name)
+orelse panic("missing")` is where `locate` says, and `x[i]` on a user type is its
+`index_mut` call, so it follows the same rule. These stay unknown: a pointer into an element's own buffer, returns into different
 parameters, a pointer reassigned on the way, a recursive helper, and a call through
 a function pointer.
 

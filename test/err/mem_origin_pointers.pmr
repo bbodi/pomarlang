@@ -83,6 +83,26 @@ fn helper_recursive(h: pool::Handle(Texture)) {
     let mut t = deep(&mut w, h, 2)
     set t.image = image() // error: write in(t) image()
 }
+// The orelse branch hands back a pointer from elsewhere.
+error NotFound
+fn locate(w: *mut World, name: Str) -> *mut Texture or NotFound {
+    for h, mut t in &mut w.textures { if t.name == name { return ok(t) } }
+    return NotFound
+}
+fn helper_orelse(other: *mut Texture) {
+    let mut w = make()
+    let mut t = locate(&mut w, "x") orelse other
+    set t.image = image() // error: write in(t) image()
+}
+// A user index through a pointer to the container's header proves nothing about its buffer.
+struct Row { cells: Array(Texture) }
+struct Grid { rows: Array(Row) }
+fn index_mut(g: *mut Grid, y: int) -> *mut Row { return &mut g.rows[y] }
+fn helper_index_header() {
+    let mut g = Grid(rows = [Row(cells = [])])
+    let mut pg = &mut g
+    set pg[0].cells = [Texture(image = image(), name = "x")] // error: write in(pg[0]) [Texture(image = image(), name = "x")]
+}
 // A function pointer has no summary.
 fn helper_fnptr(f: *fn(*mut World, pool::Handle(Texture)) -> *mut Texture, h: pool::Handle(Texture)) {
     let mut w = make()
