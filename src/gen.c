@@ -501,7 +501,7 @@ static GV gen_expr(u32 n);
 static GV gen_value(u32 n);
 static tyg_addr gen_place(u32 n);
 static tyg_val hdr_field(tyg_val h, int off);
-static u32 map_insert_place = NONE;   /* the m[k] of a set m[k] = v being generated: the slot is made */
+static __thread u32 map_insert_place = NONE;   /* the m[k] of a set m[k] = v being generated: the slot is made */
 static void gen_stmt(u32 n);
 static void gen_block(u32 n);
 static GV convert(GV g, TypeId from, TypeId to, u32 tok);
