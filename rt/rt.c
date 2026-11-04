@@ -566,9 +566,9 @@ void rt_out(i64 fd, const u8 *p, i64 n) {
 	else { oflush(); plat_write(2, p, (size_t)n); }
 }
 /* a print call is over: its text is handed over whole; a test under Windows writes it out too,
- * as a timeout ends it with TerminateProcess, which no handler sees */
+ * stdio's buffer included, as a timeout ends it with TerminateProcess, which no handler sees */
 static int test_flush;
-void rt_out_end(void) { tflush(); if (test_flush) oflush(); }
+void rt_out_end(void) { tflush(); if (test_flush) { oflush(); fflush(stdout); } }
 /* the first thread to panic or exit owns the output from then on; the others stop where they are */
 static void out_final(void) {
 #ifndef __wasm__

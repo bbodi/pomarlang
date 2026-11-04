@@ -17,7 +17,7 @@ case "$FLAGS" in
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
 # and the C compiler, when it is cl: a .skip line "msvc"
-[ $tos = windows ] && [ -z "$FLAGS" ] && command -v cl >/dev/null 2>&1 && skips="$skips|msvc"
+case "$FLAGS:$(uname -s)" in *--target*) ;; *:MINGW*|*:MSYS*|*:CYGWIN*) command -v cl >/dev/null 2>&1 && skips="$skips|msvc" ;; esac
 # one test: prints its failures, returns 1 on a failure
 one() {
 	f=$1; name=$(basename "$f" .pmr); d="$tmp/$name"; mkdir "$d"
