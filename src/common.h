@@ -129,6 +129,8 @@ extern u32 err_site, err_moved_from;   /* a generic instance of std being checke
 #define MAX_ERRORS 2000   /* every real error gets reported; this only stops a pass stuck repeating one */
 extern void (*error_hook)(void);   /* called after each error, for context notes */
 extern int errors_quiet;           /* count errors without printing them */
+extern int phase_open;             /* a phase timing line waits for its time: an error printed now ends it first */
+void phase_break(void);
 void error_at(u32 tok, const char *fmt, ...);
 void note_at(u32 tok, const char *fmt, ...);
 void fatal(const char *fmt, ...);

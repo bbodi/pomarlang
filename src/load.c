@@ -122,7 +122,7 @@ void load_fail(const char *fmt, ...) {
 	char buf[8192];
 	va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
 	if (diag_collect) error_at(NONE, "%s", buf);
-	else { fprintf(stderr, "pomar: %s\n", buf); n_errors++; }
+	else { phase_break(); fprintf(stderr, "pomar: %s\n", buf); n_errors++; }
 }
 
 /* ---- modules ---- */
@@ -284,7 +284,7 @@ static int visit(u32 m, u8 *state, VecU32 *order) {
 	if (state[m] == 2) return 1;
 	if (state[m] == 1) {
 		if (diag_collect) error_at(NONE, "import cycle through %s", mods.v[m].path);
-		else { fprintf(stderr, "error: import cycle through %s\n", mods.v[m].path); n_errors++; }
+		else { phase_break(); fprintf(stderr, "error: import cycle through %s\n", mods.v[m].path); n_errors++; }
 		return 0;
 	}
 	state[m] = 1;

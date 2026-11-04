@@ -332,6 +332,9 @@ static void c_cache_dir(char *cache, size_t cap) {
 	mkdir(cache, 0755);
 }
 
+static void phase_begin(const char *name);
+static void phase_end(const char *tail);
+
 /* --target: the runtime for that platform, compiled once and cached. The host's is build/rt.o. */
 static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 	char src[PATH_MAX]; snprintf(src, sizeof src, "%s/../rt/rt.c", exe_dir);
@@ -349,7 +352,10 @@ static int cross_runtime(Toolchain *tc, char *obj, size_t cap) {
 	/* the temp name carries the pid: two builds of the same source at once (test jobs in parallel) must not share it */
 	snprintf(tmp, sizeof tmp, "%s.%d.tmp", obj, (int)getpid());
 	if (!FITS(cmd, sizeof cmd, "%s -c%s " Q "%s" Q " -o " Q "%s" Q, tc->cc, flags, src, tmp)) return too_long(obj);
-	if (system(cmd) != 0 || move_file(tmp, obj)) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
+	phase_begin("runtime");
+	int rc = system(cmd) != 0 || move_file(tmp, obj);
+	phase_end("");
+	if (rc) { fprintf(stderr, "pomar: compiling the runtime failed:\n  %s\n", cmd); return 1; }
 	return 0;
 }
 
@@ -617,15 +623,18 @@ static int build_c_sources(Toolchain *tc, int wasm, int release, char *objs, siz
 		free(mdir);
 	}
 	if (n_errors) return 1;
+	if (!ncmd) return 0;   /* every object cached */
 	/* one process per file, all at once */
+	phase_begin("C sources");
 	Proc procs[256];
 	for (int i = 0; i < ncmd; i++) procs[i] = spawn_shell(cmds[i]);
 	int failed = 0;
 	for (int i = 0; i < ncmd; i++) {
 		Ended e;
 		wait_proc(procs[i], &e);
-		if (!ended_ok(&e) || move_file(tmps[i], outs[i])) { fprintf(stderr, "pomar: compiling C failed:\n  %s\n", cmds[i]); failed = 1; }
+		if (!ended_ok(&e) || move_file(tmps[i], outs[i])) { phase_break(); fprintf(stderr, "pomar: compiling C failed:\n  %s\n", cmds[i]); failed = 1; }
 	}
+	phase_end("");
 	return failed;
 }
 
@@ -946,14 +955,35 @@ static double now_ms(void) { LARGE_INTEGER f, c; QueryPerformanceFrequency(&f); 
 static double now_ms(void) { struct timeval tv; gettimeofday(&tv, NULL); return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0; }
 #endif
 
+/* the phase timings: a phase names itself when it starts, and gets its time when it ends, so a
+   long build shows where it is. An error printed meanwhile takes the line (phase_break); the time
+   then comes on a line of its own */
+static int timing = -1;
+static const char *phase_name;
+static double phase_t0;
+static void phase_begin(const char *name) {
+	phase_name = name; phase_t0 = now_ms();
+	if (!timing) return;
+	fprintf(stderr, "pomar: %s", name);
+	phase_open = 1;
+}
+static void phase_end(const char *tail) {
+	double ms = now_ms() - phase_t0;
+	if (!timing) return;
+	if (!phase_open) fprintf(stderr, "pomar: %s", phase_name);
+	fprintf(stderr, " %.1f ms%s\n", ms, tail);
+	phase_open = 0;
+}
+
 /* the front end: load the program, order its modules, check it; 0, or 1 after errors */
-static int front_end(const char *file, const char *root_dir, StrList *test_mods, int is_testcmd, int wasm_ffi, double *t1) {
+static int front_end(const char *file, const char *root_dir, StrList *test_mods, int is_testcmd, int wasm_ffi) {
+	phase_begin("parse");
 	if (load_root(file)) return 1;
 	for (u32 i = 1; i < test_mods->n; i++) load_module(test_mods->v[i], NULL, NONE, NONE);
 	test_load = 0;
 	load_prelude();
 	load_imports(root_dir);
-	*t1 = now_ms();
+	phase_end("");
 	if (n_errors > n_repaired) return 1;   /* a repaired parse error still lets the checker report the rest */
 	if (is_testcmd) {
 		int any = 0;
@@ -961,8 +991,10 @@ static int front_end(const char *file, const char *root_dir, StrList *test_mods,
 		if (!any) { load_fail("no _test.pmr file for %s", file); return 1; }
 	}
 	if (load_order()) return 1;
+	phase_begin("check");
 	check_program();
 	if (wasm_ffi && !n_errors) check_wasm_ffi();
+	phase_end("");
 	return n_errors != 0;
 }
 
@@ -1193,7 +1225,7 @@ int main(int argc, char **argv) {
 	const char *file = argv[2];
 	char project_name[PATH_MAX] = "";
 	const char *out = NULL;
-	int emit_c = 0, timing = -1, run_args = argc, wasm = 0, web = 0, release = 0, unchecked = 0, use_cc = 0, jobs = 0, trace = -1;
+	int emit_c = 0, run_args = argc, wasm = 0, web = 0, release = 0, unchecked = 0, use_cc = 0, jobs = 0, trace = -1;
 	char **preloads = xcalloc(sizeof(char *) * (size_t)argc); int npre = 0;
 	const char *os_flag = NULL;
 	const char *cc_name = getenv("CC");
@@ -1350,18 +1382,20 @@ int main(int argc, char **argv) {
 		} else file = find_main(file);
 	}
 
-	double t0 = now_ms(), t1 = t0;
+	double t0 = now_ms();
 	types_init();
 	char *root_dir = test_root ? xstrdup(test_root) : dir_of(file);
 	/* POMAR_CHECK_TWICE=1 pomar check: the front end runs, starts over and runs again in this process,
 	   and the two runs must agree; the test that the library's reset leaves nothing behind */
 	int twice = is_check && getenv("POMAR_CHECK_TWICE");
 	if (twice) diag_collect = 1;
-	int bad = front_end(file, root_dir, &test_mods, is_testcmd, wasm && !is_check, &t1);
+	int bad = front_end(file, root_dir, &test_mods, is_testcmd, wasm && !is_check);
 	if (twice) {
 		Snapshot a = snapshot();
 		check_reset(); types_reset(); parse_reset(); lex_reset(); load_reset(); diag_reset();
-		bad = front_end(file, root_dir, &test_mods, is_testcmd, 0, &t1);
+		int t = timing; timing = 0;   /* the second run's phases are not reported */
+		bad = front_end(file, root_dir, &test_mods, is_testcmd, 0);
+		timing = t;
 		Snapshot b = snapshot();
 		for (u32 i = 0; i < diags.n; i++) diag_print(&diags.v[i]);
 		diag_collect = 0;
@@ -1376,7 +1410,6 @@ int main(int argc, char **argv) {
 		while (k < build_flags_asked.n && build_flags_asked.v[k] != f) k++;
 		if (k == build_flags_asked.n) fprintf(stderr, "pomar: warning: --flag %s, and no build::flag(\"%s\") asks for it\n", build_flags[i], build_flags[i]);
 	}
-	double t2 = now_ms();
 	if (n_errors) return 1;
 	/* the tests: "module.test_name" is what the binary is asked for; the name shown drops the module unless another test has the same name */
 	char **test_ids = NULL, **test_names = NULL;
@@ -1393,7 +1426,7 @@ int main(int argc, char **argv) {
 		if (list_only) { for (u32 k = 0; k < test_decls.n; k++) puts(test_ids[k]); return 0; }
 	}
 	if (is_check) {
-		if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, total %.1f ms (%u lines, %u modules)\n", t1 - t0, t2 - t1, t2 - t0, total_lines(), mods.n);
+		if (timing) fprintf(stderr, "pomar: total %.1f ms (%u lines, %u modules)\n", now_ms() - t0, total_lines(), mods.n);
 		return 0;
 	}
 
@@ -1440,8 +1473,12 @@ int main(int argc, char **argv) {
 	if (gen_trace && !wasm && !strcmp(target_os, "windows")) gen_dwarf = 1;
 	gen_shadow = gen_trace && wasm;              /* wasm keeps a shadow stack; native walks the frame pointers at panic time */
 	gen_trace_slots = 65536;                     /* the size of the runtime's frame array under wasm */
+	phase_begin("codegen");
 	if (gen_program(exe, via_c, wasm ? 1 : jobs, gen_out, sizeof gen_out)) return 1;
-	double t3 = now_ms();
+	/* the generated files, one per code generator thread */
+	char *gfiles[16]; int ngf = 0;
+	for (char *p = strtok(gen_out, " "); p && ngf < 16; p = strtok(NULL, " ")) gfiles[ngf++] = xstrdup(p);
+	{ char threads[32]; snprintf(threads, sizeof threads, " (%d thread%s)", ngf, ngf == 1 ? "" : "s"); phase_end(threads); }
 
 	Toolchain tc;
 	if (cross && !cc_given) {  /* zig links with its own lld; its -O0 turns on UBSan, which cc does not */
@@ -1462,19 +1499,15 @@ int main(int argc, char **argv) {
 	char libs[8192] = "";
 	if (collect_libraries(&tc, wasm, libs, sizeof libs)) return 1;
 	char cobjs[8192] = "";
-	double tc0 = now_ms();
 	if (build_c_sources(&tc, wasm, release, cobjs, sizeof cobjs)) return 1;
 	char rt_obj[PATH_MAX]; snprintf(rt_obj, sizeof rt_obj, "%s/rt.o", exe_dir);
 	if (cross && !release && cross_runtime(&tc, rt_obj, sizeof rt_obj)) return 1;
-	double tc1 = now_ms();
 	/* the module's C objects link before the libraries they may need */
 	{ char both[16384]; snprintf(both, sizeof both, "%s%s", cobjs, libs); if (!FITS(libs, sizeof libs, "%s", both)) { fprintf(stderr, "pomar: too many C objects and libraries to link\n"); return 1; } }
 
-	/* the generated files, one per code generator thread */
-	char *gfiles[16]; int ngf = 0;
-	for (char *p = strtok(gen_out, " "); p && ngf < 16; p = strtok(NULL, " ")) gfiles[ngf++] = xstrdup(p);
 	char objs[16384] = "";
 	int rc = 0;
+	phase_begin(via_c ? "C compile and link" : "link");
 	if (via_c && !wasm) {
 		/* compile the C files in parallel, then link */
 		Proc procs[16];
@@ -1522,10 +1555,8 @@ int main(int argc, char **argv) {
 		if (system(dcmd) != 0) dsym = 0;   /* no dsymutil: the chain just has no lines */
 	}
 #endif
-	double t4 = now_ms();
-	if (timing && tc1 - tc0 > 0.5) fprintf(stderr, "pomar: C sources %.1f ms\n", tc1 - tc0);
-	if (timing) fprintf(stderr, "pomar: parse %.1f ms, check %.1f ms, codegen %.1f ms (%d thread%s), %s %.1f ms, total %.1f ms (%u lines, %u modules%s)\n",
-		t1 - t0, t2 - t1, t3 - t2, ngf, ngf == 1 ? "" : "s", via_c ? "c compile and link" : "link", t4 - t3, t4 - t0, total_lines(), mods.n,
+	phase_end("");
+	if (timing) fprintf(stderr, "pomar: total %.1f ms (%u lines, %u modules%s)\n", now_ms() - t0, total_lines(), mods.n,
 		release ? ", release" : via_c && !wasm ? ", via C" : "");
 	if (rc != 0) { fprintf(stderr, "pomar: %s failed:\n  %s\n", via_c ? "the C compile or link" : "link", cmdline); return 1; }
 	for (int k = 0; k < ngf; k++) {

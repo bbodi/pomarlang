@@ -188,7 +188,10 @@ static COLD void diag_push(int kind, u32 tok, const char *fmt, va_list ap) {
 	if (tok != NONE && tok < toks.n) { d.file = toks.v[tok].mod; d.off = toks.v[tok].off; d.len = tok_len(tok); }
 	vpush(diags, d);
 }
+int phase_open;
+void phase_break(void) { if (phase_open) { fputc('\n', stderr); phase_open = 0; } }
 static void report_pos(const char *kind, u32 file, u32 off) {
+	phase_break();
 	if (file == NONE) { fprintf(stderr, "%s: ", kind); return; }
 	Module *m = &mods.v[file];
 	line_starts(m);
