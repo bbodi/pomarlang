@@ -7684,12 +7684,14 @@ void check_program(void) {
 	#undef LAZY_STD
 	error_hook = NULL;
 	if (case_checks.n) check_case_cover();
-	/* inline functions may not reach themselves; one that calls no inline function is in no cycle */
-	u8 *calls_inline = xcalloc(nd + 1);
-	for (u32 e = 0; e + 2 < inline_edges.n; e += 3) if (inline_edges.v[e] < nd) calls_inline[inline_edges.v[e]] = 1;
-	for (u32 d = 0; d < nd && inline_edges.n; d++) {
+	/* inline functions may not reach themselves; one that calls no inline function is in no cycle.
+	   checking added the generic instances to decls, so the count is taken afresh: an edge can lead to one */
+	u32 nd_all = decls.n;
+	u8 *calls_inline = xcalloc(nd_all + 1);
+	for (u32 e = 0; e + 2 < inline_edges.n; e += 3) calls_inline[inline_edges.v[e]] = 1;
+	for (u32 d = 0; d < nd_all && inline_edges.n; d++) {
 		if (!calls_inline[d] || decls.v[d].kind != D_FN || !(decls.v[d].flags & DF_INLINE)) continue;
-		u8 *seen = xcalloc(nd);
+		u8 *seen = xcalloc(nd_all);
 		VecU32 stack = {0};
 		vpush(stack, d);
 		int cyc = 0; u32 at_tok = NONE;
