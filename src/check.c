@@ -2433,6 +2433,9 @@ typedef struct { u32 val, type, dest, tok, depth, inst, site; int made; } Origin
 static VEC(OriginStore) origin_stores;
 typedef struct { u32 fn, val, redirect; } OriginReturn;
 static VEC(OriginReturn) origin_returns;
+/* a pattern binding and what it binds from; elem: a pointer to an element of the iterated container */
+typedef struct { u32 decl, val; u8 elem; } OriginBind;
+static VEC(OriginBind) origin_binds;
 static int origin_reporting, origin_made, origin_redirect;
 static VecU32 origin_opaque;
 static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
@@ -2459,9 +2462,11 @@ static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 		else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: allocate it with in(%s) where it is created; %s cannot be cloned", d, d, type_str(t));
 		return;
 	}
+	/* a copy is one fix; to keep sharing the value, allocate it where it is made instead */
 	const char *cl = made ? "clone(" : "", *cr = made ? ")" : "";
-	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s%s%s", d, d, cl, v, cr);
-	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s%s%s", d, d, cl, v, cr);
+	const char *share = made ? " for a copy of its own, or allocate it with in(...) where it is made to share it" : "";
+	if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: write in(%s) %s%s%s%s", d, d, cl, v, cr, share);
+	else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: write in(%s) %s%s%s%s", d, d, cl, v, cr, share);
 }
 /* a store into a container's buffer: push, insert_at, put, pool::insert */
 static void check_fresh_push(u32 cont, u32 val, TypeId t) {
@@ -5870,6 +5875,7 @@ static TypeId check_iflet_v(u32 n, TypeId exp, int as_value) {
 	int fl = consumed ? DF_MUT : (NF(n) & F_MUT) ? (DF_MUT | (type_is_own(T) ? DF_BORROW : 0)) : (DF_RO | (type_is_own(T) ? DF_BORROW : 0));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), T, NT(n), fl);
 	bind_fresh(node_ref[n], val);
+	if (fsig) { OriginBind b = {node_ref[n], val, 0}; vpush(origin_binds, b); }
 	if (via_ptr && stack_addr(val)) decls.v[node_ref[n]].flags |= DF_STACKPTR;   /* the payload is as much on the stack as the subject */
 	if (stack_view(val) && (types.v[T].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].flags |= DF_STACKVIEW;
 	u32 guard = extra.v[rec + 4];
@@ -7024,6 +7030,9 @@ static void check_for(u32 n) {
 		/* a message is copied into the current arena; anything else is as fresh as its container */
 		if (kind == FK_CHAN) { if (types.v[vtypes[k]].flags & TF_HOLDS_MEM) decls.v[d].flags |= DF_FRESH; }
 		else if (kind != FK_RANGE) bind_fresh(d, cont);
+		/* a pointer into the container's elements: the origin check follows it to the container */
+		int elem_ptr = (kind == FK_POOL_PTR || kind == FK_MAP_PTR) ? k == 1 : (kind == FK_ARRAY_PTR || kind == FK_FIXED_PTR) && k == nv - 1;
+		if (elem_ptr && fsig) { OriginBind b = {d, cont, 1}; vpush(origin_binds, b); }
 		extra.v[drec + 2 + k] = d;
 	}
 	check_block(body);
@@ -7779,7 +7788,7 @@ static COLD void check_case_cover(void) {
 
 void check_reset(void) {
 	tables_n = 0;   /* sema_tables_grow fills the side tables again, in the memory they have */
-	origin_stores.n = origin_returns.n = 0; origin_reporting = origin_made = origin_redirect = 0; origin_opaque.n = 0;
+	origin_stores.n = origin_returns.n = origin_binds.n = 0; origin_reporting = origin_made = origin_redirect = 0; origin_opaque.n = 0;
 	main_decl = NONE; main_err_op = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
 	pr_writer_type = NONE;

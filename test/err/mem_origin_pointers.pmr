@@ -1,0 +1,92 @@
+import "std/pool"
+struct Image { data: Array(int) }
+struct Texture { image: Image, name: Str }
+struct World { textures: pool::Pool(Texture) }
+fn make() -> World { return World(textures = pool::make(4)) }
+fn image() -> Image { return Image(data = [1]) }
+
+// The container a loop binding points into is foreign.
+fn loop_foreign(old: World) {
+    let mut w = old
+    for h, mut t in &mut w.textures { set t.image = image() } // error: write in(t) image()
+}
+// A loop over a pointer to a header proves nothing about its buffer.
+fn loop_header(h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut pp = &mut w.textures
+    for h2, mut t in mut pp { set t.image = image() } // error: write in(t) image()
+}
+// A loop binding reassigned in the body.
+fn loop_rebound(other: *mut Texture) {
+    let mut w = make()
+    for h, mut t in &mut w.textures {
+        set t.image = image() // error: write in(t) image()
+        set t = other
+    }
+}
+fn find(w: *mut World, name: Str) -> ?*mut Texture {
+    for h, mut t in &mut w.textures { if t.name == name { return some(t) } }
+    return none
+}
+// The helper's result points into a foreign container.
+fn helper_foreign(old: World) {
+    let mut w = old
+    if let mut t = find(&mut w, "x") { set t.image = image() } // error: write in(t) image()
+}
+// The helper's parameter is a pointer to a header, which proves nothing about its buffer.
+fn via_header(pp: *mut pool::Pool(Texture), h: pool::Handle(Texture)) -> *mut Texture { return &mut pp[h] }
+fn helper_header(h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut pp = &mut w.textures
+    let mut t = via_header(mut pp, h)
+    set t.image = image() // error: write in(t) image()
+}
+// The helper's pointer is reassigned before it takes the element's address.
+fn swapped(w: *mut World, other: *mut World, h: pool::Handle(Texture)) -> *mut Texture {
+    let mut x = w
+    set x = other
+    return &mut x.textures[h]
+}
+fn helper_swapped(other: *mut World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut t = swapped(&mut w, mut other, h)
+    set t.image = image() // error: write in(t) image()
+}
+// Two returns point into different parameters.
+fn either(a: *mut World, b: *mut World, h: pool::Handle(Texture), flag: bool) -> *mut Texture {
+    if flag { return &mut a.textures[h] }
+    return &mut b.textures[h]
+}
+fn helper_either(old: *mut World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut t = either(&mut w, mut old, h, true)
+    set t.image = image() // error: write in(t) image()
+}
+// A pointer into an element's own buffer is not covered by the summary.
+struct Tag { s: Str }
+struct Player { tags: Array(Tag) }
+struct Team { players: Array(Player) }
+fn into_element(t: *mut Team, i: int) -> *mut Tag { return ptr_at_mut(&mut t.players[i].tags, 0) }
+fn helper_element() {
+    let mut team = Team(players = Array(Player).with_cap(1))
+    push(&mut team.players, Player(tags = [Tag(s = "a")]))
+    let mut tag = into_element(&mut team, 0)
+    set tag.s = fmt("x") // error: write in(tag) fmt("x")
+}
+// A recursive helper stays unknown.
+fn deep(w: *mut World, h: pool::Handle(Texture), n: int) -> *mut Texture {
+    if n == 0 { return &mut w.textures[h] }
+    return deep(mut w, h, n - 1)
+}
+fn helper_recursive(h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut t = deep(&mut w, h, 2)
+    set t.image = image() // error: write in(t) image()
+}
+// A function pointer has no summary.
+fn helper_fnptr(f: *fn(*mut World, pool::Handle(Texture)) -> *mut Texture, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut t = f(&mut w, h)
+    set t.image = image() // error: write in(t) image()
+}
+fn main() {}

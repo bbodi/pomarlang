@@ -181,6 +181,23 @@ not matter. A local declaration alone does not prove the origin of its buffers.
 Unknown function results, buffers read through arbitrary pointers and recursive
 constructor summaries remain conservative.
 
+Two more bindings are followed to the container they point into. The element
+pointer of `for mut t in &mut c`, `for h, mut t in &mut pool` and `for k, mut v in
+&mut map` is in `c`'s buffer. When `c` is proven, `set t.image = checker` is too.
+A helper that returns a pointer into one of its parameters, as `*mut T` or `?*mut T`,
+is summarized like a constructor. The pointer may be `&mut w.textures[h]`, the `t` of
+a loop over `w.textures`, or a parameter handed back, with `w: *mut World` or
+`w: World`. At the call the result takes the origin of that argument, so with `w`
+proven, `if let mut wall = find(&mut w, "wall") { set wall.image = checker }` passes.
+A pointer into a buffer the helper allocated itself is in the caller's arena. These
+stay unknown: a pointer into an element's own buffer, returns into different
+parameters, a pointer reassigned on the way, a recursive helper, and a call through
+a function pointer.
+
+The hint `write in(t) clone(checker)` names one fix, a copy of its own. To keep
+sharing the value, allocate it where it is made: `let checker = in(w.textures)
+make_image()`. The hint says so too.
+
 The proof also accounts for header replacement through writable aliases and helper
 calls. Reassignment anywhere in a branch or loop can discard the proof for the
 whole binding; this analysis does not attempt to recover an origin after subsequent
@@ -461,6 +478,7 @@ the global arena.
 |--------------------------------------------------|---------|
 | `this value holds memory of an inner arena block and cannot leave it: make it the value of an arena expression, x = arena { ... }, or allocate it with in(...)` | 3 |
 | `fresh memory stored through app, whose arena this function cannot see: write in(app) fmt(dt)` | 3a |
+| `fresh memory stored through t, whose arena this function cannot see: write in(t) clone(checker) for a copy of its own, or allocate it with in(...) where it is made to share it` | 3a |
 | `fresh memory stored into the global current, which outlives every arena block: write in(current) f` | 3a |
 | `in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not int` | 3a |
 | `in(...) of memory whose arena block has ended` (runtime panic) | 3a |

@@ -8,8 +8,9 @@
    runtime representation is needed. The graph and summaries are built only for pending stores. */
 typedef struct { u32 from, next; } OriginEdge;
 static u32 *og_def, *og_head, *og_ret;
-static u8 *og_bad, *og_state, *og_rebound;
+static u8 *og_bad, *og_state, *og_rebound, *og_elem, *og_pstate;
 static int *og_cache;
+static u32 *og_pcache;
 static VEC(OriginEdge) og_edges;
 static VecU32 og_work;
 
@@ -29,7 +30,7 @@ static void og_depend(u32 from, u32 on) {
 static u32 og_header(u32 n) {
 	if (n == NONE) return NONE;
 	switch (NK(n)) {
-	case N_IDENT: return node_ref[n];
+	case N_IDENT: return node_cfl[n] & C_BUILTIN ? NONE : node_ref[n];   /* a bare none names no declaration */
 	case N_MARK: case N_NAMED: case N_UNSAFE: case N_ADDR: return og_header(NA(n));
 	case N_FIELDX: case N_DEREF: return og_header(NA(n));
 	case N_CAST: return og_header(NB(n));
@@ -124,12 +125,19 @@ static int og_join(int a, int b) {
 	if (b == -2) return a;
 	return a == b ? a : -1;
 }
+/* A pointer to an element of the iterated container c: into c's buffer, or into a fixed array's place. */
+static int og_elem_of(u32 c, int depth, u32 fuel) {
+	while (NK(c) == N_ADDR || NK(c) == N_MARK) c = NA(c);
+	TypeId t = node_type[c];
+	if (types.v[t].kind == TY_PTR) return -1;
+	return types.v[t].kind == TY_FIXED ? og_place(c, depth, fuel) : og_value(c, depth, fuel);
+}
 static int og_local(u32 d, u32 fuel) {
 	if (!fuel || d >= decls.n || decls.v[d].kind != D_LOCAL || (types.v[decls.v[d].type].kind == TY_PTR ? og_rebound[d] : og_bad[d]) || og_def[d] == NONE) return -1;
 	if (og_state[d] == 2) return og_cache[d];
 	if (og_state[d]) return -1;
 	og_state[d] = 1;
-	int r = og_value(og_def[d], decls.v[d].aux2, fuel - 1);
+	int r = og_elem[d] ? og_elem_of(og_def[d], decls.v[d].aux2, fuel - 1) : og_value(og_def[d], decls.v[d].aux2, fuel - 1);
 	og_state[d] = 2; return og_cache[d] = r;
 }
 static int og_summary(u32 d, u32 fuel) {
@@ -141,6 +149,143 @@ static int og_summary(u32 d, u32 fuel) {
 	for (u32 i = og_ret[d]; i; i = og_ret[decls.n + i])
 		r = og_join(r, (origin_returns.v[i - 1].redirect ? -1 : og_value(origin_returns.v[i - 1].val, 0, fuel - 1)));
 	og_state[d] = 2; return og_cache[d] = r;
+}
+/* Where a function's returned pointer points, in terms of its parameters. TARGET(p): at or inline in
+   what pointer parameter p points to. BUF(p): in a buffer held inline by p (by value) or by p's target.
+   FRESH: in a buffer this function allocated, so in the caller's arena. Elements of buffers stay unknown. */
+#define OGP_UNKNOWN NONE
+#define OGP_NONE (NONE - 1)
+#define OGP_FRESH (NONE - 2)
+#define OGP_BUF 0x40000000u
+static u32 og_param(u32 n, u32 fuel);
+static u32 og_pbuf(u32 n, u32 fuel);
+static int og_ptrtype(TypeId t) {
+	while (types.v[t].kind == TY_OPT) t = types.v[t].a;
+	return types.v[t].kind == TY_PTR;
+}
+static u32 og_pjoin(u32 a, u32 b) {
+	if (a == OGP_NONE) return b;
+	if (b == OGP_NONE) return a;
+	return a == b ? a : OGP_UNKNOWN;
+}
+static u32 og_to_buf(u32 r) {
+	if (r == OGP_FRESH) return r;
+	if (r >= OGP_FRESH || (r & OGP_BUF) || og_bad[r]) return OGP_UNKNOWN;
+	return r | OGP_BUF;
+}
+/* the address of a place */
+static u32 og_pplace(u32 n, u32 fuel) {
+	if (!fuel || n == NONE) return OGP_UNKNOWN;
+	switch (NK(n)) {
+	case N_MARK: return og_pplace(NA(n), fuel - 1);
+	case N_FIELDX: return node_cfl[n] & C_AUTODEREF ? og_param(NA(n), fuel - 1) : og_pplace(NA(n), fuel - 1);
+	case N_INDEX: return types.v[node_type[NA(n)]].kind == TY_FIXED ? og_pplace(NA(n), fuel - 1) : og_pbuf(NA(n), fuel - 1);
+	case N_DEREF: return og_param(NA(n), fuel - 1);
+	default: return OGP_UNKNOWN;
+	}
+}
+/* the buffer of a container expression */
+static u32 og_pbuf(u32 n, u32 fuel) {
+	if (!fuel || n == NONE) return OGP_UNKNOWN;
+	if (types.v[node_type[n]].kind == TY_PTR) return og_to_buf(og_param(n, fuel - 1));
+	switch (NK(n)) {
+	case N_MARK: case N_NAMED: case N_UNSAFE: return og_pbuf(NA(n), fuel - 1);
+	case N_IDENT: {
+		u32 d = node_ref[n];
+		if ((node_cfl[n] & C_BUILTIN) || d >= decls.n || og_bad[d] || og_rebound[d]) return OGP_UNKNOWN;
+		if (decls.v[d].kind == D_PARAM) return d | OGP_BUF;
+		if (decls.v[d].kind != D_LOCAL || og_def[d] == NONE || og_elem[d]) return OGP_UNKNOWN;
+		return og_pbuf(og_def[d], fuel - 1);
+	}
+	case N_FIELDX: return node_cfl[n] & C_AUTODEREF ? og_to_buf(og_param(NA(n), fuel - 1)) : og_pbuf(NA(n), fuel - 1);
+	case N_INDEX: return types.v[node_type[NA(n)]].kind == TY_FIXED ? og_pbuf(NA(n), fuel - 1) : OGP_UNKNOWN;
+	case N_DEREF: return og_to_buf(og_param(NA(n), fuel - 1));
+	case N_ARRAYLIT: return types.v[node_type[n]].kind == TY_ARRAY ? OGP_FRESH : OGP_UNKNOWN;
+	case N_CALL: case N_DOTCALL:
+		if (node_aux[n] == NONE) return OGP_UNKNOWN;
+		if (node_cfl[n] & C_BUILTIN) {
+			u32 b = node_ref[n];
+			return b == BI_WITH_CAP || b == BI_WITH_LEN || b == BI_POOL_MAKE ? OGP_FRESH : OGP_UNKNOWN;
+		}
+		if (node_cfl[n] & C_FNCALL) return OGP_UNKNOWN;
+		return og_summary(node_ref[n], fuel - 1) == 0 ? OGP_FRESH : OGP_UNKNOWN;
+	default: return OGP_UNKNOWN;
+	}
+}
+static u32 og_psummary(u32 d, u32 fuel) {
+	if (!fuel || d >= decls.n || decls.v[d].kind != D_FN || og_ret[d] == 0) return OGP_UNKNOWN;
+	if (og_pstate[d] == 2) return og_pcache[d];
+	if (og_pstate[d]) return OGP_UNKNOWN;
+	og_pstate[d] = 1;
+	u32 r = OGP_NONE;
+	for (u32 i = og_ret[d]; i; i = og_ret[decls.n + i])
+		r = og_pjoin(r, origin_returns.v[i - 1].redirect ? OGP_UNKNOWN : og_param(origin_returns.v[i - 1].val, fuel - 1));
+	og_pstate[d] = 2; return og_pcache[d] = r;
+}
+static u32 og_param(u32 n, u32 fuel) {
+	if (!fuel || n == NONE) return OGP_UNKNOWN;
+	switch (NK(n)) {
+	case N_MARK: case N_NAMED: case N_UNSAFE: return og_param(NA(n), fuel - 1);
+	case N_CAST: return og_param(NB(n), fuel - 1);
+	case N_IDENT: {
+		u32 d = node_ref[n];
+		if (node_cfl[n] & C_BUILTIN) return node_ref[n] == BI_NONE_V ? OGP_NONE : OGP_UNKNOWN;
+		if (d >= decls.n) return OGP_UNKNOWN;
+		TypeId t = decls.v[d].type;
+		if (og_ptrtype(t) ? og_rebound[d] : og_bad[d]) return OGP_UNKNOWN;
+		if (decls.v[d].kind == D_PARAM) return og_ptrtype(t) ? d : OGP_UNKNOWN;
+		if (decls.v[d].kind != D_LOCAL || og_def[d] == NONE) return OGP_UNKNOWN;
+		return og_elem[d] ? og_pbuf(og_def[d], fuel - 1) : og_param(og_def[d], fuel - 1);
+	}
+	case N_ADDR: return og_pplace(NA(n), fuel - 1);
+	case N_DEREF: return og_param(NA(n), fuel - 1);
+	case N_CALL: case N_DOTCALL: {
+		u32 rec = node_aux[n];
+		if (rec == NONE) return OGP_UNKNOWN;
+		if (node_cfl[n] & C_BUILTIN) {
+			switch (node_ref[n]) {
+			case BI_NONE_V: return OGP_NONE;
+			case BI_SOME: return og_param(extra.v[rec + 1], fuel - 1);
+			case BI_POOL_INDEX: case BI_POOL_INDEX_MUT: case BI_PTR_AT: case BI_PTR_AT_MUT: {
+				u32 a = extra.v[rec + 1];
+				while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);
+				return og_pbuf(a, fuel - 1);
+			}
+			default: return OGP_UNKNOWN;
+			}
+		}
+		if (node_cfl[n] & C_FNCALL) return OGP_UNKNOWN;
+		/* a callee's pointer result, carried over to this function's parameters */
+		u32 fn = node_ref[n], s = og_psummary(fn, fuel - 1);
+		if (s >= OGP_FRESH) return s;
+		Sig *sg = &sigs.v[decls.v[fn].aux];
+		for (u32 i = 0; i < sg->np; i++) if (sparams.v[sg->pstart + i].decl == (s & ~OGP_BUF)) {
+			u32 a = extra.v[rec + i];
+			if (a == NONE) return OGP_UNKNOWN;
+			if (!(s & OGP_BUF)) return og_param(a, fuel - 1);
+			while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);
+			return og_pbuf(a, fuel - 1);
+		}
+		return OGP_UNKNOWN;
+	}
+	default: return OGP_UNKNOWN;
+	}
+}
+/* a call returning a pointer, or a Maybe of one: where it points, from the callee's summary */
+static int og_ptr_call(u32 n, int depth, u32 fuel) {
+	u32 fn = node_ref[n], rec = node_aux[n], s = og_psummary(fn, fuel);
+	if (s == OGP_FRESH) return depth;
+	if (s == OGP_NONE) return -2;
+	if (s == OGP_UNKNOWN) return -1;
+	Sig *sg = &sigs.v[decls.v[fn].aux];
+	for (u32 i = 0; i < sg->np; i++) if (sparams.v[sg->pstart + i].decl == (s & ~OGP_BUF)) {
+		u32 a = extra.v[rec + i];
+		if (a == NONE) return -1;
+		if (!(s & OGP_BUF)) return og_value(a, depth, fuel);
+		while (NK(a) == N_ADDR || NK(a) == N_MARK) a = NA(a);
+		return types.v[node_type[a]].kind == TY_PTR ? -1 : og_value(a, depth, fuel);
+	}
+	return -1;
 }
 static int og_place(u32 n, int depth, u32 fuel) {
 	if (!fuel || n == NONE) return -1;
@@ -163,7 +308,9 @@ static int og_value(u32 n, int depth, u32 fuel) {
 	TypeId t = node_type[n];
 	if (!og_memory(t)) return -2;
 	switch (NK(n)) {
-	case N_IDENT: return og_local(node_ref[n], fuel - 1);
+	case N_IDENT:
+		if (node_cfl[n] & C_BUILTIN) return node_ref[n] == BI_NONE_V ? -2 : -1;
+		return og_local(node_ref[n], fuel - 1);
 	case N_MARK: case N_NAMED: case N_UNSAFE: return og_value(NA(n), depth, fuel - 1);
 	case N_ADDR: return og_place(NA(n), depth, fuel - 1);
 	case N_FIELDX:
@@ -200,6 +347,7 @@ static int og_value(u32 n, int depth, u32 fuel) {
 			return r;
 		}
 		if (node_cfl[n] & C_FNCALL) return -1;
+		if (og_ptrtype(t)) return og_ptr_call(n, depth, fuel - 1);
 		int r = og_summary(node_ref[n], fuel - 1);
 		return r == 0 ? depth : r == -2 ? -2 : -1;
 	}
@@ -226,11 +374,19 @@ static void check_origins(void) {
 	og_head = xcalloc((nd + 1) * sizeof *og_head);
 	og_ret = xcalloc((nd + origin_returns.n + 1) * sizeof *og_ret);
 	og_rebound = xcalloc(nd + 1); og_bad = xcalloc(nd + 1); og_state = xcalloc(nd + 1);
-	og_cache = xcalloc((nd + 1) * sizeof *og_cache);
+	og_elem = xcalloc(nd + 1); og_pstate = xcalloc(nd + 1);
+	og_cache = xcalloc((nd + 1) * sizeof *og_cache); og_pcache = xcalloc((nd + 1) * sizeof *og_pcache);
 	og_edges.n = og_work.n = 0; og_opaque = 0;
 	for (u32 n = 0; n < nodes.n; n++) if (NK(n) == N_LET && node_ref[n] < nd) {
 		u32 d = node_ref[n]; og_def[d] = NA(n);
 		if (og_mutptr(node_type[n])) og_aliases(NA(n), d, 128);
+	}
+	for (u32 i = 0; i < origin_binds.n; i++) {
+		OriginBind *b = &origin_binds.v[i];
+		if (b->decl >= nd) continue;
+		og_def[b->decl] = b->val; og_elem[b->decl] = b->elem;
+		/* an element pointer aliases no header; an if-let binding is an alias like a let */
+		if (!b->elem && og_mutptr(decls.v[b->decl].type)) og_aliases(b->val, b->decl, 128);
 	}
 	for (u32 i = 0; i < origin_opaque.n; i++) { u32 d = origin_opaque.v[i]; og_invalidate(d); og_rebound[d] = 1; }
 	for (u32 n = 0; n < nodes.n; n++) {
@@ -282,4 +438,5 @@ static void check_origins(void) {
 	}
 	origin_reporting = 0; inst_ctx = NONE; err_site = NONE;
 	free(og_rebound); free(og_def); free(og_head); free(og_ret); free(og_bad); free(og_state); free(og_cache);
+	free(og_elem); free(og_pstate); free(og_pcache);
 }

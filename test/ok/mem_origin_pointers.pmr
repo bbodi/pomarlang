@@ -1,0 +1,73 @@
+import "std/pool"
+
+// Element pointers from loops and from helpers keep the origin of the container they point into,
+// so a value made here can be shared into them without in(...).
+struct Image { data: Array(int) }
+struct Texture { image: Image, name: Str }
+struct World { textures: pool::Pool(Texture), players: Array(Player) }
+struct Player { name: Str, tags: Array(Str) }
+
+fn main() {
+    let mut w = make_world()
+    for i in 0..3 {
+        pool::insert(&mut w.textures, in(w.textures) Texture(image = Image(data = []), name = fmt("tex", i)))
+        push(&mut w.players, in(w.players) Player(name = fmt("p", i), tags = []))
+    }
+    // one placeholder image shared by every texture: a loop binding points into the pool
+    let mut checker = make_image()
+    for h, mut t in &mut w.textures {
+        if t.image.data.len() == 0 { set t.image = checker }
+    }
+    // and into an Array
+    let tags = ["a", "b"]
+    for mut p in &mut w.players { set p.tags = tags }
+    for i, mut p in &mut w.players { if i == 0 { set p.tags = tags } }
+    // a helper returning a pointer into its parameter, direct, optional, or through a loop
+    let h0 = first_handle(&w)
+    let mut direct = by_handle(&mut w, h0)
+    set direct.image = checker
+    if let mut found = by_opt(&mut w, h0) { set found.image = checker }
+    if let mut wall = find(&mut w, "tex1") { set wall.image = checker }
+    if let mut same = pass(find(&mut w, "tex2")) { set same.image = checker }
+    // a pointer into a buffer the helper made itself is in this arena too
+    let mut fresh = fresh_texture()
+    set fresh.image = checker
+    // a pointer returned into a container passed by value or by pointer to its header
+    let mut pl = nth_player(&mut w.players, 1)
+    set pl.tags = tags
+    // a fixed array's elements live in its place
+    let mut fixed = [Texture(image = Image(data = []), name = "f")]
+    for mut f in &mut fixed { set f.image = checker }
+    set checker.data[0] = 7
+    let mut n = 0
+    for h, t in &w.textures { if t.image.data[0] == 7 { set n += 1 } }
+    for p in &w.players { if p.tags.len() == 2 { set n += 1 } }
+    println("shared into ", n)
+}
+
+fn make_world() -> World { return World(textures = pool::make(4), players = Array(Player).with_cap(4)) }
+fn make_image() -> Image {
+    let mut px = Array(int).with_len(4)
+    for i in 0..4 { set px[i] = i }
+    return Image(data = px)
+}
+fn first_handle(w: *World) -> pool::Handle(Texture) {
+    for h, t in &w.textures { return h }
+    panic("empty")
+}
+fn by_handle(w: *mut World, h: pool::Handle(Texture)) -> *mut Texture { return &mut w.textures[h] }
+fn by_opt(w: *mut World, h: pool::Handle(Texture)) -> ?*mut Texture {
+    if w.textures.has(h) { return some(&mut w.textures[h]) }
+    return none
+}
+fn find(w: *mut World, name: Str) -> ?*mut Texture {
+    for h, mut t in &mut w.textures { if t.name == name { return some(t) } }
+    return none
+}
+fn pass(t: ?*mut Texture) -> ?*mut Texture { return t }
+fn fresh_texture() -> *mut Texture {
+    let mut p: pool::Pool(Texture) = pool::make(1)
+    let h = pool::insert(&mut p, Texture(image = Image(data = []), name = "fresh"))
+    return &mut p[h]
+}
+fn nth_player(ps: *mut Array(Player), i: int) -> *mut Player { return &mut ps[i] }
