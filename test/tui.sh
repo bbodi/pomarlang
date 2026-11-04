@@ -3,7 +3,8 @@
 # Needs python3 and a pty; skipped without them. Prints failures, then a last line "N passed, M failed".
 cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"
-if ! command -v python3 >/dev/null 2>&1 || [ "$(uname -s)" = Windows_NT ]; then echo "skipped: no python3"; echo "0 passed, 0 failed"; exit 0; fi
+# Windows has a python3 that only opens the Store; running it tells
+if ! python3 -c pass >/dev/null 2>&1 || [ "$(uname -s)" = Windows_NT ]; then echo "skipped: no python3"; echo "0 passed, 0 failed"; exit 0; fi
 tmp=$(mktemp -d)
 fail=0
 for name in markdown groceries tasks spinners install fire compose gallery forms; do

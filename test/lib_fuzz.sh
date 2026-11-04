@@ -7,6 +7,7 @@
 cd "$(dirname "$0")/.."
 CUTS=${CUTS:-20}
 tmp=$(mktemp -d)
+command -v "${CC:-cc}" >/dev/null 2>&1 || { echo "skipped: no ${CC:-cc}"; echo "0 passed, 0 failed"; exit 0; }
 flags="-O1 -g"
 [ -n "$ASAN" ] && flags="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
 if ! ${CC:-cc} $flags -std=c99 -D_DEFAULT_SOURCE -w src/util.c src/lex.c src/parse.c src/types.c src/check.c src/load.c \

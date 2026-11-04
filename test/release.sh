@@ -10,12 +10,14 @@ cd "$(dirname "$0")/.."
 POMAR="${POMAR:-./build/pomar}"   # FLAGS and RUN as in run.sh
 pass=0; fail=0
 tmp=$(mktemp -d)
-# <name>.skip as in run.sh: the OSes and runners the test does not run on
+# <name>.skip as in run.sh: the OSes and runners the test does not run on, and msvc for cl
 case "$FLAGS" in
 	*windows-*) tos=windows ;; *macos-*) tos=macos ;; *linux-*) tos=linux ;;
-	*) case $(uname -s) in Darwin) tos=macos ;; *) tos=linux ;; esac ;;
+	*) case $(uname -s) in Darwin) tos=macos ;; MINGW*|MSYS*|CYGWIN*) tos=windows ;; *) tos=linux ;; esac ;;
 esac
 skips="$tos"; [ -n "$RUN" ] && skips="$tos|$(basename "${RUN%% *}")"
+# and the C compiler, when it is cl: a .skip line "msvc"
+[ $tos = windows ] && [ -z "$FLAGS" ] && command -v cl >/dev/null 2>&1 && skips="$skips|msvc"
 # one test: prints its failures, returns 1 on a failure
 one() {
 	f=$1; name=$(basename "$f" .pmr); d="$tmp/$name"; mkdir "$d"

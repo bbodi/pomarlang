@@ -142,13 +142,14 @@ for os in linux macos windows wasm; do
 	prog "$part --os $os"
 	if $POMAR check test/project_os --os $os --quiet 2> "$tmp/os.err"; then pass=$((pass+1)); else say "FAIL test/project_os --os $os"; cat "$tmp/os.err"; fail=$((fail+1)); fi
 done
-if $POMAR build test/project_os/tool_windows.pmr --quiet -o "$tmp/tool" 2> "$tmp/os.err"; then say "FAIL tool_windows.pmr built on this OS"; fail=$((fail+1))
-elif grep -qF "is a file for windows" "$tmp/os.err"; then pass=$((pass+1)); else say "FAIL tool_windows.pmr: wrong error"; cat "$tmp/os.err"; fail=$((fail+1)); fi
+other=windows; [ $tos = windows ] && other=linux
+if $POMAR build test/project_os/tool_$other.pmr --quiet -o "$tmp/tool" 2> "$tmp/os.err"; then say "FAIL tool_$other.pmr built for $tos"; fail=$((fail+1))
+elif grep -qF "is a file for $other" "$tmp/os.err"; then pass=$((pass+1)); else say "FAIL tool_$other.pmr: wrong error"; cat "$tmp/os.err"; fail=$((fail+1)); fi
 begin "test/lint: builtin declarations"
 # the declarations of the builtins in std all resolve
 if POMAR_RESOLVE_DECLS=1 $POMAR check test/lint/decls.pmr --quiet 2> "$tmp/lint.err"; then pass=$((pass+1)); else say "FAIL std builtin declarations"; cat "$tmp/lint.err"; fail=$((fail+1)); fi
 # a call of a builtin maps to its std declaration
-POMAR_DECL_MAP=1 $POMAR check test/lint/decl_map.pmr --quiet 2>&1 | grep '^test/lint' | sed 's|[^ :]*/||g; s|\.pmr:[0-9]*$|.pmr|' > "$tmp/map.got"
+POMAR_DECL_MAP=1 $POMAR check test/lint/decl_map.pmr --quiet 2>&1 | grep '^test[/\\]lint' | sed 's|[^ :]*[/\\]||g; s|\.pmr:[0-9]*$|.pmr|' > "$tmp/map.got"
 if cmp -s "$tmp/map.got" test/lint/decl_map.expected; then pass=$((pass+1)); else say "FAIL builtin call to declaration map"; diff test/lint/decl_map.expected "$tmp/map.got" | head; fail=$((fail+1)); fi
 # pomar api: a module's surface; and every pub name in std and vendor has a doc comment, for every OS
 { $POMAR api test/lint/api_sample.pmr; $POMAR api test/lint/api_sample first; $POMAR api test/lint/api_sample hidden 2>&1; } > "$tmp/api.got"
@@ -192,6 +193,7 @@ tally "$tmp/release.out" test/release.sh
 begin "test/float_fmt.sh: float printing"
 await float
 if [ "$(cat "$tmp/bg/float.code")" = 0 ] && grep -q '^ok: 0 failures' "$tmp/bg/float"; then pass=$((pass+1))
+elif grep -q '^skipped' "$tmp/bg/float"; then skip=$((skip+1))
 else say "FAIL test/float_fmt.sh"; tail -n 5 "$tmp/bg/float"; fail=$((fail+1)); fi
 # wasm: a few programs again under node (skipped without `make wasm` and node)
 begin "test/wasm.sh: wasm under node"

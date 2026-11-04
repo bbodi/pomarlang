@@ -10,6 +10,7 @@ here=$PWD
 tmp=$(mktemp -d)
 pass=0; fail=0
 TINYGEN="${TINYGEN:-$HOME/dev/misc/tinygen}"
+command -v cc >/dev/null 2>&1 || { echo "skipped: no cc"; echo "0 passed, 0 failed"; rm -rf "$tmp"; exit 0; }
 # the compiler copy: arch and os come from the environment
 mkdir -p "$tmp/pomar/build"; cp -r src "$tmp/pomar/src"
 if ! grep -q 'tyg_target tg = tyg_host_target();' src/gen.c; then echo "FAIL test/abi/cross.sh: gen.c no longer has the host target line to patch"; echo "0 passed, 1 failed"; exit 1; fi

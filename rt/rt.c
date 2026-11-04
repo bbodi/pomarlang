@@ -565,8 +565,10 @@ void rt_out(i64 fd, const u8 *p, i64 n) {
 	else if (fd == 1) owrite(p, (size_t)n);
 	else { oflush(); plat_write(2, p, (size_t)n); }
 }
-/* a print call is over: its text is handed over whole */
-void rt_out_end(void) { tflush(); }
+/* a print call is over: its text is handed over whole; a test under Windows writes it out too,
+ * as a timeout ends it with TerminateProcess, which no handler sees */
+static int test_flush;
+void rt_out_end(void) { tflush(); if (test_flush) oflush(); }
 /* the first thread to panic or exit owns the output from then on; the others stop where they are */
 static void out_final(void) {
 #ifndef __wasm__
@@ -2514,6 +2516,9 @@ i64 rt_test_want(const char *name, i64 len) {
 	if (g_argc < 2) return 0;
 	i64 want = test_arg_is(g_argv[1], (i64)strlen(g_argv[1]), name, len);
 	if (want) signal(SIGTERM, test_term);
+#ifdef _WIN32
+	if (want) test_flush = 1;
+#endif
 	return want;
 }
 #endif

@@ -11,8 +11,11 @@ tmp=$(mktemp -d)
 # the cross half (wine, qemu) runs beside the native builds
 [ -f build/tinygen.o ] && { sh test/abi/cross.sh > "$tmp/cross.out" 2>&1; } &
 modes="debug|release:--release|cc:--cc|j1:-j 1|j4:-j 4|release_j4:--release -j 4"
-command -v clang >/dev/null 2>&1 && modes="$modes|clang:--cc=clang|release_clang:--release --cc=clang"
-command -v gcc >/dev/null 2>&1 && modes="$modes|gcc:--cc=gcc"
+# with cl the runtime object is MSVC's: gcc and clang would not link with it
+if ! command -v cl >/dev/null 2>&1; then
+	command -v clang >/dev/null 2>&1 && modes="$modes|clang:--cc=clang|release_clang:--release --cc=clang"
+	command -v gcc >/dev/null 2>&1 && modes="$modes|gcc:--cc=gcc"
+fi
 for name in ffi_abi ffi_abi_ptr; do
 	oldifs=$IFS; IFS='|'
 	for m in $modes; do
