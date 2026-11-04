@@ -747,6 +747,8 @@ fn has_header(hs: *[Header], name: Str) -> bool {
 
 // ---- Server
 
+fn any_peer(peer: Str) -> bool { return true }
+
 // A request read by next, with the connection to answer it on.
 // Own: respond ends it.
 pub own struct Exchange { conn: own Stream, pub req: Request }
@@ -777,15 +779,17 @@ pub fn respond(own x: own Exchange, resp: Response) {
 
 // Listens on host at port and answers every request with handler, on `workers` threads.
 // workers is kept to 1 to 32. With tls given it speaks https. Returns only when it cannot listen.
+// accept_peer sees the socket peer as host:port before any request or TLS handshake; false closes it.
 pub fn serve(
     host: Str,
     port: int,
     handler: *fn(*Request) -> Response,
     workers: int = 8,
     tls: ?tls::Identity = none,
+    accept_peer: *fn(Str) -> bool = any_peer,
 ) -> Nothing or HttpError {
     let own l = net::listen(host, port) orelse e { return e }
-    serve_on(&l, handler, workers = workers, tls = tls)
+    serve_on(&l, handler, workers = workers, tls = tls, accept_peer = accept_peer)
 }
 
 // Answers every request on a listener of your own, such as one on port 0, as serve does.
@@ -795,8 +799,9 @@ pub fn serve_on(
     handler: *fn(*Request) -> Response,
     workers: int = 8,
     tls: ?tls::Identity = none,
+    accept_peer: *fn(Str) -> bool = any_peer,
 ) -> Never {
-    let w = Worker(l = l, handler = handler, tls = tls)
+    let w = Worker(l = l, handler = handler, tls = tls, accept_peer = accept_peer)
     let n = clamp(workers, 1, 32)
     let own ts = Array(own thread::Thread(int)).with_cap(n)
     for i in 1..n { push(&mut ts, own thread::spawn(work, w)) }
@@ -805,7 +810,7 @@ pub fn serve_on(
     panic("http::serve_on: the workers stopped")
 }
 
-struct Worker { l: *own net::Listener, handler: *fn(*Request) -> Response, tls: ?tls::Identity }
+struct Worker { l: *own net::Listener, handler: *fn(*Request) -> Response, tls: ?tls::Identity, accept_peer: *fn(Str) -> bool }
 
 fn work(w: Worker) -> int {
     loop {
@@ -818,6 +823,11 @@ fn work(w: Worker) -> int {
 fn serve_one(w: Worker) {
     let own raw = net::accept(w.l) orelse e {
         os::sleep(0.01)   // out of file handles, say: do not spin
+        return
+    }
+    // Filter the socket peer before reading headers, bodies or a TLS handshake.
+    if not w.accept_peer(raw.peer) {
+        net::close(own raw)
         return
     }
     let own c = s_open(own raw, w.tls) orelse e { return }   // a failed handshake: nobody to answer
