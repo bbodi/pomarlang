@@ -1,0 +1,103 @@
+-- separator "\"
+-- slash
+"a\b\c" "a/b/c"
+-- clean
+"" -> "."
+"." -> "."
+".." -> ".."
+"/" -> "\"
+"//" -> "\"
+"/.." -> "\"
+"/../a" -> "\a"
+"a" -> "a"
+"a/" -> "a"
+"a//b" -> "a\b"
+"a/./b" -> "a\b"
+"a/b/.." -> "a"
+"a/b/../.." -> "."
+"a/b/../../.." -> ".."
+"a/../.." -> ".."
+"../a" -> "..\a"
+"../../a/b/../c" -> "..\..\a\c"
+"./a" -> "a"
+"/a/b/./c/../d/" -> "\a\b\d"
+"a/b//" -> "a\b"
+"..." -> "..."
+"a/.../b" -> "a\...\b"
+"a/..b/c" -> "a\..b\c"
+"../.." -> "..\.."
+"/a/../../b" -> "\b"
+"C:" -> "C:."
+"C:/" -> "C:\"
+"C:/a//b/../c" -> "C:\a\c"
+"C:a/./b" -> "C:a\b"
+"C:/.." -> "C:\"
+"c:.." -> "c:.."
+"C:/a/../.." -> "C:\"
+"a/../c:" -> ".\c:"
+".\c:" -> ".\c:"
+"\\server\share" -> "\\server\share"
+"//server/share/" -> "\\server\share\"
+"//server/share/x/.." -> "\\server\share\"
+"\\server\share\a\..\b" -> "\\server\share\b"
+"\\server\..\x" -> "\x"
+"\\\x" -> "\x"
+"\\server" -> "\server"
+"a\b\..\c" -> "a\c"
+"\a\b" -> "\a\b"
+"//a" -> "\a"
+-- join
+"a\b"
+"a\b"
+"b"
+"a"
+""
+"\a"
+"b"
+".."
+"a\b\c\d"
+"C:x"
+"C:\x"
+"C:\a\x\y"
+"\server\share"
+"\server\share"
+"\\server\share\x"
+"\server\share\x"
+"a\c"
+""
+""
+"\x\y"
+"only"
+"C:a\b"
+-- base dir ext stem split volume abs
+"": base "." dir "." ext "" stem "" split ("", "") vol "" abs false
+"/": base "\" dir "\" ext "" stem "\" split ("/", "") vol "" abs false
+"///": base "\" dir "\" ext "" stem "\" split ("///", "") vol "" abs false
+"a": base "a" dir "." ext "" stem "a" split ("", "a") vol "" abs false
+"a/": base "a" dir "a" ext "" stem "a" split ("a/", "") vol "" abs false
+"a/b": base "b" dir "a" ext "" stem "b" split ("a/", "b") vol "" abs false
+"/a/b/": base "b" dir "\a\b" ext "" stem "b" split ("/a/b/", "") vol "" abs false
+"a/b.txt": base "b.txt" dir "a" ext ".txt" stem "b" split ("a/", "b.txt") vol "" abs false
+"a.b/c": base "c" dir "a.b" ext "" stem "c" split ("a.b/", "c") vol "" abs false
+"a/b.tar.gz": base "b.tar.gz" dir "a" ext ".gz" stem "b.tar" split ("a/", "b.tar.gz") vol "" abs false
+".bashrc": base ".bashrc" dir "." ext ".bashrc" stem "" split ("", ".bashrc") vol "" abs false
+"a/.hidden": base ".hidden" dir "a" ext ".hidden" stem "" split ("a/", ".hidden") vol "" abs false
+"noext": base "noext" dir "." ext "" stem "noext" split ("", "noext") vol "" abs false
+"dot.": base "dot." dir "." ext "." stem "dot" split ("", "dot.") vol "" abs false
+"/x.y/": base "x.y" dir "\x.y" ext "" stem "x" split ("/x.y/", "") vol "" abs false
+"C:": base "\" dir "C:." ext "" stem "\" split ("C:", "") vol "C:" abs false
+"C:/": base "\" dir "C:\" ext "" stem "\" split ("C:/", "") vol "C:" abs true
+"C:x": base "x" dir "C:." ext "" stem "x" split ("C:", "x") vol "C:" abs false
+"C:/x.y": base "x.y" dir "C:\" ext ".y" stem "x" split ("C:/", "x.y") vol "C:" abs true
+"C:/a/b/": base "b" dir "C:\a\b" ext "" stem "b" split ("C:/a/b/", "") vol "C:" abs true
+"c:\a\b.txt": base "b.txt" dir "c:\a" ext ".txt" stem "b" split ("c:\a\", "b.txt") vol "c:" abs true
+"\x": base "x" dir "\" ext "" stem "x" split ("\", "x") vol "" abs false
+"\\server\share": base "\" dir "\\server\share" ext "" stem "\" split ("\\server\share", "") vol "\\server\share" abs true
+"\\server\share\": base "\" dir "\\server\share\" ext "" stem "\" split ("\\server\share\", "") vol "\\server\share" abs true
+"\\server\share\a.b": base "a.b" dir "\\server\share\" ext ".b" stem "a" split ("\\server\share\", "a.b") vol "\\server\share" abs true
+"//server/share/a/b/": base "b" dir "\\server\share\a\b" ext "" stem "b" split ("//server/share/a/b/", "") vol "//server/share" abs true
+"a\b.c\d": base "d" dir "a\b.c" ext "" stem "d" split ("a\b.c\", "d") vol "" abs false
+-- abs
+true true
+"C:\b"
+true true

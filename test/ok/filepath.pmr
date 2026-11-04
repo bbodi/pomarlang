@@ -1,0 +1,105 @@
+// std/filepath: std/path on this OS's separators and volumes; filepath.windows.out is the windows arm
+import "std/filepath"
+
+fn q(s: Str) -> Str { return fmt("\"", s, "\"") }
+
+fn main() {
+    println("-- separator ", q(filepath::SEPARATOR))
+    println("-- slash")
+    println(q(filepath::from_slash("a/b/c")), " ", q(filepath::to_slash("a\\b/c")))
+
+    println("-- clean")
+    let cases = [
+        "",                  ".",               "..",                  "/",                           "//",                "/..",     "/../a",      "a",       "a/",      "a//b",  "a/./b",      "a/b/..", "a/b/../..", "a/b/../../..",
+        "a/../..",           "../a",            "../../a/b/../c",      "./a",                         "/a/b/./c/../d/",    "a/b//",   "...",        "a/.../b", "a/..b/c", "../..", "/a/../../b",
+        "C:",                "C:/",             "C:/a//b/../c",        "C:a/./b",                     "C:/..",             "c:..",    "C:/a/../..", "a/../c:", ".\\c:",
+        "\\\\server\\share", "//server/share/", "//server/share/x/..", "\\\\server\\share\\a\\..\\b", "\\\\server\\..\\x", "\\\\\\x", "\\\\server",
+        "a\\b\\..\\c",       "\\a\\b",          "//a",
+    ]
+    for c in cases { println(q(c), " -> ", q(filepath::clean(c))) }
+
+    println("-- join")
+    println(q(filepath::join("a", "b")))
+    println(q(filepath::join("a/", "/b")))
+    println(q(filepath::join("", "b")))
+    println(q(filepath::join("a", "")))
+    println(q(filepath::join("", "")))
+    println(q(filepath::join("/", "a")))
+    println(q(filepath::join("a", "../b")))
+    println(q(filepath::join("a", "../..")))
+    println(q(filepath::join("a/b", "/c/d/")))
+    println(q(filepath::join("C:", "x")))
+    println(q(filepath::join("C:/", "x")))
+    println(q(filepath::join("C:/a", "x/y")))
+    println(q(filepath::join("\\", "server\\share")))
+    println(q(filepath::join("\\\\", "server\\share")))
+    println(q(filepath::join("\\\\server\\share", "x")))
+    println(q(filepath::join("\\\\server", "share\\x")))
+    println(q(filepath::join_all(["a", "", "b/", "../c"])))
+    println(q(filepath::join_all(["", ""])))
+    println(q(filepath::join_all(Array(Str).with_len(0))))
+    println(q(filepath::join_all(["/", "x", "y"])))
+    println(q(filepath::join_all(["only"])))
+    println(q(filepath::join_all(["C:", "", "a", "b"])))
+
+    println("-- base dir ext stem split volume abs")
+    let names = [
+        "",
+        "/",
+        "///",
+        "a",
+        "a/",
+        "a/b",
+        "/a/b/",
+        "a/b.txt",
+        "a.b/c",
+        "a/b.tar.gz",
+        ".bashrc",
+        "a/.hidden",
+        "noext",
+        "dot.",
+        "/x.y/",
+        "C:",
+        "C:/",
+        "C:x",
+        "C:/x.y",
+        "C:/a/b/",
+        "c:\\a\\b.txt",
+        "\\x",
+        "\\\\server\\share",
+        "\\\\server\\share\\",
+        "\\\\server\\share\\a.b",
+        "//server/share/a/b/",
+        "a\\b.c\\d",
+    ]
+    for n in names {
+        let sp = filepath::dir_and_file(n)
+        println(
+            q(n),
+            ": base ",
+            q(filepath::base(n)),
+            " dir ",
+            q(filepath::dir(n)),
+            " ext ",
+            q(filepath::ext(n)),
+            " stem ",
+            q(filepath::stem(n)),
+            " split (",
+            q(sp.dir),
+            ", ",
+            q(sp.file),
+            ") vol ",
+            q(filepath::volume_name(n)),
+            " abs ",
+            filepath::is_abs(n),
+        )
+    }
+
+    println("-- abs")
+    let a = filepath::abs("x/./y") orelse e { panic("abs failed") }
+    println(filepath::is_abs(a), " ", a.ends_with(fmt(filepath::SEPARATOR, "x", filepath::SEPARATOR, "y")))
+    let root = if filepath::SEPARATOR == "/" then "/a/../b" else "C:/a/../b"
+    println(q(filepath::abs(root) orelse e { panic("abs failed") }))
+    let here = filepath::abs(".") orelse e { panic("abs failed") }
+    println(filepath::is_abs(here), " ", here == filepath::clean(here))
+}

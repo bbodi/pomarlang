@@ -222,6 +222,11 @@ let st = process::wait(own ch)                                 // closes the pip
 process::run(c)  process::which("git")                         // run: Status; which: ?Str from PATH
 ```
 
+Under windows a child gets one command line: the program's path as `filepath::clean` writes it (backslashes,
+so `cmd.exe` does not take `/Windows/...` as its switches) and each argument quoted the way the C runtime
+splits it back. A program that parses its line its own way gets `set c.command_line = some(line)` instead: the
+whole line, program word included, as given. The field does nothing elsewhere.
+
 ## std/net
 
 `std/net` (`import "std/net"`): TCP connections, after Go's `net.Conn`. `Conn` and `Listener` are own and
@@ -403,3 +408,21 @@ writes reach the file when it is closed.
 `std/path` (Go's `path`, text only, '/' only; a '\' is an ordinary character, "C:/x" is not absolute):
 `clean(p)`, `join(a, b)`, `join_all(parts: *[Str])`, `base(p)`, `dir(p)`, `ext(p)` (".gz", with the dot),
 `stem(p)` (base without ext), `is_abs(p)`, `dir_and_file(p) -> Split { dir, file }`. Results are in the current arena or parts of the argument.
+
+## std/filepath
+
+`std/filepath` (Go's `path/filepath`): the same functions on a path as this OS writes it, for a path handed to or
+taken from the OS; `std/path` stays for URLs, git and paths inside archives. Under windows a separator is `\` or
+`/`, results use `\`, and a volume stays in front: a drive `C:` or a share `\\server\share`. Elsewhere the
+module is `std/path`. The OS is a build constant, so the windows arms cost nothing.
+
+```
+filepath::SEPARATOR                        // "\" under windows, "/" elsewhere
+filepath::clean("C:/a//b/../c")            // C:\a\c under windows, C:/a/c elsewhere; clean("C:") is "C:."
+filepath::join(dir, "out.txt")  filepath::join_all(parts)   // join("C:", "x") is "C:x", relative to that drive's folder
+filepath::is_abs("C:\\x")                  // a volume and a separator: "\x" and "C:x" are not; elsewhere a leading /
+filepath::volume_name(p)                   // "C:", "\\server\share" or ""
+filepath::from_slash(p)  filepath::to_slash(p)   // '/' to and from the OS separator; p itself but under windows
+filepath::base(p)  dir(p)  ext(p)  stem(p)  dir_and_file(p)   // as std/path, the volume kept in dir
+filepath::abs("src") orelse e { }          // the working folder and src, cleaned; Str or os::FsError
+```

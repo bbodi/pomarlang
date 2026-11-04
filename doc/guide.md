@@ -670,7 +670,7 @@ walks each module with its idioms, the part the signatures cannot show.
 | `std/bin` | numbers in bytes, le and be, varints; no allocation |
 | `std/time` | the monotonic clock as `Instant` and `Duration`, the wall clock, `Date` arithmetic |
 | `std/rand`, `std/math` | seeded xoshiro with no global state; constants and functions |
-| `std/os`, `std/path` | args, files, folders, env, exit, also under wasm; Go's `path` on text |
+| `std/os`, `std/path`, `std/filepath` | args, files, folders, env, exit, also under wasm; Go's `path` on '/' text, `filepath` on this OS's paths |
 | `std/process` | run programs with no shell; pipes are `os::File` values; native only |
 | `std/net`, `std/tls`, `std/http` | TCP after Go's `net.Conn`; TLS 1.2 with BearSSL, always verifying; HTTP/1.1 client and server |
 | `std/log` | leveled messages on stderr, in colour on a terminal, `LOG_LEVEL` |
