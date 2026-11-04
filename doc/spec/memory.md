@@ -158,6 +158,37 @@ than `*app` and keep the value longer. A buffer the function made itself is its 
 and per function: a callee that stores a value it was handed through a pointer
 it was handed is left to the depth check below.
 
+**Known local destinations.** A store through a local pointer or a pool index can omit
+`in(...)` when the checker proves that the destination is in the current arena:
+
+```
+let mut textures: pool::Pool(Texture) = pool::make(4)
+let h = pool::insert(&mut textures, initial_texture)
+let checker = make_image()
+set textures[h].image = checker
+let mut tex = &mut textures[h]
+set tex.image = checker
+```
+
+Both assignments share the image's pixel buffer. They do not clone it or require
+`checker` to be at its last use. Use `clone(checker)` when independent pixels are
+wanted, even within one arena.
+
+The checker follows local addresses, builtin indexing and simple constructors,
+including helpers returning newly allocated containers or structs of them. It checks
+constructor bodies after all functions have been checked, so definition order does
+not matter. A local declaration alone does not prove the origin of its buffers.
+Unknown function results, buffers read through arbitrary pointers and recursive
+constructor summaries remain conservative.
+
+The proof also accounts for header replacement through writable aliases and helper
+calls. Reassignment anywhere in a branch or loop can discard the proof for the
+whole binding; this analysis does not attempt to recover an origin after subsequent
+writes. Unknown mutators and escaping aliases can discard it too. The ordinary
+arena escape rules still apply, and an inner-arena image cannot be shared into an
+outer texture. Where the destination is not proven, the existing `in(...)`
+diagnostic remains.
+
 When a fresh local cannot be cloned because it holds a `*mut` or an own value,
 allocate it with `in(dest)` at its creation instead. The diagnostic points to this
 allocation site requirement rather than suggesting an invalid `clone`.

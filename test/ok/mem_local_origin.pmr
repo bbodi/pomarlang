@@ -1,0 +1,49 @@
+import "std/pool"
+
+struct Image { data: Array(int) }
+struct Texture { image: Image, version: int }
+struct World { textures: pool::Pool(Texture) }
+
+// Definitions follow their callers to exercise order-independent summaries.
+fn main() {
+    let mut w = make_world()
+    let h = add(&mut w)
+    let mut checker = image()
+    set checker.data[0] = 17
+    set w.textures[h].image = checker
+    let mut tex = &mut w.textures[h]
+    set tex.image = checker
+    touch(mut tex)
+    // Sharing remains sharing: there is no implicit clone or last-use requirement.
+    set checker.data[0] = 23
+    assert(w.textures[h].image.data[0] == 23)
+    set tex.image = clone(checker)
+    set checker.data[0] = 42
+    assert(w.textures[h].image.data[0] == 23)
+    assert(w.textures[h].version == 1)
+    // A local struct's address is also a known destination, without indexing.
+    let mut local = Texture(image = image(), version = 0)
+    let mut p = &mut local
+    set p.image = checker
+    assert(local.image.data[0] == 42)
+    let mut xs = make_array()
+    let mut x = &mut xs[0]
+    set x.image = checker
+    assert(xs[0].image.data[0] == 42)
+    println("shared and cloned")
+}
+
+fn make_world() -> World { return World(textures = make_pool()) }
+fn make_pool() -> pool::Pool(Texture) { return generic_pool[Texture](4) }
+fn make_array() -> Array(Texture) { return [Texture(image = image(), version = 0)] }
+fn image() -> Image {
+    let mut pixels = Array(int).with_len(4)
+    for i in 0..4 { set pixels[i] = i }
+    return Image(data = pixels)
+}
+fn add(w: *mut World) -> pool::Handle(Texture) {
+    return pool::insert(&mut w.textures, in(w.textures) Texture(image = image(), version = 0))
+}
+fn touch(t: *mut Texture) { set t.version += 1 }
+
+fn generic_pool[T](n: int) -> pool::Pool(T) { return pool::make(n) }

@@ -1,0 +1,108 @@
+import "std/pool"
+struct Image { data: Array(int) }
+struct Texture { image: Image }
+struct World { textures: pool::Pool(Texture) }
+fn make() -> World { return World(textures = pool::make(4)) }
+fn image() -> Image { return Image(data = [1]) }
+fn borrowed(w: World) -> World { return w }
+fn replace_pool(w: *mut World, old: World) { set w.textures = old.textures }
+fn forward(w: *mut World, old: World) { replace_pool(mut w, old) }
+struct Alias { p: *mut World }
+fn hidden(mut a: Alias, old: World) { set a.p.textures = old.textures }
+
+fn unknown(old: World, h: pool::Handle(Texture)) {
+    let mut w = borrowed(old)
+    set w.textures[h].image = image() // error: write in(w.textures[h]) image()
+}
+fn replaced(old: World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    forward(&mut w, old)
+    let mut p = &mut w.textures[h]
+    set p.image = image() // error: write in(p) image()
+}
+fn alias_replaced(old: World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut alias = &mut w
+    set alias.textures = old.textures
+    let mut q = &mut w.textures[h]
+    set q.image = image() // error: write in(q) image()
+}
+fn pointer_reassigned(old: *mut Texture, flag: bool, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut r = &mut w.textures[h]
+    if flag { set r = old }
+    set r.image = image() // error: write in(r) image()
+}
+fn loop_reassigned(old: *mut Texture, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut s = &mut w.textures[h]
+    for i in 0..2 {
+        set s.image = image() // error: write in(s) image()
+        set s = old
+    }
+}
+fn inner(h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut t = &mut w.textures[h]
+    arena {
+        let checker = image()
+        set t.image = checker // error: this value holds memory of an inner arena block and cannot leave it
+    }
+}
+fn embedded_alias(old: World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    let mut a = Alias(p = &mut w)
+    hidden(a, old)
+    let mut u = &mut w.textures[h]
+    set u.image = image() // error: write in(u) image()
+}
+fn indirect(old: World, h: pool::Handle(Texture), f: *fn(*mut World, World)) {
+    let mut w = make()
+    f(&mut w, old)
+    let mut v = &mut w.textures[h]
+    set v.image = image() // error: write in(v) image()
+}
+// A pointer to a local container header does not prove that its buffer is local.
+fn header(old: World, h: pool::Handle(Texture)) {
+    let mut w = old
+    let mut pp = &mut w.textures
+    let mut ww = &mut pp[h]
+    set ww.image = image() // error: write in(ww) image()
+}
+fn conditional_alias(old: World, h: pool::Handle(Texture), flag: bool) {
+    let mut w = make()
+    let mut other = make()
+    let mut wp = &mut w
+    let mut op = &mut other
+    let mut cp = if flag then wp else op
+    set cp.textures = old.textures
+    let mut ca = &mut w.textures[h]
+    set ca.image = image() // error: write in(ca) image()
+}
+fn with_world(w: *mut World, body: #block(w: *mut World)) { body(mut w) }
+fn callback(old: World, h: pool::Handle(Texture)) {
+    let mut w = make()
+    with_world(&mut w, { mut x => set x.textures = old.textures })
+    let mut cb = &mut w.textures[h]
+    set cb.image = image() // error: write in(cb) image()
+}
+fn changed_constructor(old: World) -> World {
+    let mut w = make()
+    forward(&mut w, old)
+    return w
+}
+fn changed_result(old: World, h: pool::Handle(Texture)) {
+    let mut w = changed_constructor(old)
+    let mut cr = &mut w.textures[h]
+    set cr.image = image() // error: write in(cr) image()
+}
+fn redirected(old: World, flag: bool) {
+    let n = in(old.textures) if flag {
+        let mut w = make()
+        let h = pool::insert(&mut w.textures, Texture(image = image()))
+        let mut rd = &mut w.textures[h]
+        set rd.image = image() // error: write in(rd) image()
+        1
+    } else { 0 }
+}
+fn main() {}

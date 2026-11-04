@@ -2428,8 +2428,21 @@ static u32 store_dest(u32 n) {
 	return n;
 }
 /* the hint names dest, the pointer, global or buffer the store lands in: not a buffer behind a pointer, which may be a literal */
+/* Delay only the fresh-store diagnostic until constructor bodies and mutation effects are known. */
+typedef struct { u32 val, type, dest, tok, depth, inst, site; int made; } OriginStore;
+static VEC(OriginStore) origin_stores;
+typedef struct { u32 fn, val, redirect; } OriginReturn;
+static VEC(OriginReturn) origin_returns;
+static int origin_reporting, origin_made, origin_redirect;
+static VecU32 origin_opaque;
 static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 	if (t == NONE || !(types.v[t].flags & TF_HOLDS_MEM) || !fresh_value(val)) return;
+	if (!origin_reporting && fsig) {
+		fresh_in = 1; int made = fresh_value(val); fresh_in = 0;
+		OriginStore st = {val, t, dest, tok, origin_redirect ? NONE : arena_depth, inst_ctx, err_site, made};
+		vpush(origin_stores, st);
+		return;
+	}
 	while (NK(dest) == N_MARK || NK(dest) == N_ADDR) dest = NA(dest);
 	int global = names_global(dest);
 	if (node_text(dest, 0) == NONE || node_text(val, 0) == NONE) {   /* no source text to show the fix on */
@@ -2439,7 +2452,8 @@ static void check_fresh_store(u32 val, TypeId t, u32 dest, u32 tok) {
 	}
 	const char *d = arg_text(dest), *v = arg_text(NK(val) == N_IN ? NB(val) : val);
 	/* memory already made, read from a local: in(...) alone allocates nothing, the value must be copied there */
-	fresh_in = 1; int made = fresh_value(val); fresh_in = 0;
+	int made = origin_made;
+	if (!origin_reporting) { fresh_in = 1; made = fresh_value(val); fresh_in = 0; }
 	if (made && (type_is_own(t) || ((types.v[t].flags & TF_HAS_MUT) && types.v[t].kind != TY_SLICE))) {
 		if (global) error_at(tok, "fresh memory stored into the global %s, which outlives every arena block: allocate it with in(%s) where it is created; %s cannot be cloned", d, d, type_str(t));
 		else error_at(tok, "fresh memory stored through %s, whose arena this function cannot see: allocate it with in(%s) where it is created; %s cannot be cloned", d, d, type_str(t));
@@ -6319,7 +6333,9 @@ static TypeId check_expr(u32 n, TypeId exp) {
 		int dk = types.v[dt].kind;
 		if (!names_global(d) && dk != TY_BAD && dk != TY_PTR && dk != TY_ARRAY && dk != TY_SLICE && dk != TY_STR && dk != TY_STRING && dk != TY_MAP && dk != TY_POOL && dk != TY_CHANNEL)
 			error_at(NT(d), "in takes a pointer, a global, or an Array, Slice, Map, String, Str or Pool, not %s", type_str(dt));
+		origin_redirect++;
 		t = set_type(n, check_expr(NB(n), exp));
+		origin_redirect--;
 		break;
 	}
 	case N_ARENA:   /* arena { ... } as a value: the block's last value moves out to the arena around it */
@@ -6412,6 +6428,7 @@ static void check_let(u32 n) {
 	if (own) mut = 1;
 	if (mut) check_launder(NA(n), t, NT(NA(n)));
 	node_ref[n] = declare_local(D_LOCAL, TOKSTR(NT(n)), dt, NT(n), mut ? DF_MUT : DF_RO);
+	if (origin_redirect) vpush(origin_opaque, node_ref[n]);
 	/* an immutable binding of an outer value (a copy, a constructor of copies) stays outer */
 	if (!mut && (types.v[dt].flags & TF_HOLDS_MEM)) decls.v[node_ref[n]].vdepth = (u32)value_depth(NA(n));
 	if (NA(n) != NONE && type_has_ptr(dt) && stack_addr(NA(n))) { decls.v[node_ref[n]].flags |= DF_STACKPTR; keep_roots(NA(n), NT(n)); }
@@ -7051,6 +7068,7 @@ static void check_stmt(u32 n) {
 	case N_RETURN: {
 		for (u32 i = loops.n; i-- > 0;) if (loops.v[i].kind == LK_BLOCK && loops.v[i].own_block) { error_at(NT(n), "return would leave the remaining own values unconsumed"); break; }
 		if (NA(n) != NONE) {
+			if (fsig) { OriginReturn r = {sigs.v[fsig_id].decl, NA(n), origin_redirect}; vpush(origin_returns, r); }
 			if (fret == T_NOTHING_ID) {
 				int in_block = 0;
 				for (u32 i = 0; i < loops.n; i++) if (loops.v[i].kind == LK_BLOCK) in_block = 1;
@@ -7600,6 +7618,8 @@ void prune_fns(void) {
 	free(ivs.v); free(iv_head); free(owned); free(live); free(work.v); free(dead);
 }
 
+#include "check_origin.h"
+
 void check_program(void) {
 	sema_tables_grow();
 	S_Maybe = intern_c("Maybe"); S_Str = intern_c("Str"); S_String = intern_c("String"); S_Array = intern_c("Array"); S_Slice = intern_c("Slice"); S_Map = intern_c("Map");
@@ -7682,6 +7702,7 @@ void check_program(void) {
 	}
 	}
 	#undef LAZY_STD
+	check_origins();
 	error_hook = NULL;
 	if (case_checks.n) check_case_cover();
 	/* inline functions may not reach themselves; one that calls no inline function is in no cycle.
@@ -7758,6 +7779,7 @@ static COLD void check_case_cover(void) {
 
 void check_reset(void) {
 	tables_n = 0;   /* sema_tables_grow fills the side tables again, in the memory they have */
+	origin_stores.n = origin_returns.n = 0; origin_reporting = origin_made = origin_redirect = 0; origin_opaque.n = 0;
 	main_decl = NONE; main_err_op = NONE; test_decls.n = 0;
 	prelude_mod = prelude_array_mod = prelude_map_mod = prelude_string_mod = prelude_core_mod = NONE;
 	pr_writer_type = NONE;
