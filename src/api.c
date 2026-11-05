@@ -653,7 +653,10 @@ i64 pc_tokens(i64 f) {
 		else if (k.kind == T_INT || k.kind == T_FLOAT) sem = SEM_NUMBER;
 		else if (k.kind == T_DIRECTIVE) sem = SEM_DIRECTIVE;
 		else if (k.kind >= T_INT_T && k.kind <= T_BOOL_T) { sem = SEM_TYPE; mods_ |= SM_STD; }
-		else if (k.kind >= T_KW_FIRST && k.kind < T_COUNT) sem = (k.kind == T_AND || k.kind == T_OR || k.kind == T_NOT) ? SEM_OPERATOR : SEM_KEYWORD;
+		else if (k.kind >= T_KW_FIRST && k.kind < T_COUNT) {
+			sem = (k.kind == T_AND || k.kind == T_OR || k.kind == T_NOT) ? SEM_OPERATOR : SEM_KEYWORD;
+			if (k.kind == T_MUT || k.kind == T_SET || k.kind == T_OWN) mods_ |= SM_MUT;   /* the keywords that write or give away */
+		}
 		else if (k.kind >= T_PLUS && k.kind <= T_TILDE && k.kind != T_EQ) sem = SEM_OPERATOR;
 		if (k.kind == T_NL || len == 0) continue;
 		PToken p = {k.off, len, sem, mods_};
